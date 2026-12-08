@@ -8,6 +8,7 @@ import {
     type PluginSessionHookInstallResponseV1,
     type PluginSessionHookInstallationMutationInputV1,
     type PluginSessionHookInstallationStatusV1,
+    type PluginSessionHookManagementDiagnosticV1,
     type PluginSessionHookStatusInputV1,
     type PluginSessionHookStatusResponseV1,
     type PluginSessionHookToggleResponseV1,
@@ -22,6 +23,7 @@ import {
     machinePluginSessionHookUninstall,
 } from '@/sync/ops/machinePluginSessionHooks';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { HappyError } from '@/utils/errors/errors';
 
 import {
     isExternalSessionsIntegrationInventoryActionable,
@@ -146,6 +148,7 @@ type ExternalSessionsIntegrationInventoryLoadResult = Readonly<{
     status: 'ready' | 'partial' | 'error';
     integrations: readonly ExternalSessionsIntegrationDescriptor[];
     diagnosticCodes: readonly string[];
+    refusal?: PluginSessionHookManagementDiagnosticV1;
     nextCursor: string | null;
 }>;
 
@@ -210,11 +213,13 @@ async function loadExternalSessionsIntegrationInventoryPage(params: Readonly<{
                     intent: 'passive_inventory',
                     ...(params.agent ? { agent: params.agent.agent } : {}),
                 });
+        params.signal?.throwIfAborted();
         if (!result.ok) {
             return {
                 status: 'error',
                 integrations: [],
                 diagnosticCodes: [result.diagnostic.code],
+                refusal: result.diagnostic,
                 nextCursor: null,
             };
         }
@@ -306,15 +311,8 @@ function requireInstallationId(integration: ExternalSessionsIntegrationDescripto
     return integration.installationId;
 }
 
-function assertMutationSucceeded(
-    result:
-        | PluginSessionHookInstallResponseV1
-        | PluginSessionHookToggleResponseV1
-        | PluginSessionHookUninstallResponseV1,
-): void {
-    if (!result.ok) {
-        throw new Error(result.diagnostic.code);
-    }
+function throwHookManagementRefusal(diagnostic: PluginSessionHookManagementDiagnosticV1): never {
+    throw new HappyError(diagnostic.code, diagnostic.retryable, { code: diagnostic.code });
 }
 
 export function createExternalSessionsIntegrationOperations(params: Readonly<{
@@ -358,8 +356,8 @@ export function createExternalSessionsIntegrationOperations(params: Readonly<{
             installationId: requireInstallationId(integration),
         }, () => requestIsCurrent() && isCurrentScope());
         if (!requestIsCurrent() || !isCurrentScope()) return;
-        assertMutationSucceeded(result);
-        if (result.ok) params.applyStatus(integration, result.status);
+        if (!result.ok) throwHookManagementRefusal(result.diagnostic);
+        params.applyStatus(integration, result.status);
     }
 
     return {
@@ -407,6 +405,7 @@ export function createExternalSessionsIntegrationOperations(params: Readonly<{
                     await params.refresh(integration);
                     return;
                 }
+                if (previewResult.refusal) throwHookManagementRefusal(previewResult.refusal);
                 throw new Error(
                     previewResult.diagnosticCodes[0]
                     ?? 'external_session_hook_install_preview_unavailable',
@@ -439,7 +438,7 @@ export function createExternalSessionsIntegrationOperations(params: Readonly<{
                     await params.refresh(integration);
                     return;
                 }
-                throw new Error(result.diagnostic.code);
+                throwHookManagementRefusal(result.diagnostic);
             }
             params.applyStatus(integration, result.status);
         },
@@ -461,8 +460,8 @@ export function createExternalSessionsIntegrationOperations(params: Readonly<{
                 installationId: requireInstallationId(integration),
             }, () => requestIsCurrent() && isCurrentScope());
             if (!requestIsCurrent() || !isCurrentScope()) return;
-            assertMutationSucceeded(result);
-            if (result.ok) params.applyStatus(integration, result.status);
+            if (!result.ok) throwHookManagementRefusal(result.diagnostic);
+            params.applyStatus(integration, result.status);
         },
         checkAgain: async (integration) => {
             if (!isCurrentScope()) return;
@@ -640,6 +639,7 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
             // A row-local recheck that fails is that row's failure. Throwing hands it to
             // the caller's existing per-row failure path instead of retiring the whole
             // inventory behind a global retry.
+            if (result.refusal) throwHookManagementRefusal(result.refusal);
             throw new Error(
                 result.diagnosticCodes[0] ?? 'external_session_hook_status_unavailable',
             );
@@ -773,10 +773,11 @@ export function useExternalSessionsIntegrationController(params: Readonly<{
         integration: ExternalSessionsIntegrationDescriptor,
         status: PluginSessionHookInstallationStatusV1,
     ) => {
-        // A committed mutation supersedes any older root inventory replacement, but
-        // targeted rechecks use their integration-local revision and remain independent.
+        // Retire older inventory reads and keep the current cursor usable for Load more.
+        // Targeted rechecks retain their integration-local revisions.
         requestRevisionRef.current += 1;
         rootRequestControllerRef.current?.abort();
+        rootRequestControllerRef.current = new AbortController();
         const next: ExternalSessionsIntegrationDescriptor = {
             key: integrationKey(
                 integration.machineId,

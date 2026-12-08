@@ -1,30 +1,20 @@
-import { Typography } from '@/constants/Typography';
 import { resolveThemeColor } from '@/theme/parseThemeColor';
 import * as React from 'react';
-import { Platform, Pressable, View, type LayoutChangeEvent, useWindowDimensions } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, useWindowDimensions } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
-import { layout } from '@/components/ui/layout/layout';
-import { Text } from '@/components/ui/text/Text';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { t } from '@/text';
-import { isRunningOnMac } from '@/utils/platform/platform';
 import { Icon } from '@/components/ui/icons/Icon';
 import { usePaneMainBodyPresentation } from '@/components/ui/panels/paneMainComposerAnchor';
-import {
-    resolveSessionViewContentBottomSpacing,
-    SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX,
-    SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX,
-} from './resolveSessionViewContentBottomSpacing';
+import { useSessionViewContentBottomSpacing } from './useSessionViewContentBottomSpacing';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 export type SessionViewLayoutProps = Readonly<{
     content: React.ReactNode;
     input: React.ReactNode;
     placeholder: React.ReactNode;
-    shouldShowCliWarning: boolean;
-    onDismissCliWarning: () => void;
     isLandscape: boolean;
     deviceType: string;
     onBackPress: () => void;
@@ -56,51 +46,10 @@ export function SessionViewLayout(props: SessionViewLayoutProps) {
             currentWidth === nextWidth ? currentWidth : nextWidth
         ));
     }, []);
-    const contentPaddingBottom = resolveSessionViewContentBottomSpacing({
-        chatBottomSpacing: props.chatBottomSpacing ?? 'default',
-        // AgentContentView's keyboard scaffold owns the native safe-area inset
-        // for the composer and transcript. Keeping the native inset out of this
-        // outer layout avoids lifting the composer twice in classic/no-cockpit sessions.
-        safeAreaBottomPx: Platform.OS === 'web' ? safeArea.bottom : 0,
-        availableWidthPx: measuredContentWidth ?? windowWidth,
-        contentMaxWidthPx: layout.maxWidth,
-        defaultContentBottomGapPx: (isRunningOnMac() || Platform.OS === 'web')
-            ? SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX
-            : 0,
-        inputOuterBottomPaddingPx: SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX,
-    });
+    const contentPaddingBottom = useSessionViewContentBottomSpacing(measuredContentWidth ?? windowWidth, props.chatBottomSpacing ?? 'default');
 
     return (
         <>
-            {props.shouldShowCliWarning && !showBackButton && (
-                <Pressable
-                    {...hiddenProps}
-                    testID="session-view-cli-warning"
-                    onPress={props.onDismissCliWarning}
-                    style={{
-                        position: 'absolute',
-                        top: 8,
-                        alignSelf: 'center',
-                        backgroundColor: theme.colors.state.warning.background,
-                        borderWidth: 1,
-                        borderColor: theme.colors.state.warning.border,
-                        borderRadius: 100,
-                        paddingHorizontal: 14,
-                        paddingVertical: theme.space.s6,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        zIndex: 998,
-                        ...shadowLevelStyle(theme.colors.shadowLevels[3]),
-                    }}
-                >
-                    <Icon name="warning" size={14} color={theme.colors.state.warning.foreground} style={{ marginRight: theme.space.s6 }} />
-                    <Text style={{ ...Typography.variant('meta', 'semiBold'), color: theme.colors.state.warning.foreground,  }}>
-                        {t('sessionInfo.cliVersionOutdated')}
-                    </Text>
-                    <Icon name="x" size={14} color={theme.colors.state.warning.foreground} style={{ marginLeft: theme.space.s8 }} />
-                </Pressable>
-            )}
-
             <View
                 style={{
                     flex: 1,
@@ -111,43 +60,44 @@ export function SessionViewLayout(props: SessionViewLayoutProps) {
             >
                 <View
                     onLayout={handleContentLayout}
-                    style={{ flexBasis: 0, flexGrow: 1, minHeight: 0, minWidth: 0, paddingBottom: contentPaddingBottom }}
+                    style={{ flexBasis: 0, flexGrow: 1, minHeight: 0, minWidth: 0 }}
                 >
+                    {/* The gap under the composer is the content's own painted space, so the content's surface
+                        runs to the pane's bottom (owner 11-08: no differently coloured band under the composer). */}
                     <AgentContentView
                         content={props.content}
                         input={props.input}
                         placeholder={props.placeholder}
+                        bottomInsetPx={contentPaddingBottom}
                     />
                 </View>
                 {props.companion}
             </View>
 
             {showBackButton && (
-                <Pressable
-                    {...hiddenProps}
-                    onPress={props.onBackPress}
-                    testID="session-view-landscape-back-button"
-                    style={{
-                        position: 'absolute',
-                        top: safeArea.top + 8,
-                        left: 16,
-                        zIndex: 1000,
-                        width: 44,
-                        height: 44,
-                        borderRadius: 22,
-                        backgroundColor: resolveThemeColor(theme.colors.chrome.header.background).alpha(0.9).rgb().string(),
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        ...shadowLevelStyle(theme.colors.shadowLevels[4]),
-                    }}
-                    hitSlop={15}
-                >
-                    <Icon
-                        name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
-                        size={24}
-                        color={theme.colors.text.primary}
-                    />
-                </Pressable>
+                // The pane owner's hidden boundary is a host View's (pointer, inert, aria-hidden, native hiding):
+                // the portable pressable takes none of them, so the boundary wraps it.
+                <View {...hiddenProps} style={{ position: 'absolute', top: safeArea.top + 8, left: 16, zIndex: 1000 }}>
+                    <HappierPressable
+                        onPress={props.onBackPress}
+                        testID="session-view-landscape-back-button"
+                        style={{
+                            width: 44,
+                            height: 44,
+                            borderRadius: 22,
+                            backgroundColor: resolveThemeColor(theme.colors.chrome.header.background).alpha(0.9).rgb().string(),
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            ...shadowLevelStyle(theme.colors.shadowLevels[4]),
+                        }}
+                    >
+                        <Icon
+                            name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
+                            size={24}
+                            color={theme.colors.text.primary}
+                        />
+                    </HappierPressable>
+                </View>
             )}
         </>
     );

@@ -2,26 +2,34 @@ import type {
     ConnectedServiceQuotaMeterV1,
     ConnectedServiceQuotaLimitSelectionV1,
     ConnectedServiceQuotaRecoveryCreditsV1,
-    ConnectedServiceQuotaSnapshotV1,
+    ConnectedServiceQuotaSnapshotV1} from '@happier-dev/protocol/connect/connected-service-schemas';
+import type {
     SessionRuntimeIssueV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress, readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { isConnectedServiceQuotaRecoveryCreditAvailable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 
 import { getAgentCore, resolveAgentIdFromFlavor } from '@happier-dev/agents';
-import { clampQuotaPct, deriveQuotaMeterValues, deriveQuotaUtilizationPct } from './deriveQuotaUtilizationPct';
+import { clampQuotaPct, deriveQuotaMeterValues, selectLeastRemainingQuotaMeter as selectLeastRemainingQuota } from './deriveQuotaUtilizationPct';
+import { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters, readConnectedServiceQuotaMeterLimitCategory } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import {
     resolveQuotaTone,
 } from './resolveQuotaTone';
+import type { ConnectedAccountIdentityPresenter } from './maskAccountEmail';
 import { formatResetCountdown } from './formatResetCountdown';
 import { isConnectedServiceQuotaMeterVisible } from './connectedServiceQuotaMeterVisibility';
+import { presentConnectedServiceQuotaReportedAmount, type ConnectedServiceQuotaReportedAmount } from './accountUsage/presentProviderConnectionUsage';
 
 import { resolveQuotaGaugeWindowModes, type ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
 import { projectConnectedServiceQuotaSnapshotForLimitSelection } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
+import { readQuotaResetOffers } from './connectedServiceQuotaResetOffers';
+import { readConnectedServiceQuotaObservation } from './presentConnectedServiceQuotaFreshness';
 export type { ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
+export { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 
 export type ConnectedServiceQuotaGaugeTone = 'neutral' | 'warning' | 'critical';
 
@@ -57,6 +65,8 @@ export type ConnectedServiceQuotaGaugeMeterRow = Readonly<{
     /** When the window resets (epoch ms), when the provider reports it. */
     resetsAt: number | null;
     tone: ConnectedServiceQuotaGaugeTone;
+    reportedAmount?: ConnectedServiceQuotaReportedAmount;
+    status?: ConnectedServiceQuotaMeterV1['status'];
 }>;
 
 export type ConnectedServiceQuotaGaugeLabelFormatter = Readonly<{
@@ -82,14 +92,22 @@ export type ConnectedServiceQuotaGaugeViewModel = Readonly<{
     valueLabel: string;
     ringValueLabel: string;
     badgeLabel: string;
+    /** The independently selected headline window ("Number" setting), even when its ring is not drawn. */
+    ringValueWindowLabel: string;
+    /** That window's remaining value as written beside the ring ("60% left"). */
+    ringValueText: string;
     scopePrefix: string | null;
     detailRightLabel: string;
     usedLimitLabel: string | null;
     resetLabel: string | null;
+    /** Tone of the center number's window. */
     tone: ConnectedServiceQuotaGaugeTone;
     isStale: boolean;
+    /** When the shown observation was read, once its provider lifetime expires. */
+    expiredAsOf?: number;
     effectiveMeter: ConnectedServiceQuotaMeterV1;
     allMeterRows: readonly ConnectedServiceQuotaGaugeMeterRow[];
+    paceReading?: ProviderAccountUsagePaceReading;
     /** Global windows followed by reliable favorites of the active account. */
     usageRings: readonly ConnectedServiceQuotaGaugeRing[];
     recoveryCreditSummary: ConnectedServiceQuotaRecoveryCreditSummary | null;
@@ -100,28 +118,6 @@ export type ConnectedServiceQuotaGaugeViewModel = Readonly<{
 const RUNTIME_ISSUE_QUOTA_PROJECTION_STALE_AFTER_MS = 30_000;
 const RUNTIME_ISSUE_NATIVE_PROFILE_ID = 'native';
 const RUNTIME_ISSUE_PROJECTION_PROFILE_ID = 'runtime';
-
-function readRecord(value: unknown): Record<string, unknown> | null {
-    return value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : null;
-}
-
-function readMetadataString(meter: ConnectedServiceQuotaMeterV1, key: string): string | null {
-    const topLevel = readRecord(meter)?.[key];
-    if (typeof topLevel === 'string') return topLevel;
-    const details = readRecord(meter.details);
-    const detailValue = details?.[key];
-    return typeof detailValue === 'string' ? detailValue : null;
-}
-
-function readPublicLimitCategory(meter: ConnectedServiceQuotaMeterV1): ReturnType<typeof readConnectedServiceLimitCategoryV1> {
-    return readConnectedServiceLimitCategoryV1(
-        readMetadataString(meter, 'limitCategory')
-        ?? readMetadataString(meter, 'category')
-        ?? readMetadataString(meter, 'stateFamily'),
-    );
-}
 
 function meterNameTokens(meter: Pick<ConnectedServiceQuotaMeterV1, 'meterId' | 'label'>): ReadonlySet<string> {
     return new Set(`${meter.meterId} ${meter.label}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
@@ -160,6 +156,23 @@ export function resolveConnectedServiceQuotaMeterScopePrefix(
     return null;
 }
 
+/**
+ * Window length used to nest concentric rings, longer periods outside. A reported
+ * duration wins; a named family stands in for its upper bound; unknown periods stay outermost.
+ */
+function quotaWindowNestingDurationMs(meter: ConnectedServiceQuotaMeterV1): number {
+    if (typeof meter.windowDurationMs === 'number' && meter.windowDurationMs > 0) return meter.windowDurationMs;
+    const window = resolveConnectedServiceQuotaMeterWindow(meter);
+    return window === 'session' ? DAY_MS : window === 'daily' ? 2 * DAY_MS : window === 'weekly' ? 8 * DAY_MS : Number.MAX_SAFE_INTEGER;
+}
+
+/** The candidate with the least remaining included quota; meters without a measurable percentage are skipped. */
+function selectLeastRemainingQuotaMeter(
+    candidates: readonly ConnectedServiceQuotaMeterV1[],
+): { meter: ConnectedServiceQuotaMeterV1; remainingPct: number } | null {
+    return selectLeastRemainingQuota(candidates, meter => deriveQuotaMeterValues(meter).remainingPct);
+}
+
 function meterMatchesWindowMode(
     meter: ConnectedServiceQuotaMeterV1,
     windowMode: ConnectedServiceQuotaGaugeWindowMode,
@@ -169,83 +182,6 @@ function meterMatchesWindowMode(
         return resolveConnectedServiceQuotaMeterWindow(meter) === windowMode;
     }
     return meterNameTokens(meter).has(windowMode) || meter.meterId.toLowerCase() === windowMode;
-}
-
-export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServiceQuotaMeterV1): boolean {
-    if (meter.status === 'unavailable') return false;
-
-    const category = readPublicLimitCategory(meter);
-    if (category && !['usage_limit', 'rate_limit'].includes(category)) {
-        return false;
-    }
-
-    const confidence = readMetadataString(meter, 'confidence')
-        ?? readMetadataString(meter, 'evidenceConfidence')
-        ?? readMetadataString(meter, 'sourceConfidence');
-    if (confidence && !['exact', 'derived', 'estimated', 'high', 'medium', 'reliable', 'confirmed'].includes(confidence)) {
-        return false;
-    }
-
-    const reliability = readMetadataString(meter, 'reliability');
-    if (reliability && !['reliable', 'confirmed'].includes(reliability)) {
-        return false;
-    }
-
-    return deriveQuotaUtilizationPct(meter) !== null;
-}
-
-type ConnectedServiceQuotaComparableFamily = Readonly<{
-    key: string;
-    category: 'usage_limit' | 'rate_limit';
-}>;
-
-function resolveComparableFamily(meter: ConnectedServiceQuotaMeterV1): ConnectedServiceQuotaComparableFamily | null {
-    const categoryRaw = readPublicLimitCategory(meter) ?? 'usage_limit';
-    if (categoryRaw !== 'usage_limit' && categoryRaw !== 'rate_limit') return null;
-
-    const unit = typeof meter.unit === 'string' && meter.unit.trim().length > 0 ? meter.unit.trim() : 'unknown';
-    const familyId = readMetadataString(meter, 'quotaFamily')
-        ?? readMetadataString(meter, 'limitFamily')
-        ?? readMetadataString(meter, 'family')
-        ?? readMetadataString(meter, 'providerLimitFamily')
-        ?? '';
-    return {
-        category: categoryRaw,
-        key: `${categoryRaw}:${unit}:${familyId}`,
-    };
-}
-
-export function selectComparableConnectedServiceQuotaMeters(
-    meters: ReadonlyArray<ConnectedServiceQuotaMeterV1>,
-): ConnectedServiceQuotaMeterV1[] {
-    const rankable = meters.filter(isConnectedServiceQuotaMeterPercentRankable);
-    const groups = new Map<string, {
-        category: 'usage_limit' | 'rate_limit';
-        firstIndex: number;
-        meters: ConnectedServiceQuotaMeterV1[];
-    }>();
-
-    rankable.forEach((meter, index) => {
-        const family = resolveComparableFamily(meter);
-        if (!family) return;
-        const existing = groups.get(family.key);
-        if (existing) {
-            existing.meters.push(meter);
-        } else {
-            groups.set(family.key, {
-                category: family.category,
-                firstIndex: index,
-                meters: [meter],
-            });
-        }
-    });
-
-    const orderedGroups = Array.from(groups.values()).sort((a, b) => {
-        if (a.category !== b.category) return a.category === 'usage_limit' ? -1 : 1;
-        if (a.meters.length !== b.meters.length) return b.meters.length - a.meters.length;
-        return a.firstIndex - b.firstIndex;
-    });
-    return orderedGroups[0]?.meters ?? [];
 }
 
 function formatNumber(value: number): string {
@@ -258,27 +194,34 @@ export function summarizeConnectedServiceQuotaRecoveryCredits(
 ): ConnectedServiceQuotaRecoveryCreditSummary | null {
     if (!recoveryCredits) return null;
 
-    const credits = recoveryCredits.credits ?? [];
-    if (credits.length > 0) {
-        const availableCount = recoveryCredits.availableCount;
-        let nextExpiresAtMs: number | null = null;
-        let providerCreditId: string | null = null;
-        for (const credit of credits) {
-            if (!isConnectedServiceQuotaRecoveryCreditAvailable(credit, nowMs)) continue;
-            const expiresAtMs = credit.expiresAtMs;
-            if (providerCreditId === null && credit.id) {
-                providerCreditId = credit.id;
-            }
-            if (typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs)) {
-                nextExpiresAtMs = nextExpiresAtMs === null ? expiresAtMs : Math.min(nextExpiresAtMs, expiresAtMs);
-            }
+    const offers = readQuotaResetOffers(recoveryCredits, nowMs);
+    if (offers.availableCount === 0) return null;
+    let nextExpiresAtMs: number | null = null;
+    for (const { expiresAtMs } of offers.eligible) {
+        if (typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs)) {
+            nextExpiresAtMs = nextExpiresAtMs === null ? expiresAtMs : Math.min(nextExpiresAtMs, expiresAtMs);
         }
-        return availableCount > 0 ? { availableCount, nextExpiresAtMs, providerCreditId } : null;
     }
+    return { availableCount: offers.availableCount, nextExpiresAtMs, providerCreditId: offers.identified[0]?.id ?? null };
+}
 
-    return recoveryCredits.availableCount > 0
-        ? { availableCount: recoveryCredits.availableCount, nextExpiresAtMs: null, providerCreditId: null }
-        : null;
+/**
+ * A Session whose current failure is classified as something other than usage keeps its gauge quiet:
+ * a red "0% left" beside a credential or configuration failure points at the wrong cause. The
+ * failure's owner classifies it (`usage` from the usage-limit recovery owner, `other` from the
+ * delivery-state presenter); the gauge only applies the answer.
+ */
+export function quietQuotaGaugeForSessionFailure(
+    viewModel: ConnectedServiceQuotaGaugeViewModel,
+    failure: 'usage' | 'other' | null,
+): ConnectedServiceQuotaGaugeViewModel {
+    if (failure !== 'other') return viewModel;
+    if (viewModel.tone === 'neutral' && viewModel.usageRings.every((ring) => ring.tone === 'neutral')) return viewModel;
+    return {
+        ...viewModel,
+        tone: 'neutral',
+        usageRings: viewModel.usageRings.map((ring) => ring.tone === 'neutral' ? ring : { ...ring, tone: 'neutral' }),
+    };
 }
 
 /** The gauge's vocabulary for the one quota tone owner's answer; a healthy gauge stays quiet. */
@@ -297,6 +240,7 @@ function buildMeterRow(
     const { usedPct, remainingPct, used, limit } = deriveQuotaMeterValues(meter);
     const remainingLabel = remainingPct === null ? '—' : `${Math.round(remainingPct)}%`;
     const resetLabel = formatResetCountdown(nowMs, meter.resetAtMs ?? meter.resetsAt, formatter);
+    const reportedAmount = presentConnectedServiceQuotaReportedAmount(meter);
     return {
         meterId: meter.meterId,
         label: resolveConnectedServiceQuotaMeterLabel(meter.meterId, meter.label),
@@ -315,6 +259,8 @@ function buildMeterRow(
         resetLabel,
         resetsAt: meter.resetAtMs ?? meter.resetsAt ?? null,
         tone: resolveTone(remainingPct),
+        ...(reportedAmount === undefined ? {} : { reportedAmount }),
+        ...(meter.status === 'estimated' ? { status: meter.status } : {}),
     };
 }
 
@@ -332,9 +278,13 @@ export type ConnectedServiceQuotaGaugeSnapshotInput =
 
 export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     snapshot: ConnectedServiceQuotaGaugeSnapshotInput | null;
+    /** Freshness already decided by the provider account read, when available. */
+    isStale?: boolean;
     activeModelId?: string | null;
     windowMode: ConnectedServiceQuotaGaugeWindowMode;
     windowModes?: readonly ConnectedServiceQuotaGaugeWindowMode[] | null;
+    /** Independent preference for the remaining percentage printed in the rings. */
+    numberWindowMode?: ConnectedServiceQuotaGaugeWindowMode;
     /** Extra favorites from the account currently used by the session. */
     additionalMeterIds?: readonly string[];
     /** Null means the bound Pool policy has not loaded yet. */
@@ -343,6 +293,7 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     formatter: ConnectedServiceQuotaGaugeLabelFormatter;
     providerDisplayName?: string | null;
     activeAccountDisplayLabel?: string | null;
+    presentIdentity?: ConnectedAccountIdentityPresenter;
 }>): ConnectedServiceQuotaGaugeViewModel | null {
     if (_params.quotaLimitSelection === null) return null;
     const selectedSnapshot = projectConnectedServiceQuotaSnapshotForLimitSelection(_params.snapshot, _params.quotaLimitSelection);
@@ -366,20 +317,8 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     const selectedMeters = windowModes.flatMap((mode) => {
         const matching = rankableMeters.filter((meter) => meterMatchesWindowMode(meter, mode));
         // Preserve the predecessor single-window fallback; explicit multi-selections omit missing windows.
-        const candidates = matching.length || params.windowModes?.length ? matching : rankableMeters;
-        let selected: ConnectedServiceQuotaMeterV1 | null = null;
-        let leastRemaining = Number.POSITIVE_INFINITY;
-        for (const meter of candidates) {
-            const usedPct = deriveQuotaUtilizationPct(meter);
-            if (usedPct === null) continue;
-            const remaining = typeof meter.remainingPct === 'number' && Number.isFinite(meter.remainingPct)
-                ? clampQuotaPct(meter.remainingPct) : clampQuotaPct(100 - usedPct);
-            if (remaining < leastRemaining) {
-                selected = meter;
-                leastRemaining = remaining;
-            }
-        }
-        return selected ? [{ meter: selected, remainingPct: leastRemaining }] : [];
+        const selected = selectLeastRemainingQuotaMeter(matching.length || params.windowModes?.length ? matching : rankableMeters);
+        return selected ? [selected] : [];
     });
     // Favorites append to global windows after Pool filtering; dedupe shared meters.
     for (const meterId of params.additionalMeterIds ?? []) {
@@ -404,13 +343,13 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         const meter = snapshotMeters.find((candidate) => candidate.meterId === meterId
             && isConnectedServiceQuotaMeterPercentRankable(candidate));
         const row = meter ? buildMeterRow(meter, params.nowMs, params.formatter) : null;
-        return row && row.usedPct !== null && row.remainingPct !== null
-            ? [{ ...row, usedPct: row.usedPct, remainingPct: row.remainingPct }] : [];
+        return meter && row && row.usedPct !== null && row.remainingPct !== null
+            ? [{ meter, row: { ...row, usedPct: row.usedPct, remainingPct: row.remainingPct } }] : [];
     });
     // Details retain useful usage/rate windows in the Pool-selected snapshot.
     // The comparable numeric family alone selects the main composer ring.
     for (const meter of snapshotMeters) {
-        const category = readPublicLimitCategory(meter);
+        const category = readConnectedServiceQuotaMeterLimitCategory(meter);
         if ((category && !['usage_limit', 'rate_limit'].includes(category))
             || allMeterRows.some((existing) => existing.meterId === meter.meterId)) continue;
         const row = buildMeterRow(meter, params.nowMs, params.formatter);
@@ -421,30 +360,49 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
         ? null
         : resolveConnectedServiceQuotaMeterScopePrefix(effectiveMeter);
     const roundedRemaining = Math.round(effectiveRemainingPct);
+    // The center number follows its own window; "most constrained" and an unreported
+    // window use the lowest drawn ring, so the default never names an undrawn limit.
+    // Drawn favorites join the explicit candidates because they may sit outside the comparable unit group.
+    const numberWindowMode = params.numberWindowMode;
+    const drawnMeters = selectedMeters.map(({ meter }) => meter);
+    const center = !numberWindowMode
+        ? selectedMeters[0]
+        : (numberWindowMode === 'most_constrained' ? null : selectLeastRemainingQuotaMeter(
+            [...rankableMeters, ...drawnMeters].filter((meter) => meterMatchesWindowMode(meter, numberWindowMode)),
+        )) ?? selectLeastRemainingQuotaMeter(drawnMeters) ?? selectedMeters[0];
+    const centerRow = (center.meter === effectiveMeter ? selectedRow : buildMeterRow(center.meter, params.nowMs, params.formatter)) ?? selectedRow;
+    const centerRemaining = Math.round(center.remainingPct);
     const remainingValueLabel = params.formatter.remaining({ percent: `${roundedRemaining}%` });
-    const staleAt = params.snapshot.fetchedAt + params.snapshot.staleAfterMs;
-    const isStale = params.nowMs > staleAt;
+    const { observedAtMs } = readConnectedServiceQuotaObservation(params.snapshot);
+    const isStale = params.isStale ?? (observedAtMs !== null && !isConnectedServiceQuotaObservationFresh({
+        observedAtMs, maxAgeMs: params.snapshot.staleAfterMs, nowMs: params.nowMs,
+    }));
     return {
         serviceId: params.snapshot.serviceId ?? null,
         providerDisplayName: params.providerDisplayName ?? null,
-        activeAccountDisplayLabel: params.activeAccountDisplayLabel ?? params.snapshot.accountLabel ?? null,
+        activeAccountDisplayLabel: params.activeAccountDisplayLabel ?? (params.presentIdentity
+            ? params.presentIdentity({ label: params.snapshot.accountLabel, labelKind: 'providerName' }).label
+            : params.snapshot.accountLabel ?? null),
         remainingPct: effectiveRemainingPct,
         usedPct: selectedRow.usedPct,
         primaryValueSemantics: 'remaining',
         valueLabel: remainingValueLabel,
-        ringValueLabel: String(roundedRemaining),
+        ringValueLabel: String(centerRemaining),
+        ringValueWindowLabel: centerRow.label,
+        ringValueText: params.formatter.remaining({ percent: `${centerRemaining}%` }),
         badgeLabel: selectedWindowPrefix ? `${selectedWindowPrefix} ${remainingValueLabel}` : remainingValueLabel,
         scopePrefix: selectedWindowPrefix,
         detailRightLabel: selectedRow.detailRightLabel,
         usedLimitLabel: selectedRow.usedLimitLabel,
         resetLabel: selectedRow.resetLabel,
-        tone: selectedRow.tone,
+        tone: centerRow.tone,
         isStale,
+        ...(isStale ? { expiredAsOf: params.snapshot.fetchedAt } : {}),
         effectiveMeter: effectiveMeter.label === selectedRow.label
             ? effectiveMeter
             : { ...effectiveMeter, label: selectedRow.label },
         allMeterRows,
-        usageRings: displayedMeterRows.map((row) => {
+        usageRings: displayedMeterRows.sort((a, b) => quotaWindowNestingDurationMs(b.meter) - quotaWindowNestingDurationMs(a.meter)).map(({ row }) => {
             const ringRemaining = Math.round(row.remainingPct);
             return {
                 meterId: row.meterId,
@@ -488,7 +446,7 @@ function resolveRuntimeIssueQuotaServiceId(issue: SessionRuntimeIssueV1): Connec
 
     const agentId = resolveAgentIdFromFlavor(issue.agentId);
     if (!agentId) return null;
-    return getAgentCore(agentId).connectedServices?.supportedServiceIds[0] ?? null;
+    return readReleasedQuotaServiceId(getAgentCore(agentId).connectedServices?.supportedServiceIds[0]);
 }
 
 function resolveRuntimeIssueQuotaProfileId(issue: SessionRuntimeIssueV1): string {
@@ -605,17 +563,6 @@ function quotaSnapshotFetchedAtMs(snapshot: ConnectedServiceQuotaSnapshotV1): nu
     return snapshot.fetchedAtMs ?? snapshot.fetchedAt;
 }
 
-function shouldPreferRuntimeIssueQuotaSnapshot(params: Readonly<{
-    runtimeSnapshot: ConnectedServiceQuotaSnapshotV1;
-    connectedSnapshot: ConnectedServiceQuotaSnapshotV1 | null;
-}>): boolean {
-    if (!params.connectedSnapshot) return true;
-    const runtimeFetchedAtMs = quotaSnapshotFetchedAtMs(params.runtimeSnapshot);
-    const runtimeStaleAtMs = runtimeFetchedAtMs + params.runtimeSnapshot.staleAfterMs;
-    const connectedFetchedAtMs = quotaSnapshotFetchedAtMs(params.connectedSnapshot);
-    return runtimeFetchedAtMs >= connectedFetchedAtMs || runtimeStaleAtMs >= connectedFetchedAtMs;
-}
-
 export function selectConnectedServiceSessionProviderUsageSnapshot(params: Readonly<{
     connectedServiceSnapshot: ConnectedServiceQuotaSnapshotV1 | null;
     recoveryCredits?: ConnectedServiceQuotaRecoveryCreditsV1 | null;
@@ -623,15 +570,18 @@ export function selectConnectedServiceSessionProviderUsageSnapshot(params: Reado
 }>): ConnectedServiceQuotaSnapshotV1 | null {
     const runtimeIssueQuotaSnapshot = deriveConnectedServiceQuotaSnapshotFromRuntimeIssue(params.runtimeIssue);
     if (!runtimeIssueQuotaSnapshot) return params.connectedServiceSnapshot;
-    if (!shouldPreferRuntimeIssueQuotaSnapshot({
-        runtimeSnapshot: runtimeIssueQuotaSnapshot,
-        connectedSnapshot: params.connectedServiceSnapshot,
-    })) {
-        return params.connectedServiceSnapshot;
+    const connectedSnapshot = params.connectedServiceSnapshot;
+    const runtimeProfileId = (params.runtimeIssue?.usageLimit?.quotaSnapshotRef
+        ?? params.runtimeIssue?.usageLimit?.connectedService)?.profileId?.trim();
+    // Runtime issues can outlive a credential change. Compare timestamps only within the same login.
+    if (connectedSnapshot && (
+        !runtimeProfileId
+        || runtimeIssueQuotaSnapshot.profileId !== runtimeProfileId
+        || !snapshotsIdentifySameQuotaProfile(runtimeIssueQuotaSnapshot, connectedSnapshot)
+        || quotaSnapshotFetchedAtMs(runtimeIssueQuotaSnapshot) < quotaSnapshotFetchedAtMs(connectedSnapshot)
+    )) {
+        return connectedSnapshot;
     }
-    const recoveryCredits = params.connectedServiceSnapshot
-        && snapshotsIdentifySameQuotaProfile(runtimeIssueQuotaSnapshot, params.connectedServiceSnapshot)
-        ? params.connectedServiceSnapshot.recoveryCredits ?? null
-        : params.recoveryCredits ?? null;
+    const recoveryCredits = connectedSnapshot ? connectedSnapshot.recoveryCredits : params.recoveryCredits;
     return withRecoveryCredits(runtimeIssueQuotaSnapshot, recoveryCredits);
 }

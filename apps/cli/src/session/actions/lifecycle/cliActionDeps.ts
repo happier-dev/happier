@@ -1,12 +1,16 @@
+import { completeOfflineSessionDelete } from '@happier-dev/protocol/actions/executor/session/delete';
+import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ResolvedSessionTransport } from '../cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../cliActionDeps/types';
 import { rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/sessions/agentTransitionEffectStage';
+import { SessionAgentTransitionSelectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isPermissionModeGrantedV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
@@ -16,16 +20,20 @@ import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encrypti
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readSessionStopConfirmationFailure } from '@happier-dev/protocol/actions/executor/session/stopConfirmation';
+import { SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
-type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionCheckpoint' | 'sessionRestore' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'>;
+import { isFullSessionId } from '@/session/query/resolveSessionId';
+type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionCheckpoint' | 'sessionRestore' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
 
 export function createCliSessionLifecycleActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, callResolvedSessionRpc, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport }: Readonly<{
+  { callMachineAction, callResolvedSessionRpc, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, sessionStop }: Readonly<{
 
     callMachineAction: CliMachineActionCall;
+    sessionStop: NonNullable<ActionExecutorDeps['sessionStop']>;
     callResolvedSessionRpc: (sessionId: string, method: string, request: unknown, signal?: AbortSignal) => Promise<unknown>;
     normalizeStringValue: (value: unknown) => string | null;
     notSupported: () => never;
@@ -50,7 +58,50 @@ export function createCliSessionLifecycleActionDeps(
   }>,
 ): FamilyActionDeps {
   return {
-
+    sessionDelete: async ({ input, context, deleteFromHome }) => {
+      if (!params.credentials) return notSupported();
+      // An admitted immutable id cannot become another Session's tag after deletion.
+      const authorization = context.externalActionExecutionAuthorization;
+      const sessionId = input.sessionId.trim();
+      const expectedSessionAddress = context.expectedSessionAddress ?? (authorization && isFullSessionId(sessionId)
+        ? { serverId: authorization.binding.serverIdentityId, sessionId } : undefined);
+      const transport = await resolveTransportForSession(input.sessionId, context.signal,
+        { context, actionId: 'session.delete' }, expectedSessionAddress);
+      // Home remains the authority for absent Sessions; no native authority is fabricated.
+      if (!transport.ok) return transport.code === 'session_not_found'
+        ? deleteFromHome() : { ok: false, errorCode: transport.code, error: transport.code };
+      const direct = params.machineActionDirectTargetTransport;
+      const metadata = readTransportSessionOwnerMetadata(transport);
+      // The receiving Machine already has the signed root for this exact Session.
+      // A content view without placement must not bypass its native owner.
+      const admittedMachineId = direct && authorization && authorization.binding.machineId === direct.machineId
+        && authorization.binding.actionId === SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1[0]
+        && expectedSessionAddress?.sessionId === transport.sessionId
+        ? direct.machineId : null;
+      const machineId = normalizeStringValue(transport.rawSession.machineId)
+        ?? normalizeStringValue(metadata?.machineId) ?? admittedMachineId;
+      if (!machineId) return deleteFromHome();
+      if (direct?.machineId === machineId) {
+        if (!direct.sessionDelete) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        return direct.sessionDelete({ input: { ...input, sessionId: transport.sessionId }, context, deleteFromHome, sessionMetadata: metadata });
+      }
+      const [machine] = await listCurrentAccountMachines({ token: params.token, credentials: params.credentials,
+        ...(authorization ? { authorization } : {}), effectActionId: 'session.delete',
+        serverHttpBaseUrl: params.serverHttpBaseUrl, projection: 'hostFacts', machineIds: [machineId],
+        ...(context.signal ? { signal: context.signal } : {}) });
+      if (machine && !isMachineReachableV1({ machine })) {
+        return completeOfflineSessionDelete(await deleteFromHome(), machineId, metadata);
+      }
+      return readMachineActionRpcResult(await callMachineAction({
+        machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: { ...input, sessionId: transport.sessionId },
+        effectActionId: 'session.delete', exactMachine: true, context,
+        authorization: { kind: 'session.write', sessionId: transport.sessionId },
+        ...(context.authority ? { authority: context.authority } : {}),
+        ...(context.serverId ? { serverId: context.serverId } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
+        ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+      }));
+    },
     sessionOpen: async ({ sessionId, serverId, resumeRequest, actionRequestId, signal, approvedNewDirectoryCreation }, context) => {
       if (!params.credentials) return notSupported();
       const exactServerId = normalizeStringValue(serverId);
@@ -101,7 +152,11 @@ export function createCliSessionLifecycleActionDeps(
             serverId: exactServerId,
             address: { serverId: exactServerId, sessionId: transport.sessionId },
           }
-        : { ok: false, errorCode: resumed.code, error: resumed.message };
+        : { ok: false, errorCode: resumed.code, error: resumed.message,
+            ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}),
+            ...(resumed.effectAttempted === undefined ? {} : { effectAttempted: resumed.effectAttempted }),
+            ...(resumed.details !== undefined ? { details: resumed.details }
+              : resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}) };
     },
     sessionFork: async ({
       sessionId,
@@ -110,8 +165,9 @@ export function createCliSessionLifecycleActionDeps(
       replaySummaryRunner,
       replayMaxSeedChars,
       requestId,
+      approvalProfileId,
       signal,
-    }) => {
+    }, context) => {
       if (!params.credentials) return notSupported();
       const transport = await resolveTransportForSession(sessionId, signal);
       if (!transport.ok) {
@@ -126,6 +182,9 @@ export function createCliSessionLifecycleActionDeps(
       return await callMachineAction({
         machineId,
         method: RPC_METHODS.SESSION_FORK,
+        context,
+        authority: context?.authority,
+        effectActionId: 'session.fork',
         authorization: { kind: 'session.write', sessionId: transport.sessionId },
         request: {
           v: 1,
@@ -135,6 +194,7 @@ export function createCliSessionLifecycleActionDeps(
           ...(replaySummaryRunner ? { replaySummaryRunner } : {}),
           ...(replayMaxSeedChars !== undefined ? { replayMaxSeedChars } : {}),
           ...(requestId ? { requestId } : {}),
+          ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
         },
         ...(signal ? { signal } : {}),
       });
@@ -170,19 +230,27 @@ export function createCliSessionLifecycleActionDeps(
       request,
       signal,
     ),
-    sessionCheckpoint: async ({ request, signal }) => await callResolvedSessionRpc(
-      request.sessionId,
-      SESSION_RPC_METHODS.SESSION_CHECKPOINT,
-      request,
-      signal,
-    ),
-    sessionRestore: async ({ request, signal }) => await callResolvedSessionRpc(
-      request.sessionId,
-      SESSION_RPC_METHODS.SESSION_RESTORE,
-      request,
-      signal,
-    ),
+    sessionCheckpoint: async (args) => {
+      const { createSessionCheckpointActionDeps } = await import('@happier-dev/session-core/state');
+      return createSessionCheckpointActionDeps(({ sessionId, method, payload, signal }) =>
+        callResolvedSessionRpc(sessionId, method, payload, signal)).sessionCheckpoint(args);
+    },
+    sessionRestore: async (args) => {
+      const { createSessionCheckpointActionDeps } = await import('@happier-dev/session-core/state');
+      return createSessionCheckpointActionDeps(({ sessionId, method, payload, signal }) =>
+        callResolvedSessionRpc(sessionId, method, payload, signal)).sessionRestore(args);
+    },
     sessionContinuationInspect: async ({ input }) => {
+      if ('selections' in input) {
+        if (!Array.isArray(input.selections)) throw new TypeError('Expected continuation inspection selections');
+        const selections = input.selections.map((selection: unknown) => SessionAgentTransitionSelectionV1Schema.parse(selection));
+        if (!params.credentials) return { status: 'batch', inspections: selections.map(() => ({ status: 'answered',
+          inspection: { type: 'unavailable', reason: 'operation_unavailable' } })) };
+        const { inspectSessionContinuations } = await import('@/session/agentTransition/sessionContinuationInspection');
+        const batch = await inspectSessionContinuations({ credentials: params.credentials,
+          request: { v: 1, sourceSessionId: input.sessionId, selections } });
+        return { status: 'batch', inspections: batch.inspections.map(inspection => ({ status: 'answered', inspection })) };
+      }
       if (!params.credentials) return { status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } };
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionContinuationInspection').inspectSessionContinuation>[0] = {
         credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection },
@@ -198,7 +266,7 @@ export function createCliSessionLifecycleActionDeps(
       }
       const caller = context.actionCaller;
       if (sessionInputSource && caller?.kind !== 'session') return rejectUndispatchedSessionAgentTransition('forbidden');
-      const { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } = await import("@/session/services/sessionInputAdmissionIdentity");
+      const { buildCausalSessionInputAdmissionV1, buildHostCallerSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } = await import("@/session/services/sessionInputAdmissionIdentity");
       const inputAdmission = sessionInputSource && caller?.kind === 'session'
         ? buildCausalSessionInputAdmissionV1({ ...sessionInputSource, callerDepth: readAgentStartCallerWorkDepthV1(caller),
             ...(context.actionRequestAttributionV1 ? { actionRequestAttributionV1: context.actionRequestAttributionV1 } : {}) })
@@ -206,7 +274,8 @@ export function createCliSessionLifecycleActionDeps(
           ? buildPluginSessionInputAdmissionV1({ caller, surface: context.surface,
               ...(context.actionRequestAttributionV1 ? { actionRequestAttributionV1: context.actionRequestAttributionV1 } : {}) })
           : caller?.kind === 'host' && (context.authority === 'present_user' || context.externalActionCredential)
-            ? buildTrustedHostSessionInputAdmissionV1(context.surface)
+            ? buildHostCallerSessionInputAdmissionV1({ surface: context.surface, authority: context.authority,
+                descendant: context.actionRequestAttributionV1 !== undefined })
             : undefined;
       if (context.authority !== 'present_user' && !inputAdmission) return rejectUndispatchedSessionAgentTransition('forbidden');
       let restrictedAdmission = inputAdmission;
@@ -242,6 +311,13 @@ export function createCliSessionLifecycleActionDeps(
       }
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionAgentTransitionCoordinator').runSessionAgentTransition>[0] = {
         credentials: params.credentials, request,
+        connectedServiceAdmission: request.selection.connectedServices || request.selection.multiProviderPoolLegIndex !== undefined
+          ? await params.resolveTransitionConnectedServiceAdmission?.({ sessionId: request.sessionId, signal: context.signal })
+          : undefined,
+        ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
+        serverIdentityId: context.serverIdentityId ?? params.serverIdentityId,
+        ...(context.authority ? { executionAuthority: context.authority } : {}),
+        ...(params.savedSecretOperationContext ? { operationContext: params.savedSecretOperationContext } : {}),
         ...(context.signal ? { signal: context.signal } : {}),
         ...(restrictedAdmission ? { inputAdmission: restrictedAdmission } : {}),
         ...(context.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
@@ -250,7 +326,21 @@ export function createCliSessionLifecycleActionDeps(
         ...(root ? { externalAction: { context: { ...context, externalActionTarget: { kind: 'session' as const, sessionId: request.sessionId } },
           effectActionId: root.binding.actionId, installationId: params.externalActionMachineInstallationId!,
           privateKey: params.externalActionMachineRequestPrivateKey! } } : {}),
-        ...(params.actionsSettingsProvider?.getAccountSettings ? { deps: { readAccountSettings: () => params.actionsSettingsProvider!.getAccountSettings!() ?? null } } : {}),
+        deps: {
+          // Consume the installed Action effect, including requester-local native
+          // Stop. Calling the service directly bypasses that host composition.
+          requestSessionStop: async ({ idOrPrefix, stopIntent }) => {
+            const stop = await sessionStop({ sessionId: idOrPrefix, stopIntent, context,
+              ...(context.signal ? { signal: context.signal } : {}) });
+            const failure = readActionFailureEnvelope(stop)
+              ?? (stop && typeof stop === 'object' && 'ok' in stop && stop.ok === false
+                ? readSessionStopConfirmationFailure(idOrPrefix, stop) : null);
+            if (failure) return { ...failure, code: failure.errorCode };
+            return { ok: true, ...SessionStopResultSchema.parse(stop) };
+          },
+          ...(params.actionsSettingsProvider?.getAccountSettings
+            ? { readAccountSettings: () => params.actionsSettingsProvider!.getAccountSettings!() ?? null } : {}),
+        },
         ...(params.machineAdmissionTransport ? { machineAdmissionTransport: params.machineAdmissionTransport } : {}),
       };
       const { runSessionAgentTransition } = await import('@/session/agentTransition/sessionAgentTransitionCoordinator');
@@ -264,6 +354,7 @@ export function createCliSessionLifecycleActionDeps(
       const effectActionId = archived ? 'session.archive' : 'session.unarchive';
       const { setSessionArchivedState } = await import("@/session/services/setSessionArchivedState");
       return await setSessionArchivedState({ credentials: params.credentials, sessionId, archived: archived === true,
+        serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         ...(archived && context?.actionCaller?.kind === 'workflowRun' ? { originRunId: context.actionCaller.runId } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, effectActionId, request),

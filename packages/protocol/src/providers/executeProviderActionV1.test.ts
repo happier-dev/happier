@@ -1,58 +1,199 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProviderActionExecuteV1 } from './executeProviderActionV1.js';
-import { parseProviderActionRequestV1 } from './providerActionsV1.js';
-import { TeamCredentialProviderModelCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from './connections/connectionRowsV1.js';
-import type { ProviderConnectionsCatalogSnapshotV1 } from './connections/connectionRowsV1.js';
+import { parseProviderActionRequestV1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 } from './providerActionsV1.js';
+import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '../sessions/control/sessionRunnerRestartV2.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../rpc/providers.js';
+import { RPC_METHODS } from '../rpc/methods.js';
+import { createProviderErrorV1 } from './errors.js';
+import { createActionExecutor } from '../actions/actionExecutor.js';
+import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 
 afterEach(() => vi.restoreAllMocks());
 
 const agentTargetKey = 'agent:happier.agent.codex/codex';
-const teamCredentialModel = TeamCredentialProviderModelCatalogEntryV1Schema.parse({
-  selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a',
-    expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: 'model-a' },
-  descriptor: { id: 'model-a', name: 'Model A' },
-  application: { agentTargetKey, implementationIdentity: { pluginId: 'acme.gateway', localId: 'gateway' },
-    endpointTemplateId: 'responses', protocol: 'openai-responses' },
-  confirmationSource: { connectionId: 'connected-source:recipient', catalogSourceKey: 's'.repeat(43) },
-  sourceRevision: 'source-a', availability: 'available',
+
+it('explains why a Team resource cannot fill a managed Provider purpose slot', async () => {
+  const execute = createActionExecutor({});
+  const input = {
+    action: 'update',
+    machineId: 'machine-a',
+    connectionId: 'gateway-a',
+    expectedRevision: 1,
+    deployment: { kind: 'managedLocal', purposeBindingDefaults: {
+      upstream: { kind: 'team_resource', teamId: 'team-a',
+        selection: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } },
+    } },
+  };
+  const result = await execute.execute('providers.connections.update', input, {
+    surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+    serverId: 'test-home', machineId: 'machine-a',
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    errorCode: 'invalid_parameters',
+    details: { issues: expect.arrayContaining([expect.objectContaining({
+      code: 'managed_purpose_bindings_invalid',
+      path: ['deployment', 'purposeBindingDefaults', 'upstream'],
+      message: expect.stringContaining('owned'),
+    })]) },
+  });
+});
+
+it('refreshes an exact connection source through the existing refresh Action without requiring an Agent', async () => {
+  const operand = { machineId: 'machine-a', connectionId: 'gateway-a', forceRefresh: true };
+  const request = parseProviderActionRequestV1('providers.models.refresh', operand);
+  expect(() => parseProviderActionRequestV1('providers.models.list', operand)).toThrow();
+  const execute = createProviderActionExecuteV1({ assertCurrent() {},
+    // Machine transport is the only replaced boundary; route, operands and result admission are real.
+    rpc: async input => {
+      expect(input.method).toBe(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+      expect(input.request.input).toEqual(operand);
+      return { status: 'success', connectionId: 'gateway-a', connectionRevision: 1,
+        manualModelPolicy: 'catalog-only', modelLoadAction: 'descriptor_absent', models: [],
+        sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [] }] };
+    }, setDefault: async () => ({ status: 'unchanged' }),
+  });
+  expect(await execute(request, {})).toMatchObject({ ok: true, result: { status: 'success',
+    sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [] }] } });
+});
+
+describe('Session-addressed Provider binding status', () => {
+  const launchBinding = {
+    v: 1, connectionId: 'pc_work', contributionKey: null, connectionRevision: 3,
+    protocol: 'openai-responses', materialization: 'engineConfig',
+    compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'previous-binding',
+    displaySnapshot: { providerName: 'Provider', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+  } as const;
+  const metadata = { machineId: 'machine-a', providerBindingV1: launchBinding,
+    modelSelectionIntentV1: { v: 1, updatedAt: 7, selection: { agentTargetKey, providerConnectionId: 'pc_work', modelId: 'model-a' } } };
+  const { modelSelectionIntentV1: legacyIntent, ...sessionMetadata } = metadata;
+  const metadataV2 = { ...sessionMetadata, modelSelectionIntentV2: { v: 2, updatedAt: legacyIntent.updatedAt,
+    ref: { source: 'account_provider_connection', ...legacyIntent.selection } } };
+
+  it.each([
+    ['V1', 'changed', metadata],
+    ['V2', 'changed', metadataV2],
+    ['V2', 'current', metadataV2],
+  ] as const)('pairs %s Session intent with the persisted launch binding when %s', async (_version, status, ownerMetadata) => {
+    const requests: unknown[] = [];
+    const execute = createProviderActionExecuteV1({ assertCurrent() {},
+      readSessionMetadata: async () => ownerMetadata,
+      rpc: async input => { requests.push(input.request.input); return status === 'changed'
+        ? { status, nextBindingSecurityFingerprint: 'next-binding' } : { status }; },
+      setDefault: async () => ({ status: 'unchanged' }),
+    });
+    const outcome = await execute(parseProviderActionRequestV1('providers.binding.status', {
+      machineId: 'machine-a', sessionId: 'session-a',
+    }), { surface: 'agent' });
+    expect(requests).toEqual([{ machineId: 'machine-a', agentTargetKey,
+      launchBinding, selection: { v: 1, updatedAt: 7, ref: metadata.modelSelectionIntentV1.selection } }]);
+    expect(outcome).toEqual({ ok: true, result: status === 'changed' ? {
+      status, nextBindingSecurityFingerprint: 'next-binding', providerBindingSecurityChangeConfirmationV1: {
+        v: 1, sessionId: 'session-a', connectionId: 'pc_work',
+        previousBindingSecurityFingerprint: 'previous-binding', nextBindingSecurityFingerprint: 'next-binding',
+      },
+    } : { status } });
+    if (status === 'changed' && outcome.ok) {
+      const proposal = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.binding.status'].parse(outcome.result);
+      if (!('providerBindingSecurityChangeConfirmationV1' in proposal)) throw new Error('Expected actionable confirmation');
+      expect(SessionRunnerRuntimeRefreshActionInputV1Schema.safeParse({ sessionId: 'session-a', machineId: 'machine-a',
+        mode: 'force_current_cli', providerBindingSecurityChangeConfirmationV1: proposal.providerBindingSecurityChangeConfirmationV1 }).success).toBe(true);
+    }
+  });
+
+  it('refuses to pair a native V2 selection using an older Provider intent', async () => {
+    const execute = createProviderActionExecuteV1({ assertCurrent() {}, readSessionMetadata: async () => ({ ...metadata,
+      modelSelectionIntentV2: { v: 2, updatedAt: 8, ref: { source: 'native', agentTargetKey, modelId: 'model-a' } },
+    }), rpc: async () => { throw new Error('Native intent must never reach Provider RPC'); },
+    setDefault: async () => ({ status: 'unchanged' }) });
+    expect(await execute(parseProviderActionRequestV1('providers.binding.status', {
+      machineId: 'machine-a', sessionId: 'session-a',
+    }), {})).toMatchObject({ ok: false, errorCode: 'provider_binding_changed' });
+  });
+
+  it('refuses a different Session Machine before pairing instead of inventing another target', async () => {
+    let paired = false;
+    const execute = createProviderActionExecuteV1({ assertCurrent() {}, readSessionMetadata: async () => metadata,
+      rpc: async () => { paired = true; return { status: 'current' }; },
+      setDefault: async () => ({ status: 'unchanged' }),
+    });
+    expect(await execute(parseProviderActionRequestV1('providers.binding.status', {
+      machineId: 'another-machine', sessionId: 'session-a',
+    }), {})).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
+    expect(paired).toBe(false);
+  });
 });
 
 describe('shared Provider Action recipient catalog admission', () => {
-  it('admits each Team projection once before applying recipient consent', async () => {
+  it.each(['different-action', 'malformed', 'retired'] as const)('refuses a %s forwarded approval', async scenario => {
+    const input = { machineId: 'hub', agentTargetKey, forceRefresh: true as const };
+    const context = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'test-home', machineId: 'hub', actionRequestId: 'refresh-request' } as const;
+    const receiver = createActionExecutor({ approvalsCreate: async ({ request }) => {
+      ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'refresh-approval' };
+    } });
+    const produced = await receiver.execute('providers.models.refresh', input, context);
+    if (!produced.ok || typeof produced.result !== 'object' || !produced.result) throw new Error(`Expected pending producer: ${JSON.stringify(produced)}`);
+    expect(produced.result).toMatchObject({ kind: 'approval_request_created', artifactId: 'refresh-approval', actionId: 'providers.models.refresh' });
+    let current = true;
+    const forward = createProviderActionExecuteV1({ assertCurrent() {
+      if (!current) throw Object.assign(new Error('Account retired'), { code: 'scope-retired' });
+    }, rpc: async () => {
+      if (scenario === 'retired') current = false;
+      return { ...produced.result, ...(scenario === 'different-action' ? { actionId: 'providers.probe' } : {}),
+        ...(scenario === 'malformed' ? { artifactId: '' } : {}) };
+    }, setDefault: async () => ({ status: 'unchanged' }),
+    });
+    const result = forward(parseProviderActionRequestV1('providers.models.refresh', input), context);
+    if (scenario === 'retired') await expect(result).rejects.toMatchObject({ code: 'scope-retired' });
+    else expect(await result).toMatchObject({ ok: false, errorCode: 'provider_rpc_response_invalid' });
+  });
+
+  it('routes usage refresh separately from model discovery and admits typed source refusals', async () => {
+    const error = createProviderErrorV1('provider_endpoint_rate_limited', { connectionId: 'pc_1', machineId: 'machine-a' });
+    const reply = { status: 'success', sources: [{ sourceId: 'credits', status: 'not_configured' },
+      { sourceId: 'spend', status: 'error', error }] };
+    const execute = createProviderActionExecuteV1({ assertCurrent() {},
+      rpc: async ({ method }) => method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH ? reply
+        : { status: 'success', models: [] },
+      setDefault: async () => ({ status: 'unchanged' }),
+    });
+    expect(await execute(parseProviderActionRequestV1('providers.usage.refresh', {
+      connectionId: 'pc_1', machineId: 'machine-a',
+    }), {})).toEqual({ ok: true, result: reply });
+  });
+  it('admits each Team presentation batch once', async () => {
     // Observe both real entry points; neither validator implementation is replaced.
     const admissions = vi.spyOn(DaemonProviderModelProjectionResponseV1Schema, 'safeParse');
     const repeatedParses = vi.spyOn(DaemonProviderModelProjectionResponseV1Schema, 'parse');
     const execute = createProviderActionExecuteV1({
       assertCurrent: () => {},
       rpc: async () => ({ status: 'success', agentTargetKey, groups: [] }),
-      readAccountCatalog: async () => ({ status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
       setDefault: async () => ({ status: 'unchanged' }),
     });
     expect(await execute(parseProviderActionRequestV1('providers.models.projection', {
-      machineId: 'machine-a', agentTargetKey, teamCredentialModel,
+      machineId: 'machine-a', agentTargetKey, teamCredentialResources: [],
     }), {})).toMatchObject({ ok: true, result: { status: 'success', groups: [] } });
     expect(admissions).toHaveBeenCalledTimes(1);
     expect(repeatedParses).toHaveBeenCalledTimes(0);
   });
 
   it.each(['providers.models.projection', 'providers.models.refresh'] as const)(
-    'refuses unavailable recipient consent through %s', async actionId => {
+    'preserves resource-owned Team projection without recipient catalog authority through %s', async actionId => {
       const execute = createProviderActionExecuteV1({
         assertCurrent: () => {},
         rpc: async () => ({ status: 'success', agentTargetKey, groups: [] }),
-        readAccountCatalog: async () => ({ status: 'unavailable', reason: 'authority-not-confirmed' }),
         setDefault: async () => ({ status: 'unchanged' }),
       });
       expect(await execute(parseProviderActionRequestV1(actionId, {
-        machineId: 'machine-a', agentTargetKey, teamCredentialModel,
+        machineId: 'machine-a', agentTargetKey, teamCredentialResources: [],
         ...(actionId === 'providers.models.refresh' ? { forceRefresh: true } : {}),
-      }), {})).toMatchObject({ ok: true, result: { status: 'error', error: { code: 'provider_settings_invalid' } } });
+      }), {})).toMatchObject({ ok: true, result: { status: 'success', groups: [] } });
     },
   );
 
-  it.each(['cancelled', 'retired'] as const)('does not disclose a projection %s during the Account read', async scenario => {
+  it.each(['cancelled', 'retired'] as const)('does not disclose a projection %s during the Machine read', async scenario => {
     const controller = new AbortController();
     let current = true;
     const execute = createProviderActionExecuteV1({
@@ -60,16 +201,15 @@ describe('shared Provider Action recipient catalog admission', () => {
         context.signal?.throwIfAborted();
         if (!current) throw Object.assign(new Error('Account retired'), { code: 'scope-retired' });
       },
-      rpc: async () => ({ status: 'success', agentTargetKey, groups: [] }),
-      readAccountCatalog: async (): Promise<ProviderConnectionsCatalogSnapshotV1> => {
+      rpc: async () => {
         if (scenario === 'cancelled') controller.abort();
         else current = false;
-        return { status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 };
+        return { status: 'success', agentTargetKey, groups: [] };
       },
       setDefault: async () => ({ status: 'unchanged' }),
     });
     await expect(execute(parseProviderActionRequestV1('providers.models.projection', {
-      machineId: 'machine-a', agentTargetKey, teamCredentialModel,
+      machineId: 'machine-a', agentTargetKey, teamCredentialResources: [],
     }), { signal: controller.signal })).rejects.toMatchObject(scenario === 'cancelled'
       ? { name: 'AbortError' } : { code: 'scope-retired' });
   });

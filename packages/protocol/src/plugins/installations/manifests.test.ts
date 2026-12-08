@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { writePluginInstallationManifestCanonicalJsonV1 } from './manifests.js';
+
 import {
   PluginInstallationManifestPublisherProofV1Schema,
   createPluginInstallationManifestPublisherSigningInputV1,
@@ -56,6 +58,56 @@ describe('plugin installation manifest contracts', () => {
         c: true,
       },
     })).toBe('{"a":{"c":true,"d":null},"b":2}');
+    // Array-index keys sort numerically first, other keys lexicographically, __proto__ omitted.
+    const withIndices = JSON.parse('{"b":1,"10":"ten","2":"two","0":"zero","01":"padded","__proto__":{"x":1},"a":[1,null,"😀"]}');
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1(withIndices))
+      .toBe('{"0":"zero","2":"two","10":"ten","01":"padded","a":[1,null,"😀"],"b":1}');
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1([undefined, -0, Number.POSITIVE_INFINITY, () => {}]))
+      .toBe('[null,0,null,null]');
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1(undefined)).toBe('null');
+  });
+
+  it('shares the exact manifest fragment emitted for a signed Collection claim', async () => {
+    const manifest = { version: '1.0.0', contributes: { schemas: { 10: true, 2: false } }, id: 'com.acme.tools' };
+    const envelope = { claims: [{ manifest }, { pluginId: 'com.acme.other', manifestDigestSha256: 'digest-only' }] };
+    const observed: Array<{ manifest: object; canonicalJson: string }> = [];
+    const chunks: string[] = [];
+    await writePluginInstallationManifestCanonicalJsonV1(
+      envelope, (chunk) => chunks.push(chunk), async () => {},
+      wireManifest => {
+        const parts: string[] = [];
+        return {
+          write: part => parts.push(part),
+          finish: snapshot => {
+            expect(snapshot).toEqual(manifest);
+            observed.push({ manifest: wireManifest, canonicalJson: parts.join('') });
+          },
+        };
+      },
+    );
+    expect(chunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(envelope));
+    expect(observed).toEqual([{ manifest, canonicalJson: stringifyPluginInstallationManifestCanonicalJsonV1(manifest) }]);
+    expect(observed[0]?.manifest).toBe(manifest);
+  });
+
+  it('yields during an exact Collection claim and supplies the same bytes to both digests', async () => {
+    const manifest = JSON.parse('{"id":"com.acme.tools","contributes":{"actions":[{"id":"a","schema":{"2":1,"10":2}},{"id":"b"}],"__proto__":{"ignored":true}},"version":"1.0.0"}');
+    const claim = { prepare: true, manifest };
+    for (const body of [claim, { claims: [claim] }]) {
+      const bodyChunks: string[] = [];
+      const manifestChunks: string[] = [];
+      let yieldedWhileWriting = false;
+      await writePluginInstallationManifestCanonicalJsonV1(body, chunk => bodyChunks.push(chunk), async () => {
+        yieldedWhileWriting ||= manifestChunks.length > 0
+          && manifestChunks.join('') !== stringifyPluginInstallationManifestCanonicalJsonV1(manifest);
+      }, wireManifest => {
+        expect(wireManifest).toBe(manifest);
+        return { write: (chunk: string) => manifestChunks.push(chunk), finish: () => {} };
+      });
+      expect(bodyChunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(body));
+      expect(manifestChunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(manifest));
+      expect(yieldedWhileWriting).toBe(true);
+    }
   });
 
   it('admits an exact GET publisher proof for bodyless machine-owned reads', () => {

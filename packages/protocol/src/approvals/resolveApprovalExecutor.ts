@@ -1,0 +1,168 @@
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
+import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
+import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from './approvalRequestV1.js';
+import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
+import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { isNativeSecretFillAction } from '../actions/executor/confidentialInputs.js';
+import { isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
+import { HostReviewedChildrenPlanV1Schema } from '../actions/executor/hostReviewedChildrenV1.js';
+import { isManagedRetainedControlInvocation } from '../machines/managed/actionsV1.js';
+import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/machinePresetActionIdsV1.js';
+import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
+import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
+import type { ActionExecutionPlacement } from '../actions/metadata.js';
+import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId } from '../actions/actionIds.js';
+import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
+
+export type ApprovalExecutor =
+  | Readonly<{ kind: 'app'; placement: ActionExecutionPlacement }>
+  | Readonly<{ kind: 'daemon'; machineId: string; sessionId?: string }>
+  | Readonly<{ kind: 'live_invocation'; daemonMachineId?: string }>
+  | Readonly<{ kind: 'unavailable'; reason: 'legacy_request' | 'invalid_input' | 'missing_machine' }>;
+
+export function isTargetApproval(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
+  return 'kind' in request && request.kind === 'plugin_target_action';
+}
+
+/** Location, not admission: the chosen executor still runs ordinary Action admission. */
+export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionApprovalRequestV1): ApprovalExecutor {
+  if (isTargetApproval(request)) {
+    if (request.approvalInputCustody === 'live_only') {
+      const origin = request.executionOriginV1;
+      // A contextual Machine is not custody of an Account Action's live inputs.
+      // An admitted daemon invocation keeps its placement or signed origin.
+      const standaloneCli = origin?.surface === 'cli' && origin.caller.kind === 'host'
+        && !origin.externalActionExecutionAuthorization;
+      const daemonMachineId = request.replayPlacement?.machineId.trim()
+        ?? (standaloneCli ? undefined : origin?.machineId?.trim());
+      return { kind: 'live_invocation', ...(daemonMachineId ? { daemonMachineId } : {}) };
+    }
+    const machineId = request.replayPlacement?.machineId.trim();
+    return machineId ? { kind: 'daemon', machineId,
+      ...(request.replayPlacement?.defaultSessionId ? { sessionId: request.replayPlacement.defaultSessionId } : {}) }
+      : { kind: 'unavailable', reason: 'missing_machine' };
+  }
+  if (request.v !== 2) return { kind: 'unavailable', reason: 'legacy_request' };
+  if (isHistoricalPublishApprovalRequestV2(request)) return { kind: 'unavailable', reason: 'invalid_input' };
+  const actionId = request.actionId;
+  const spec = getActionSpec(actionId);
+  const origin = request.executionOriginV1;
+  if (ConfidentialActionInputReviewV1Schema.safeParse(readRecord(request.preview).confidentialInputs).success) {
+    return { kind: 'live_invocation', ...(origin.machineId ? { daemonMachineId: origin.machineId } : {}) };
+  }
+  // Private operands and blocking results retain their original waiter.
+  // Deferred results execute at the captured origin and persist its safe receipt.
+  if (spec.approvalInputCustody === 'live_only'
+    || spec.approvalResultCustody === 'live_only' && request.approval?.flow !== 'deferred'
+    // The person's value or Saved Secret selection is supplied only to the
+    // authenticated confidential continuation, never to durable replay.
+    || isNativeSecretFillAction(actionId)
+    || request.approval?.flow === 'blocking'
+      && (origin.surface === 'ui' || origin.surface === 'cli' || origin.surface === 'plugin')
+      && (origin.caller.kind === 'host' || origin.caller.kind === 'plugin')) {
+    const appOrTerminalInvocation = !origin.externalActionExecutionAuthorization
+      && (origin.caller.kind === 'host' || origin.caller.kind === 'plugin')
+      && (origin.surface === 'ui' || origin.surface === 'voice' || origin.surface === 'plugin' || origin.surface === 'cli'
+        || origin.surface === 'mcp' && origin.caller.kind === 'host');
+    const retainedControllerPolicy = origin.caller.kind === 'host'
+      && origin.authority === 'account_automation'
+      && isManagedRetainedControlInvocation(actionId, request.actionArgs);
+    const daemonMachineId = (origin.caller.kind === 'plugin' || retainedControllerPolicy)
+      && origin.target?.kind === 'machine'
+      ? origin.target.machineId.trim()
+      : appOrTerminalInvocation ? undefined : origin.machineId?.trim();
+    return { kind: 'live_invocation', ...(daemonMachineId ? { daemonMachineId } : {}) };
+  }
+  const input = parseRetainedApprovalActionInput(spec, request.actionArgs);
+  if (!input.success) return { kind: 'unavailable', reason: 'invalid_input' };
+  if (origin.caller.kind === 'plugin' && isPluginPermissionGrantRequestActionV1(actionId)) {
+    // The effect needs the original installed publisher's proof, even for an
+    // Account-only Action or an older approval that omitted the materialization.
+    return origin.machineId ? { kind: 'daemon', machineId: origin.machineId }
+      : { kind: 'unavailable', reason: 'missing_machine' };
+  }
+  // Stop consumes its exact native handle. The original Account keeps its Ask;
+  // the deciding app delivers a new signed Stop instead of moving the Artifact
+  // or disclosing Account credentials to the Service's Machine.
+  if ((isLocalServiceStopActionIdV1(actionId) || isWorkspaceSyncRelationshipControlActionId(actionId))
+    && origin.caller.kind === 'host'
+    && !origin.machineId && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId
+    && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
+    return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
+  }
+  // Workflow model invitations reserve a slot; the Workflow owns Session start.
+  // Keep that caller on its daemon, just as Session publications keep theirs.
+  // Ordinary Account proposals still belong to the deciding app.
+  const placement = isSessionDiscussionApprovalPublicationV1(request)
+    ? 'session'
+    : actionId === 'discussion.invite' && origin.caller.kind === 'workflowRun'
+      && origin.caller.discussionModelReservation
+      ? 'machine' : resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface);
+  // Native deployment roots, retained controls and finite preset operations return to their controller, including
+  // public read projections that omit private replay authorization. The daemon
+  // reads that custody from the original Artifact; location grants no authority.
+  // Ordinary Account proposals keep their app executor.
+  if ((isDeploymentChildRootActionIdV1(actionId)
+      || actionId === 'deployments.environments.update'
+        && isDeploymentEnvironmentUpdateNativeAdmissionV1(projectDeploymentNativeAdmissionV1(actionId, input.data))
+      || actionId === 'deployments.targets.link' && !('contentArtifactId' in readRecord(input.data))
+      || isManagedRetainedControlInvocation(actionId, input.data)
+      || isMachinePresetFiniteOperationActionIdV1(actionId))
+    && origin.target?.kind === 'machine') return { kind: 'daemon', machineId: origin.target.machineId };
+  if (placement === 'account' && origin.target?.kind === 'machine') {
+    // Trigger admission opens the exact contributed declaration on the
+    // reviewed Machine, including the private subject-kind contract.
+    if (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) {
+      const operands = readRecord(input.data);
+      const trigger = readRecord(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? operands.trigger : readRecord(operands.patch).trigger);
+      if (trigger.kind === 'action' && Array.isArray(trigger.actionIds)
+        && trigger.actionIds.some(id => parseQualifiedPluginActionId(id) !== null)) {
+        return { kind: 'daemon', machineId: origin.target.machineId };
+      }
+    }
+    // A signed SDK child retains the daemon that admitted its exact input
+    // under the outer Action's proof. Deferred replay has no plugin waiter.
+    if (origin.externalActionExecutionAuthorization
+        && (origin.surface === 'plugin' && origin.caller.kind === 'plugin' && request.approval?.flow === 'deferred'
+          || spec.originalExecution?.daemonIngressSurfaces?.some(surface => surface === origin.surface))
+      || origin.principalId && origin.credentialId) {
+      return { kind: 'daemon', machineId: origin.target.machineId };
+    }
+    const reviewed = HostReviewedChildrenPlanV1Schema.safeParse(readRecord(request.preview).hostReviewedChildren);
+    // The Account root's reviewed native effects retain their original host.
+    // App replay would discard the Machine custody needed by those children.
+    if (reviewed.success && reviewed.data.children.some(child => typeof child.action === 'string'
+      && resolveActionExecutionPlacementForInput(getActionSpec(child.action), child.input ?? child.scopeInput, origin.caller, origin.surface) === 'machine')) {
+      return { kind: 'daemon', machineId: origin.target.machineId };
+    }
+  }
+  if (placement === 'account' || placement === 'client') return { kind: 'app', placement };
+  const machineId = origin.machineId?.trim()
+    || (origin.target?.kind === 'machine' ? origin.target.machineId.trim() : '');
+  if (!machineId) {
+    // A standalone Home read retains Session authority, but has no daemon
+    // invocation to resume. The deciding app performs its ordinary admitted read.
+    if (isDaemonIndependentSessionRead(spec) && origin.caller.kind === 'host'
+      && (origin.surface === 'cli' || origin.surface === 'mcp')
+      && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId) {
+      return { kind: 'app', placement };
+    }
+    // A direct UI Ask has no originating daemon. Resume its built-in app
+    // adapter; the reviewed operands still select the Machine/Session effect.
+    // Signed, automated and retained invocations keep their existing custody.
+    if (origin.surface === 'ui' && spec.surfaces.ui
+      && isPresentUserHostInvocation({ ...origin, actionCaller: origin.caller })) {
+      return { kind: 'app', placement };
+    }
+    return { kind: 'unavailable', reason: 'missing_machine' };
+  }
+  const sessionId = placement === 'session'
+    ? origin.target?.kind === 'session' ? origin.target.sessionId
+      : origin.sessionId ?? (origin.caller.kind === 'session' ? origin.caller.sessionId : undefined)
+    : undefined;
+  return { kind: 'daemon', machineId, ...(sessionId ? { sessionId } : {}) };
+}

@@ -5,15 +5,22 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createActionExecutor, type ActionExecutorDeps, RPC_METHODS, UiActionDispatchRequestV1Schema, ActionIdSchema, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
+import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
+import { sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
+import { ActionIdSchema} from '@happier-dev/protocol/actions/actionIds';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionDetailAccessProjectionQuery } from '@/sync/api/session/sessionDetailAccessProjection';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -31,6 +38,18 @@ import type { PluginUiContributionOriginV1 } from '@/sync/domains/plugins/ui/pro
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+  ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), segments: [] as string[], sessionId: '' }));
 // The cross-package daemon dispatcher can import Socket before the UI installs
@@ -98,11 +117,13 @@ beforeEach(async () => {
       return { status: response.status, body: await response.json() };
     } });
   }
-  homes.answer(serverId, 'GET /v2/sessions/metadata-upgrades', { select: async () => {
-    const response = createEmptyAccountBootstrapHttpResponse('/v2/sessions/metadata-upgrades');
-    if (!response) throw new Error('Missing metadata-upgrade bootstrap fixture');
-    return { body: await response.json() };
-  } });
+  for (const path of ['/v2/sessions/metadata-upgrades', AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]) {
+    homes.answer(serverId, `GET ${path}`, { select: async () => {
+      const response = createEmptyAccountBootstrapHttpResponse(path);
+      if (!response) throw new Error(`Missing empty Account fixture: ${path}`);
+      return { body: await response.json() };
+    } });
+  }
   connection = await restoreServerAccountForTest({ serverUrl: 'https://relay.test', accountId: 'relay-account', request: homes.request });
   installHomeGovernanceBoundaries(homes);
   const features = createRootLayoutFeaturesResponse();
@@ -122,7 +143,553 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
-  it.each(['cli', 'agent'] as const)('changes the answering device Administration target through the %s reverse-dispatch path', async surface => {
+  it.each([
+    ['machines.cli.update', 'success'],
+    ['updates.batch.start', 'success'],
+    ['machines.cli.update', 'foreign'],
+    ['updates.batch.start', 'cancel-before-retry'],
+    ['updates.batch.start', 'cancel-during-retry'],
+  ] as const)('returns %s managed work to the admitted Session (%s)', async (actionId, outcome) => {
+    const { registerUpdatesActionOwner } = await import('@/updates/updatesActionRuntime');
+    const { executeAdmittedClientActionChild } =
+      await import('../../../../../cli/src/session/actions/admittedClientActionChildren');
+    const accountId = 'relay-account';
+    const installedAccountId = 'installed-account';
+    const sessionId = 'requester-session';
+    const sourceMachineId = 'shared-machine';
+    const machineId = 'enrolled-guest';
+    const source = createMachineFixture({ id: sourceMachineId, activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([source]);
+    storage.setState({ machines: { [source.id]: source }, machineListByServerId: {} });
+    homes.answer(serverId, `/v1/machines/${source.id}`, { body: { machine: createPlainMachineRowFixture({
+      id: source.id, accountId,
+    }) } });
+    const managedMachineRef = { homeId: 'srv_retained', managedId: 'retained' };
+    const item = { id: `${machineId}:happier-cli`, machineId, subject: { kind: 'happier-cli' as const },
+      title: 'Happier CLI', currentVersion: '0.2.0', latestVersion: '0.3.0', state: 'available' as const,
+      progressPercent: null, step: null, managedBy: 'happier' as const, failure: null,
+      action: { kind: 'run' as const, verb: 'update' as const }, skipped: false };
+    releases.push(registerUpdatesActionOwner(() => ({
+      scope: { serverId, accountId },
+      groups: [{ id: machineId, kind: 'machine', machineId, machineName: 'Guest', online: true, lastSeenAt: null,
+        managedMachineRef, items: [item] }],
+      check: async () => {},
+      executeItem: async () => { throw new Error('managed work reached the standalone updater'); },
+    })));
+    const controller = new AbortController();
+    const requestId = 'session-update-request';
+    const deliveries: { method: string; accountId: string | undefined; signal: AbortSignal | undefined }[] = [];
+    let updated = 0;
+    let daemonRetryCancelled = false;
+    const provider = { pluginId: 'happier.machine.vercel', localId: 'vercel' };
+    const admitted = { actorAccountId: outcome === 'foreign' ? installedAccountId : accountId,
+      custodianAccountId: installedAccountId, machineId: sourceMachineId, installationId: 'installation',
+      role: 'manage', encryptionMode: 'plain' };
+    answerDaemonRpc = (method, payload) => {
+      expect(method).toBe(`${sourceMachineId}:${RPC_METHODS.UI_ACTION_CHILD_EXECUTE}`);
+      return executeAdmittedClientActionChild(payload, { machineAdmission: admitted });
+    };
+    const receive = createUiClientActionReverseHandler({ serverId, accountId, machineId: sourceMachineId, isCurrent: () => true });
+    const dispatch = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, payload, options) => {
+        deliveries.push({ method, accountId: options.principalAccountId, signal: options.signal });
+        options.onIssued();
+        return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal: options.signal }) };
+      },
+    }));
+    const caller = createActionExecutor({ clientActionExecute: dispatch });
+    const result = await caller.execute(actionId,
+      actionId === 'machines.cli.update' ? { target: { kind: 'machine', machineId } } : { groupId: machineId, itemIds: [item.id] }, {
+      serverId, surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+      actionRequestId: requestId, defaultSessionId: sessionId,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      signal: controller.signal,
+      // The daemon's ordinary child port re-enters Session admission for this
+      // requester. Capture its effect transport only, after the real relay.
+      executeOrdinaryChildAction: async (childId, input, options) => {
+        expect(options?.actionRequestId).toBeTruthy();
+        expect(options?.actionRequestId).not.toBe(requestId);
+        if (childId === 'machines.managed.get') {
+          expect(input).toEqual(managedMachineRef);
+          if (outcome === 'cancel-before-retry') controller.abort();
+          return { ok: true, result: { id: managedMachineRef.managedId, homeId: managedMachineRef.homeId,
+            custodianAccountId: accountId, enrolledMachineId: machineId,
+            launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'guest-instance' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 7,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        }
+        expect(childId).toBe('machines.managed.bootstrap.retry');
+        expect(input).toEqual({ ...managedMachineRef, expectedIntentRevision: 7 });
+        updated++;
+        if (outcome === 'cancel-during-retry') {
+          expect(options?.signal).toBe(controller.signal);
+          options!.signal!.addEventListener('abort', () => { daemonRetryCancelled = true; }, { once: true });
+          controller.abort();
+          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        }
+        return { ok: true, result: { managedId: managedMachineRef.managedId } };
+      },
+    });
+    expect(deliveries.map(({ method, accountId: requester }) => ({ method, requester }))).toEqual([
+      { method: RPC_METHODS.UI_ACTION_EXECUTE, requester: accountId },
+    ]);
+    expect(deliveries[0]?.signal).toBe(controller.signal);
+    expect(result, JSON.stringify(result)).toMatchObject(outcome === 'success'
+      ? { ok: true, result: { status: 'requested' } }
+      : { ok: false, errorCode: outcome === 'foreign' ? 'admission_unavailable' : 'cancelled' });
+    expect(updated).toBe(outcome === 'success' || outcome === 'cancel-during-retry' ? 1 : 0);
+    expect(daemonRetryCancelled).toBe(outcome === 'cancel-during-retry');
+  });
+
+  it.each(['agent', 'cli'] as const)('runs the same reviewed Team Setup batch for Joined Setup and a %s caller on the requester App', async surface => {
+    const actionId = TEAM_SETUP_RUN_ACTION_ID_V1;
+    const machine = createMachineFixture({ id: 'selected-machine', activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
+    storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {} });
+    homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: createPlainMachineRowFixture({
+      id: machine.id, accountId: 'relay-account',
+    }) } });
+    const rows = createPlainProjectAccountRowListFixture({
+      workspaceRefs: [{ id: 'repo', machineId: machine.id, serverId, rootPath: '/ready', createdAtMs: 1 }],
+    });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: rows });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: input => {
+      const { key } = ProjectAccountRowReadRequestV1Schema.parse(input);
+      const row = rows.rows.find(candidate => candidate.key.kind === 'workspace-ref'
+        && key.kind === 'workspace-ref' && candidate.key.id === key.id && candidate.key.serverId === key.serverId);
+      return { body: row ? { status: 'present', row } : { status: 'absent' } };
+    } });
+    const openPaths: string[] = [];
+    answerDaemonRpc = (method, request) => {
+      if (method !== `${machine.id}:${RPC_METHODS.PROJECTS_OPEN}` && method !== RPC_METHODS.PROJECTS_OPEN) {
+        throw new Error(`Unexpected RPC ${method}`);
+      }
+      const { source } = request as { source: { path: string } };
+      openPaths.push(source.path);
+      return source.path === '/waiting' ? { kind: 'refused', code: 'folder_missing' } : {
+        kind: 'opened', setup: 'notRequired', directory: source.path,
+        workspace: { serverId, machineId: machine.id, workspaceId: 'repo', rootPath: source.path },
+      };
+    };
+    const input = { serverId, homeId: serverId, machineId: machine.id, repositories: ['/waiting', '/ready'].map(path => ({
+      id: path, input: { serverId, machineId: machine.id, source: { kind: 'folder', path }, materialization: { kind: 'attach' } },
+    })) };
+    const app = createDefaultActionExecutor();
+    const signal = new AbortController().signal;
+    const accepted = { ok: true, result: { completed: false, repositories: [
+      { id: '/waiting', result: { ok: false, errorCode: 'folder_missing' } },
+      { id: '/ready', result: { ok: true, result: { kind: 'opened', directory: '/ready' } } },
+    ] } };
+    expect(await app.executeConfirmed(actionId, input, { surface: 'ui', serverId, expectedAccountId: 'relay-account', signal }))
+      .toMatchObject(accepted);
+    expect(openPaths).toEqual(['/waiting', '/ready']);
+    openPaths.length = 0;
+    const { Modal } = await import('@/modal');
+    const review = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    try {
+      const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
+      const reverse = createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+        callConnectedClientRpc: async (method, payload, options) => {
+          expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+          expect(options.principalAccountId).toBe('relay-account');
+          options.onIssued();
+          return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal }) };
+        },
+      }));
+      const caller = createActionExecutor({ clientActionExecute: reverse });
+      const requestReview = (actionRequestId: string) => caller.execute(actionId, input, {
+        surface, authority: surface === 'cli' ? 'present_user' : 'account_automation', runtimeAccountId: 'relay-account',
+        ...(surface === 'agent' ? { defaultSessionId: 'background-session' } : {}), serverId, actionRequestId, signal,
+      });
+      expect(await receive({ v: 1, actionId, input, context: { surface: 'ui', authority: 'present_user' } }, { signal }))
+        .toMatchObject({ execution: { ok: false, errorCode: 'admission_unavailable' } });
+      expect(await requestReview('decline')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      expect(openPaths).toEqual([]);
+      expect(await requestReview('accept')).toMatchObject(accepted);
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(openPaths).toEqual(['/waiting', '/ready']);
+    } finally {
+      review.mockRestore();
+    }
+  });
+
+  it('lets the requester App decline or confirm the exact Agent Worker Script through its own Account', async () => {
+    await connection?.dispose();
+    const accountId = 'requester';
+    const serverIdentityId = 'srv_worker_script_review';
+    const serverUrl = 'https://worker-script-review.test';
+    const token = createAccountTokenForTests(accountId, { currentAccount: true });
+    const home = await homes.addHome({ name: 'Script Home', serverUrl, serverIdentityId, accountId, credentials: { token } });
+    installHomeGovernanceBoundaries(homes);
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials: { token }, request: homes.request });
+    installHomeGovernanceBoundaries(homes);
+    const source = createPlainMachineRowFixture({ id: 'source-machine', accountId });
+    const { machine: worker } = await answerExternalActionAccountForHome(homes, home, {
+      machineId: 'worker-machine', installationId: 'worker-installation', tokenEpoch: 0,
+      custodian: { accountId: 'worker-custodian', displayName: 'Worker Custodian' }, sharedMachineRole: 'manage',
+      actionId: 'projects.worker.status', requesterInvocation: 'credentials', execute: (_input, { target }) => ({
+        eligible: true, candidate: { serverId: serverIdentityId, machineId: target.machineId },
+        load: { kind: 'unknown' }, explanation: 'load_unknown', lastCleanSyncAtMs: 2_000,
+      }),
+    });
+    const machines = [source, worker];
+    for (const machine of machines) homes.answer(home, `/v1/machines/${machine.id}`, { body: { machine } });
+    homes.answer(home, 'POST /v1/machines/read-batch', { select: async raw => ({
+      body: await createMachineReadBatchResponseFixture(raw, id => machines.find(machine => machine.id === id) ?? null).json(),
+    }) });
+    const input = {
+      workspace: { serverId: serverIdentityId, machineId: source.id, workspaceId: 'source', rootPath: '/source' },
+      selection: { kind: 'named', name: 'qa-one' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: worker.id } },
+    };
+    const manifest = { version: 1, scripts: {
+      'qa-one': { source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'qa-one' }, execution: 'portable' },
+    } };
+    homes.answer(home, 'POST /v1/actions/projects.inspect', { select: raw => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(raw);
+      return { body: { v: 1, actionId: 'projects.inspect', requestId: request.requestId, execution: { ok: true, result: {
+        definition: { basis: { kind: 'present', hash: 'a'.repeat(64) },
+          document: { status: 'valid', bytes: JSON.stringify(manifest), original: manifest, manifest, diagnostics: [] } },
+        detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+      } } } };
+    } });
+    homes.answer(home, `POST ${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`, { body: { status: 'present', revision: 1,
+      content: { t: 'plain', v: { enabled: true, destination: input.choice.destination, unavailable: 'fail',
+        allowAdHoc: false, scriptOverrides: {}, services: {} } } } });
+    const roots: unknown[] = [];
+    const runs: unknown[] = [];
+    const operation: ActionOperationSnapshotV1 = { version: 1, actionId: 'projects.script.run', operationId: 'qa-worker-run',
+      state: 'accepted', revision: 1, scope: { accountId, machineId: worker.id }, title: 'QA Script', createdAt: 100, cancellation: 'supported' };
+    homes.answer(home, 'POST /v1/actions/projects.script.run/execution-authorization', { select: raw => {
+      const { machineId, envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+      roots.push({ machineId, input: ExternalActionRequestEnvelopeV1Schema.parse(envelope).input });
+      const requestId = envelope.requestId;
+      if (!requestId) throw new Error('Expected an exact Script envelope request id');
+      return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-script-root', binding: {
+        accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId, machineId, installationId: worker.installationId,
+        custodianAccountId: worker.access.custodian.accountId, accountEncryptionMode: 'plain', actionId: 'projects.script.run', requestId, target: envelope.target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId), sourceWorkspaceRefId: input.workspace.workspaceId,
+          source: { actorAccountId: accountId, custodianAccountId: accountId, machineId: source.id,
+            installationId: source.installationId, role: 'manage', encryptionMode: 'plain' } },
+      } }) };
+    } });
+    homes.answer(home, 'POST /v1/actions/projects.script.run', { select: raw => {
+      const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+      runs.push({ binding: executionAuthorization?.binding, input: ExternalActionRequestEnvelopeV1Schema.parse(envelope).input });
+      return { body: { v: 1, actionId: 'projects.script.run', requestId: envelope.requestId, execution: { ok: true, result: { operation } } } };
+    } });
+    const signal = new AbortController().signal;
+    const receive = createUiClientActionReverseHandler({ serverId: home, accountId, isCurrent: () => true });
+    const reverse = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (_method, payload, options) => {
+        options.onIssued();
+        return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal }) };
+      },
+    }));
+    const caller = createActionExecutor({ clientActionExecute: reverse });
+    const run = () => caller.execute('projects.script.run', input, {
+      surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId, serverId: serverIdentityId,
+      actionCaller: { kind: 'session', sessionId: 'background-session', starterDepth: 1, turnDepth: 2 },
+      defaultSessionId: 'background-session', signal,
+    });
+    const { Modal } = await import('@/modal');
+    const review = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    try {
+      expect(await run()).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      expect(roots).toEqual([]);
+      expect(runs).toEqual([]);
+      const accepted = await run();
+      expect(accepted, JSON.stringify({ accepted, actions: homes.requests.filter(({ path }) => path.startsWith('/v1/actions/')).map(({ path }) => path) }))
+        .toMatchObject({ ok: true, result: { operation } });
+      expect(review.mock.calls.map(([, summary]) => summary)).toEqual([
+        expect.stringMatching(/qa-one.*worker-machine/s), expect.stringMatching(/qa-one.*worker-machine/s),
+      ]);
+      expect(roots).toEqual([{ machineId: worker.id, input }]);
+      expect(runs).toMatchObject([{ input, binding: { accountId, machineId: worker.id, actionId: 'projects.script.run' } }]);
+    } finally { review.mockRestore(); }
+  });
+
+  it('delivers background Agent desktop Actions and acknowledges a native window whose renderer never readies', async () => {
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+    const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+    const { registerDesktopAppWindowWorkspace } = await import('@/desktop/window/appWindowRuntime');
+    const { registerMountedDesktopOverlayPresentation } = await import('@/components/appShell/workspace/desktopOverlayPresentationRuntime');
+    const accountId = 'relay-account';
+    const sessionId = 'agent-in-background';
+    const machine = createMachineFixture({ id: 'desktop-action-machine', activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
+    storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {},
+      sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId }) } });
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account reverse receiver absent');
+    const registered = new Set<string>();
+    const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
+      const payload: unknown = args[0];
+      if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
+        if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
+        if (event === SOCKET_RPC_EVENTS.UNREGISTER) registered.delete(payload.method);
+      }
+      return socket;
+    });
+    releases.push(() => emit.mockRestore());
+    const browserRuntime = await renderScreen(React.createElement(ClientActionReverseRuntime));
+    const browserRooms = new Set(registered);
+    await browserRuntime.unmount();
+    const { mockIPC, clearMocks } = await import('@tauri-apps/api/mocks');
+    const { createDesktopSecureStorageBoundary } = await import('@/dev/testkit/mocks/desktopSecureStorage');
+    const secureStorage = createDesktopSecureStorageBoundary();
+    const displays = { displays: [], automaticResolvesTo: null };
+    const frame = { x: 32, y: 48, width: 960, height: 720 };
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case 'plugin:event|listen': return Number(args?.handler);
+        case 'plugin:event|unlisten': return null;
+        case 'desktop_secure_storage_read':
+        case 'desktop_secure_storage_write':
+        case 'desktop_secure_storage_remove': return await secureStorage.invoke(command, args);
+        case 'desktop_host_get_availability':
+          return { activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' } };
+        case 'desktop_app_window_restore': return [];
+        case 'desktop_app_window_placement': return { frame: null, previousFrame: null, workArea: null };
+        case 'desktop_activity_overlay_request_presentation': return;
+        case 'desktop_displays_list': return displays;
+        case 'desktop_app_window_open': {
+          const record = args?.record;
+          if (!record || typeof record !== 'object' || !('windowId' in record)) throw new Error('Window record missing');
+          return { windowId: record.windowId, windowLabel: `destination_${record.windowId}`, frame, ready: false, reused: false };
+        }
+        default: throw new Error(`Unexpected native command: ${command}`);
+      }
+    });
+    if (typeof window === 'undefined') vi.stubGlobal('window', { location: new URL('https://relay.test/'),
+      addEventListener() {}, removeEventListener() {} });
+    Object.assign(window, { crypto: globalThis.crypto });
+    mockIPC((command, args) => invoke(command, args as Record<string, unknown> | undefined));
+    const nativeWindow = window as unknown as { __TAURI_INTERNALS__: { metadata?: { currentWindow: { label: string } } } };
+    nativeWindow.__TAURI_INTERNALS__.metadata = { currentWindow: { label: 'main' } };
+    vi.stubGlobal('__TAURI_INTERNALS__', nativeWindow.__TAURI_INTERNALS__);
+    releases.push(() => { clearMocks(); vi.unstubAllGlobals(); });
+    const scope = { serverId, accountId };
+    const workspace = createWorkspaceState(createWorkspaceEmptyTab('desktop-test-tab'));
+    const releaseWorkspace = registerDesktopAppWindowWorkspace({ windowId: 'main', scope, getState: () => workspace,
+      dispatch: () => {}, catalog: [], activateTab: () => {}, placementMetrics: { cascadeOffset: 24, screenInset: 24 } });
+    const pinned: unknown[] = [];
+    // Mount the overlay presentation port. The real route renders independently of the reverse responder.
+    releases.push(registerMountedDesktopOverlayPresentation(async target => { pinned.push(target); return { ok: true }; }));
+
+    const desktop = { id: 'desktop', data: { uiLastFocusedAt: 1 }, timeout: () => ({
+      emitWithAck: async (_event: string, payload: unknown) => await new Promise<unknown>(resolve => {
+        for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) receive(payload, resolve);
+      }),
+    }) };
+    const browserDelivery = vi.fn(async (_event: string, _payload: unknown) => ({
+      v: 1, execution: { ok: false, errorCode: 'unavailable', error: 'desktop_overlay_unavailable' },
+    }));
+    const browser = { id: 'browser', data: { uiLastFocusedAt: 2 }, timeout: () => ({ emitWithAck: browserDelivery }) };
+    const reverse = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => false,
+      callConnectedClientRpc: async (method, payload, options) => {
+        const wireMethod = `${machine.id}:${method}`;
+        const selection = selectRpcTarget({ targets: [
+          ...(registered.has(wireMethod) ? [desktop] : []),
+          ...(browserRooms.has(wireMethod) ? [browser] : []),
+        ], answeringClient: options.answeringClient });
+        if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        options.onIssued();
+        return { ok: true, result: await selection.target.timeout(0).emitWithAck(SOCKET_RPC_EVENTS.REQUEST,
+          { method: wireMethod, params: JSON.parse(JSON.stringify(payload)) }) };
+      },
+    }));
+    const caller = createActionExecutor({ clientActionExecute: reverse,
+      resolveSessionReference: async () => ({ kind: 'unique', address: { serverId, sessionId } }) });
+    const context = { surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId, serverId,
+      runtimeAccountId: accountId } as const;
+    const runtime = await renderScreen(React.createElement(ClientActionReverseRuntime));
+    try {
+      const notch = await caller.execute('desktop.notch.set', { state: 'open' }, context);
+      const displayList = await caller.execute('desktop.displays.list', {}, context);
+      const overlay = await caller.execute('session.open', { sessionId, presentation: 'overlay' }, context);
+      expect.soft(notch).toEqual({ ok: true, result: { applied: true } });
+      expect.soft(displayList).toEqual({ ok: true, result: displays });
+      expect.soft(overlay).toMatchObject({ ok: true, result: { ok: true } });
+      expect(pinned).toEqual([{ ...scope, sessionId }]);
+      expect(browserDelivery).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledWith('desktop_activity_overlay_request_presentation', { requestedState: 'open' });
+      let receipt: unknown;
+      void caller.execute('desktop.windows.open', { chrome: 'full',
+        target: { kind: 'session', ...scope, sessionId } }, context).then(value => { receipt = value; });
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_open',
+        expect.objectContaining({ record: expect.objectContaining({ chrome: 'full' }) })));
+      await vi.waitFor(() => expect(receipt).toMatchObject({
+        ok: true, result: { status: 'opened', windowId: expect.any(String), rect: frame },
+      }));
+    } finally {
+      await runtime.unmount();
+      await act(async () => { releaseWorkspace(); });
+    }
+  });
+
+  it.each(['cli', 'agent'] as const)('detail-navigation.T6 %s lists a large mounted catalog once and selects only the addressed client and column', async surface => {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+    const { usePluginDetailNavigation } = await import('@/components/plugins/pages/pluginDetailNavigation');
+    const { PresentedDetailNavigationProvider } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+    const { registerShellColumnActionOwner } = await import('./scopeActionFamily');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Restored Account lifetime is unavailable');
+    // Stress input only, never a host limit. The normal descriptor, placement and
+    // mounted Action owners consume every entry; no synthetic per-item transport.
+    const items = Array.from({ length: 1000 }, (_, index) => ({ value: `page-${index}`, title: `Page ${index}`, kind: 'page' as const, phonePlacement: 'bar' as const }));
+    let selections = 0;
+    let bodyLoads = 0;
+    let sideEffects = 0;
+    let delivered = 0;
+    let issued = 0;
+    let otherDeliveries = 0;
+    function Body({ value }: Readonly<{ value: string }>) {
+      React.useEffect(() => { bodyLoads++; }, []);
+      return React.createElement('span', { testID: 'column-selected-body' }, value);
+    }
+    function Detail() {
+      const [activeId, setActiveId] = React.useState('page-0');
+      const host = usePluginDetailNavigation({ identity: 't-close/detail', lifetime, scope: lifetime!.scope,
+        live: true, presented: true, title: 'Detail' });
+      React.useEffect(() => {
+        host.owner.setPageNavigation({ navigation: { pageKind: { pluginId: 'acme.catalog', localId: 'detail' }, value: activeId, items } });
+      }, [host.owner, activeId]);
+      const request = host.projection?.request;
+      React.useEffect(() => { if (request) { selections++; setActiveId(request); } }, [request]);
+      return React.createElement(Body, { key: activeId, value: activeId });
+    }
+    const screen = await renderScreen(React.createElement(PresentedDetailNavigationProvider, {
+      children: React.createElement(Detail),
+    }));
+    releases.push(registerShellColumnActionOwner('side', () => ({ present: true, visible: true, available: true,
+      tabs: ['other-scope'], activeTab: 'other-scope', selectTab: () => { sideEffects++; }, setVisible: () => { sideEffects++; } })));
+    const initialBodyLoads = bodyLoads;
+    const receive = createUiClientActionReverseHandler({ serverId, accountId: lifetime.scope.accountId, isCurrent: lifetime.isCurrent });
+    const chosen = { id: 'chosen-detail', timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) => {
+      delivered++;
+      return await receive(JSON.parse(JSON.stringify(payload)), { signal: new AbortController().signal });
+    } }) };
+    const other = { id: 'other-account-detail', timeout: () => ({ emitWithAck: async () => {
+      otherDeliveries++; throw new Error('Unaddressed detail received the request');
+    } }) };
+    const reverse = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, payload, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        const selected = selectRpcTarget({ targets: [chosen, other], answeringClient: options.answeringClient });
+        if (selected.type === 'ambiguous') return { ok: false, errorCode: 'RPC_CLIENT_AMBIGUOUS', answeringClients: selected.clients };
+        if (selected.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        options.onIssued(); issued++;
+        return { ok: true, result: await selected.target.timeout(0).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, payload) };
+      },
+    }));
+    const caller = createActionExecutor({ clientActionExecute: reverse });
+    const context = { surface, authority: 'account_automation', bypassApprovals: true } as const;
+    try {
+      expect(await caller.execute('shell.column.set', { column: 'main', visible: true, tab: 'page-999' }, context))
+        .toMatchObject({ ok: false, errorCode: 'client_ambiguous' });
+      expect([issued, delivered, selections, bodyLoads - initialBodyLoads, sideEffects, otherDeliveries]).toEqual([0, 0, 0, 0, 0, 0]);
+      const read = await caller.execute('shell.column.get', { column: 'main', clientId: chosen.id }, context);
+      expect(read.ok, read.ok ? undefined : JSON.stringify(read)).toBe(true);
+      expect(read).toMatchObject({ ok: true, result: { activeTab: 'page-0', tabs: items.map(item => item.value) } });
+      expect([issued, delivered, selections, bodyLoads - initialBodyLoads]).toEqual([1, 1, 0, 0]);
+      let selection: Awaited<ReturnType<typeof caller.execute>> | undefined;
+      await act(async () => { selection = await caller.execute('shell.column.set', { column: 'main', visible: true, tab: 'page-999', clientId: chosen.id }, context); });
+      expect(selection).toEqual({ ok: true, result: { ok: true } });
+      expect(screen.findHostByTestId('column-selected-body')?.props.children).toBe('page-999');
+      expect([issued, delivered, selections, bodyLoads - initialBodyLoads, sideEffects, otherDeliveries]).toEqual([2, 2, 1, 1, 0, 0]);
+      expect(await caller.execute('shell.column.get', { column: 'main', clientId: chosen.id }, context))
+        .toMatchObject({ ok: true, result: { activeTab: 'page-999' } });
+      expect([issued, delivered, selections, bodyLoads - initialBodyLoads]).toEqual([3, 3, 1, 1]);
+    } finally { await screen.unmount(); }
+  });
+  it('advertises remote mounted methods through the Home responder and withdraws them without removing local owners', async () => {
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+    const desktopHost = await import('@/utils/platform/desktopHost');
+    const { observeDesktopAppWindowSurfaces } = await import('@/desktop/window/appWindowSurface');
+    const { workflowDraftClientRpcMethod } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
+    const { mountedWorkReadClientRpcMethod, currentUiContextCommandClientRpcMethod } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+    const { registerMountedWorkflowDraftOwner } = await import('./workflowAuthoringAction');
+    type Surface = import('@/desktop/window/appWindowSurface').DesktopAppWindowSurface;
+    const scope = { serverId, accountId: 'relay-account' };
+    const localAddress = { scope, draftId: 'local-review' };
+    const remoteAddress = { scope, draftId: 'window-workflow' };
+    const localMethod = workflowDraftClientRpcMethod(localAddress);
+    const sharedScopeMethod = workflowDraftClientRpcMethod({ scope });
+    // A window's opaque command id selects that window locally; it is never a Socket room.
+    const windowCommandMethod = currentUiContextCommandClientRpcMethod('window.command');
+    const remoteMethods = [workflowDraftClientRpcMethod(remoteAddress), sharedScopeMethod,
+      mountedWorkReadClientRpcMethod('session.work.get', 'window-session')];
+    const foreignMethod = currentUiContextCommandClientRpcMethod('other-account.command');
+    const surfaceListeners = new Set<(surface: Surface) => void>();
+    // Only the native snapshot/event boundary is synthetic; its projection,
+    // mounted-owner registries and machine-scoped Socket registration stay real.
+    const snapshot = vi.spyOn(desktopHost, 'invokeDesktopHost').mockResolvedValue([]);
+    const nativeEvents = vi.spyOn(desktopHost, 'listenDesktopHostEvent').mockImplementation(async (event, handler) => {
+      if (event !== 'desktopAppWindow://surface') throw new Error(`Unexpected native event: ${event}`);
+      // Native SDK callbacks are generic; this fixture supplies the real surface payload.
+      const receive = handler as unknown as (surface: Surface) => void;
+      surfaceListeners.add(receive);
+      return () => { surfaceListeners.delete(receive); };
+    });
+    releases.push(() => snapshot.mockRestore(), () => nativeEvents.mockRestore());
+    const stopObserving = await observeDesktopAppWindowSurfaces();
+    const removeLocal = registerMountedWorkflowDraftOwner({ kind: 'review', getAddress: () => localAddress,
+      execute: async () => ({ status: 'unavailable' }) });
+    const machine = createMachineFixture({ id: 'window-method-machine', activeAt: Date.now() });
+    publishMachineActivityForTest([machine]);
+    await act(async () => {
+      storage.setState(state => ({ profile: { ...state.profile!, id: scope.accountId },
+        machines: { [machine.id]: machine }, machineListByServerId: {} }));
+    });
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account reverse receiver absent');
+    const registered = new Set<string>();
+    const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
+      const payload: unknown = args[0];
+      if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
+        if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
+        if (event === SOCKET_RPC_EVENTS.UNREGISTER) registered.delete(payload.method);
+      }
+      return socket;
+    });
+    releases.push(() => emit.mockRestore());
+    const runtime = await renderScreen(React.createElement(ClientActionReverseRuntime));
+    const wireMethod = (method: string) => `${machine.id}:${method}`;
+    const surface = { windowId: 'workflow-window', homeId: serverId, accountId: scope.accountId,
+      sessionId: 'window-session', focused: false, methods: [...remoteMethods, windowCommandMethod] };
+    try {
+      expect(registered.has(wireMethod(localMethod))).toBe(true);
+      await act(async () => { for (const receive of surfaceListeners) receive(surface); });
+      expect([...registered]).toEqual(expect.arrayContaining(remoteMethods.map(wireMethod)));
+      expect(registered.has(wireMethod(windowCommandMethod))).toBe(false);
+      await act(async () => { for (const receive of surfaceListeners) receive({ ...surface,
+        windowId: 'other-account-window', accountId: 'other-account', methods: [foreignMethod] }); });
+      expect(registered.has(wireMethod(foreignMethod))).toBe(false);
+      await act(async () => { for (const receive of surfaceListeners) receive({ ...surface, methods: [] }); });
+      for (const method of remoteMethods.filter(method => method !== sharedScopeMethod)) {
+        expect(registered.has(wireMethod(method))).toBe(false);
+      }
+      expect([...registered]).toEqual(expect.arrayContaining([
+        wireMethod(localMethod), wireMethod(sharedScopeMethod), wireMethod(RPC_METHODS.UI_ACTION_EXECUTE),
+      ]));
+    } finally { await runtime.unmount(); removeLocal(); stopObserving(); }
+  });
+  it.each([
+    ['cli', 'agents'], ['agent', 'agents'], ['cli', 'machines.managed'], ['agent', 'machines.managed'],
+  ] as const)('changes the answering device Administration target through the %s reverse-dispatch path for %s', async (surface, selectionKey) => {
     const target = { serverIdentityId: 'srv_administration_destination', machineId: 'chosen-machine' };
     const sibling = { serverIdentityId: 'srv_other_destination', machineId: 'other-machine' };
     storage.setState(state => ({ settings: { ...state.settings,
@@ -156,25 +723,57 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const caller = createActionExecutor({ clientActionExecute: reverse });
     const context = { surface, authority: 'account_automation',
       ...(surface === 'agent' ? { defaultSessionId: 'background-agent-session' } : {}) } as const;
-    const input = { anchor: 'machines.administrationTarget', key: 'agents', value: target, clientId: 'chosen-app' };
+    const { rememberMachineAdministrationTargetObservation, readMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Restored settings scope is unavailable');
+    rememberMachineAdministrationTargetObservation(scope, selectionKey, sibling);
+    const input = { anchor: 'machines.administrationTarget', key: selectionKey, value: target, clientId: 'chosen-app' };
     expect(await caller.execute('settings.get', { anchor: input.anchor, key: input.key }, context))
       .toMatchObject({ ok: false, errorCode: 'client_ambiguous', details: {
         clients: [{ id: 'chosen-app', deviceLabel: null }, { id: 'other-app', deviceLabel: null }],
         recovery: { inputField: 'clientId' },
       } });
     expect(await caller.execute('settings.set', input, context)).toEqual({ ok: true, result: { anchor: input.anchor, value: target } });
-    expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({ preserved: sibling, agents: target });
+    const { readMachineAdministrationTargetSelection } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    expect(readMachineAdministrationTargetSelection(scope, selectionKey)).toEqual({ available: true, target });
+    const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+    const reloaded = loadAccountSettings(scope);
+    storage.setState(state => ({ settings: { ...state.settings, ...reloaded.settings } }));
     expect(await caller.execute('settings.get', { anchor: input.anchor, key: input.key, clientId: input.clientId }, context))
       .toEqual({ ok: true, result: { anchor: input.anchor, value: target } });
     expect(await caller.execute('settings.set', { ...input, value: null }, context))
       .toEqual({ ok: true, result: { anchor: input.anchor, value: null } });
     expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({ preserved: sibling });
+    if (selectionKey === 'machines.managed') expect(readMachineAdministrationTargetObservation(scope, selectionKey)).toEqual(sibling);
     multipleClients = false;
     expect(await caller.execute('settings.get', { anchor: input.anchor, key: input.key }, context))
       .toEqual({ ok: true, result: { anchor: input.anchor, value: null } });
     expect(unrelatedEffects).toBe(0);
   });
-  it('delivers unbound empty Next and All-Machines search through a connected app without an availability hint', async () => {
+  it('admits a deliberate managed default through settings.set without overwriting the last-pick observation', async () => {
+    const scope = storage.getState().settingsScope;
+    if (!scope) throw new Error('Restored settings scope is unavailable');
+    const { rememberMachineAdministrationTargetObservation, readMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+    const { readMachineAdministrationTargetSelection } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    const lastPick = { serverIdentityId: 'srv_last_pick', machineId: 'last-machine' };
+    const namedDefault = { serverIdentityId: 'srv_named_default', machineId: 'default-machine' };
+    rememberMachineAdministrationTargetObservation(scope, 'machines.managed', lastPick);
+    const input = { anchor: 'machines.administrationTarget', key: 'machines.managed', value: namedDefault };
+    const context = { surface: 'ui', serverId, expectedAccountId: 'relay-account' } as const;
+    await homes.setActionPolicy(serverId, 'settings.set', 'ui', 'off');
+    expect(await createDefaultActionExecutor().execute('settings.set', input, context)).toMatchObject({ ok: false });
+    expect(readMachineAdministrationTargetSelection(scope, input.key)).toEqual({ available: true, target: null });
+    await homes.setActionPolicy(serverId, 'settings.set', 'ui', 'allowed');
+    expect(await createDefaultActionExecutor().execute('settings.set', input, context))
+      .toEqual({ ok: true, result: { anchor: input.anchor, value: namedDefault } });
+    expect(readMachineAdministrationTargetSelection(scope, input.key)).toEqual({ available: true, target: namedDefault });
+    const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+    const reloaded = loadAccountSettings(scope);
+    storage.setState(state => ({ settings: { ...state.settings, ...reloaded.settings } }));
+    expect(readMachineAdministrationTargetSelection(scope, input.key)).toEqual({ available: true, target: namedDefault });
+    expect(readMachineAdministrationTargetObservation(scope, input.key)).toEqual(lastPick);
+  });
+  it('delivers Next source unavailability and All-Machines search through a connected app without an availability hint', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { NextPendingNavigationHost } = await import('@/components/sessions/pendingNavigation/NextPendingNavigationHost');
     const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
@@ -182,9 +781,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const machine = createMachineFixture({ id: 'account-action-machine', activeAt: Date.now(),
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     const offline = createMachineFixture({ id: 'account-action-offline', active: false, activeAt: 1 });
+    publishMachineActivityForTest([machine, offline]);
     storage.setState(state => ({ profile: { ...state.profile!, id: 'relay-account' },
       machines: { [machine.id]: machine, [offline.id]: offline }, machineListByServerId: {},
-      sessions: {}, sessionListRowsByServerId: {} }));
+      sessions: {}, sessionListRowsByServerId: {}, artifactsLoaded: true }));
+    seedAdmittedArtifactRows([], storage);
+    homes.answer(serverId, '/v2/account/session-follows', { body: { follows: [] } });
     const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
     if (!socket) throw new Error('Account reverse receiver absent');
     const registered = new Set<string>();
@@ -222,13 +824,20 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       React.createElement(ClientActionReverseRuntime), React.createElement(NextPendingNavigationHost)));
     try {
       expect([...registered].some(method => method.includes('.session.'))).toBe(false);
-      homes.answer(serverId, '/v2/sessions/lookup-by-tags', { body: { sessions: [] } });
+      // Voice History lists current and archived conversations through the Session owner.
+      const { SessionListQueryResponseV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+      homes.answer(serverId, '/v2/sessions/archived', {
+        body: SessionListQueryResponseV1Schema.parse({ sessions: [], nextCursor: null, hasNext: false,
+          attentionNextCursor: null, attentionHasNext: false }),
+      });
       const backgroundAgent = { ...context, defaultSessionId: 'background-agent-session' };
       expect(await caller.execute('ui.voice_global.history.search', { refresh: true }, backgroundAgent))
         .toEqual({ ok: true, result: { sessionId: null, loadedRowCount: 0, hasMore: null, rows: [] } });
       const voice = await caller.execute('ui.voice_global.get', {}, backgroundAgent);
       expect(voice).toMatchObject({ ok: true, result: { voice: { status: 'disconnected', attemptId: null } } });
-      expect(await caller.execute('session.pending.next', {}, context)).toEqual({ ok: true, result: { status: 'none' } });
+      // This connected fixture has no complete Discussion/plugin census: empty Sessions alone cannot certify none.
+      expect(await caller.execute('session.pending.next', {}, context))
+        .toEqual({ ok: true, result: { status: 'unavailable', reason: 'details_unavailable' } });
       const result = await caller.execute('search.conversations', {
         query: { v: 1, query: 'owned-phrase', scope: { type: 'global' }, mode: 'deep' }, mode: 'indexed',
       }, context);
@@ -248,11 +857,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
-    const { PluginProjectedActionV2Schema, PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol');
+    const [{ PluginProjectedActionV2Schema}, { PluginMachineExecutionOriginV1Schema}] = await Promise.all([import('@happier-dev/protocol/daemon/contributionRegistryProjection'), import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1')]);
     const { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } = await import('@/sync/domains/plugins/ui/projectionUnion');
     const { createDeferred, flushHookEffects } = await import('@/dev/testkit');
     const machine = createMachineFixture({ id: 'declaration-bound-machine', activeAt: Date.now() });
     const other = createMachineFixture({ id: 'next-declaration-machine', activeAt: Date.now() });
+    publishMachineActivityForTest([machine, other]);
     await act(async () => {
       storage.setState(state => ({ profile: { ...state.profile!, id: 'relay-account' },
         machines: { [machine.id]: machine, [other.id]: other }, machineListByServerId: {} }));
@@ -348,10 +958,15 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
     const { ComposerSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/composer');
     const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+    // Only native scheduling is replaced; the notification Action and its captured Account stay real.
+    const notifications = await import('expo-notifications');
+    const scheduleNotification = vi.spyOn(notifications, 'scheduleNotificationAsync').mockResolvedValue('viewed-client-preview');
+    releases.push(() => scheduleNotification.mockRestore());
     const sessionId = 'viewed-session';
     navigation.segments = ['session', '[id]'];
     navigation.sessionId = sessionId;
     const machine = createMachineFixture({ id: 'viewed-machine', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
     storage.setState(state => ({ profile: { ...state.profile!, id: 'relay-account' }, machines: { [machine.id]: machine },
       sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId }) }, machineListByServerId: {} }));
     setFocusedSessionId(sessionId, serverId);
@@ -366,7 +981,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
         if (event === SOCKET_RPC_EVENTS.UNREGISTER) {
           registered.delete(payload.method);
-          if (payload.method === `${machine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify(sessionId))}`) nextReceiptOrder.push('unregistered');
+          if (payload.method === `${machine.id}:${sessionUiActionClientRpcMethod()}`) nextReceiptOrder.push('unregistered');
         }
       }
       return socket;
@@ -393,11 +1008,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     }));
     let foreignEffects = 0;
     let alsoViewing = false;
-    const foreign = { id: 'a-foreign-client', timeout: () => ({ emitWithAck: async () => {
+    let deliveredMethod: string | null = null;
+    const foreign = { id: 'a-foreign-client', data: { get uiSessionIds() { return alsoViewing ? [sessionId] : []; } }, timeout: () => ({ emitWithAck: async () => {
       foreignEffects++; return { v: 1, execution: { ok: true, result: { status: 'noMountedSurface' } } };
     } }) };
     const unrelated = { ...foreign, id: 'b-unrelated-generic-client' };
-    const viewed = { id: 'z-viewed-client', timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) => {
+    const viewed = { id: 'z-viewed-client', data: { get uiSessionIds() { return navigation.sessionId ? [navigation.sessionId] : []; } }, timeout: () => ({ emitWithAck: async (_event: string, payload: unknown) => {
       if (!payload || typeof payload !== 'object' || !('method' in payload) || !('params' in payload)) throw new Error('Malformed Socket request');
       return await new Promise<unknown>(resolve => {
         for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) receive(payload, (result: unknown) => {
@@ -409,6 +1025,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const reverse = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: () => false,
       callConnectedClientRpc: async (method, payload, options) => {
+        deliveredMethod = method;
         // Only Socket.IO is replaced. Use the real server selection owner over the
         // clients' actual method memberships, then the actual app receiver.
         // Two unrelated generic clients must neither receive nor block this call.
@@ -433,6 +1050,11 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     }));
     const runtime = await renderMountedCurrentUiContext(React.createElement(ClientActionReverseRuntime));
     try {
+      const preview = await caller.execute('notifications.sounds.preview', {}, context);
+      expect(deliveredMethod).toBe(sessionUiActionClientRpcMethod());
+      expect(preview).toEqual({ ok: true, result: { notificationId: 'viewed-client-preview' } });
+      expect(scheduleNotification).toHaveBeenCalledTimes(1);
+      expect(foreignEffects).toBe(0);
       expect(await caller.execute('ui.find', { op: 'set', query: 'needle' }, context))
         .toMatchObject({ ok: true, result: { status: 'results', current: 1, total: 2 } });
       expect(await caller.execute('ui.find', { op: 'read' }, context)).toMatchObject({ ok: true, result: { current: 1, total: 2 } });
@@ -449,6 +1071,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .toMatchObject({ ok: true, result: { hits: [], machines: [{ machineId: machine.id, status: 'partial' }] } });
       expect(foreignEffects).toBe(0);
       alsoViewing = true;
+      expect(await caller.execute('notifications.sounds.preview', {}, context))
+        .toMatchObject({ ok: false, errorCode: 'client_ambiguous' });
+      expect(scheduleNotification).toHaveBeenCalledTimes(1);
       expect(await caller.execute('ui.find', { op: 'step', direction: -1 }, context))
         .toMatchObject({ ok: false, errorCode: 'client_ambiguous' });
       expect(model.status).toMatchObject({ current: 2 });
@@ -479,6 +1104,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .toEqual({ ok: true, result: { status: 'opened' } });
       expect(nextReceiptOrder[0]).toBe('receipt');
       await act(async () => { setFocusedSessionId(null); });
+      expect(await caller.execute('notifications.sounds.preview', {}, context))
+        .toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
+      expect(scheduleNotification).toHaveBeenCalledTimes(1);
       expect(await caller.execute('ui.find', { op: 'read' }, context))
         .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
       expect(await caller.execute('session.pending.next', {}, context))
@@ -490,7 +1118,138 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(await caller.execute('ui.find', { op: 'read' }, context)).toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
     expect(foreignEffects).toBe(0);
   });
-  it('keeps reverse registrations stable across fresh current-UI snapshots and retires replaced commands', async () => {
+  it('keeps Usage view, period and filter changes at zero binding mounts and command registrations across 46 Machines', async () => {
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+    const { currentUiContextCommandClientRpcMethod, currentUiContextReadClientRpcMethod } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { useUsageWidgetPageContext, usePublishUsageWidgetPageContext } = await import('@/components/settings/usage/useUsageWidgetPageContext');
+    const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { executeCurrentUiContextAction } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+    const { getUsagePeriodDefinition } = await import('@/sync/api/account/usagePeriods');
+    const { t } = await import('@/text');
+    // P03-WEB-PERF observed about 46 selectable Machines in the affected Account.
+    const machines = Array.from({ length: 46 }, (_, index) => createMachineFixture({
+      id: `usage-command-machine-${index}`, activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+    }));
+    publishMachineActivityForTest(machines);
+    await act(async () => { storage.setState(state => ({ profile: { ...state.profile!, id: 'relay-account' },
+      machines: Object.fromEntries(machines.map(machine => [machine.id, machine])), machineListByServerId: {} })); });
+    const authority = captureActiveServerAccountScopeLifetime();
+    let reader: CurrentUiContextReader | null = null;
+    let page: ReturnType<typeof useUsageWidgetPageContext> | undefined;
+    let selectView: ((view: string) => void) | undefined;
+    let addFilter: (() => void) | undefined;
+    let removeFilter: (() => void) | undefined;
+    let latestInvocation = '';
+    function UsageCommands(): React.ReactElement {
+      const [layoutId, setLayoutId] = React.useState('costs');
+      const [extraFilter, setExtraFilter] = React.useState(false);
+      // The full-page route echoes page-owned filters back through its URL params.
+      const [initialFilters, setInitialFilters] = React.useState<Parameters<typeof useUsageWidgetPageContext>[0]['initialFilters']>();
+      selectView = setLayoutId;
+      addFilter = () => setExtraFilter(true);
+      removeFilter = () => setExtraFilter(false);
+      page = useUsageWidgetPageContext({ authority, nowMs: 1_790_000_000_000, initialFilters, onFiltersChange: setInitialFilters });
+      const published = usePublishUsageWidgetPageContext({ authority, page, layoutId, costBasisOptions: ['auto', 'reported'],
+        layouts: [{ id: 'costs', name: 'Costs' }, { id: 'plans', name: 'Plans' }],
+        selectLayout: next => { setLayoutId(next); return true; },
+        filterCommands: [{ field: 'agents', id: 'codex', title: 'Agent: Codex',
+          invoke: () => { latestInvocation = layoutId; return true; } },
+          ...(extraFilter ? [
+            { field: 'agents', id: 'claude', title: 'Agent: Claude', invoke: () => true },
+            { field: 'agents', id: 'gemini', title: 'Agent: Gemini', invoke: () => true },
+          ] : [])] });
+      reader = useOptionalCurrentUiContextReader();
+      return React.createElement(React.Fragment, null, published.publication, React.createElement(ClientActionReverseRuntime));
+    }
+    const registrations = vi.spyOn(apiSocket, 'registerMachineScopedRpcHandler');
+    releases.push(() => registrations.mockRestore());
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account reverse receiver absent');
+    const emissions = vi.spyOn(socket, 'emit');
+    releases.push(() => emissions.mockRestore());
+    const unregisteredMethods = () => emissions.mock.calls.flatMap(([event, payload]) =>
+      event === SOCKET_RPC_EVENTS.UNREGISTER && payload && typeof payload === 'object'
+        && 'method' in payload && typeof payload.method === 'string' && payload.method.startsWith('usage-command-machine-')
+        ? [payload.method] : []);
+    const runtime = await renderMountedCurrentUiContext(React.createElement(UsageCommands));
+    const machineIds = new Set(machines.map(machine => machine.id));
+    // Count the runtime's actual descendants, independent of component names or props.
+    const bindingNodes = () => runtime.findByType(ClientActionReverseRuntime).children;
+    const initialBindings = new Set(bindingNodes());
+    expect(initialBindings.size, 'RPC registration must not mount React bindings').toBe(0);
+    expect(new Set(registrations.mock.calls.map(([machineId]) => machineId))).toEqual(machineIds);
+    const originalCommands = reader!.readCurrentUiContext()!.commands;
+    const originalIds = originalCommands.map(command => command.id);
+    const commandPairs = (ids: readonly string[]) => machines.flatMap(machine =>
+      ids.map(id => `${machine.id}:${currentUiContextCommandClientRpcMethod(id)}`));
+    // Commands travel in the one per-Machine current-context room; an opaque
+    // command id is never its own Socket room (P03-SESSION-E2E: 1,889 register
+    // + 1,806 unregister frames in 320 s when every id was a room per Machine).
+    expect(registrations.mock.calls.map(([machineId, method]) => `${machineId}:${method}`))
+      .not.toEqual(expect.arrayContaining(commandPairs(originalIds.slice(0, 1))));
+    expect(registrations.mock.calls.filter(([, method]) => method === currentUiContextReadClientRpcMethod()))
+      .toHaveLength(machines.length);
+    // A reconnect re-joins every inbound room: one replay per (Machine, room),
+    // never per command (P03-FOREGROUND2: ~2,400 frames per reconnect).
+    const registeredMethods = () => emissions.mock.calls.flatMap(([event, payload]) =>
+      event === SOCKET_RPC_EVENTS.REGISTER && payload && typeof payload === 'object'
+        && 'method' in payload && typeof payload.method === 'string' && payload.method.startsWith('usage-command-machine-')
+        ? [payload.method] : []);
+    const connectListeners = socket.listeners('connect');
+    expect(connectListeners.length).toBeGreaterThan(0);
+    emissions.mockClear();
+    await act(async () => { for (const listener of connectListeners) listener(); });
+    const replayed = registeredMethods();
+    console.info('[P03-UI-CHURN] reconnect replay registrations', { machines: machines.length, replayed: replayed.length,
+      commandRooms: replayed.filter(method => method.includes('.current-context.command.')).length,
+      mountRegistrations: registrations.mock.calls.length });
+    expect(replayed.filter(method => method.includes('.current-context.command.'))).toEqual([]);
+    expect(replayed.length).toBe(registrations.mock.calls.length);
+    emissions.mockClear();
+    const filterId = originalCommands.find(command => command.title === 'Agent: Codex')!.id;
+    const originalSignal = reader!.resolveCurrentUiCommand(filterId)!.retirementSignal;
+    const invoke = (commandId: string) => executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId }, context: { surface: 'ui' } });
+    try {
+      for (const switchContext of [() => selectView?.('plans'), () => page?.setPeriod('today'),
+        () => page?.setScope({ agents: ['codex'] })]) {
+        registrations.mockClear();
+        emissions.mockClear();
+        await act(async () => { switchContext(); });
+        expect.soft(reader!.readCurrentUiContext()!.commands.map(command => command.id)).toEqual(originalIds);
+        expect.soft(bindingNodes().filter(node => !initialBindings.has(node)), 'unchanged command set mounts no bindings').toHaveLength(0);
+        expect.soft(registrations.mock.calls, 'unchanged command set registers no methods').toHaveLength(0);
+        expect.soft(unregisteredMethods(), 'unchanged command set withdraws no methods').toHaveLength(0);
+      }
+      expect(reader!.readCurrentUiContext()!.entity?.summary).toBe(t(getUsagePeriodDefinition('today').translationKey));
+      expect(originalSignal.aborted).toBe(false);
+      await act(async () => { expect(await invoke(filterId)).toMatchObject({ ok: true }); });
+      expect(latestInvocation).toBe('plans');
+      registrations.mockClear();
+      emissions.mockClear();
+      await act(async () => { addFilter?.(); });
+      const added = reader!.readCurrentUiContext()!.commands.filter(command => !originalIds.includes(command.id));
+      expect(added).toHaveLength(2);
+      // RED before the fix: 2 commands × 46 Machines = 92 registrations here, and 92 withdrawals below.
+      expect({ registrations: registrations.mock.calls.length, withdrawals: unregisteredMethods().length })
+        .toEqual({ registrations: 0, withdrawals: 0 });
+      await act(async () => { expect(await invoke(added[0]!.id)).toMatchObject({ ok: true }); });
+      expect(bindingNodes().filter(node => !initialBindings.has(node)), 'new commands reuse mounted Machine bindings').toHaveLength(0);
+      registrations.mockClear();
+      emissions.mockClear();
+      await act(async () => { removeFilter?.(); });
+      expect({ registrations: registrations.mock.calls.length, withdrawals: unregisteredMethods().length })
+        .toEqual({ registrations: 0, withdrawals: 0 });
+      for (const command of added) expect(reader!.resolveCurrentUiCommand(command.id)).toBeNull();
+      expect(reader!.resolveCurrentUiCommand(filterId)?.retirementSignal.aborted).toBe(false);
+      await act(async () => { storage.getState().clearProfileScope(); });
+      expect(originalSignal.aborted).toBe(true);
+      expect(await invoke(filterId)).toMatchObject({ ok: false });
+    } finally { await runtime.unmount(); }
+  });
+  it('keeps reverse registrations stable across current-UI publications and retires replaced commands', async () => {
     const insertionUpdates: Error[] = [];
     const originalConsoleError = console.error;
     const diagnostics = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
@@ -509,6 +1268,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const revoked = createMachineFixture({ id: 'revoked-machine', activeAt: Date.now(), revokedAt: 1 });
     const replaced = createMachineFixture({ id: 'replaced-machine', activeAt: Date.now(), replacedByMachineId: machine.id });
     const foreign = createMachineFixture({ id: 'foreign-home-machine', activeAt: Date.now() });
+    publishMachineActivityForTest([machine, offline, revoked, replaced, foreign]);
     await act(async () => {
       storage.setState(state => ({ profile: { ...state.profile!, id: 'relay-account' },
         machines: { [machine.id]: machine, [offline.id]: offline, [revoked.id]: revoked, [replaced.id]: replaced },
@@ -553,23 +1313,23 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     try {
       const snapshot = readContext?.();
       expect(snapshot?.commands).toHaveLength(1);
-      // This is a fresh presentational DTO, not a valid external-store snapshot.
-      expect(readContext?.()).not.toBe(snapshot);
-      expect(readContext?.()).toEqual(snapshot);
+      // The owner reuses its qualified snapshot until the publication changes.
+      expect(readContext?.()).toBe(snapshot);
       const command = snapshot!.commands[0]!;
       const method = (id: string) => `${machine.id}:${currentUiContextCommandClientRpcMethod(id)}`;
       expect(registered.has(`${machine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true);
       expect(registered.has(`${machine.id}:${currentUiContextReadClientRpcMethod()}`)).toBe(true);
-      expect(registered.has(method(command.id))).toBe(true);
+      expect(registered.has(method(command.id))).toBe(false);
       expect([...new Set([...registered].map(method => method.slice(0, method.indexOf(':'))))]).toEqual([machine.id]);
       const beforeRefresh = [...registrations];
       await act(async () => { refreshDeclaration?.(); });
+      expect(readContext?.()?.detail).toEqual({ revision: 1 });
       expect(readContext?.()?.commands[0]?.id).toBe(command.id);
       expect(registrations).toEqual(beforeRefresh);
       await act(async () => {
-        storage.setState(state => ({ machines: { ...state.machines, [offline.id]: { ...offline, active: true, activeAt: Date.now() } } }));
+        publishMachineActivityForTest([offline], { active: true, activeAt: Date.now() });
       });
-      expect(registered.has(`${offline.id}:${currentUiContextCommandClientRpcMethod(command.id)}`)).toBe(true);
+      expect(registered.has(`${offline.id}:${currentUiContextReadClientRpcMethod()}`)).toBe(true);
       const stableRegistrations = registrations.filter(method => method.startsWith(`${machine.id}:`));
       await act(async () => {
         storage.setState(state => ({ machines: { ...state.machines, [offline.id]: { ...offline, revokedAt: 1 } } }));
@@ -579,8 +1339,8 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       await act(async () => { replaceCommand?.(); });
       const replacement = readContext?.()?.commands[0];
       expect(replacement?.id).not.toBe(command.id);
-      expect(registered.has(method(command.id))).toBe(false);
-      expect(registered.has(method(replacement!.id))).toBe(true);
+      expect(registered.has(method(replacement!.id))).toBe(false);
+      expect(registrations.filter(method => method.startsWith(`${machine.id}:`))).toEqual(stableRegistrations);
     } finally {
       await runtime.unmount();
       unsubscribe?.();
@@ -589,17 +1349,19 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(retirementNotified).toBe(true);
     expect(insertionUpdates.map(error => error.stack)).toEqual([]);
   });
-  it('routes current UI context through its mounted app instead of another generic app socket', async () => {
+  it('routes current UI context through the mounted app and keeps Side Chat on the opener after a reconnect', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
     const machine = createMachineFixture({ id: 'current-ui-machine', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
     await act(async () => {
       storage.setState(state => ({ ...state, profile: { ...state.profile!, id: 'relay-account' },
         machines: { [machine.id]: machine }, machineListByServerId: {} }));
     });
     const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
     if (!socket) throw new Error('Account transport did not install its reverse receiver');
+    socket.id = 'opener-connection';
     const registered = new Set<string>();
     const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
       const payload: unknown = args[0];
@@ -610,13 +1372,16 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       return socket;
     });
     let invoked = 0;
+    let updateHomeResponder: ((value: boolean) => void) | undefined;
     function CurrentContextOwner(): React.ReactElement {
-      const enrichment = React.useMemo(() => ({ commands: [{ title: 'Choose Studio Home', command: {
+      const [homeResponder, setHomeResponder] = React.useState(true);
+      React.useEffect(() => { updateHomeResponder = setHomeResponder; return () => { updateHomeResponder = undefined; }; }, []);
+      const enrichment = React.useMemo(() => ({ recordRef: { kind: 'studio', id: 'a' }, commands: [{ title: 'Choose Studio Home', command: {
         kind: 'hostLocal' as const,
         invoke: () => { invoked++; return { ok: true as const }; },
       } }] }), []);
       usePublishCurrentUiContext(enrichment);
-      return React.createElement(ClientActionReverseRuntime);
+      return React.createElement(ClientActionReverseRuntime, { sideChatOnly: !homeResponder });
     }
     // The generic response models the earlier-sorting background App socket from
     // QA. Only the mounted provider registers the capability-specific methods.
@@ -624,6 +1389,8 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
         || registered.has(`${machine.id}:${method}`),
       callConnectedClientRpc: async (method, payload, options) => {
+        if (!registered.has(`${machine.id}:${method}`) || (options.answeringClient?.clientId !== undefined
+          && options.answeringClient?.clientId !== socket.id)) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
         options.onIssued();
         if (method === RPC_METHODS.UI_ACTION_EXECUTE) return { ok: true, result: { v: 1, execution: {
           ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable',
@@ -650,6 +1417,23 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       expect(typeof commandId).toBe('string');
       expect(await caller.execute('ui.current_context.command.invoke', { commandId }, context)).toMatchObject({ ok: true });
       expect(invoked).toBe(1);
+      const sideChat = { ...context, sideChatUiRouteV1: { rendererId: 'opener-connection', recordPin: { kind: 'studio', id: 'a' } } };
+      expect(registered.has(`${machine.id}:${SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD}`)).toBe(true);
+      await expect(caller.execute('ui.current_context.read', {}, sideChat)).resolves.toEqual(read);
+      // Another window won ordinary Home-response selection. The opener's exact room survives.
+      await act(async () => { updateHomeResponder?.(false); });
+      expect(registered.has(`${machine.id}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(false);
+      await expect(caller.execute('ui.current_context.read', {}, sideChat)).resolves.toEqual(read);
+      const changedRecord = { ...sideChat, sideChatUiRouteV1: { ...sideChat.sideChatUiRouteV1, recordPin: { kind: 'studio', id: 'b' } } };
+      await expect(caller.execute('ui.current_context.read', {}, changedRecord)).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId }, changedRecord))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      socket.id = 'reconnected-opener';
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId }, sideChat))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      const reclaimed = { ...sideChat, sideChatUiRouteV1: { ...sideChat.sideChatUiRouteV1, rendererId: socket.id } };
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId }, reclaimed)).resolves.toMatchObject({ ok: true });
+      expect(invoked).toBe(2);
     } finally {
       await runtime.unmount();
       emit.mockRestore();
@@ -662,6 +1446,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { registerMountedWorkReadOwner } = await import('./mountedWorkReadAction');
     const { projectWork } = await import('@/components/sessions/work/workProjection');
     const machine = createMachineFixture({ id: 'work-machine', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
     await act(async () => {
       storage.setState(state => ({ ...state, profile: { ...state.profile!, id: 'relay-account' },
         machines: { [machine.id]: machine }, machineListByServerId: {} }));
@@ -717,12 +1502,14 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
   it('routes driver Library Actions through the mounted client registration and strict receiver', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { useWorkflowLibraryView } = await import('@/components/workflows/library/useWorkflowLibraryView');
-    const rows: Parameters<typeof useWorkflowLibraryView>[0] = [];
+    const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+    let offeredViews: ReturnType<typeof useWorkflowLibraryView>['offeredViews'] = [];
     function LibraryOwner() {
-      useWorkflowLibraryView(rows, null, true);
+      offeredViews = useWorkflowLibraryView(true).offeredViews;
       return null;
     }
     const machine = createMachineFixture({ id: 'driver-machine', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
     await act(async () => {
       storage.setState(state => ({ ...state, profile: { ...state.profile!, id: 'relay-account' },
         machines: { [machine.id]: machine }, machineListByServerId: {} }));
@@ -755,8 +1542,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       },
     }));
     const caller = createActionExecutor({ clientActionExecute: reverse } as unknown as ActionExecutorDeps);
+    // This Account-level MCP driver has no Session view or Session fixture.
     const context = { surface: 'mcp' as const, authority: 'account_automation' as const,
-      defaultSessionId: 'driver-session', defaultSessionMachineId: machine.id };
+      defaultSessionId: 'cli-global', defaultSessionMachineId: machine.id };
     const library = await renderScreen(React.createElement(LibraryOwner));
     // A mounted Library alone cannot answer a driver: its client transport must be bound.
     expect(await caller.execute('workflow.library.view.get', {}, context))
@@ -766,8 +1554,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const runtime = await renderScreen(React.createElement(ClientActionReverseRuntime));
     expect(await caller.execute('home.runtime.get', { force: true }, context))
       .toMatchObject({ ok: true, result: { status: 'ready' } });
-    expect(await caller.execute('workflow.library.view.get', {}, context)).toEqual({ ok: true,
-      result: ScopeActionOutputSchemas['workflow.library.view.get'].parse({ view: 'all', searchQuery: '', offeredViews: ['all'], visibleKeys: [] }) });
+    const libraryRead = await caller.execute('workflow.library.view.get', {}, context);
+    expect(libraryRead.ok).toBe(true);
+    if (!libraryRead.ok) throw new Error(libraryRead.errorCode);
+    // Validate the complete actual DTO, not a hand-built retired fixture shape.
+    expect(ScopeActionOutputSchemas['workflow.library.view.get'].parse(libraryRead.result)).toMatchObject({
+      view: 'all', searchQuery: '', offeredViews, visibleKeys: getBuiltinWorkflowCatalogV1().map(entry => entry.id) });
     await act(async () => {
       expect(await caller.execute('workflow.library.view.set', { searchQuery: 'QA-FIN35c' }, context))
         .toEqual({ ok: true, result: { ok: true } });
@@ -868,33 +1660,31 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(homes.requestsFor(path).every(request => request.serverId === serverId)).toBe(true);
     expect(homes.requestsFor(path)).toEqual(expect.arrayContaining([expect.objectContaining({ serverId,
       input: ownerId === 'home.settings.set' ? { expectedRevision: 3, values: { [key]: 900 } }
-        : { assigned: true, direct: true, team: false, group: true },
+        : { defaultRules: { assigned: true, direct: true, team: false, group: true } },
     })]));
   });
-  it('returns nested Account Home approval with original requester identity without executing the Home write', async () => {
+  it('presents nested Account Home confirmation with the original requester and honors cancellation', async () => {
     const key = 'HAPPIER_API_CORS_MAX_AGE_SECONDS';
     const anchor = `homeAdministration.serverSettings.${key}`;
     // UI danger writes are normally direct; this Home policy explicitly requires
     // approval and must survive the outer Settings Action's approved bypass.
-    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
-      actions: { 'home.settings.set': { approvalRequiredSurfaces: ['ui'] } },
-    });
-    storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1 } });
-    homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
-      actionsSettingsV1,
-    } }, version: 1 } });
+    // Seed the captured Account's policy through its owner, including hydration.
+    await homes.requireUiApproval(serverId, 'home.settings.set');
     homes.answer(serverId, '/v1/home/settings/get', { body: { revision: 3, startedAt: null, entries: [{ key, value: 600,
       source: 'home', fixed: false, editable: 'home', apply: 'restart', declaration: { type: 'int', section: 'server' } }] } });
-    const caller = createDefaultActionExecutor();
-    expect(await caller.execute('settings.set', { anchor, value: 900 }, {
+    const confirm = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => false);
+    const caller = createDefaultActionExecutor({ presentUserActionConfirmation: confirm });
+    const result = await caller.execute('settings.set', { anchor, value: 900 }, {
       surface: 'ui', authority: 'present_user', serverId, bypassApprovals: true, actionRequestId: 'nested-home-request',
-    })).toEqual({ ok: true, result: { kind: 'approval_request_created', actionId: 'home.settings.set', artifactId: expect.any(String) } });
-    expect(homes.requestsFor('/v1/home/settings/set')).toEqual([]);
-    expect(homes.artifacts(serverId).list()).toHaveLength(1);
-    const artifact = homes.artifacts(serverId).list()[0];
-    expect(JSON.parse(homes.artifacts(serverId).readPlainBody(artifact.id)!)).toMatchObject({
-      executionOriginV1: { requestId: 'nested-home-request', surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
     });
+    expect(homes.requestsFor('/v1/home/settings/set').map(request => request.path)).toEqual([]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      actionId: 'home.settings.set', context: expect.objectContaining({
+        actionRequestId: 'nested-home-request', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      }),
+    }));
+    expect(homes.artifacts(serverId).list()).toEqual([]);
   });
   it('opens one canonical editable authoring draft through the real answering-client owner', async () => {
     const actionId = ActionIdSchema.parse('session.authoring.open');
@@ -917,8 +1707,48 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       selectedMachineId: 'machine-authoring', selectedPath: '/checkout',
     });
     expect(listNewSessionDraftProjections(scope)).toHaveLength(before + 1);
-    expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: { draftId: acknowledgement.draftId } });
+    expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: {
+      draftId: acknowledgement.draftId, draftServerId: scope.serverId, draftAccountId: scope.accountId,
+    } });
     expect(storage.getState().sessions).toBe(sessionsBefore);
+  });
+  it('routes CLI Find to its mounted surface and preserves no-surface and no-client results', async () => {
+    const { createFileViewerFindModel } = await import('@/components/workspaces/files/details/useFileViewerFind');
+    const { listActionCliCommandDeclarations } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const find = createFindSurfaceRegistry();
+    const model = createFileViewerFindModel(() => ({ path: 'ci.log', mode: 'file', text: 'needle\nneedle' }));
+    releases.push(registerFindActionRuntime(find));
+    releases.push(find.register({ surfaceId: 'file:ci-log', controller: model, open: model.open,
+      containsFocus: () => false, isOpen: () => model.getSnapshot().open, isInputFocused: () => false }));
+    const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
+    let connected = true;
+    let transportAvailable = true;
+    // Replace only the network hop; both Action executors and the mounted Find model stay real.
+    const clientActionExecute = createClientActionReverseDispatcher(() => transportAvailable ? {
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (_method, payload, options) => {
+        if (!connected) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        options.onIssued();
+        return { ok: true, result: await receive(payload, { signal: options.signal ?? new AbortController().signal }) };
+      },
+    } : null);
+    const caller = createActionExecutor({ clientActionExecute });
+    const context = { surface: 'cli', authority: 'account_automation', defaultSessionId: 'caller-session' } as const;
+    expect(await caller.execute('ui.find', { op: 'set', query: 'needle', target: 'file:ci-log' }, context))
+      .toMatchObject({ ok: true, result: { status: 'results', current: 1, total: 2 } });
+    expect(await caller.execute('ui.find', { op: 'step', direction: 1, target: 'file:ci-log' }, context))
+      .toMatchObject({ ok: true, result: { current: 2, total: 2 } });
+    expect(await caller.execute('ui.find', { op: 'read', target: 'not-mounted' }, context))
+      .toEqual({ ok: true, result: { status: 'noMountedSurface' } });
+    connected = false;
+    expect(await caller.execute('ui.find', { op: 'read', target: 'file:ci-log' }, context))
+      .toEqual({ ok: true, result: { status: 'unavailable', reason: 'noClient' } });
+    transportAvailable = false;
+    expect(await caller.execute('ui.find', { op: 'read', target: 'file:ci-log' }, context))
+      .toMatchObject({ ok: false, errorCode: 'machine_transport_unavailable' });
+    expect(model.query).toBe('needle');
+    expect(listActionCliCommandDeclarations().filter(({ spec }) => spec.id === 'ui.find').map(({ binding }) => binding.path))
+      .toEqual([['ui', 'find']]);
   });
   it.each(['agent', 'mcp'] as const)('executes Find, Next and workspace list through the real app executor on %s', async surface => {
     const find = createFindSurfaceRegistry();
@@ -945,7 +1775,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
     const clientActionExecute = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
-        || method === `${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify('caller-session'))}`,
+        || method === sessionUiActionClientRpcMethod(),
       callConnectedClientRpc: async (_method, payload, options) => {
         expect(UiActionDispatchRequestV1Schema.parse(payload).context).toMatchObject({ surface, authority: 'account_automation' });
         options.onIssued();
@@ -969,6 +1799,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const carrierId = 'teleport-carrier';
     const machine = createMachineFixture({ id: 'teleport-machine', activeAt: Date.now(),
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([machine]);
     const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'relay-account' });
     homes.answer(serverId, '/v1/machines', { body: [machineRow] });
     homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
@@ -1123,6 +1954,87 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(homes.requests.some(request => request.path.startsWith('/v2/sessions/unbound-root'))).toBe(false);
   });
 
+  it.each(['homes.switch', 'homes.connect_and_focus', 'homes.forget'] as const)(
+    'settles %s on the named requester client before changing its device',
+    async (id) => {
+      const actionId = ActionIdSchema.parse(id);
+      const address = 'https://d26-target.test';
+      const target = await homes.addHome({ name: 'Target', serverUrl: address, accountId: null, active: false });
+      const profiles = await import('@/sync/domains/server/serverProfiles');
+      if (id === 'homes.connect_and_focus') await profiles.removeServerProfile(target);
+      const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+      const { Modal } = await import('@/modal');
+      const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+      releases.push(() => confirm.mockRestore());
+      const signal = new AbortController().signal;
+      const requester = { id: 'requester-client', accountId: 'relay-account' };
+      const installed = { id: 'installed-account-client', accountId: 'installed-account' };
+      const receive = createUiClientActionReverseHandler({ serverId, accountId: requester.accountId, isCurrent: () => true });
+      const received: { afterReply?: () => Promise<void> } = {};
+      const deliveryContext = { signal, afterResponse: (effect: () => Promise<void>) => { received.afterReply = effect; } };
+      const dispatch = createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+        callConnectedClientRpc: async (method, request, options) => {
+          expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+          expect(options.principalAccountId).toBe(requester.accountId);
+          // Socket.IO boundary: the server has already selected the authenticated Account's eligible sockets.
+          const eligible = [requester, installed].filter(client => client.accountId === options.principalAccountId);
+          const selection = selectRpcTarget({
+            targets: eligible.map(client => ({ id: client.id, timeout: () => ({
+              emitWithAck: async () => await receive(JSON.parse(JSON.stringify(request)), deliveryContext),
+            }) })),
+            answeringClient: options.answeringClient,
+          });
+          if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+          options.onIssued();
+          return { ok: true, result: await selection.target.timeout(0).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, request) };
+        },
+      }));
+      const caller = createActionExecutor({ clientActionExecute: dispatch,
+        actionAutomations: createEmptyActionAutomationPortV1(requester.accountId) });
+      const invocation = {
+        surface: 'agent', authority: 'account_automation', runtimeAccountId: installed.accountId, serverId,
+        actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'requester-session',
+        actionRequestId: 'change-home',
+        externalActionExecutionAuthorization: {
+          v: 1, token: 'fixture-requester-authorization', binding: {
+            accountId: requester.accountId, custodianAccountId: installed.accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: serverId,
+            machineId: 'shared-machine', installationId: 'shared-machine-installation', actionId,
+            requestId: 'change-home', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: 'shared-machine' },
+          },
+        },
+      } as const;
+      const input = id === 'homes.connect_and_focus' ? { address, scope: 'device' }
+        : id === 'homes.switch' ? { targetHomeId: target, scope: 'device' } : { targetHomeId: target };
+      expect(await caller.execute(actionId, input, invocation)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await caller.execute(actionId, { ...input, clientId: installed.id }, invocation))
+        .toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      expect(await caller.execute(actionId, { ...input, clientId: 'disconnected-app' }, invocation))
+        .toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      expect(received.afterReply).toBeUndefined();
+      if (id !== 'homes.connect_and_focus') {
+        expect(await caller.execute(actionId, { ...input, clientId: requester.id, targetHomeId: 'missing-home' }, invocation))
+          .toMatchObject({ ok: false, errorCode: 'home_unknown' });
+      }
+      if (id === 'homes.forget') {
+        confirm.mockResolvedValueOnce(false);
+        expect(await caller.execute(actionId, { ...input, clientId: requester.id }, invocation))
+          .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(received.afterReply).toBeUndefined();
+      }
+      expect(await caller.execute(actionId, { ...input, clientId: requester.id }, invocation))
+        .toMatchObject({ ok: true, result: { status: 'accepted', serverId: target } });
+      expect(profiles.getActiveServerId()).toBe(serverId);
+      expect(profiles.getServerProfileById(target)).toBeTruthy();
+      expect(received.afterReply).toBeTypeOf('function');
+      await received.afterReply?.();
+      if (id === 'homes.forget') expect(profiles.getServerProfileById(target)).toBeNull();
+      else expect(profiles.getActiveServerId()).toBe(target);
+    },
+  );
+
   it('does not create a second approval at the trusted continuation', async () => {
     homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
       actionsSettingsV1: { v: 1, actions: { 'ui.find': { approvalRequiredSurfaces: ['mcp'] } } },
@@ -1173,6 +2085,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const machine = createMachineFixture({ id: 'machine-one', activeAt: Date.now() });
     const another = createMachineFixture({ id: 'machine-two', activeAt: Date.now() });
+    publishMachineActivityForTest([machine]);
     await act(async () => {
       storage.setState(state => ({ ...state, profile: { ...(state.profile ?? {}), id: 'relay-account' },
         machines: { [machine.id]: machine }, machineListByServerId: {} }));
@@ -1188,6 +2101,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(await receive(request, { signal: new AbortController().signal }))
       .toEqual({ v: 1, execution: { ok: true, result: { status: 'noMountedSurface' } } });
     await act(async () => {
+      publishMachineActivityForTest([another]);
       storage.setState(state => ({ ...state, machines: { [machine.id]: machine, [another.id]: another } }));
     });
     expect(await receive(request, { signal: new AbortController().signal }))
@@ -1195,5 +2109,37 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     await screen.unmount();
     expect(await receive(request, { signal: new AbortController().signal }))
       .toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+  });
+
+  it('advertises window-mounted Session and Work handlers through the sole main reverse responder', async () => {
+    const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+    const { observeDesktopAppWindowSurfaces } = await import('@/desktop/window/appWindowSurface');
+    const desktop = await import('@/utils/platform/desktopHost');
+    const { sessionUiActionClientRpcMethod, mountedWorkReadClientRpcMethod } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+    const scope = { serverId, accountId: 'relay-account' };
+    // Native reports committed mounted membership, not a persisted restore target.
+    // The surface projection and reverse registrations remain real.
+    const listen = vi.spyOn(desktop, 'listenDesktopHostEvent').mockResolvedValue(() => {});
+    const invoke = vi.spyOn(desktop, 'invokeDesktopHost').mockResolvedValue([{
+      windowId: 'rpc-window', homeId: serverId, accountId: scope.accountId, sessionId: 'window-session', focused: false,
+      methods: [sessionUiActionClientRpcMethod(), mountedWorkReadClientRpcMethod('session.work.get', 'window-session')],
+    }]);
+    let stopObserving: (() => void) | undefined;
+    const machine = createMachineFixture({ id: 'window-actions-machine', activeAt: Date.now() });
+    publishMachineActivityForTest([machine]);
+    await act(async () => storage.setState(current => ({ profile: { ...current.profile!, id: scope.accountId },
+      machines: { [machine.id]: machine }, machineListByServerId: {} })));
+    const registered = vi.spyOn(apiSocket, 'registerMachineScopedRpcHandler');
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      stopObserving = await observeDesktopAppWindowSurfaces();
+      screen = await renderScreen(React.createElement(ClientActionReverseRuntime));
+      const methods = registered.mock.calls.filter(([id]) => id === machine.id).map(([, method]) => method);
+      expect(methods).toContain(sessionUiActionClientRpcMethod());
+      expect(methods).toContain(mountedWorkReadClientRpcMethod('session.work.get', 'window-session'));
+      expect(methods.filter(method => method === RPC_METHODS.UI_ACTION_EXECUTE)).toHaveLength(1);
+    } finally {
+      await screen?.unmount(); stopObserving?.(); registered.mockRestore(); listen.mockRestore(); invoke.mockRestore();
+    }
   });
 });

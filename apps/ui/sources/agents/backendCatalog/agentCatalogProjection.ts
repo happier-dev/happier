@@ -1,24 +1,27 @@
 import type {
-    AcpBackendDefinitionV1,
-    PluginAgentCliMetadata,
-    PluginContributionIdentityV1,
+    AcpBackendDefinitionV1} from '@happier-dev/protocol/acp/catalog/settingsV1';
+import type {
+    PluginAgentCliMetadata} from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
+import type { PluginAgentCapabilitiesV2 } from '@happier-dev/protocol/plugins/contributions/v2';
+import type {
+    PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
     PluginProjectedAgentConnectedAccountPurposeV2,
     PluginProjectionInstalledPackageV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
-import { AGENT_IDS, getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
+import { AGENT_IDS, getAgentCore, getBundledAgentDeclaration, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
+import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, type AgentSessionModeDescriptor } from '@happier-dev/agents';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { getAgentLocalAuthPlugin } from '@/agents/catalog/localAuth/agentLocalAuthCatalog';
 import { createProjectedAgentLocalAuthPlugin } from '@/agents/catalog/localAuth/createProjectedAgentLocalAuthPlugin';
-import type { BundledAgentUiBehaviorDescriptor } from '@/agents/registry/generatedBundledPluginEntries.uiBehaviorOverrides';
-import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     resolveBundledAgentUiBehaviorProjection,
-    type AgentUiBehavior,
-} from '@/agents/registry/registryUiBehavior';
+    type BundledAgentUiBehaviorProjection,
+} from '@/agents/registry/agentUiBehaviorProjection';
 import type {
     MergedBackendProjectionEntry,
     MergedProviderProjectionEntry,
@@ -27,6 +30,9 @@ import type { AgentLocalAuthPlugin } from '@/agents/catalog/localAuth/agentLocal
 import { t } from '@/text';
 import { LEGACY_COMPAT_PRIMARY_AGENT_ID_NORMALIZED } from './legacyCompatAgents';
 import { resolveBackendTargetKeyV2 } from './backendTargetKeyV2';
+import { BackendTargetKeyV2Schema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import {
     getAgentBackendCompatibilityTargetKeys,
     readBackendTargetEnabled,
@@ -58,11 +64,14 @@ export type ResolvedAgentCatalogEntry = Readonly<{
      * Bundled presentation behavior projected only through an explicit
      * built-in backing Agent. `agentId` remains the external Agent identity.
      */
-    descriptor: BundledAgentUiBehaviorDescriptor | null;
-    behavior: AgentUiBehavior | null;
+    descriptor: BundledAgentUiBehaviorProjection['descriptor'] | null;
+    behavior: BundledAgentUiBehaviorProjection['behavior'] | null;
     authPlugin: AgentLocalAuthPlugin | null;
     /** Exact public CLI declaration; bundled facts do not grant execution. */
     cli?: PluginAgentCliMetadata | null;
+    /** Declared lifecycle facts for presentation; bundled fallback never grants execution. */
+    capabilities?: PluginAgentCapabilitiesV2 | null;
+    sessionModeDescriptor?: AgentSessionModeDescriptor | null;
     /** Exact data-only registry identities; no executable selection authority. */
     acpRegistryIds?: readonly string[];
     cliAuthBackgroundCheckSafe: boolean;
@@ -75,11 +84,21 @@ const CANONICAL_AGENT_ID_BY_NORMALIZED = new Map<string, AgentId>(
 );
 
 function normalizeAgentId(agentId: string | null | undefined): string {
-    const trimmed = String(agentId ?? '').trim();
+    let trimmed = String(agentId ?? '').trim();
     if (!trimmed) return '';
+    const selectedKey = trimmed.includes(':') ? BackendTargetKeyV2Schema.safeParse(trimmed) : null;
+    if (selectedKey?.success) {
+        const target = parseBackendTargetKeyV2(selectedKey.data);
+        if (target.kind === 'backend') trimmed = target.backendId;
+        else if (!target.definitionId) trimmed = resolveBundledAgentIdFromContributionIdentity(target.identity)
+            ?? buildQualifiedPluginContributionKey(target.identity);
+    }
+    trimmed = normalizeBundledAgentRoutingId(trimmed);
     if (isBundledAgentId(trimmed)) return trimmed;
     return CANONICAL_AGENT_ID_BY_NORMALIZED.get(trimmed.toLowerCase()) ?? trimmed;
 }
+
+export { normalizeAgentId as normalizeAgentCatalogId };
 
 function readMergedProviderProjection(
     agentId: string,
@@ -93,6 +112,16 @@ function readMergedBackendProjection(
     mergedBackendProjectionById?: Readonly<Record<string, MergedBackendProjectionEntry>> | null,
 ): MergedBackendProjectionEntry | null {
     return mergedBackendProjectionById?.[backendId] ?? null;
+}
+
+/** A retained carrier id may also name an unrelated configured backend. */
+export function readAgentOwnedBackendProjection(
+    agentId: string,
+    backendId: string,
+    mergedBackendProjectionById?: Readonly<Record<string, MergedBackendProjectionEntry>> | null,
+): MergedBackendProjectionEntry | null {
+    const projected = readMergedBackendProjection(backendId, mergedBackendProjectionById);
+    return projected?.agentId === agentId ? projected : null;
 }
 
 function readFallbackSingleBackendProjectionForAgent(
@@ -115,7 +144,7 @@ function readSettingsBackendProjectionForAgent(
         ? mergedProviderProjection.settingsBackendId.trim()
         : '';
     if (explicitSettingsBackendId) {
-        return readMergedBackendProjection(explicitSettingsBackendId, mergedBackendProjectionById);
+        return readAgentOwnedBackendProjection(agentId, explicitSettingsBackendId, mergedBackendProjectionById);
     }
 
     if (mergedProviderProjection) {
@@ -204,9 +233,6 @@ export function resolveAgentCatalogTitle(
         return primaryMergedBackendProjection.title;
     }
 
-    const core = getAgentCore(agentId);
-    if (core) return t(core.displayNameKey);
-
     return formatAgentLikeIdForDisplay(agentId);
 }
 
@@ -292,6 +318,10 @@ function resolveProviderEnabled(
         mergedProviderProjectionById?: Readonly<Record<string, MergedProviderProjectionEntry>> | null;
     }>,
 ): boolean | null {
+    // A loaded daemon catalog owns the admitted set. Bundled declarations keep
+    // display continuity, but cannot restore a contribution the daemon omitted.
+    if (params.mergedProviderProjectionById != null && isBundledAgentId(agentId)
+        && !readMergedProviderProjection(agentId, params.mergedProviderProjectionById)) return false;
     if (!backendTargetKey) return null;
     const targetKey = backendTargetKey;
     return readBackendTargetEnabled({
@@ -371,7 +401,7 @@ export function getResolvedAgentCatalogEntries(params: Readonly<{
         mergedBackendProjectionById: params.mergedBackendProjectionById,
         mergedProviderProjectionById: params.mergedProviderProjectionById,
     }).map((agentId) => resolveAgentCatalogProjection(agentId, params));
-    if (params.acpCatalogSnapshot?.status === 'ready') {
+    if (params.acpCatalogSnapshot?.status === 'ready' || params.acpCatalogSnapshot?.status === 'partial') {
         entries.push(...params.acpCatalogSnapshot.record.definitions.map(definition =>
             resolveConfiguredAcpAgentCatalogProjection(definition, params)));
     }
@@ -423,9 +453,9 @@ export function resolveAgentCatalogProjection(agentId: string, params: Readonly<
     const behaviorProjection = resolveBundledAgentUiBehaviorProjection(behaviorProviderId);
     const iconAgentId = resolveProviderIconAgentId(normalizedProviderId, mergedProviderProjection, settingsBackendProjection);
     // A current daemon declaration wins, including explicit removals. Only a
-    // canonical bundled Agent without a daemon row uses admitted static facts.
-    const declaration = !mergedProviderProjection && isBuiltIn && isBundledAgentId(normalizedProviderId)
-        ? BUNDLED_CANONICAL_AGENT_DECLARATIONS[normalizedProviderId] : null;
+    // canonical bundled Agent without a daemon row uses static display facts.
+    const declaration = !mergedProviderProjection && isBuiltIn
+        ? getBundledAgentDeclaration(normalizedProviderId) : null;
     const identity = mergedProviderProjection?.identity ?? declaration?.identity ?? null;
     const backendTargetKey = resolveProviderTargetKeyFromSettingsBackend(
         normalizedProviderId,
@@ -457,6 +487,12 @@ export function resolveAgentCatalogProjection(agentId: string, params: Readonly<
         behavior: behaviorProjection?.behavior ?? null,
         authPlugin: resolveAgentLocalAuthPlugin(normalizedProviderId, behaviorProviderId, mergedProviderProjection, isBuiltIn),
         cli: mergedProviderProjection?.cli ?? declaration?.cli ?? null,
+        capabilities: mergedProviderProjection
+            ? mergedProviderProjection.capabilities ?? null
+            : declaration?.capabilities ?? null,
+        sessionModeDescriptor: mergedProviderProjection
+            ? mergedProviderProjection.sessionModeDescriptor ?? null
+            : getAgentSessionModeDescriptor(normalizedProviderId),
         acpRegistryIds: mergedProviderProjection?.acpRegistryIds ?? declaration?.acpRegistryIds ?? [],
         cliAuthBackgroundCheckSafe: resolveCliAuthBackgroundCheckSafe(normalizedProviderId, mergedProviderProjection),
         connectedAccounts: mergedProviderProjection?.connectedAccounts ?? declaration?.connectedAccounts.map((purpose) => ({

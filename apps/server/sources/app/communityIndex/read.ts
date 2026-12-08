@@ -1,0 +1,161 @@
+import type { Prisma } from '@prisma/client';
+import {
+    HAPPIER_COMMUNITY_SOURCE_ID,
+    type HappierCatalogV1,
+    type RegistryAssetPackListingV1,
+    type RegistryAssetPackPayloadV1,
+    type RegistryItemPayloadV1,
+    type RegistryItemSummaryV1,
+    type RegistryItemV1,
+} from '@happier-dev/protocol/registries';
+
+import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
+
+const versionFields = {
+    id: true, version: true, changelog: true, createdAt: true, assetPackMetadata: true,
+} satisfies Prisma.CommunityIndexVersionSelect;
+const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
+const listingFields = {
+    slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true,
+    publisher: { select: { _count: { select: { communityIndexFollowers: true } } } },
+    _count: { select: { uses: true, likes: true } },
+} satisfies Prisma.CommunityIndexListingSelect;
+
+const notFound = { status: 'not_found' } as const;
+type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
+type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
+type IfNoneMatch = string | string[] | undefined;
+
+function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
+    if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
+    if (listing?.status === 'live' || allowRetained && listing?.status === 'erased') return null;
+    return notFound;
+}
+
+function summaryForVersion(
+    listing: Prisma.CommunityIndexListingGetPayload<{ select: typeof listingFields }>,
+    version: Prisma.CommunityIndexVersionGetPayload<{ select: typeof versionFields }>,
+): RegistryItemSummaryV1 {
+    return {
+        sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+        kind: listing.kind as RegistryItemSummaryV1['kind'],
+        itemId: listing.slug,
+        title: listing.title,
+        description: listing.summary,
+        version: version.version,
+        publisher: {
+            name: listing.publisherByline,
+            ...(listing.publisherAccountId ? { accountId: listing.publisherAccountId } : {}),
+        },
+        license: listing.license,
+        updatedAt: listing.updatedAt.getTime(),
+        ...(version.assetPackMetadata === null ? {} : {
+            assetPackMetadata: version.assetPackMetadata as RegistryAssetPackListingV1,
+        }),
+        adoption: {
+            uses: listing._count.uses,
+            likes: listing._count.likes,
+            followers: listing.publisher?._count.communityIndexFollowers ?? 0,
+        },
+    };
+}
+
+function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
+    const etag = makeHttpEntityTag(JSON.stringify(value));
+    if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
+    return { status: 'ready', etag, value };
+}
+
+export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promise<Conditional<HappierCatalogV1>> {
+    return inReadSnapshot(async tx => {
+        const items = (await readLiveListingSummaries(tx)).map(summary => ({ summary }));
+        return conditional({ v: 1, kind: 'happier-catalog', items }, ifNoneMatch);
+    });
+}
+
+async function readLiveListingSummaries(tx: Tx, filter?: Prisma.CommunityIndexListingWhereInput): Promise<RegistryItemSummaryV1[]> {
+    const listings = await tx.communityIndexListing.findMany({
+        where: { ...filter, status: 'live' },
+        orderBy: { slug: 'asc' },
+        select: { ...listingFields, versions: { select: versionFields, take: 1, orderBy: versionOrder } },
+    });
+    return listings.flatMap(listing => listing.versions.map(version => summaryForVersion(listing, version)));
+}
+
+export async function readFollowedCommunityIndexListings(followerAccountId: string) {
+    return inReadSnapshot(async tx => ({
+        listings: await readLiveListingSummaries(tx, {
+            publisher: { communityIndexFollowers: { some: { followerAccountId } } },
+        }),
+    }));
+}
+
+export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNoneMatch) {
+    return inReadSnapshot(async tx => {
+        const listing = await tx.communityIndexListing.findUnique({
+            where: { slug },
+            select: {
+                ...listingFields, markdownDescription: true, galleryKeys: true, cover: true,
+                status: true, restrictionReason: true,
+                versions: { select: versionFields, orderBy: versionOrder },
+            },
+        });
+        const unavailable = availability(listing);
+        const latest = listing?.versions[0];
+        if (unavailable || !listing || !latest) return unavailable ?? notFound;
+        return conditional({
+            status: 'live' as const,
+            summary: summaryForVersion(listing, latest),
+            markdownDescription: listing.markdownDescription,
+            galleryKeys: listing.galleryKeys as string[],
+            cover: listing.cover,
+            creatorAccountId: listing.publisherAccountId,
+            versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
+        }, ifNoneMatch);
+    });
+}
+
+function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
+    // Publication validates the full payload before inserting the immutable version.
+    return JSON.parse(Buffer.from(payloadBytes).toString('utf8')) as RegistryItemPayloadV1;
+}
+
+export async function readCommunityIndexVersion(slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch): Promise<Conditional<RegistryItemV1>> {
+    return inReadSnapshot(async tx => {
+        const listing = await tx.communityIndexListing.findUnique({
+            where: { slug },
+            select: { ...listingFields, status: true, restrictionReason: true,
+                versions: { where: { version }, select: versionFields, orderBy: versionOrder, take: 1 } },
+        });
+        const unavailable = availability(listing);
+        if (unavailable || !listing) return unavailable ?? notFound;
+        const exact = listing.versions[0];
+        // MySQL installations may use a case-insensitive index collation.
+        if (!exact || (version !== undefined && exact.version !== version)) return notFound;
+        const summary = summaryForVersion(listing, exact);
+        const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt]));
+        if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
+        const row = await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } });
+        return { status: 'ready', etag, value: {
+            summary, payload: decodeVersionPayload(row.payloadBytes), fetchedAt: exact.createdAt.getTime(),
+        } };
+    });
+}
+
+export async function readPublishedCommunityAssetPackInTx(
+    tx: Tx, input: Readonly<{ packId: string; version: string; allowRetained: boolean }>,
+): Promise<RegistryAssetPackPayloadV1 | null> {
+    const listing = await tx.communityIndexListing.findUnique({
+        where: { slug: input.packId },
+        select: { id: true, slug: true, kind: true, status: true, restrictionReason: true },
+    });
+    if (!listing || listing.slug !== input.packId || listing.kind !== 'asset' || availability(listing, input.allowRetained)) return null;
+    const version = await tx.communityIndexVersion.findUnique({
+        where: { listingId_version: { listingId: listing.id, version: input.version } },
+        select: { version: true, payloadBytes: true },
+    });
+    if (!version || version.version !== input.version) return null;
+    const payload = decodeVersionPayload(version.payloadBytes);
+    return payload.kind === 'asset' ? payload : null;
+}

@@ -1,4 +1,8 @@
 import { mergeSessionMetadataForStartup } from './mergeSessionMetadataForStartup';
+import { join } from 'node:path';
+import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { runAddedHostedSession } from './lifecycle/hostedSessionScope';
 import { describe, expect, it } from 'vitest';
 
 import type { Metadata } from '@/api/types';
@@ -14,22 +18,81 @@ import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY } from './sessionCo
 import { createDeferredStartupMetadataPlan } from './startup/createDeferredStartupMetadataPlan';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 const HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY =
     'HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_V1_JSON';
 
 function createMetadata(
-    options: Omit<Parameters<typeof createSessionMetadata>[0], 'launchControlMetadata'> &
-        Partial<Pick<Parameters<typeof createSessionMetadata>[0], 'launchControlMetadata'>>,
+    options: Omit<Parameters<typeof createSessionMetadata>[0], 'launchControlMetadata' | 'machineId'> &
+        Partial<Pick<Parameters<typeof createSessionMetadata>[0], 'launchControlMetadata' | 'machineId'>>,
 ) {
     return createSessionMetadata({
         ...options,
+        machineId: options.machineId ?? 'test-machine',
         launchControlMetadata:
             options.launchControlMetadata ?? captureSessionLaunchControlMetadata(),
     });
 }
 
 describe('createSessionMetadata', () => {
+    it('creates private owner metadata with the exact typed Team model source', () => {
+        const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: {
+            source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'selected-model',
+            resourceId: 'resource-1', teamId: 'team-1', expectedResourceRevision: 4, deliveryMode: 'brokered',
+        } });
+        const { metadata } = createMetadata({ flavor: 'codex', directory: '/repo', modelSelectionIntent: modelSelection });
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error(owner.unsupportedFields.join(','));
+        expect(owner.ownerMetadata.runtime?.modelSelectionIntentV2).toEqual(modelSelection);
+        expect(owner.ownerMetadata.runtime?.modelSelectionIntentV1).toBeUndefined();
+        expect(projectSessionSharedMetadataV1({ metadata })).not.toHaveProperty('modelSelectionIntentV2');
+    });
+    it('captures sandbox choice at birth without leaking it into the shared host environment', () => {
+        const processEnvironment = { HAPPIER_SESSION_NATIVE_SANDBOX: 'off' };
+        const launchControlMetadata = captureSessionLaunchControlMetadata({ processEnvironment });
+        const { metadata } = createMetadata({ flavor: 'codex', directory: '/repo', launchControlMetadata });
+        expect(metadata).toMatchObject({ nativeSandbox: 'off' });
+        expect(processEnvironment).not.toHaveProperty('HAPPIER_SESSION_NATIVE_SANDBOX');
+    });
+    it('preserves the retained Session sandbox choice when a runner attaches', () => {
+        const current = createTestMetadata({ nativeSandbox: 'on' });
+        const next = createTestMetadata({ nativeSandbox: 'off' });
+        expect(mergeSessionMetadataForStartup({ current, next, nowMs: 2, mode: 'attach' }))
+            .toMatchObject({ nativeSandbox: 'on' });
+        expect(mergeSessionMetadataForStartup({ current: createTestMetadata(), next, nowMs: 2, mode: 'attach' }))
+            .not.toHaveProperty('nativeSandbox');
+    });
+    it('publishes each hosted Session home alongside its own expanded workspace', async () => {
+        await Promise.all(['first', 'second'].map(name => {
+            const home = process.platform === 'win32' ? `C:\\Users\\${name}` : `/home/${name}`;
+            return runAddedHostedSession({ environment: { HOME: home, USERPROFILE: home }, workingDirectory: home, end: () => undefined }, async () => {
+                await Promise.resolve();
+                const { metadata } = createMetadata({ flavor: 'claude', directory: '~/project' });
+                expect(metadata).toMatchObject({ homeDir: home, path: join(home, 'project') });
+            });
+        }));
+    });
+    it('uses only admitted face birth facts and never inherits a replay source face', () => {
+        const source = createTestMetadata({ bot: { kind: 'bot' }, botFace: { seed: 'source-face' }, createdAsBot: true });
+        expect(applyInitialSessionCreationFactsToMetadata(source, {})).not.toHaveProperty('botFace');
+        const identity = { bot: { kind: 'bot' as const }, botFace: { body: 'crab' as const, seed: 'draft-preview' }, createdAsBot: true as const };
+        const born = applyInitialSessionCreationFactsToMetadata(source, { identity, memoryEnabled: false });
+        expect(born).toMatchObject({ ...identity, work: { memoryEnabled: false } });
+        expect(projectSessionSharedMetadataV1({ metadata: born })).toMatchObject({ bot: identity.bot, botFace: identity.botFace });
+    });
+    it('keeps the selected approval profile in private owner runtime metadata at birth', () => {
+        for (const approvalProfileId of ['builtin:apply-safe', null]) {
+            const metadata = buildCommittedLaunchMetadata({ options: { approvalProfileId }, directory: '/repo' });
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error(owner.unsupportedFields.join(','));
+            expect(owner.ownerMetadata.runtime).toMatchObject({ approvalProfileId });
+            expect(projectSessionSharedMetadataV1({ metadata })).not.toHaveProperty('approvalProfileId');
+            expect(applyInitialSessionCreationFactsToMetadata({ approvalProfileId: 'parent-profile' }, { approvalProfileId }))
+                .toMatchObject({ approvalProfileId });
+        }
+    });
     it('commits private authoring origin at birth beside resolved worker context', () => {
         const authoringOrigin = { kind: 'project' as const, accountId: 'original-account',
             workspace: { serverId: 'original-home', workspaceId: 'original-workspace', machineId: 'original-machine', rootPath: '/private/original' }, page: 'scripts' as const };
@@ -43,6 +106,19 @@ describe('createSessionMetadata', () => {
         expect(applyInitialSessionCreationFactsToMetadata(createTestMetadata({ work: { memoryEnabled: true } }), options).work)
             .toMatchObject({ authoringOriginV1: authoringOrigin });
     });
+    it('marks a managed directory at birth, before any runner starts', () => {
+        // A Bot whose runner never starts (a refused first turn) keeps only its birth metadata; without
+        // the marker its private allocation reads as a user folder named by its 64-hex digest.
+        const managed = buildCommittedLaunchMetadata({ options: { directoryKind: 'managed' }, directory: '/state/session-directories/a' });
+        expect(managed).toMatchObject({ path: '/state/session-directories/a', sessionDirectoryV1: { v: 1, kind: 'managed' } });
+        const owner = createSessionOwnerMetadataV1({ metadata: managed });
+        if (!owner.ok) throw new Error(owner.unsupportedFields.join(','));
+        expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: projectSessionSharedMetadataV1({ metadata: managed }), ownerMetadata: owner.ownerMetadata }))
+            .toMatchObject({ sessionDirectoryV1: { v: 1, kind: 'managed' } });
+
+        const path = buildCommittedLaunchMetadata({ options: { directoryKind: 'path' }, directory: '/repo' });
+        expect(path).not.toHaveProperty('sessionDirectoryV1');
+    });
     it('keeps actual checkout branch private at birth and preserves detached observations on attach', () => {
         for (const branchName of ['feature/actual', null]) {
             const correspondence = buildSessionCreationCorrespondence({
@@ -52,7 +128,7 @@ describe('createSessionMetadata', () => {
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     checkout: { kind: 'git_worktree', finalDirectory: '/checkout', baseRef: 'main', branchMode: 'new', branchName } },
             });
-            const metadata = buildCommittedLaunchMetadata({ options: { directory: '/checkout', sessionCreationCorrespondence: correspondence }, directory: '/checkout' });
+            const metadata = buildCommittedLaunchMetadata({ options: { sessionCreationCorrespondence: correspondence }, directory: '/checkout' });
             expect(metadata.machineId).toBe('machine-1');
             expect(metadata).toHaveProperty('branch', branchName);
             const owner = createSessionOwnerMetadataV1({ metadata });
@@ -75,7 +151,7 @@ describe('createSessionMetadata', () => {
                 next: { ...createTestMetadata(), path: '/replacement-checkout' }, mode: 'attach', nowMs: 1,
                 attachMetadataIdentityPolicy: 'replace_with_runtime_identity' })).not.toHaveProperty('branch');
         }
-        expect(buildCommittedLaunchMetadata({ options: { directory: '/ordinary' }, directory: '/ordinary' })).not.toHaveProperty('branch');
+        expect(buildCommittedLaunchMetadata({ options: {}, directory: '/ordinary' })).not.toHaveProperty('branch');
     });
     it('preserves the observation through equivalent Windows and sandbox paths, not another physical checkout', () => {
         const current = createTestMetadata({ machineId: 'machine-1', path: '~\\repo', homeDir: 'C:\\Users\\Alice', branch: 'feature/actual' });
@@ -496,11 +572,43 @@ describe('createSessionMetadata', () => {
         const mcp = { v: 1 as const, managedServersEnabled: false, forceIncludeServerIds: ['server-a'], forceExcludeServerIds: ['server-b'] };
         const skills = { v: 1 as const, forceIncludeSkillIds: ['lint'], forceExcludeSkillIds: ['review'], excludeNativeSkillNames: ['native'] };
         const metadata = buildCommittedLaunchMetadata({
-            directory: '/project', options: { directory: '/project', machineId: 'machine-1', capabilitySelection: { mcp, skills } },
+            directory: '/project', options: { machineId: 'machine-1', capabilitySelection: { mcp, skills } },
         });
         expect(metadata).toMatchObject({ machineId: 'machine-1', mcpSelectionV1: mcp, skillSelectionV1: skills });
         expect(metadata).not.toHaveProperty('mcpSelectionRestartRequiredV1');
         expect(metadata).not.toHaveProperty('skillSelectionRestartRequiredV1');
+    });
+
+    it('preserves the exact accepted native Team witness through committed birth and runner attach', () => {
+        const nativeDelivery = { managedId: 'managed', controllerInstallationId: 'controller-installation',
+            guestInstallationId: 'guest-installation', bindingKey: 'binding', placeholderRef: 'placeholder',
+            sourceRevision: 'source-1', providerTicket: 't'.repeat(43) };
+        const current = createTestMetadata(buildCommittedLaunchMetadata({ directory: '/project', options: {
+            modelSelection: { v: 1, updatedAt: 123,
+                ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' } },
+            teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
+                expectedResourceRevision: 1, deliveryMode: 'vendor-native', nativeDelivery }],
+        } }));
+        expect(current).toMatchObject({ modelSelectionIntentV2: { ref: { source: 'team_resource', nativeDelivery } } });
+        const next = createMetadata({ flavor: 'codex', machineId: 'machine-1' }).metadata;
+        expect(mergeSessionMetadataForStartup({ current, next, mode: 'attach', nowMs: 124 }))
+            .toMatchObject({ modelSelectionIntentV2: { ref: { source: 'team_resource', nativeDelivery } } });
+        const pending = createTestMetadata(buildCommittedLaunchMetadata({ directory: '/project', options: {
+            modelSelection: { v: 1, updatedAt: 123,
+                ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6-luna' } },
+            teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
+                expectedResourceRevision: 1, deliveryMode: 'vendor-native' }],
+        } }));
+        const accepted = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource', teamId: 'team',
+            expectedResourceRevision: 1, deliveryMode: 'vendor-native' as const, nativeDelivery,
+            providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-6-luna',
+                nativeSource: { sourceRevision: nativeDelivery.sourceRevision, providerTicket: nativeDelivery.providerTicket } } };
+        expect(mergeSessionMetadataForStartup({ current: pending, next, mode: 'attach', nowMs: 124,
+            acceptedTeamCredentialBinding: accepted }))
+            .toMatchObject({ modelSelectionIntentV2: { updatedAt: 123, ref: { nativeDelivery } } });
+        expect(mergeSessionMetadataForStartup({ current: pending, next, mode: 'attach', nowMs: 124,
+            acceptedTeamCredentialBinding: { ...accepted, providerModelSelection: { ...accepted.providerModelSelection, modelId: 'another-model' } } }))
+            .not.toHaveProperty('modelSelectionIntentV2.ref.nativeDelivery');
     });
 
     it('preserves brokered connected-service selection through committed birth and runner attach', () => {
@@ -510,7 +618,7 @@ describe('createSessionMetadata', () => {
             },
         } };
         const current = createTestMetadata(buildCommittedLaunchMetadata({ directory: '/project', options: {
-            directory: '/project', connectedServices, connectedServicesUpdatedAt: 123,
+            connectedServices, connectedServicesUpdatedAt: 123,
         } }));
         expect(current).toMatchObject({ connectedServices, connectedServicesUpdatedAt: 123 });
         const next = createMetadata({ flavor: 'claude', machineId: 'machine-1' }).metadata;
@@ -665,6 +773,27 @@ describe('createSessionMetadata', () => {
         } as any);
 
         expect(metadata.path).toBe('/tmp/happier-explicit-directory');
+    });
+
+    it('joins the accepted physical Project from a logical native Session directory', async () => {
+        const scratch = await mkdtemp(join(tmpdir(), 'happier-session-project-alias-'));
+        try {
+            const physical = join(await realpath(scratch), 'workspace');
+            await mkdir(physical);
+            const logical = join(scratch, 'logical-workspace');
+            await symlink(physical, logical, process.platform === 'win32' ? 'junction' : 'dir');
+            const workspace = { id: 'accepted-checkout', serverId: 'home', machineId: 'machine-1', rootPath: physical, createdAtMs: 1 };
+            const observations = [undefined, logical].map(machineWorkspacePath => {
+                const { metadata } = createMetadata({ flavor: 'codex', machineId: 'machine-1', directory: logical,
+                    launchControlMetadata: { ...captureSessionLaunchControlMetadata({ explicitEnvironment: {}, processEnvironment: {} }),
+                        ...(machineWorkspacePath === undefined ? {} : { machineWorkspacePath }) },
+                });
+                return { path: metadata.path, association: resolveSessionProjectKeyV1(metadata, 'home', [workspace]) };
+            });
+            expect(observations).toEqual([undefined, logical].map(() => ({ path: logical,
+                association: { kind: 'resolved', projectKey: { serverId: 'home', projectKey: workspace.id }, ref: workspace },
+            })));
+        } finally { await rm(scratch, { recursive: true, force: true }); }
     });
 
     it('publishes the agent and machine workspace roots captured at daemon launch', () => {

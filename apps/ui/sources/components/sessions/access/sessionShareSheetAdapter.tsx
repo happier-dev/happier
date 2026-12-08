@@ -1,12 +1,14 @@
+import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption, SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
-import { ShareRowAction } from '@/components/sharing/ShareGrantRow';
+import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { ShareSheetAdapter, ShareSheetSectionContext } from '@/components/sharing/shareSheetTypes';
 import type { SessionCollaborationHandoff } from '@/components/sessions/collaboration/sessionCollaborationIntent';
 import { t } from '@/text';
@@ -25,9 +27,29 @@ function SessionContextMark(): React.ReactElement {
     return <Icon name="house" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />;
 }
 
-function SessionContextOptionMark(props: Readonly<{ personal: boolean }>): React.ReactElement {
+/** The template's mark, as the Info Template row and the header menu draw it, so this row joins the sheet's leading column. */
+function TemplateMark(): React.ReactElement {
     const { theme } = useUnistyles();
-    return <Icon name={props.personal ? 'lock' : 'users'} size={ICON_SIZE.lg} color={theme.colors.text.secondary} />;
+    return <Icon name="file-text" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />;
+}
+
+/** Collaboration's own mark, as the Session header menu draws its entry, so this row joins the sheet's leading column. */
+function CollaborationMark(): React.ReactElement {
+    const { theme } = useUnistyles();
+    return <Icon name="users" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />;
+}
+
+function SessionChoiceCaret(props: Readonly<{ open?: boolean }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return <Icon name={props.open ? 'caret-up' : 'caret-down'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+}
+
+/** Private is the lock; a Team choice is that Team's own mark, as its Share row and the Teams directory draw it. */
+function SessionContextOptionMark(props: Readonly<{ teamId: string | null; label: string }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return props.teamId === null
+        ? <Icon name="lock" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />
+        : <Avatar id={props.teamId} square size={ICON_SIZE.lg} monogram={props.label} />;
 }
 
 function SessionContextReasonMark(): React.ReactElement {
@@ -56,7 +78,7 @@ function SessionAccessDelegationControl(props: Readonly<{
             accessibilityLabel={`${row.principal.accessibilityLabel}, ${t('session.access.delegation')}`}
             onValueChange={(value) => actions.setPermissionDelegation(row.grant, value)} /> :
             <Text style={styles.secondary}>{delegation.value ? t('common.on') : t('common.off')}</Text>}
-        {delegation.kind === 'locked' ? <ShareRowAction label={delegation.reason.message}
+        {delegation.kind === 'locked' ? <ShareRowAction useHost={useShareGrantRowPresentation} label={delegation.reason.message}
             testID={id('delegation-reason')} onPress={() => actions.explain(delegation.reason)} /> : null}
     </View>;
 }
@@ -93,7 +115,7 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
         onSelect: encryption.reason ? () => { if (encryption.reason) actions.explain(encryption.reason); } : undefined,
         ...(encryption.actionLabel && !prepareOnGrants ? {
             rightAccessoryOutsidePressable: true,
-            rightAccessory: () => <ShareRowAction label={encryption.actionLabel ?? ''}
+            rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={encryption.actionLabel ?? ''}
                 testID={`${idPrefix}session-access-prepare`} onPress={() => actions.prepareAccess()} />,
         } : {}),
     }, {
@@ -102,6 +124,8 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
         label: encryption.showAllLabel,
         accessibilityLabel: encryption.showAllLabel,
         icon: () => <SessionEncryptionMark people />,
+        // A disclosure, so it carries the caret that says it opens the list below it.
+        rightAccessory: () => <SessionChoiceCaret open={encryption.recipientsView === 'all'} />,
         onSelect: actions.toggleAllRecipients,
     }];
     if (recipients) {
@@ -120,7 +144,7 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
                 // The projection already decided which rows a repeated delivery could change.
                 ...(row.actionLabel && !mapped && !encryption.actionLabel && isSessionAccessEditable(model) ? {
                     rightAccessoryOutsidePressable: true,
-                    rightAccessory: () => <ShareRowAction label={row.actionLabel ?? ''}
+                    rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={row.actionLabel ?? ''}
                         testID={`${idPrefix}session-access-reprepare-${row.recipientAccountId}`}
                         disabled={encryption.progressLabel !== undefined}
                         onPress={() => actions.prepareAccess(row.recipientAccountId)} />,
@@ -130,7 +154,7 @@ function buildEncryptionSection(model: SessionAccessEditorModel, actions: Sessio
         if (recipients.loading) options.push({ id: 'encryption-recipients-loading', label: t('common.loading'), loading: true, disabled: true });
         if (recipients.error) options.push({ id: 'encryption-recipients-error', label: recipients.error.message,
             rightAccessoryOutsidePressable: true,
-            rightAccessory: () => <ShareRowAction label={t('common.retry')}
+            rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.retry')}
                 testID={`${idPrefix}session-access-recipients-retry`} onPress={actions.loadMoreRecipients} /> });
         else if (encryption.recipientsView === 'all' && recipients.hasMore && !recipients.loading) options.push({
             id: 'encryption-recipients-more',
@@ -158,11 +182,14 @@ export function isSessionAccessEditable(model: SessionAccessEditorModel): boolea
 export function createSessionShareSheetAdapter(input: Readonly<{
     model: SessionAccessEditorModel;
     actions: SessionAccessEditorActions;
+    /** The typed search, read when the handoff is chosen. */
+    readQuery: () => string;
     /** The Session's in-app route; absent for a session that doesn't exist yet. */
     linkPath?: string;
     responsibleAccountId?: string | null;
     publicLink?: ShareSheetAdapter['publicLink'];
     onOpenFullSurface?: (handoff: SessionCollaborationHandoff) => void;
+    onGiveBotCopy?: () => void;
 }>): ShareSheetAdapter<SessionAccessGrantRowModel> {
     const { model, actions } = input;
     const encryptionForGrant = (row: SessionAccessGrantRowModel): SessionAccessEncryptionRecipientRowModel | undefined => {
@@ -195,7 +222,7 @@ export function createSessionShareSheetAdapter(input: Readonly<{
         renderGrantDetails: (row, context) => {
             const recipient = encryptionForGrant(row);
             return <>
-                {recipient?.actionLabel && context.editable && (!model.encryption?.actionLabel || canPrepareThroughGrantRows(model)) ? <ShareRowAction label={recipient.actionLabel}
+                {recipient?.actionLabel && context.editable && (!model.encryption?.actionLabel || canPrepareThroughGrantRows(model)) ? <ShareRowAction useHost={useShareGrantRowPresentation} label={recipient.actionLabel}
                     testID={`${context.idPrefix}session-access-reprepare-${recipient.recipientAccountId}`}
                     disabled={model.encryption?.progressLabel !== undefined}
                     onPress={() => actions.prepareAccess(recipient.recipientAccountId)} /> : null}
@@ -218,34 +245,55 @@ export function createSessionShareSheetAdapter(input: Readonly<{
                     id: 'session-context', testID: `${idPrefix}session-access-context`,
                     label: t('session.access.context'), subtitle: current?.label,
                     icon: () => <SessionContextMark />, onSelect: () => onExpand('session-context'),
+                    // A choice, so it carries the select caret every other choice trigger has.
+                    rightAccessory: () => <SessionChoiceCaret />,
                     expandedContentInset: 'none',
-                    expandedContent: () => <View>{context.options.map((option) => <Item
-                        key={option.teamId ?? 'personal'}
-                        testID={`${idPrefix}session-access-context-${option.teamId ?? 'personal'}`}
-                        // Each choice carries its mark so its title lines up with every other row's title.
-                        icon={<SessionContextOptionMark personal={option.teamId === null} />}
-                        title={option.label} subtitle={option.blockedReason?.message}
-                        selected={option.teamId === context.primaryTeamId}
-                        loading={context.operation === 'saving' && option.teamId === (context.confirmation?.teamId ?? context.primaryTeamId)}
-                        disabled={!editable || context.operation === 'saving'}
-                        onPress={() => option.blockedReason ? actions.explain(option.blockedReason) : actions.setContext(option.teamId)}
-                        showChevron={false}
-                        rightElement={option.teamId === context.primaryTeamId ? <Icon name="check" /> : undefined}
-                    />)}</View>,
+                    expandedContent: () => <View>{context.options.map((option) => {
+                        const reason = option.blockedReason;
+                        // A choice refused with its own way forward (the sign-in a Team needs) says it whole under its
+                        // name and offers that step where its check would be, as the Share Team row does.
+                        // The row under the context already says this reason: equal reasons may be separate objects.
+                        const statedUnderContext = contextReason !== undefined && reason !== undefined
+                            && reason.code === contextReason.code && reason.message === contextReason.message;
+                        const resolution = option.teamId === context.primaryTeamId || statedUnderContext ? undefined : reason?.action;
+                        return <Item
+                            key={option.teamId ?? 'personal'}
+                            testID={`${idPrefix}session-access-context-${option.teamId ?? 'personal'}`}
+                            // Each choice carries its mark so its title lines up with every other row's title.
+                            icon={<SessionContextOptionMark teamId={option.teamId} label={option.label} />}
+                            title={option.label} subtitle={statedUnderContext ? undefined : reason?.message} subtitleLines={0}
+                            selected={option.teamId === context.primaryTeamId}
+                            loading={context.operation === 'saving' && option.teamId === (context.confirmation?.teamId ?? context.primaryTeamId)}
+                            disabled={!editable || context.operation === 'saving'}
+                            onPress={() => resolution ? resolution.onPress()
+                                : reason ? actions.explain(reason) : actions.setContext(option.teamId)}
+                            showChevron={false}
+                            rightElementOutsidePressable={resolution !== undefined}
+                            rightElement={option.teamId === context.primaryTeamId ? <Icon name="check" />
+                                : resolution ? <ShareRowAction useHost={useShareGrantRowPresentation} label={resolution.label}
+                                    testID={`${idPrefix}session-access-context-${option.teamId ?? 'personal'}-action`}
+                                    onPress={resolution.onPress} />
+                                : undefined}
+                        />;
+                    })}</View>,
                 }, ...(contextReason ? [{
                     // The one place the Home's refusal is said: under the context that causes it.
                     id: 'session-context-reason', testID: `${idPrefix}session-access-context-reason`,
                     label: contextReason.message, icon: () => <SessionContextReasonMark />,
-                    onSelect: () => actions.explain(contextReason),
+                    // A reason with its own way forward (the sign-in a Team needs) says it whole and offers that step.
+                    ...(contextReason.action ? { labelLines: 0, rightAccessoryOutsidePressable: true,
+                        rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={contextReason.action!.label}
+                            testID={`${idPrefix}session-access-context-reason-action`} onPress={contextReason.action!.onPress} /> } : {}),
+                    onSelect: () => contextReason.action ? contextReason.action.onPress() : actions.explain(contextReason),
                 }] : [])] });
                 const confirmation = context.confirmation;
                 if (confirmation) afterAccess.push({ kind: 'static', id: 'context-confirmation', title: confirmation.label, options: [
                     ...confirmation.consequences.map((consequence, index) => ({ id: `context-consequence:${index}`, label: consequence, disabled: true })),
                     { id: 'context-confirmation-actions', label: confirmation.label, rightAccessoryOutsidePressable: true,
                         rightAccessory: () => <View style={styles.contextActions}>
-                            <ShareRowAction label={t('common.continue')} testID={`${idPrefix}session-access-context-confirm`}
+                            <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.continue')} testID={`${idPrefix}session-access-context-confirm`}
                                 disabled={context.operation === 'saving'} onPress={actions.confirmContext} />
-                            <ShareRowAction label={t('common.cancel')} testID={`${idPrefix}session-access-context-cancel`}
+                            <ShareRowAction useHost={useShareGrantRowPresentation} label={t('common.cancel')} testID={`${idPrefix}session-access-context-cancel`}
                                 disabled={context.operation === 'saving'} onPress={actions.cancelContext} />
                         </View> },
                 ] });
@@ -266,12 +314,21 @@ export function createSessionShareSheetAdapter(input: Readonly<{
                 ...(historical.error ? { subtitle: historical.error.message } : {}),
                 loading: historical.updating,
                 rightAccessoryOutsidePressable: true,
-                rightAccessory: () => <ShareRowAction label={t('session.access.historicalLayoutUpdate')}
+                rightAccessory: () => <ShareRowAction useHost={useShareGrantRowPresentation} label={t('session.access.historicalLayoutUpdate')}
                     testID={`${idPrefix}session-access-historical-layout-update`}
                     disabled={historical.updating || !editable} onPress={update} /> });
             if (model.content.phase === 'initial' || model.content.phase === 'refreshing') notices.push({ id: 'loading', label: t('common.loading'), loading: true, disabled: true });
-            if (model.content.issue) notices.push({ id: 'issue', label: model.content.issue.message, onSelect: model.content.issue.retryable ? actions.retryContent : undefined,
-                rightAccessory: model.content.issue.retryable ? () => <Text>{t('common.retry')}</Text> : undefined });
+            const contentIssue = model.content.issue;
+            const contentRecovery = contentIssue?.action;
+            if (contentIssue) notices.push({
+                id: 'issue', label: contentIssue.message,
+                onSelect: contentIssue.retryable ? actions.retryContent : undefined,
+                rightAccessoryOutsidePressable: contentRecovery !== undefined,
+                rightAccessory: contentRecovery
+                    ? () => <ShareRowAction useHost={useShareGrantRowPresentation} label={contentRecovery.label}
+                        testID={`${idPrefix}session-access-content-recovery`} onPress={contentRecovery.onPress} />
+                    : contentIssue.retryable ? () => <Text>{t('common.retry')}</Text> : undefined,
+            });
             if (context?.error) notices.push({ id: 'context-issue', label: context.error.message });
             const readOnlyReason = model.readOnlyReason;
             if (readOnlyReason) notices.push({ id: 'read-only', label: readOnlyReason.message, onSelect: () => actions.explain(readOnlyReason) });
@@ -281,9 +338,15 @@ export function createSessionShareSheetAdapter(input: Readonly<{
             if (notice && !noticeShownAtContext) notices.push({ id: 'notice', label: notice.message,
                 onSelect: notice.action === 'clear_access' ? actions.clearAccess : () => { if (notice.reason) actions.explain(notice.reason); },
                 rightAccessoryOutsidePressable: notice.action === 'clear_access',
-                rightAccessory: notice.action === 'clear_access' ? () => <ShareRowAction label={t('session.access.private')}
+                rightAccessory: notice.action === 'clear_access' ? () => <ShareRowAction useHost={useShareGrantRowPresentation} label={t('session.access.private')}
                     testID={`${idPrefix}session-access-clear-draft`} onPress={actions.clearAccess} /> : undefined });
             const trailing: SelectionListSectionDescriptor[] = notices.length ? [{ kind: 'static', id: 'status', options: notices }] : [];
+            if (input.onGiveBotCopy) trailing.push({ kind: 'static', id: 'bot-template', options: [{
+                id: 'give-bot-copy', testID: `${idPrefix}session-access-give-bot-copy`,
+                label: t('botTemplates.giveCopyEllipsis'), subtitle: t('botTemplates.giveCopyDescription'),
+                icon: () => <TemplateMark />,
+                onSelect: input.onGiveBotCopy,
+            }] });
             // The anchored composer popover is otherwise a dead end on a wide desktop: this is its one
             // route into the same Collaboration destination with Access focused.
             const openFullSurface = input.onOpenFullSurface;
@@ -291,8 +354,9 @@ export function createSessionShareSheetAdapter(input: Readonly<{
                 id: 'open-collaboration',
                 testID: `${idPrefix}session-access-open-collaboration`,
                 label: t('session.access.openCollaboration'),
+                icon: () => <CollaborationMark />,
                 // The destination reloads the roster itself; what it cannot rebuild is what was typed.
-                onSelect: () => openFullSurface({ query: model.directory.query }),
+                onSelect: () => openFullSurface({ query: input.readQuery() }),
             }] });
             return { leading, afterAccess, trailing };
         },

@@ -1,3 +1,4 @@
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import * as React from 'react';
 
 import { getAgentCore, isBundledAgentId, resolveAgentIdFromCliDetectKey } from '@/agents/catalog/catalog';
@@ -15,6 +16,7 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
     selectProfile: (profileId: string) => void;
     canSelectProfile: (profileId: string) => boolean;
     profileAvailabilityById: ReadonlyMap<string, ProfileAvailability>;
+    profileLaunchFailure?: Readonly<{ profileId: string; message: string }> | null;
     clearProfileRouteParam: () => void;
 }>): Readonly<{
     profilesGroupTitles: Readonly<{ favorites: string; custom: string; builtIn: string }>;
@@ -35,6 +37,7 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
     }, [params.canSelectProfile]);
 
     const getProfileSubtitleExtra = React.useCallback((profile: { id: string }) => {
+        if (params.profileLaunchFailure?.profileId === profile.id) return params.profileLaunchFailure.message;
         const availability = params.profileAvailabilityById.get(profile.id) ?? { available: true };
         if (availability.available || !availability.reason) return null;
         if (availability.reason.startsWith('agent-not-ready:')) return t('common.unavailable');
@@ -49,12 +52,12 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
         if (availability.reason.startsWith('cli-not-detected:')) {
             const cli = availability.reason.split(':')[1];
             const agentFromCli = resolveAgentIdFromCliDetectKey(cli);
-            const displayNameKey = getAgentCore(agentFromCli ?? '')?.displayNameKey;
-            const cliLabel = displayNameKey ? t(displayNameKey) : cli;
+            const core = getAgentCore(agentFromCli ?? '');
+            const cliLabel = core ? formatAgentLikeIdForDisplay(core.id) : cli;
             return t('newSession.profileAvailability.cliNotDetected', { cli: cliLabel });
         }
         return availability.reason;
-    }, [params.profileAvailabilityById]);
+    }, [params.profileAvailabilityById, params.profileLaunchFailure]);
 
     const onPressProfile = React.useCallback((profile: { id: string }) => {
         if (!params.canSelectProfile(profile.id)) return;

@@ -11,7 +11,7 @@ import { DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happi
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
-import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, normalizePluginReleaseFactsV1 } from '@happier-dev/protocol/plugins/availability';
@@ -20,49 +20,368 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { registerDaemonContributionRegistryProjectionHandler } from './daemonContributionRegistryProjection';
+import { createDeferred } from '@/testkit/async/deferred';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { invokeAccountMachineSourceAction } from '@/plugins/runtime/invocation/actions/accountMachineActionTransport';
+import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import type { ActionSettlementV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 
 describe('mounted caller admission through the real contributed Action RPC', () => {
-    it.each(['ui', 'cli', 'page'] as const)('admits an external Account caller from %s to its declared source surface and refuses changed custody before effects', async callerSurface => {
+    it('keeps an Agent client Action delegated when its nested Machine read uses the Account transport', async () => {
+        const pluginId = 'acme.requester';
+        const machineId = 'machine-1';
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{
+                manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [
+                    { id: 'read', title: 'Read protected content', scopes: ['global'], surfaces: ['ui', 'plugin'],
+                        placementBindings: [], dangerLevel: 'safe', readOnly: true, execution: { target: 'daemon' } },
+                    { id: 'invoke', title: 'Invoke protected read', scopes: ['global'], surfaces: ['ui', 'agent'],
+                        placementBindings: [], dangerLevel: 'safe', execution: { target: 'client',
+                            client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } },
+                ] } }),
+                files: { 'daemon.mjs': `export function activate(api) {
+                    api.actions.register('read', (_input, context) => context.agentCaller || context.authority === 'account_automation'
+                        ? { status: 'refused' } : { status: 'ready', content: 'protected draft' });
+                }` },
+            }],
+            runtimeOptions: { resolveCurrentMachineId: () => machineId },
+        });
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => fixture.registry,
+                resolveInstalledPackages: async () => [],
+                resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_requester-home', machineId }),
+            });
+            const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            if (!handler) throw new Error('Expected contributed Action RPC');
+            const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+            const sourceCustody = fixture.registry.readPluginSourceCustody?.(pluginId);
+            const materializationRef = fixture.registry.resolveCurrentPluginMaterializationRef?.(pluginId);
+            if (!occurrenceId || !sourceCustody || !materializationRef) throw new Error('Expected admitted Client Action');
+            const run = (executionSurface: 'ui' | 'agent') => handler({
+                machineId, qualifiedActionId: `${pluginId}/read`, expectedContributorOccurrenceId: occurrenceId,
+                executionSurface, input: {}, invocation: { kind: 'clientPluginAction', clientActionBinding: {
+                    pluginId, contributionLocalId: 'invoke', occurrenceId, sourceCustody, materializationRef,
+                } },
+            }, { signal: new AbortController().signal, callerAuthority: 'present_user' });
+            expect(await run('ui')).toEqual({ ok: true, result: { status: 'ready', content: 'protected draft' } });
+            expect(await run('agent')).toEqual({ ok: true, result: { status: 'refused' } });
+        } finally { await fixture.dispose(); }
+    });
+
+    it.each(['succeeded', 'failed'] as const)('keeps confirmed live-only Channels consent in the mount when its Before Run %s', async state => {
+        const pluginId = 'happier.channels';
+        const localId = 'binding/set-enabled-v1';
+        const actionId = `${pluginId}/actions/${localId}`;
+        const machineId = 'channels-machine';
+        const serverIdentityId = 'srv_channels-home';
+        const manifest = createPluginManifestV2Fixture({ id: pluginId, contributes: {
+            ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Channels' } }],
+                views: [{ id: 'channels', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] },
+            actions: [{ id: localId, title: 'Change conversation binding enabled state', scopes: ['global'], surfaces: ['ui'],
+                dangerLevel: 'writesRemote', placementBindings: [], execution: { target: 'daemon' },
+                confirmation: { title: 'Change conversation binding enabled state?' } }],
+        } });
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest, files: { 'daemon.mjs': `let effects = 0; export function activate(api) {
+                api.actions.register(${JSON.stringify(localId)}, ({ enabled }) => ({ enabled, effects: ++effects }));
+            }` } }],
+            runtimeOptions: { resolveCurrentMachineId: () => machineId },
+        });
+        const manifestSelection = normalizePluginManifestV2(manifest);
+        const sourceCustody = { kind: 'account_release' as const, pluginId, version: manifestSelection.version,
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
+        const artifactId = 'mounted-channels-confirmation';
+        const requestLifetime = new AbortController();
+        const waitersAtPublication: number[] = [];
+        const startedRuns: string[] = [];
+        let approval: TargetActionApprovalRequestV1 | null = null;
+        const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+            create: async (request, onReady) => {
+                approval = request;
+                onReady?.({ artifactId, request });
+                waitersAtPublication.push(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId));
+                if (!request.automaticChecks) requestLifetime.abort();
+                return { artifactId, request };
+            },
+            read: async () => approval,
+            update: async ({ request }) => {
+                if (!approval) throw new Error('Missing Channels Action receipt');
+                const transition = admitTargetActionApprovalTransition(approval, request);
+                if (transition.ok) approval = request;
+                return transition;
+            },
+        });
+        const port = createActionAutomationPortV1({ accountId: 'actor',
+            seed: async () => ({ v: 1, rows: [
+                { ownerAccountId: 'actor', automationId: 'channels-before', triggerId: 'before-trigger', triggerRevision: 1,
+                    workflowId: 'channels-workflow', workflowRevision: 1, actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse' },
+            ] }),
+            start: async ({ selected }) => ({
+                runs: selected.map(({ automationId, triggerId }) => {
+                    startedRuns.push(triggerId);
+                    return { automationId, triggerId, runId: 'channels-check' };
+                }), notices: [],
+            }),
+            settle: async () => {},
+        });
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => fixture.registry,
+                resolveInstalledPackages: async () => [],
+                resolveAccountPluginExecutionSelection: async () => ({
+                    kind: 'available', sourceCustody, manifest: manifestSelection, custodyId: 'channels-release', release: null,
+                }),
+                requestCurrentIntent,
+                resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId, machineId }),
+                resolveActionAutomationContext: async () => ({
+                    actionAutomationPort: { ...port, wait: async () => ({ state }) },
+                    serverIdentityId, serverId: 'channels-home', externalActionTarget: { kind: 'machine', machineId },
+                }),
+            });
+            const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+            if (!execute || !occurrenceId) throw new Error('Expected installed Channels Action');
+            const result = await execute({
+                machineId, qualifiedActionId: `${pluginId}/${localId}`, expectedContributorOccurrenceId: occurrenceId,
+                executionSurface: 'ui', input: { bindingId: 'binding-1', expectedRevision: 1, enabled: false },
+                presentUserIntent: 'confirmed',
+                invocation: { kind: 'mountedPluginSurface', mountedBinding: {
+                    pluginId, contributionLocalId: 'channels', occurrenceId, sourceCustody,
+                } },
+            }, { signal: requestLifetime.signal, callerAuthority: 'present_user' });
+            if (state === 'succeeded') {
+                expect(result).toEqual({ ok: true, result: { enabled: false, effects: 1 } });
+                expect(approval).toMatchObject({ status: 'executed', execution: { ok: true } });
+            } else {
+                expect(result).toMatchObject({ ok: false, code: 'action_interception_rejected' });
+                expect(approval).toMatchObject({ status: 'failed', execution: { ok: false, effectAttempted: false } });
+            }
+            expect(startedRuns).toEqual(['before-trigger']);
+            expect(approval).toMatchObject({ approvalInputCustody: 'live_only',
+                automaticChecks: { humanApprovalRequired: false, runs: [{ runId: 'channels-check' }] } });
+            expect(waitersAtPublication).toEqual([0]);
+        } finally {
+            requestLifetime.abort();
+            port.dispose();
+            await fixture.dispose();
+        }
+    });
+
+    it.each(['mounted page', 'native Action', 'CLI Action', 'MCP Action'] as const)(
+        'runs the qualified Before check and publishes one After settlement through the %s boundary', async entry => {
+        const pluginId = 'acme.tickets';
+        const actionId = `${pluginId}/actions/close-ticket`;
+        const machineId = 'ticket-machine';
+        const serverIdentityId = 'srv_ticket-home';
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{
+                manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
+                    ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Tickets' } }],
+                        views: [{ id: 'tickets', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] },
+                    actions: [{ id: 'close-ticket', title: 'Close ticket', scopes: ['global'], surfaces: ['ui', 'cli', 'mcp'],
+                        dangerLevel: 'safe', readOnly: false, placementBindings: [], execution: { target: 'daemon' } }],
+                } }),
+                files: { 'daemon.mjs': `export function activate(api) {
+                    api.actions.register('close-ticket', ({ ticket }) => ({ ...ticket, state: 'closed' }));
+                }` },
+            }],
+            runtimeOptions: { resolveCurrentMachineId: () => machineId },
+        });
+        const settled: ActionSettlementV1[] = [];
+        let approval: TargetActionApprovalRequestV1 | null = null;
+        const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+            create: async request => { approval = request; return { artifactId: 'ticket-approval' }; },
+            read: async () => approval,
+            update: async ({ request }) => {
+                if (!approval) throw new Error('Missing mounted Action approval');
+                const transition = admitTargetActionApprovalTransition(approval, request);
+                if (transition.ok) approval = request;
+                return transition;
+            },
+        });
+        const port = createActionAutomationPortV1({ accountId: 'actor',
+            // Authenticated Home index and occurrence publication are the network boundaries.
+            seed: async () => ({ v: 1, rows: [
+                { ownerAccountId: 'actor', automationId: 'ticket-before', triggerId: 'before-trigger', triggerRevision: 1,
+                    workflowId: 'ticket-workflow', workflowRevision: 1, actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse' },
+                { ownerAccountId: 'actor', automationId: 'ticket-after', triggerId: 'after-trigger', triggerRevision: 1,
+                    workflowId: 'ticket-workflow', workflowRevision: 1, actionIds: [actionId], phase: 'after' },
+            ] }),
+            start: async ({ selected }) => ({ runs: selected.map(row => ({ automationId: row.automationId,
+                triggerId: row.triggerId, runId: 'ticket-check' })), notices: [] }),
+            settle: async ({ event }) => { settled.push(event); },
+        });
+        const actionAutomations = { ...port, wait: async () => ({ state: 'succeeded' as const }) };
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            const options = {
+                resolveRuntimeRegistry: async () => fixture.registry,
+                resolveInstalledPackages: async () => [],
+                requestCurrentIntent,
+                resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId, machineId }),
+                resolveActionAutomationContext: async () => ({ actionAutomationPort: actionAutomations, serverIdentityId,
+                    serverId: 'ticket-home', externalActionTarget: { kind: 'machine' as const, machineId } }),
+            };
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, options);
+            const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+            const sourceCustody = fixture.registry.readPluginSourceCustody?.(pluginId);
+            const materializationRef = fixture.registry.resolveCurrentPluginMaterializationRef?.(pluginId);
+            if (!execute || !occurrenceId || !sourceCustody || !materializationRef) throw new Error('Expected installed Tickets page');
+            const input = { ticket: { ticketId: 'ticket-1' } };
+            const result = entry === 'mounted page'
+                ? await execute({ machineId, qualifiedActionId: `${pluginId}/close-ticket`, expectedContributorOccurrenceId: occurrenceId,
+                    executionSurface: 'ui', input,
+                    invocation: { kind: 'mountedPluginSurface', mountedBinding: {
+                        pluginId, contributionLocalId: 'tickets', occurrenceId, sourceCustody, materializationRef,
+                    } },
+                }, { signal: new AbortController().signal, callerAuthority: 'present_user' })
+                : await createActionExecutor({ actionAutomations, invokeContributedAction: createCommittedContributedActionInvoker({
+                    daemonHoldsApprovalWaiter: true,
+                    acquireRuntimeRegistryLease: async () => {
+                        const lease = fixture.controller.tryAcquireRuntimeRegistry();
+                        if (!lease) throw new Error('Expected admission to the installed Ticket contributor');
+                        return lease;
+                    },
+                    requestCurrentIntent,
+                }) }).execute(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId, localId: 'close-ticket' }, input,
+                    expectedContributorOccurrenceId: occurrenceId }, {
+                    surface: entry === 'native Action' ? 'ui' : entry === 'CLI Action' ? 'cli' : 'mcp',
+                    authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'ticket-home', serverIdentityId,
+                    runtimeAccountId: 'actor', externalActionTarget: { kind: 'machine', machineId },
+                });
+            expect(result).toEqual({ ok: true, result: { ticketId: 'ticket-1', state: 'closed' } });
+            expect(approval).toMatchObject({ status: 'executed', automaticChecks: { humanApprovalRequired: false,
+                phase: 'passed', runs: [{ triggerId: 'before-trigger', runId: 'ticket-check' }] } });
+            expect(settled).toMatchObject([{ actionId, machineId, status: 'succeeded', phase: 'after' }]);
+        } finally { port.dispose(); await fixture.dispose(); }
+    });
+
+    it('refuses unbound raw Machine Actions and correlates composer requests without replacing execution identity', async () => {
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
+            manifest: createPluginManifestV2Fixture({ id: 'acme.composer', contributes: { actions: [
+                { id: 'install', title: 'Native install', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe', placementBindings: [], execution: { target: 'daemon' } },
+                { id: 'submit', title: 'Submit', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe', placementBindings: ['composer.primary'], execution: { target: 'daemon' } },
+            ] } }),
+            files: { 'daemon.mjs': `let effects = 0; export function activate(api) {
+                api.actions.register('install', () => ({ effects: ++effects }));
+                api.actions.register('submit', () => ({ effects: ++effects }));
+            }` },
+        }] });
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        // The local file sink is the OS boundary; registered ingress and plugin execution stay real.
+        const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],
+            });
+            const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            const occurrence = fixture.registry.readPluginOccurrenceId?.('acme.composer');
+            if (!handler || !occurrence) throw new Error('Expected real authored Action runtime');
+            const request = { machineId: 'machine-1', qualifiedActionId: 'acme.composer/install',
+                expectedContributorOccurrenceId: occurrence, executionSurface: 'ui', input: {} };
+            const submitted = { ...request, qualifiedActionId: 'acme.composer/submit', sessionId: 'requester-session',
+                invocation: { kind: 'hostPresentedComposer', currentComposerIntent: {
+                    composer: { kind: 'session', sessionId: 'requester-session' }, revision: 1,
+                } } };
+            const uiRequestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
+            const transportId = 'fd0b0146-17a5-431c-bc69-3a3fa865b1d7';
+            const authorityId = '1137cf2a-27cf-481b-b28f-951fc49f9c65';
+            const refusedContext = { signal: new AbortController().signal, transportRequestId: `rpc_${transportId}` };
+            expect(await handler({ ...request, requestId: uiRequestId, input: { marker: 'PRIVATE_REFUSED_INPUT' } }, refusedContext))
+                .toEqual({ ok: false, code: 'plugin_action_unavailable' });
+            expect(log.mock.calls).toContainEqual(['[external-action-stage]', {
+                actionId: 'action.invoke', rootRequestId: uiRequestId, stage: 'contributed.request', transportRequestId: transportId,
+            }]);
+            expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE_');
+            for (const refused of [
+                { input: { ...request, requestId: 'PRIVATE_AUTHORED_REQUEST' }, code: 'plugin_action_unavailable' },
+                { input: { ...request, requestId: uiRequestId, privatePayload: 'PRIVATE_INVALID_PAYLOAD' }, code: 'plugin_structured_message_action_request_invalid' },
+            ]) {
+                log.mockClear();
+                expect(await handler(refused.input, refusedContext)).toEqual({ ok: false, code: refused.code });
+                expect(log.mock.calls.some(([message]) => message === '[external-action-stage]')).toBe(false);
+                expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE_');
+            }
+            const cases = [
+                { requestId: uiRequestId, actionRequestId: undefined, root: transportId, paired: true },
+                { requestId: uiRequestId, actionRequestId: authorityId, root: authorityId, paired: true },
+                { requestId: undefined, actionRequestId: undefined, root: transportId, paired: false },
+                { requestId: 'PRIVATE_AUTHORED_REQUEST', actionRequestId: undefined, root: transportId, paired: false },
+            ];
+            let effects = 0;
+            for (const candidate of cases) {
+                log.mockClear();
+                expect(await handler({ ...submitted, input: { marker: 'PRIVATE_ACTION_INPUT' },
+                    ...(candidate.requestId ? { requestId: candidate.requestId } : {}),
+                }, { signal: new AbortController().signal, transportRequestId: `rpc_${transportId}`,
+                    ...(candidate.actionRequestId ? { localActionContext: { actionRequestId: candidate.actionRequestId } } : {}),
+                })).toEqual({ ok: true, result: { effects: ++effects } });
+                const stages = log.mock.calls.filter(([message]) => message === '[external-action-stage]');
+                if (candidate.paired) expect(stages).toContainEqual(['[external-action-stage]', {
+                    actionId: 'action.invoke', rootRequestId: uiRequestId, stage: 'contributed.request', transportRequestId: candidate.root,
+                }]);
+                else expect(stages.some(([, record]) => record && typeof record === 'object'
+                    && 'stage' in record && record.stage === 'contributed.request')).toBe(false);
+                // Approval/execution keep their admitted identity; the diagnostic pair only lets a reader find it.
+                expect(stages).toContainEqual(['[external-action-stage]', expect.objectContaining({
+                    actionId: 'action.invoke', rootRequestId: candidate.root, stage: 'contributed.handler.end',
+                })]);
+                expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE_');
+            }
+        } finally { log.mockRestore(); vi.unstubAllEnvs(); await fixture.dispose(); }
+    });
+
+    it.each(['ui', 'cli', 'page', 'source'] as const)('admits an external Account caller from %s and refuses relabeled automation or changed custody before effects', async callerSurface => {
         const executionSurface = callerSurface === 'cli' ? 'cli' : 'ui';
-        const contributionLocalId = callerSurface === 'page' ? 'page' : 'aggregate';
+        const mountedSurface = callerSurface === 'page' || callerSurface === 'source';
+        const contributionLocalId = callerSurface === 'source' ? 'source' : callerSurface === 'page' ? 'page' : 'aggregate';
         const pluginId = 'com.acme.account-aggregate';
         const manifest = normalizePluginManifestV2(createPluginManifestV2Fixture({ id: pluginId, entrypoints: {}, contributes: {
             ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Account page' } }],
                 views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] },
+            targetedPluginContributions: [{ id: 'source', target: { pluginId: 'com.acme.detail-host', pointId: 'details' },
+                protocol: { id: 'detail', version: 1 }, operations: {}, surfaces: { detail: { renderer: 'panel' } } }],
             actions: [{ id: 'aggregate', title: 'Aggregate', scopes: ['global'], surfaces: ['ui', 'cli'], dangerLevel: 'safe',
                 placementBindings: [], execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } } }],
         } }));
         let enabled = true;
+        let accountToken = 'account-a';
         let digest = `sha256:${'a'.repeat(64)}`;
         let revokeAfterRead = false;
-        let decision: 'approve' | 'reject' = 'approve';
-        let disableOnDecision = false;
         // Only Artifact persistence and the user's decision are boundaries; the approval adapter and Action policy are real.
         const approvalRows = new Map<string, TargetActionApprovalRequestV1>();
+        const lifetime = new AbortController();
+        const publication = createDeferred<'unexposedApproval'>();
         const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
             create: async request => {
                 const artifactId = `account-source-approval-${approvalRows.size + 1}`;
                 approvalRows.set(artifactId, request);
+                publication.resolve('unexposedApproval');
                 return { artifactId };
             },
             read: async artifactId => {
                 const row = approvalRows.get(artifactId);
-                if (!row || row.status !== 'open') return row ?? null;
-                if (disableOnDecision) enabled = false;
-                const decided = TargetActionApprovalRequestV1Schema.parse({ ...row,
-                    status: decision === 'approve' ? 'approved' : 'rejected', updatedAtMs: row.updatedAtMs + 1,
-                    decision: { kind: decision, decidedAtMs: row.updatedAtMs + 1 } });
-                approvalRows.set(artifactId, decided);
-                return decided;
+                return row ?? null;
             },
             update: async ({ artifactId, request }) => { approvalRows.set(artifactId, request); return { ok: true }; },
         });
         const app = fastify();
-        app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => {
+        app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async request => {
             const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1,
-                hostingCapability: { enabled: false }, intent: { pluginId, desiredVersion: manifest.version, enabled,
+                hostingCapability: { enabled: false }, intent: { pluginId, desiredVersion: manifest.version,
+                    enabled: enabled && request.headers.authorization !== 'Bearer account-b',
                     offlineUiHosting: 'disabled', writableCollections: [], revision: '1' },
                 release: normalizePluginReleaseFactsV1({ ref: { pluginId, version: manifest.version }, archiveDigestSha256: digest,
                     normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
@@ -78,13 +397,21 @@ describe('mounted caller admission through the real contributed Action RPC', () 
         const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
             manifest: createPluginManifestV2Fixture({ id: 'com.acme.machine-source', contributes: {
                 actions: [{ id: 'read', title: 'Read source', scopes: ['global'],
-                    surfaces: callerSurface === 'page' ? ['ui'] : TriageSourcesContributionProtocolV1.operations.scan.declaration.surfaces,
+                    surfaces: mountedSurface ? ['ui'] : TriageSourcesContributionProtocolV1.operations.scan.declaration.surfaces,
                     placementBindings: [], dangerLevel: 'safe',
                     execution: { target: 'daemon' }, inputSchema: { type: 'object', additionalProperties: false },
                     resultSchema: { type: 'object', additionalProperties: true } },
-                { id: 'write', title: 'Write source', scopes: ['global'], surfaces: ['plugin'], placementBindings: [], dangerLevel: 'writesRemote',
+                { id: 'write', title: 'Write source', scopes: ['global'], surfaces: mountedSurface ? ['ui'] : ['plugin'], placementBindings: [], dangerLevel: 'writesRemote',
                     confirmation: { title: 'Write source' }, execution: { target: 'daemon' },
                     inputSchema: { type: 'object', properties: { uncertain: { type: 'boolean' } }, additionalProperties: false },
+                    resultSchema: { type: 'object', properties: { writes: { type: 'number' } }, required: ['writes'], additionalProperties: false } },
+                { id: 'cli-only', title: 'CLI-only source', scopes: ['global'], surfaces: ['cli'], placementBindings: [], dangerLevel: 'writesRemote',
+                    confirmation: { title: 'Write CLI-only source' },
+                    execution: { target: 'daemon' }, inputSchema: { type: 'object', additionalProperties: false },
+                    resultSchema: { type: 'object', properties: { writes: { type: 'number' } }, required: ['writes'], additionalProperties: false } },
+                { id: 'session-only', title: 'Session-only source', scopes: ['session'], surfaces: ['ui', 'plugin'], placementBindings: [], dangerLevel: 'writesRemote',
+                    confirmation: { title: 'Write Session-only source' },
+                    execution: { target: 'daemon' }, inputSchema: { type: 'object', additionalProperties: false },
                     resultSchema: { type: 'object', properties: { writes: { type: 'number' } }, required: ['writes'], additionalProperties: false } }],
             } }), files: { 'daemon.mjs': `import { PluginError } from ${JSON.stringify(sdkEntry)};
                 let reads = 0; let writes = 0;
@@ -95,18 +422,22 @@ describe('mounted caller admission through the real contributed Action RPC', () 
                         if (input.uncertain) throw new PluginError({ code: 'plugin_action_outcome_unknown', message: 'Response lost after effect' });
                         return { writes };
                     });
+                    api.actions.register('cli-only', () => ({ writes: ++writes }));
+                    api.actions.register('session-only', () => ({ writes: ++writes }));
                 }` },
         }], runtimeOptions: { resolveCurrentMachineId: () => 'reading-machine',
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_account-caller', machineId: 'reading-machine' }) } })
             .catch(async error => { restore(); await app.close(); throw error; });
         try {
+            // Keep the Account policy fixture independent of the developer's CLI override.
+            vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
             const handlers = new Map<string, RpcHandler>();
             registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
                 resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],
                 requestCurrentIntent,
                 resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_account-caller', machineId: 'reading-machine' }),
                 resolveAccountPluginExecutionSelection: currentPluginId => readCurrentAccountPluginExecutionSelection({ pluginId: currentPluginId,
-                    credentials: { token: 'fixture', encryption: null }, serverUrl: 'http://account-caller.test' }),
+                    credentials: { token: accountToken, encryption: null }, serverUrl: 'http://account-caller.test' }),
             });
             const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
             const targetOccurrence = fixture.registry.readPluginOccurrenceId?.('com.acme.machine-source');
@@ -114,20 +445,57 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             expect(fixture.registry.readPluginOccurrenceId?.(pluginId)).toBeNull();
             const clientActionBinding = { pluginId, contributionLocalId, occurrenceId: 'invoking-process-occurrence',
                 sourceCustody: { kind: 'account_release' as const, pluginId, version: manifest.version, archiveDigestSha256: digest } };
-            const run = (binding = clientActionBinding, input: Record<string, unknown> = {}, localId = 'read', presentUserIntent?: 'confirmed') => handler({ machineId: 'reading-machine',
+            const run = (binding = clientActionBinding, input: Record<string, unknown> = {}, localId = 'read', presentUserIntent?: 'confirmed', requestSurface: string = executionSurface,
+                callerAuthority: RpcHandlerContext['callerAuthority'] = executionSurface === 'ui' ? 'present_user' : 'account_automation') => handler({ machineId: 'reading-machine',
                 qualifiedActionId: `com.acme.machine-source/${localId}`, expectedContributorOccurrenceId: targetOccurrence,
-                executionSurface, invocation: callerSurface === 'page'
+                executionSurface: requestSurface, invocation: mountedSurface
                     ? { kind: 'mountedPluginSurface', mountedBinding: binding }
                     : { kind: 'clientPluginAction', clientActionBinding: binding }, input,
-                ...(presentUserIntent ? { presentUserIntent } : {}) });
+                ...(presentUserIntent ? { presentUserIntent } : {}) }, { signal: lifetime.signal, callerAuthority });
             // The physical UI/CLI origin does not expose this role as a root Action.
-            if (callerSurface !== 'page') expect(await handler({ machineId: 'reading-machine', qualifiedActionId: 'com.acme.machine-source/read',
+            if (!mountedSurface) expect(await handler({ machineId: 'reading-machine', qualifiedActionId: 'com.acme.machine-source/read',
                 expectedContributorOccurrenceId: targetOccurrence, executionSurface, input: {} }))
                 .toMatchObject({ ok: false, code: 'plugin_action_unavailable' });
+            if (executionSurface === 'ui') {
+                // Home's authenticated RPC context, not the copied current carrier,
+                // distinguishes automation from the person's native confirmation.
+                expect(await run(clientActionBinding, {}, 'write', 'confirmed', 'ui', 'account_automation'))
+                    .toMatchObject({ ok: false, code: 'plugin_action_current_intent_unavailable' });
+                expect(approvalRows.size).toBe(0);
+            }
             expect(await run()).toEqual({ ok: true, result: { reads: 1, writes: 0, caller: { kind: 'plugin', pluginId,
                 contribution: { id: contributionLocalId, qualifiedId: `${pluginId}/${contributionLocalId}` }, occurrenceId: clientActionBinding.occurrenceId,
                 sourceCustody: clientActionBinding.sourceCustody, originSurface: executionSurface } } });
-            if (callerSurface === 'page') {
+            if (executionSurface === 'ui') {
+                for (const assertedSurface of ['plugin', 'background']) {
+                    expect(await run(clientActionBinding, {}, 'write', 'confirmed', assertedSurface))
+                        .toEqual({ ok: false, code: 'plugin_structured_message_action_request_invalid' });
+                }
+                setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'native-target-policy', settingsVersion: 1,
+                    loadedAtMs: 1, settingsSecretsReadKeys: [], settings: accountSettingsParse({ actionsSettingsV1: {
+                        v: 1, actions: { 'com.acme.machine-source/actions/write': { enabled: false } },
+                    } }) });
+                expect(await run(clientActionBinding, {}, 'write', 'confirmed'))
+                    .toMatchObject({ ok: false, code: 'plugin_action_unavailable' });
+                resetActiveAccountSettingsSnapshotForTests();
+                expect(await run(clientActionBinding, {}, 'cli-only', 'confirmed'))
+                    .toMatchObject({ ok: false, code: 'plugin_action_unavailable' });
+                expect(await run(clientActionBinding, {}, 'session-only', 'confirmed'))
+                    .toMatchObject({ ok: false, code: 'plugin_action_session_required' });
+            }
+            if (mountedSurface) {
+                expect(await run({ ...clientActionBinding, contributionLocalId: 'undeclared-source' }))
+                    .toEqual({ ok: false, code: 'plugin_mounted_caller_unavailable' });
+                if (callerSurface === 'source') {
+                    // Home's authenticated Account selection is the boundary: B has disabled
+                    // this same plugin and cannot borrow A's declared mounted source.
+                    accountToken = 'account-b';
+                    expect(await run(clientActionBinding, {}, 'write', 'confirmed'))
+                        .toEqual({ ok: false, code: 'plugin_mounted_caller_unavailable' });
+                    accountToken = 'account-a';
+                    expect(await run(clientActionBinding, {}, 'write', 'confirmed'))
+                        .toEqual({ ok: true, result: { writes: 1 } });
+                }
                 digest = `sha256:${'b'.repeat(64)}`;
                 expect(await run()).toEqual({ ok: false, code: 'plugin_mounted_caller_unavailable' });
                 digest = clientActionBinding.sourceCustody.archiveDigestSha256;
@@ -154,27 +522,61 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             revokeAfterRead = false;
             expect(await run()).toMatchObject({ ok: true, result: { reads: 2 } });
             if (executionSurface === 'ui') {
-                // UI carries its own settled confirmation; it cannot borrow the CLI Artifact presenter.
+                // A relayed press without child consent asks through the originating UI.
                 expect(await run(clientActionBinding, {}, 'write'))
-                    .toMatchObject({ ok: false, code: 'plugin_action_current_intent_unavailable' });
-                expect(await run(clientActionBinding, {}, 'write', 'confirmed')).toEqual({ ok: true, result: { writes: 1 } });
+                    .toMatchObject({ ok: false, code: 'action_interactive_review_required',
+                        actionHandlerInvocation: 'notStarted' });
+                // Loop the network boundary into the real receiving ingress. A
+                // direct handler call misses the authority ceiling on this hop.
+                const transport = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async params =>
+                    handler(params.request, { signal: lifetime.signal, callerAuthority: params.authorityCeiling ?? 'present_user' }));
+                try {
+                    const sourceCustody = fixture.registry.readPluginSourceCustody?.('com.acme.machine-source');
+                    if (!sourceCustody) throw new Error('Missing admitted source custody');
+                    const relay = (reviewed: boolean) => invokeAccountMachineSourceAction({
+                        credentials: { token: accountToken, encryption: null }, serverUrl: 'http://account-caller.test',
+                        machineId: 'reading-machine', callerManifest: manifest,
+                        callerSourceCustody: clientActionBinding.sourceCustody,
+                        source: { manifest: normalizePluginManifestV2(createPluginManifestV2Fixture({ id: 'com.acme.machine-source' })),
+                            occurrenceId: targetOccurrence, sourceCustody },
+                        request: { action: { pluginId: 'com.acme.machine-source', localId: 'write' }, input: {},
+                            surface: 'plugin', originSurface: 'ui', presentUserIntent: 'confirmed',
+                            ...(reviewed ? { approvalContext: { hostReviewedChild: createHostReviewedChildPortV1({
+                                actionId: 'action.invoke', reviewAdmitted: true, context: {},
+                                input: { action: { pluginId: 'com.acme.machine-source', localId: 'write' }, input: {} },
+                            }) } } : {}),
+                            caller: { kind: 'plugin', pluginId, contribution: { id: contributionLocalId,
+                                qualifiedId: `${pluginId}/${contributionLocalId}` }, occurrenceId: clientActionBinding.occurrenceId,
+                                sourceCustody: clientActionBinding.sourceCustody, originSurface: 'ui' }, signal: lifetime.signal },
+                    });
+                    const unreviewed = await relay(false);
+                    expect(unreviewed).toMatchObject({ status: 'failed', code: 'action_interactive_review_required',
+                        actionHandlerInvocation: 'notStarted' });
+                    expect(approvalRows.size).toBe(0);
+                    const relayed = await relay(true);
+                    expect(relayed, JSON.stringify(relayed)).toMatchObject({ status: 'executed', value: { writes: 1 } });
+                } finally { transport.mockRestore(); }
                 expect(await run(clientActionBinding, { uncertain: true }, 'write', 'confirmed'))
                     .toMatchObject({ ok: false, code: 'plugin_action_outcome_unknown' });
                 expect(await run()).toMatchObject({ ok: true, result: { writes: 2 } });
                 return;
             }
-            expect(await run(clientActionBinding, {}, 'write')).toEqual({ ok: true, result: { writes: 1 } });
-            decision = 'reject';
-            expect(await run(clientActionBinding, {}, 'write')).toMatchObject({ ok: false, code: 'plugin_action_current_intent_rejected' });
-            decision = 'approve';
-            disableOnDecision = true;
-            expect(await run(clientActionBinding, {}, 'write')).toMatchObject({ ok: false, code: 'plugin_mounted_caller_unavailable' });
-            enabled = true;
-            disableOnDecision = false;
-            expect(await run()).toMatchObject({ ok: true, result: { writes: 1 } });
-            expect(await run(clientActionBinding, { uncertain: true }, 'write')).toMatchObject({ ok: false, code: 'plugin_action_outcome_unknown' });
-            expect(await run()).toMatchObject({ ok: true, result: { writes: 2 } });
-        } finally { resetActiveAccountSettingsSnapshotForTests(); restore(); await app.close(); await fixture.dispose(); }
+            if (executionSurface === 'cli') {
+                const pending = run(clientActionBinding, {}, 'write');
+                try {
+                    // The publication boundary exposes the old hang without a timer:
+                    // nobody can decide an approval whose id never reaches this caller.
+                    expect(await Promise.race([pending, publication.promise]))
+                        .toMatchObject({ ok: false, code: 'plugin_action_current_intent_unavailable' });
+                } finally { lifetime.abort(); await pending; }
+                expect(approvalRows.size).toBe(0);
+                expect(await handler({ machineId: 'reading-machine', qualifiedActionId: 'com.acme.machine-source/read',
+                    expectedContributorOccurrenceId: targetOccurrence, executionSurface,
+                    invocation: { kind: 'clientPluginAction', clientActionBinding }, input: {} }))
+                    .toMatchObject({ ok: true, result: { writes: 0 } });
+                return;
+            }
+        } finally { vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); restore(); await app.close(); await fixture.dispose(); }
     });
     it('admits an ordinary installed external detail contributor through the same RPC and rejects retired custody', async () => {
         const targetId = 'acme.detail-host';
@@ -182,7 +584,7 @@ describe('mounted caller admission through the real contributed Action RPC', () 
         const protocol = { id: 'detail', version: 1 } as const;
         const target = definePlugin({
             id: targetId, version: '1.0.0', displayName: 'External detail host',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             hostAccess: { required: [], optional: [] },
             contributionPoints: { details: defineContributionProtocol({
                 ...protocol,
@@ -208,7 +610,7 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             }],
             runtimeOptions: { resolveCurrentMachineId: () => 'external-machine' },
         });
-        const stages = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const stages = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
         const requestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
         try {
             const handlers = new Map<string, RpcHandler>();

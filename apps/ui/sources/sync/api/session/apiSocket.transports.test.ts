@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import Constants from 'expo-constants';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
@@ -25,6 +27,7 @@ vi.mock('@/utils/system/runtimeFetch', () => ({
     runtimeFetch: vi.fn(async () => new Response('{}', { status: 200 })),
     resetRuntimeFetch: () => {},
     setRuntimeFetch: () => {},
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
 }));
 
 async function boot(socketRole?: Readonly<{ clientType: 'session-scoped'; sessionId: string }>, encryption: Encryption | null = null,
@@ -51,6 +54,20 @@ async function createViewerRequest() {
 }
 
 describe('apiSocket transports and roles', () => {
+    it('classifies unavailable Machine content before sending a read', async () => {
+        const { apiSocket } = await boot();
+        await expect(apiSocket.machineRPC('missing-machine', 'scm.diff.file', {})).rejects.toMatchObject({
+            rpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE',
+        });
+    });
+    it('classifies a disconnected socket before sending a Machine read', async () => {
+        storage.setState({ machines: { machine: createMachineFixture({ id: 'machine', storageMode: 'plain' }) } });
+        const { apiSocket, trigger } = await boot();
+        trigger('disconnect', 'transport close');
+        await expect(apiSocket.machineRPC('machine', 'scm.diff.file', {})).rejects.toMatchObject({
+            rpcErrorCode: 'RPC_TRANSPORT_UNAVAILABLE',
+        });
+    });
     const initialState = storage.getState();
     const previousForceWebsocket = process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET;
     afterEach(async () => {
@@ -81,7 +98,7 @@ describe('apiSocket transports and roles', () => {
             ...(outcome === 'cached-available' ? { availability: { kind: 'available' } } : {}),
             ...(outcome.startsWith('pending-material') ? { storageMode: undefined,
                 availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } : {}),
-            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey), 'base64') });
+            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') });
         storage.setState({ machines: { [machineId]: cold }, machineListStatusByServerId: { [serverId]: 'loading' } });
         const { apiSocket, trigger } = await boot(undefined, encryption, serverId);
         const startRequest: MachineLiveStreamStartRequestV1 = {
@@ -161,9 +178,8 @@ describe('apiSocket transports and roles', () => {
                     request: async () => new Response(JSON.stringify([{ ...cold, metadata }])),
                     getMachineSnapshot: () => storage.getState().machines,
                     getExistingMachine: id => storage.getState().machines[id],
-                    applyMachineDisplayEntries: (machines, options) => storage.getState().replaceMachineDisplays(machines,
-                        { sourceServerId: serverId, ...options }),
-                    applyMachines: (machines, replace) => storage.getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+                    displayFirst: true,
+                    applyMachines: (machines, replace, _rows, warmDisplays) => storage.getState().applyMachines(machines, replace, { sourceServerId: serverId, warmDisplays }),
                     onListComplete: () => storage.getState().markMachineListSettled(serverId),
                 });
                 await firstPicture.promise;
@@ -175,8 +191,48 @@ describe('apiSocket transports and roles', () => {
         }
     });
 
+    it('holds an early Machine RPC on the active socket until the Machine list opens its key', async () => {
+        const machineId = 'early-rpc-machine';
+        const serverId = resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId);
+        const secret = new Uint8Array(32).fill(3);
+        const dataKey = new Uint8Array(32).fill(4);
+        const source = await Encryption.create(secret);
+        await source.initializeMachines(new Map([[machineId, dataKey]]));
+        const encryption = await Encryption.create(secret);
+        const cold = createMachineFixture({ id: machineId, storageMode: 'e2ee', metadata: null,
+            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') });
+        storage.setState({ machines: { [machineId]: cold }, machineListStatusByServerId: { [serverId]: 'loading' } });
+        const { apiSocket, socket } = await boot(undefined, encryption, serverId);
+        const rpcCalls = () => socket.emitWithAck.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL).length;
+        // A first-paint caller (Project favicon) asks before Sync's Machine list has opened this key.
+        // Reporting the key as missing sends the caller to a second, scoped socket to the same Home.
+        let rejected: unknown = null;
+        const pending = apiSocket.machineRPC(machineId, 'method-test', {}, { timeoutMs: 5_000 }).catch(error => { rejected = error; });
+        await act(async () => { await Promise.resolve(); });
+        expect(rejected).toBeNull();
+        expect(rpcCalls()).toBe(0);
+        const metadata = await source.getMachineEncryption(machineId)!.encryptMetadata(createMachineFixture().metadata!);
+        await act(async () => {
+            await fetchAndApplyMachines({
+                credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'self' })).toString('base64')}.signature`,
+                    secret: encodeBase64(secret) }, expectedAccountMode: 'e2ee', sourceServerId: serverId,
+                encryption, machineDataKeys: new Map(),
+                request: async () => new Response(JSON.stringify([{ ...cold, metadata }])),
+                getMachineSnapshot: () => storage.getState().machines,
+                getExistingMachine: id => storage.getState().machines[id],
+                displayFirst: true,
+                applyMachines: (machines, replace, _rows, warmDisplays) => storage.getState().applyMachines(machines, replace, { sourceServerId: serverId, warmDisplays }),
+                onListComplete: () => storage.getState().markMachineListSettled(serverId),
+            });
+        });
+        await vi.waitFor(() => expect(rpcCalls()).toBe(1));
+        expect(String((rejected as Error | null)?.message ?? '')).not.toContain('Machine encryption not found');
+        apiSocket.disconnect();
+        await pending;
+    });
+
     it('rejects unwrapped live-stream pixels at socket ingress', async () => {
-        const { MACHINE_LIVE_STREAM_SOCKET_EVENT } = await import('@happier-dev/protocol');
+        const { MACHINE_LIVE_STREAM_SOCKET_EVENT} = await import('@happier-dev/protocol/machines/peer/mediation/stream/v1');
         const { apiSocket, trigger } = await boot();
         const received = vi.fn();
         const error = vi.fn();
@@ -200,10 +256,30 @@ describe('apiSocket transports and roles', () => {
         const { socket } = await boot();
         expect(socket.io.timeout()).toBe(15_000 + 45_000);
         expect(ioSpy).toHaveBeenCalledWith('https://server.example.test', expect.objectContaining({
-            path: '/v1/updates/', auth: expect.objectContaining({ clientType: 'user-scoped', clientPurpose: 'sync' }),
+            path: '/v1/updates/', auth: expect.objectContaining({ clientType: 'user-scoped', clientPurpose: 'sync', deviceLabel: null }),
             forceNew: true, multiplex: false, reconnection: false, autoConnect: false, withCredentials: false,
         }));
         expect(ioSpy.mock.calls[0]?.[1]).not.toHaveProperty('transports');
+    });
+
+    it('advertises the local device label in handshake auth, never in method registration', async () => {
+        const original = Object.getOwnPropertyDescriptor(Constants, 'deviceName');
+        Object.defineProperty(Constants, 'deviceName', { configurable: true, value: '  My phone  ' });
+        try {
+            const { apiSocket, socket } = await boot();
+            expect(ioSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                auth: expect.objectContaining({ deviceLabel: 'My phone' }),
+            }));
+            const dispose = apiSocket.registerMachineScopedRpcHandler('machine-1', 'ui.demo', async () => ({}));
+            expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, { method: 'machine-1:ui.demo' });
+            socket.connect();
+            expect(socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.REGISTER)
+                .every(([, payload]) => payload !== null && typeof payload === 'object' && !Object.hasOwn(payload, 'deviceLabel'))).toBe(true);
+            dispose();
+        } finally {
+            if (original) Object.defineProperty(Constants, 'deviceName', original);
+            else Reflect.deleteProperty(Constants, 'deviceName');
+        }
     });
 
     it('uses Engine.IO defaults in browser runtimes', async () => {
@@ -294,3 +370,6 @@ describe('apiSocket transports and roles', () => {
         resetExternalSessionStatusDemandCoordinatorForTests();
     });
 });
+
+// P03-TESTKIT-SERVER: the unconfigured test build seeds no Home; select one through the real owner.
+beforeEach(async () => { await selectActiveTestHomeForTests(); });

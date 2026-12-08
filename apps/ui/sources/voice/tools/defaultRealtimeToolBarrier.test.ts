@@ -16,10 +16,73 @@ function call(overrides: Record<string, unknown> = {}) {
 }
 
 describe('default realtime tool barrier integration', () => {
+  it.each([
+    { transport: 'direct', encoded: false }, { transport: 'direct', encoded: true },
+    { transport: 'generic', encoded: false }, { transport: 'generic', encoded: true },
+  ] as const)('dispatches the published decoder input ($transport, encoded: $encoded)', async ({ transport, encoded }) => {
+    let dispatched: unknown;
+    const toolName = transport === 'direct' ? 'listSessions' : 'action_execute';
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: { [toolName]: async input => {
+        dispatched = input;
+        return JSON.stringify(transport === 'direct' ? { ok: true, sessions: [] }
+          : { ok: true, result: { sessions: [] } });
+      } },
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {}, continueResponse: async () => {},
+    });
+    try {
+      const input = encoded ? JSON.stringify({ limit: '10' }) : { limit: '10' };
+      const result = await barrier.run({ responseId: 'response-1', calls: [call({ toolName,
+        arguments: transport === 'direct' ? input : { actionId: 'session.list', input },
+      })] });
+      expect(result.results[0]?.status).toBe('success');
+      expect(dispatched).toEqual(transport === 'direct' ? { limit: 10 }
+        : { actionId: 'session.list', input: { limit: 10 } });
+    } finally { barrier.dispose(); }
+  });
+
+  it.each([
+    { transport: 'direct', shareFilePaths: true },
+    { transport: 'generic', shareFilePaths: true },
+    { transport: 'generic_envelope', shareFilePaths: true },
+    { transport: 'direct', shareFilePaths: false },
+  ] as const)(
+    'retains content-free validation issues before any handler effect ($transport, paths: $shareFilePaths)', async ({ transport, shareFilePaths }) => {
+      const handler = vi.fn(async () => JSON.stringify({ ok: true }));
+      const submitted: unknown[] = [];
+      const toolName = transport === 'direct' ? 'memorySearch' : 'action_execute';
+      const input = { query: { query: 'PRIVATE_INPUT_CANARY', maxResults: null }, UNKNOWN_KEY_CANARY: 'PRIVATE_INPUT_CANARY' };
+      const barrier = createRealtimeToolBarrierForVoiceHandlers({
+        handlers: { [toolName]: handler },
+        readRedactionPrefs: () => ({ shareFilePaths, shareSessionSummary: false,
+          sharePermissionRequests: false, shareRecentMessages: true }),
+        submitResults: async (_id, results) => { submitted.push(results); }, continueResponse: async () => {},
+      });
+      try {
+        const result = await barrier.run({ responseId: 'response-1', calls: [call({ toolName,
+          arguments: transport === 'direct' ? input : { actionId: 'memory.search', input,
+            ...(transport === 'generic_envelope' ? { UNKNOWN_ENVELOPE_KEY_CANARY: 'PRIVATE_INPUT_CANARY' } : {}) },
+        })] });
+        expect(result.results[0]).toMatchObject({ status: 'error', errorCode: 'invalid_tool_call',
+          errorDetails: { issues: expect.arrayContaining([expect.objectContaining(transport === 'generic_envelope'
+            ? { code: 'unrecognized_keys', path: [] }
+            : { code: 'invalid_type', path: shareFilePaths ? ['query', 'maxResults']
+              : ['<path_redacted>', '<path_redacted>'], expected: 'number' })]) } });
+        expect(submitted).toEqual([result.results]);
+        expect(handler).not.toHaveBeenCalled();
+        for (const canary of ['PRIVATE_INPUT_CANARY', 'UNKNOWN_KEY_CANARY', 'UNKNOWN_ENVELOPE_KEY_CANARY']) {
+          expect(JSON.stringify(result)).not.toContain(canary);
+          expect(JSON.stringify(submitted)).not.toContain(canary);
+        }
+      } finally { barrier.dispose(); }
+    },
+  );
+
   it('refuses generic execution on an attached Agent current-UI-only surface', async () => {
     const handler = vi.fn(async () => JSON.stringify({ ok: true, result: {} }));
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
-      handlers: { action_execute: handler }, effectCalls: 'stable_ids', exposure: 'current_ui_only',
+      handlers: { action_execute: handler }, exposure: 'current_ui_only',
       readRedactionPrefs: () => ({ shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: true }),
       submitResults: async () => {}, continueResponse: async () => {},
     });
@@ -29,34 +92,34 @@ describe('default realtime tool barrier integration', () => {
     expect(handler).not.toHaveBeenCalled();
     barrier.dispose();
   });
+
+  it('keeps an unpublished generic Action opaque and does not dispatch it', async () => {
+    const handler = vi.fn(async () => JSON.stringify({ ok: true }));
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: { action_execute: handler },
+      readRedactionPrefs: () => ({ shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: true }),
+      submitResults: async () => {}, continueResponse: async () => {},
+    });
+    try {
+      const result = await barrier.run({ responseId: 'response-1', calls: [call({ toolName: 'action_execute',
+        arguments: { actionId: 'UNPUBLISHED_ACTION_CANARY', input: { value: 'PRIVATE_INPUT_CANARY' } },
+      })] });
+      expect(result.results[0]).toMatchObject({ status: 'error', errorCode: 'invalid_tool_call' });
+      expect(result.results[0]?.errorDetails).toBeUndefined();
+      expect(handler).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain('UNPUBLISHED_ACTION_CANARY');
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_INPUT_CANARY');
+    } finally { barrier.dispose(); }
+  });
   it('classifies provider tools from the canonical ActionSpec side-effect owner', () => {
     expect(resolveVoiceToolEffectClass('listMachines')).toBe('read_only');
     expect(resolveVoiceToolEffectClass('sendSessionMessage')).toBe('external');
     expect(resolveVoiceToolEffectClass('unknownVoiceTool')).toBe('external');
   });
 
-  it('classifies generic execution by its target Action and denies effects without stable custody', async () => {
-    expect(resolveVoiceToolEffectClass('action_execute', { actionId: 'action.spec.get', input: { id: 'ui.voice_global.reset' } }))
-      .toBe('read_only');
-    const handler = vi.fn(async () => JSON.stringify({ ok: true, actionId: 'ui.voice_global.reset' }));
-    const barrier = createRealtimeToolBarrierForVoiceHandlers({
-      handlers: { action_execute: handler },
-      effectCalls: 'none',
-      readRedactionPrefs: () => ({ shareFilePaths: true, shareSessionSummary: true,
-        sharePermissionRequests: true, shareDeviceInventory: true, shareRecentMessages: true }),
-      submitResults: async () => undefined,
-      continueResponse: async () => undefined,
-    });
-    const result = await barrier.run({ responseId: 'response-1', calls: [call({ toolName: 'action_execute',
-      arguments: { actionId: 'ui.voice_global.reset', input: {} } })] });
-    expect(result.results).toEqual([expect.objectContaining({ status: 'denied', errorCode: 'voice_effect_call_custody_unavailable' })]);
-    expect(handler).not.toHaveBeenCalled();
-  });
-
   it('applies target Action privacy to generic reads after handler completion', async () => {
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
       handlers: { action_execute: async () => JSON.stringify({ ok: true, items: [{ machineId: 'private-machine' }] }) },
-      effectCalls: 'none',
       readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false,
         sharePermissionRequests: false, shareDeviceInventory: false, shareRecentMessages: false }),
       submitResults: async () => undefined,
@@ -65,55 +128,8 @@ describe('default realtime tool barrier integration', () => {
     const result = await barrier.run({ responseId: 'response-1', calls: [call({ toolName: 'action_execute',
       arguments: { actionId: 'machines.list', input: {} } })] });
     expect(result.results).toEqual([expect.objectContaining({ status: 'success',
-      output: { ok: false, errorCode: 'privacy_disabled', error: 'privacy_disabled' } })]);
+      output: { ok: false, errorCode: 'privacy_disabled', error: expect.any(String) } })]);
     expect(JSON.stringify(result)).not.toContain('private-machine');
-  });
-
-  it('rejects an undeclared effectful call unless the provider declared stable call/result custody', async () => {
-    const handler = vi.fn(async () => JSON.stringify({ ok: true }));
-    const deps = {
-      handlers: { sendSessionMessage: handler },
-      readRedactionPrefs: () => ({
-        shareFilePaths: true,
-        shareSessionSummary: true,
-        sharePermissionRequests: true,
-        shareDeviceInventory: true,
-        shareRecentMessages: true,
-      }),
-      submitResults: async () => undefined,
-      continueResponse: async () => undefined,
-    };
-
-    const noCustody = createRealtimeToolBarrierForVoiceHandlers(deps);
-    await expect(noCustody.run({
-      responseId: 'response-no-custody',
-      calls: [call({
-        responseId: 'response-no-custody',
-        callId: 'call-no-custody',
-        toolName: 'sendSessionMessage',
-        arguments: { message: 'hello' },
-      })],
-    })).resolves.toMatchObject({
-      results: [expect.objectContaining({ status: 'denied', errorCode: 'voice_effect_call_custody_unavailable' })],
-    });
-    expect(handler).not.toHaveBeenCalled();
-
-    const stableCustody = createRealtimeToolBarrierForVoiceHandlers({
-      ...deps,
-      effectCalls: 'stable_ids',
-    });
-    await expect(stableCustody.run({
-      responseId: 'response-stable-custody',
-      calls: [call({
-        responseId: 'response-stable-custody',
-        callId: 'call-stable-custody',
-        toolName: 'sendSessionMessage',
-        arguments: { message: 'hello' },
-      })],
-    })).resolves.toMatchObject({
-      results: [expect.objectContaining({ status: 'success' })],
-    });
-    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   it('uses canonical handlers and redacts their parsed result before the provider boundary', async () => {
@@ -236,7 +252,7 @@ describe('default realtime tool barrier integration', () => {
         output: {
           ok: false,
           errorCode: 'privacy_disabled',
-          errorMessage: 'privacy_disabled',
+          errorMessage: expect.any(String),
         },
       }),
     ]);

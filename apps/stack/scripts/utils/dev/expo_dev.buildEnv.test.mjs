@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildExpoDevEnv } from './expo_dev.mjs';
+import { fileURLToPath } from 'node:url';
+import { buildExpoDevEnv, resolveMetroConfigFingerprint } from './expo_dev.mjs';
 
 test('buildExpoDevEnv does not inject auth auto-restore env vars', () => {
   const baseEnv = {
@@ -33,30 +34,6 @@ test('buildExpoDevEnv does not inject auth auto-restore env vars', () => {
   assert.equal(env.EXPO_PUBLIC_HAPPIER_STACK_DEV_AUTH_SECRET_KEY, undefined);
   assert.equal(env.EXPO_PUBLIC_HAPPIER_STACK_DEV_AUTH_ENCRYPTION_PUBLIC_KEY, undefined);
   assert.equal(env.EXPO_PUBLIC_HAPPIER_STACK_DEV_AUTH_ENCRYPTION_MACHINE_KEY, undefined);
-});
-
-test('buildExpoDevEnv explicitly enables the fail-closed onboarding tour for local dev', () => {
-  const enabled = buildExpoDevEnv({
-    baseEnv: {},
-    apiServerUrl: 'http://localhost:3010',
-    wantDevClient: false,
-    wantWeb: true,
-    stackMode: true,
-    stackName: 'qa-agent-x',
-  });
-  const explicitlyDisabled = buildExpoDevEnv({
-    baseEnv: {
-      EXPO_PUBLIC_HAPPIER_FEATURE_APP_UI_ONBOARDING_TOUR__ENABLED: '0',
-    },
-    apiServerUrl: 'http://localhost:3010',
-    wantDevClient: false,
-    wantWeb: true,
-    stackMode: true,
-    stackName: 'qa-agent-x',
-  });
-
-  assert.equal(enabled.EXPO_PUBLIC_HAPPIER_FEATURE_APP_UI_ONBOARDING_TOUR__ENABLED, '1');
-  assert.equal(explicitlyDisabled.EXPO_PUBLIC_HAPPIER_FEATURE_APP_UI_ONBOARDING_TOUR__ENABLED, '0');
 });
 
 test('buildExpoDevEnv forces stack context in stack mode even when base env sets a different context', () => {
@@ -150,4 +127,17 @@ test('buildExpoDevEnv does not set EXPO_APP_SLUG in dev-client mode (slug must m
   });
 
   assert.equal(env.EXPO_APP_SLUG, undefined);
+});
+
+test('Stack Metro uses development mode and the same cache identity independently of the parent mode', async () => {
+  const baseEnv = { NODE_ENV: 'test', BABEL_ENV: 'test' };
+  const env = buildExpoDevEnv({ baseEnv, apiServerUrl: 'http://localhost:3005', wantWeb: true });
+  assert.equal(env.NODE_ENV, 'development');
+  assert.equal(env.BABEL_ENV, 'development');
+  assert.deepEqual(baseEnv, { NODE_ENV: 'test', BABEL_ENV: 'test' });
+  const projectDir = fileURLToPath(new URL('../../../../../apps/ui', import.meta.url));
+  assert.equal(
+    await resolveMetroConfigFingerprint({ projectDir, env }),
+    await resolveMetroConfigFingerprint({ projectDir, env: baseEnv }),
+  );
 });

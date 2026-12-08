@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth } from '@/auth/context/AuthContext';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
@@ -13,16 +15,25 @@ import { formatOperationFailedDebugMessage } from '@/utils/errors/formatOperatio
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
+import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import {
     presentFirstKeyCredentialLifecycle,
 } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
-import { admitInternalRouteHref, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
 export default function MtlsCallbackScreen() {
-    const auth = useAuth();
+    const { loginWithCredentials, refreshFromActiveServer } = useAuth();
     const params = useLocalSearchParams();
+    const [failure, setFailure] = React.useState<Readonly<{ message: string; returnTo: string }> | null>(null);
+    const destinationRouter = useRouter();
+    const replaceAdmitted = useEventCallback((href: Href) => destinationRouter.replaceAdmitted(href));
+    const { continueToHome, state: homeDestination } = useExactHomeDestination({ refreshAuth: refreshFromActiveServer });
 
     React.useEffect(() => {
         let mounted = true;
@@ -38,11 +49,12 @@ export default function MtlsCallbackScreen() {
                     if (!mounted) return;
                     if (!state.serverMismatch && pending?.provider === 'mtls' && pending.serverUrl
                         && await TokenStorage.isPendingExternalAuthContinuationCurrent(pending)) {
-                        await Modal.alert(t('common.error'), authenticationErrorMessage(
-                            createAuthenticationFailure(403, { error }), pending.serverUrl,
-                        ) ?? t('errors.operationFailed'));
                         if (!mounted) return;
-                        router.replace('/');
+                        setFailure({
+                            message: authenticationErrorMessage(createAuthenticationFailure(403, { error }), pending.serverUrl)
+                                ?? t('errors.operationFailed'),
+                            returnTo: '/',
+                        });
                         return;
                     }
                 }
@@ -82,7 +94,7 @@ export default function MtlsCallbackScreen() {
                         teamId: pending.teamContinuation.destination.teamId,
                         carrier: pending.teamContinuation.homeServerIdentityId,
                     })
-                    : normalizeInternalReturnPath(pending.returnTo) ?? '/';
+                    : typeof pending.returnTo === 'string' && tryAdmitInternalRouteHref(pending.returnTo) ? pending.returnTo : '/';
                 const callbackAdmissionReference = typeof params.admissionReference === 'string'
                     ? params.admissionReference
                     : '';
@@ -142,10 +154,15 @@ export default function MtlsCallbackScreen() {
                     if (!res.ok || !json || typeof json.token !== 'string'
                         || (pending.teamContinuation && json.teamId !== pending.teamContinuation.teamId)) {
                         await TokenStorage.clearPendingExternalAuth(target);
-                        await Modal.alert(t('common.error'), authenticationErrorMessage(
-                            createAuthenticationFailure(res.status, json), serverUrl,
-                        ) ?? t('errors.operationFailed'));
-                        router.replace(admitInternalRouteHref(failureReturnTo));
+                        if (!mounted) return;
+                        const denial = createAuthenticationFailure(res.status, json);
+                        const message = authenticationErrorMessage(denial, serverUrl) ?? t('errors.operationFailed');
+                        if (denial.code) {
+                            setFailure({ message, returnTo: failureReturnTo });
+                        } else {
+                            await Modal.alert(t('common.error'), message);
+                            router.replace(admitInternalRouteHref(failureReturnTo));
+                        }
                         return;
                     }
 
@@ -197,20 +214,31 @@ export default function MtlsCallbackScreen() {
                             }, { expectedCredentialTokenDigest: pending.accountContinuation.credentialTokenDigest })) {
                                 throw new Error('Account Service credential custody changed');
                             }
-                            router.replace(admitInternalRouteHref(destination));
+                            resolvePostAuthLanding({ replace: replaceAdmitted, continuation: admitInternalRouteHref(destination) });
                             return;
                         }
-                        router.replace(admitInternalRouteHref(pending.teamContinuation
-                            ? teamSignInReturnPath({
-                                teamId: pending.teamContinuation.destination.teamId,
-                                carrier: pending.teamContinuation.homeServerIdentityId,
-                                postAuthInvitation: retainPostAuthInvitation,
-                            })
-                            : failureReturnTo));
+                        const arrive = () => {
+                            if (!mounted) return;
+                            resolvePostAuthLanding({
+                                replace: replaceAdmitted,
+                                revealHome: router.replace,
+                                teamContinuation: pending.teamContinuation ? teamSignInReturnPath({
+                                    teamId: pending.teamContinuation.destination.teamId,
+                                    carrier: pending.teamContinuation.homeServerIdentityId,
+                                    postAuthInvitation: retainPostAuthInvitation,
+                                }) : undefined,
+                                returnTo: pending.returnTo,
+                            });
+                        };
+                        if (pending.teamContinuation) {
+                            arrive();
+                            return;
+                        }
+                        await continueToHome(serverId, arrive);
                     };
                     await presentFirstKeyCredentialLifecycle({
                         run: async () =>
-                            await auth.loginWithCredentials({ token }, { target }),
+                            await loginWithCredentials({ token }, { target, signInMethodId: 'mtls' }),
                         onCompleted: finishCredentialCustody,
                         onFinishCompleted: finishCredentialCustody,
                     });
@@ -232,7 +260,26 @@ export default function MtlsCallbackScreen() {
             mounted = false;
             controller.abort();
         };
-    }, [auth, params.admissionReference, params.code]);
+    }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.error, replaceAdmitted]);
+
+    if (failure) return <AuthRouteStepFrame
+        testID="mtls-callback-outcome"
+        title={t('welcome.signInWithCertificate')}
+        subtitle={failure.message}
+        onBack={() => router.replace(admitInternalRouteHref(failure.returnTo))}
+        mark={<StepMark iconName="shield-check" />}
+        status
+    />;
+
+    if (homeDestination.kind === 'blocked') return (
+        <AuthRouteStepFrame
+            testID="mtls-callback-home"
+            title={t('welcome.signInWithCertificate')}
+            mark={<StepMark iconName="shield-check" />}
+        >
+            <ExactHomeDestinationNotice state={homeDestination} testID="mtls-callback-destination" />
+        </AuthRouteStepFrame>
+    );
 
     return (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>

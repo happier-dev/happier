@@ -16,13 +16,18 @@ describe('why a preview has no picture', () => {
         expect(resolvePreviewUnavailable({ error: message, errorCode: 'unsupported' })).toEqual({ kind: 'unsupported' });
         expect(resolvePreviewUnavailable({ error: message, errorCode: 'not_found' })).toEqual({ kind: 'missing' });
         expect(resolvePreviewUnavailable({ error: message, errorCode: 'blob_unavailable' })).toEqual({ kind: 'unverified', error: message });
+        expect(resolvePreviewUnavailable({ error: `ENOENT: no such file or directory, stat '/tmp/recording.webm'`, errorCode: 'ENOENT' }))
+            .toEqual({ kind: 'loadFailed', error: `ENOENT: no such file or directory, stat '/tmp/recording.webm'` });
+        expect(resolvePreviewUnavailable({ error: `ENOENT: no such file or directory, stat '/tmp/recording.webm'`, errorCode: null }))
+            .toEqual({ kind: 'loadFailed', error: `ENOENT: no such file or directory, stat '/tmp/recording.webm'` });
+        expect(resolvePreviewUnavailable({ error: 'ENOENT: destination', errorCode: 'unsupported' })).toEqual({ kind: 'unsupported' });
         expect(resolvePreviewUnavailable({ error: message, errorCode: null })).toEqual({ kind: 'loadFailed', error: message });
         expect(resolvePreviewUnavailable({ error: message, errorCode: 'machine_carrier_transport_failed' })).toEqual({ kind: 'loadFailed', error: message });
     });
 
     it('says why, and only an unfinished read can be retried', () => {
         expect(previewUnavailableCard({ kind: 'tooLarge', sizeBytes: 40_265_318 }, 'hero.png'))
-            .toMatchObject({ kind: 'empty', title: t('hunkReview.imageTooLarge'), reason: '40.3 MB', retryable: false });
+            .toMatchObject({ kind: 'empty', title: t('hunkReview.imageTooLarge'), reason: '40.3\u00A0MB', retryable: false });
         expect(previewUnavailableCard({ kind: 'unsupported' }, 'hero.heic')).toMatchObject({ kind: 'empty', title: t('hunkReview.imageUnsupported'), retryable: false });
         expect(previewUnavailableCard({ kind: 'missing' }, 'hero.png')).toMatchObject({ kind: 'empty', title: t('hunkReview.imageMissing'), retryable: false });
         expect(previewUnavailableCard({ kind: 'unverified', error: 'hash' }, 'hero.png')).toMatchObject({ kind: 'error', title: t('hunkReview.imageUnreadable'), retryable: false });

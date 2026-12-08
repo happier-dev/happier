@@ -1,18 +1,22 @@
 import * as React from 'react';
-import { Linking, Platform, ScrollView, View } from 'react-native';
-import type { StyleProp, ViewStyle } from 'react-native';
+import { useFirstRunRouteMove } from '@/components/ui/motion/stepMotion/StepMotionLayer';
+import { useRouter } from 'expo-router';
+import { Linking, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
+import { StepQuietAction } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
+import { StepActions, UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import sodium from '@/encryption/libsodium.lib';
-import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
+import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { getAuthProvider } from '@/auth/providers/registry';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
@@ -23,7 +27,6 @@ import {
     captureHomeExternalAuthTarget,
     createHomeOAuthRequestContext,
 } from '@/auth/providers/homeExternalAuthTarget';
-import { layout } from '@/components/ui/layout/layout';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import type {
     AuthCredentialLifecycleResult,
@@ -44,94 +47,32 @@ async function guardOrdinaryAuthIngress(
         : result;
 }
 
+/**
+ * Lost access is a step that titles itself (its mark, heading and what is left on this Home) inside a host that owns
+ * its way back (the welcome pane's Back, the setup card's back), then its reset actions.
+ */
 export type LostAccessViewProps = Readonly<{
-    onBack: () => void;
     returnTo: string;
-    embedded?: boolean;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    scrollView: {
-        flex: 1,
-        backgroundColor: theme.colors.surface.base,
+    root: {
+        width: '100%',
+        gap: theme.space.s24,
     },
     loading: {
-        flex: 1,
+        width: '100%',
         alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.surface.base,
-    },
-    container: {
-        flex: 1,
-        alignItems: 'center',
-        paddingHorizontal: theme.space.s24,
-    },
-    contentWrapper: {
-        width: '100%',
-        maxWidth: Math.min(560, layout.maxWidth),
-        paddingVertical: 28,
-    },
-    noticeCard: {
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        borderRadius: 14,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: 14,
-        backgroundColor: theme.colors.surface.base,
-    },
-    noticeBody: {
-        fontSize: 16,
-        color: theme.colors.text.primary,
-        lineHeight: 24,
-        ...Typography.default(),
-    },
-    actions: {
-        marginTop: 18,
-        alignItems: 'center',
-        width: '100%',
-    },
-    actionButton: {
-        width: '100%',
-        maxWidth: 360,
-        marginTop: theme.space.s12,
-    },
-    footer: {
-        marginTop: 18,
-        alignItems: 'center',
-        width: '100%',
-    },
-    footerButton: {
-        width: '100%',
-        maxWidth: 360,
     },
 }));
 
 export const LostAccessView = React.memo(function LostAccessView(props: LostAccessViewProps) {
+    const router = useRouter();
+    const moveToRoute = useFirstRunRouteMove();
     useUnistyles();
     const styles = stylesheet;
 
-    const [providers, setProviders] = React.useState<string[] | null>(null);
-    const scrollViewStyle: StyleProp<ViewStyle> = props.embedded
-        ? [styles.scrollView, { backgroundColor: 'transparent' }]
-        : styles.scrollView;
-
-    React.useEffect(() => {
-        let mounted = true;
-        fireAndForget((async () => {
-            try {
-                const features = await getReadyServerFeatures();
-                const resetGate = features?.features?.auth?.recovery?.providerReset ?? null;
-                const providersList = features?.capabilities?.auth?.recovery?.providerReset?.providers ?? [];
-                const enabled = resetGate?.enabled === true ? providersList : [];
-                if (mounted) setProviders(enabled);
-            } catch {
-                if (mounted) setProviders([]);
-            }
-        })(), { tag: 'LostAccessView.loadRecoveryProviders' });
-        return () => {
-            mounted = false;
-        };
-    }, []);
+    const featuresSnapshot = useServerFeaturesRuntimeSnapshot();
 
     const startReset = React.useCallback(async (providerIdRaw: string) => {
         // Bind reset OAuth to the Home selected when the user initiates it,
@@ -224,51 +165,82 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
         }
     }, [props.returnTo]);
 
-    if (providers === null) {
+    const openRecoveryKey = () => moveToRoute(() => router.push('/restore/manual'));
+    // The step titles itself under its key mark (lab "Lost your key?"): what is left on this Home is its purpose line.
+    const heading = (subtitle?: string) => (
+        <UnauthenticatedStepHeading
+            mark={<StepMark iconName="key" />}
+            title={t('setupOnboarding.authLostAccessTitle')}
+            subtitle={subtitle}
+            subtitleTestID="lost-access-body"
+        />
+    );
+
+    if (featuresSnapshot.status === 'loading') {
         return (
-            <View style={styles.loading}>
-                <ActivitySpinner size="small" />
+            <View style={styles.root}>
+                {heading()}
+                <View style={styles.loading}>
+                    <ActivitySpinner size="small" />
+                </View>
             </View>
         );
     }
 
-    const content = (
-        <View style={styles.container}>
-            <View style={styles.contentWrapper}>
-                <View style={styles.noticeCard}>
-                    <Text style={styles.noticeBody}>{t('connect.lostAccessBody')}</Text>
-                </View>
-
-                {providers.length > 0 ? (
-                    <View style={styles.actions}>
-                        {providers.map((providerId) => (
-                            <View key={providerId} style={styles.actionButton}>
-                                <RoundButton
-                                    testID={`lost-access-provider-${providerId}`}
-                                    size="normal"
-                                    title={t('connect.lostAccessContinue', {
-                                        provider: getAuthProvider(providerId)?.displayName ?? providerId,
-                                    })}
-                                    action={() => startReset(providerId)}
-                                />
-                            </View>
-                        ))}
-                    </View>
-                ) : null}
-
-                <View style={styles.footer}>
-                    <View style={styles.footerButton}>
-                        <RoundButton
-                            size="normal"
-                            title={t('common.back')}
-                            display="inverted"
-                            onPress={props.onBack}
-                        />
-                    </View>
-                </View>
+    if (featuresSnapshot.status !== 'ready') {
+        return (
+            <View style={styles.root}>
+                {heading()}
+                <SurfaceStateCard
+                    testID="lost-access-unavailable"
+                    size="line"
+                    lineLayout="notice"
+                    kind="unavailable"
+                    title={t('errors.operationFailed')}
+                    action={{
+                        testID: 'lost-access-retry',
+                        label: t('common.retry'),
+                        onPress: () => fireAndForget(retryServerFeaturesSnapshot({
+                            serverId: getActiveServerSnapshot().serverId,
+                        }), { tag: 'LostAccessView.retryRecoveryProviders' }),
+                    }}
+                    accessibilitySemantics="status"
+                />
             </View>
+        );
+    }
+
+    const features = featuresSnapshot.features;
+    const providers = features.features.auth.recovery.providerReset.enabled === true
+        ? features.capabilities?.auth?.recovery?.providerReset?.providers ?? []
+        : [];
+
+    return (
+        <View testID="lost-access-view" style={styles.root}>
+            {/* The reset copy describes the reset; a Home that offers none says what is left instead. */}
+            {heading(providers.length > 0 ? t('connect.lostAccessBody') : t('connect.lostAccessNoResetBody'))}
+            <StepActions>
+                {providers.length > 0 ? (
+                    <>
+                        {providers.map((providerId) => (
+                            <StepPrimaryButton
+                                key={providerId}
+                                testID={`lost-access-provider-${providerId}`}
+                                title={t('connect.lostAccessContinue', {
+                                    provider: getAuthProvider(providerId)?.displayName ?? providerId,
+                                })}
+                                onPress={() => startReset(providerId)}
+                            />
+                        ))}
+                        {/* The key is still the quieter way back in (lab "I found my key"). */}
+                        <StepQuietAction testID="lost-access-use-key" label={t('connect.restoreWithSecretKeyInstead')}
+                            onPress={openRecoveryKey} />
+                    </>
+                ) : (
+                    <StepPrimaryButton testID="lost-access-use-key" title={t('connect.restoreWithSecretKeyInstead')}
+                        iconName="key" onPress={openRecoveryKey} />
+                )}
+            </StepActions>
         </View>
     );
-
-    return <ScrollView style={scrollViewStyle} contentContainerStyle={{ flexGrow: 1 }}>{content}</ScrollView>;
 });

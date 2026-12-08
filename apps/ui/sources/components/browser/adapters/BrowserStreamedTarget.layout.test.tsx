@@ -1,0 +1,145 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { renderScreen } from '@/dev/testkit';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
+
+// Frame measurement is an OS image boundary absent from the host renderer.
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock, createMeasuredImageMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 1280, height: 800 }) });
+});
+
+// The primary-pointer media queries are the platform boundary: the control bar stands only for a finger.
+const pointer = vi.hoisted(() => ({ coarse: false }));
+Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: (query: string) => ({
+  matches: query === '(pointer: coarse)' || query === '(hover: none)' ? pointer.coarse
+    : query === '(pointer: fine)' || query === '(hover: hover)' ? !pointer.coarse : false,
+  media: query, onchange: null, addListener: () => {}, removeListener: () => {},
+  addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true,
+}) });
+afterEach(() => { pointer.coarse = false; });
+
+import {
+  BrowserStreamedTarget,
+  type BrowserStreamedPageRect,
+  type BrowserStreamedSurfaceRuntime,
+} from './BrowserStreamedTarget';
+
+/** A frame the player has drawn: a 1280×800 desktop page the agent's viewer sized, watched from a narrow pane. */
+function watchedRuntime(viewport = { width: 1280, height: 800, deviceScaleFactor: 1 }): BrowserStreamedSurfaceRuntime {
+  return {
+    machineName: 'NLDW4',
+    playerState: {
+      phase: 'playing',
+      selectedCodec: null,
+      activeRenderer: 'image',
+      lastFrameUrl: 'data:image/png;base64,AA==',
+      lastFrameAtMs: 1,
+      decodedFrames: 1,
+      droppedFrames: 0,
+      bufferedBytes: 0,
+      diagnostic: null,
+      renderEvent: null,
+    } as unknown as NonNullable<BrowserStreamedSurfaceRuntime['playerState']>,
+    input: {
+      sourceId: 'source_1',
+      streamId: 'stream_1',
+      send: () => {},
+      viewport,
+    },
+  };
+}
+
+describe('BrowserStreamedTarget page placement', () => {
+  it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
+    pointer.coarse = true;
+    const runtime = watchedRuntime();
+    const controlled: BrowserStreamedSurfaceRuntime = { ...runtime, input: { ...runtime.input!,
+      viewerInput: { controlling: true, controlEpoch: 1 } as NonNullable<NonNullable<BrowserStreamedSurfaceRuntime['input']>['viewerInput']>,
+      editableTarget: { editable: true, inputMode: 'text', secret: false, multiline: false }, sendInput: vi.fn() } };
+    const screen = await renderScreen(<SurfaceStateSizeProvider size={size}>
+      <BrowserStreamedTarget runtime={controlled} agentName="Agent" testID="stream" />
+    </SurfaceStateSizeProvider>);
+    await act(async () => screen.findHostByTestId('stream-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
+    try {
+      const keyboard = screen.root.findByType(RemoteViewerControlBar).props.actions.keyboard;
+      if (size === 'phone') {
+        expect(keyboard).toMatchObject({ available: true, showKeyboard: expect.any(Function), hideKeyboard: expect.any(Function) });
+        expect(screen.findByTestId('stream-input-controls-keyboard')?.props.disabled).toBe(false);
+      } else {
+        expect(keyboard).toBeUndefined();
+        expect(screen.findByTestId('stream-input-controls-keyboard')).toBeNull();
+      }
+    } finally { await screen.unmount(); }
+  });
+
+  it('draws a watched page across the pane width from the top, not centred between grey bars', async () => {
+    const rects: (BrowserStreamedPageRect | null)[] = [];
+    const onPageRectChange = vi.fn((rect: BrowserStreamedPageRect | null) => {
+      rects.push(rect);
+    });
+    const screen = await renderScreen(
+      <BrowserStreamedTarget
+        runtime={watchedRuntime()}
+        agentName="Agent"
+        onPageRectChange={onPageRectChange}
+        testID="stream"
+      />,
+    );
+    await act(async () => {
+      screen
+        .findHostByTestId('stream-live')
+        ?.props.onLayout({
+          nativeEvent: { layout: { x: 0, y: 0, width: 380, height: 700 } },
+        });
+    });
+    const rect = rects.filter(Boolean).at(-1);
+    expect(rect).toMatchObject({ x: 0, y: 0, width: 380 });
+    expect(rect?.height).toBeCloseTo(237.5);
+  });
+
+  it('draws a page smaller than the pane at its own size, centred, never blown up (DESIGN-ACCEPT-138 fix 21)', async () => {
+    const rects: (BrowserStreamedPageRect | null)[] = [];
+    const screen = await renderScreen(
+      <BrowserStreamedTarget
+        runtime={watchedRuntime({ width: 390, height: 500, deviceScaleFactor: 3 })}
+        agentName="Agent"
+        onPageRectChange={rect => { rects.push(rect); }}
+        testID="stream"
+      />,
+    );
+    await act(async () => {
+      screen.findHostByTestId('stream-live')?.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 598, height: 760 } },
+      });
+    });
+    expect(rects.filter(Boolean).at(-1)).toMatchObject({ x: 104, y: 130, width: 390, height: 500 });
+  });
+
+  it('sizes a controlled page to the whole stage under the finger\'s floating control bar', async () => {
+    pointer.coarse = true;
+    const rects: (BrowserStreamedPageRect | null)[] = [];
+    const runtime = watchedRuntime({ width: 390, height: 700, deviceScaleFactor: 3 });
+    const controlled: BrowserStreamedSurfaceRuntime = { ...runtime, input: { ...runtime.input!,
+      viewerInput: { controlling: true, controlEpoch: 1 } as NonNullable<NonNullable<BrowserStreamedSurfaceRuntime['input']>['viewerInput']>,
+      sendInput: vi.fn() } };
+    const screen = await renderScreen(
+      <BrowserStreamedTarget runtime={controlled} agentName="Agent" onPageRectChange={rect => { rects.push(rect); }} testID="stream" />,
+    );
+    await act(async () => {
+      screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 700 } } });
+    });
+    // The bar's box stands on the stage's foot and is 128 tall, floating over the page: the page keeps the whole
+    // stage, and the gesture owner may lift its foot by what the bar covers.
+    await act(async () => {
+      screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 572, width: 390, height: 128 } } });
+    });
+    expect(rects.filter(Boolean).at(-1)).toMatchObject({ x: 0, y: 0, width: 390, height: 700 });
+    expect(controlled.input!.sendInput).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'viewport', width: 390, height: 700 }));
+    expect(screen.findByTestId('stream-input')!.props.coveredBottom).toBe(128);
+    await screen.unmount();
+  });
+});

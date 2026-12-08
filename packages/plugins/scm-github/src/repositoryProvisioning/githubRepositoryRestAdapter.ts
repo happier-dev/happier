@@ -15,12 +15,15 @@ import type {
   ScmHostingRepositoryPublishTarget,
   ScmHostingRepositorySummary,
 } from '@happier-dev/plugin-sdk/scm';
-import { requestForgeJson as requestScmForgeJson } from '@happier-dev/plugin-sdk/scm/hosting';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
-import { readGithubDecodedResponseFacts, readGithubRetryAfterMs } from '../observations/githubApiClient.js';
+import { readGithubDecodedResponseFacts, type GithubApiMethodV1 } from '../observations/githubApiClient.js';
+import { requestGithubAccountForgeJsonV1 } from '../observations/githubForgeHttpFetcher.js';
 import {
   classifyGithubResponseFacts,
+  GITHUB_RESPONSE_FAILURE_CODE,
   isGithubInaccessibleResourceFailure,
 } from '../observations/githubResponseFailure.js';
 
@@ -38,6 +41,8 @@ import {
   resolveGithubRepositoryHost,
 } from './githubRepositoryApiBase.js';
 import { mapGithubRepositorySummary } from './githubRepositoryMapping.js';
+import { mapGithubLatestStableReleaseV1 } from '../releases/mapping.js';
+import { decodeGithubRepositoryMetadata } from '../triage/repositories.js';
 
 type GithubRestResponse = ScmForgeHttpResponse;
 
@@ -48,6 +53,7 @@ export type GithubRepositoryRestTokenResolution =
     kind: 'available';
     token: string;
     profileKey?: string;
+    account?: ConnectedAccountRef;
   }>
   | Readonly<{
     kind: 'missing';
@@ -67,8 +73,8 @@ export type GithubRepositoryRestAdapter = Readonly<{
   ): Promise<ScmHostingProviderRepositoryDescribePublishTargetsResult>;
   createRepository(input: ScmHostingProviderRepositoryCreateInput): Promise<ScmHostingRepositorySummary>;
   getRepository(input: ScmHostingProviderRepositoryGetInput): Promise<ScmHostingRepositorySummary | null>;
-  getRepositoryForClone(input: ScmHostingProviderRepositoryGetInput): Promise<Readonly<{
-    repository: ScmHostingRepositorySummary | null; auth: ScmHostingRepositoryAuthSummary;
+  getRepositoryForClone(input: ScmHostingProviderRepositoryGetInput & Readonly<{ revision?: 'latest-stable' }>): Promise<Readonly<{
+    repository: ScmHostingRepositorySummary | null; auth: ScmHostingRepositoryAuthSummary; initialCheckoutRef?: string;
   }>>;
 }>;
 
@@ -83,16 +89,23 @@ async function defaultRuntimeTokenResolver(input: Readonly<{
   if (!resolver) return { kind: 'missing', reason: 'credential_unavailable' };
   const result = await resolver({
     kind: 'scm_hosting_token',
-    boundAccountOnly: true,
     providerId: input.providerId,
     host: input.host,
     provider: input.provider,
+  }).catch((error: unknown) => {
+    // An absent Machine login is an unbound account, not a refusal of a
+    // selected account. Clone still requires observed public visibility below.
+    if (error instanceof PluginError && error.code === 'plugin_connected_account_native_unavailable') {
+      return { kind: 'missing', reason: 'account_unbound' } as const;
+    }
+    throw error;
   });
   if (result.kind !== 'available') return { kind: 'missing', reason: result.reason };
   return {
     kind: 'available',
     token: result.token,
     ...(result.profileKey ? { profileKey: result.profileKey } : {}),
+    ...(result.account ? { account: result.account } : {}),
   };
 }
 
@@ -121,7 +134,7 @@ function repoPath(input: Readonly<{ owner: string; repositoryName: string }>): s
  * how a throttled `403` came to be reported as a permanent remote rejection with
  * no retry instruction, even though GitHub had said exactly when to come back.
  */
-function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymous = false): Error {
+function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymous: boolean): Error {
   const now = Date.now();
   const failure = classifyGithubResponseFacts(
     readGithubDecodedResponseFacts({
@@ -131,16 +144,19 @@ function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymo
     }),
     now,
   );
+  const failureCause = { phase: 'scm.repository_rest', errorClass: 'Error' as const,
+    errorCode: failure.code, httpStatus: context.status };
   switch (failure.class) {
     case 'rateLimit': {
-      // The classifier's fallback is a retry policy, not a forge-provided instant.
-      const retryAfterMs = readGithubRetryAfterMs(context.response.headers, now);
-      throw createGithubRepositoryRateLimitedError(retryAfterMs === null ? undefined : now + retryAfterMs, anonymous);
+      throw createGithubRepositoryRateLimitedError(failure.retryNotBeforeMs, failureCause,
+        anonymous && failure.code !== GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited);
     }
     case 'authentication':
-      throw createGithubRepositoryAuthRequiredError('GitHub REST authentication failed');
+      throw createGithubRepositoryAuthRequiredError(
+        'GitHub rejected the credential. Reconnect the selected GitHub account or sign in with GitHub CLI on this machine.',
+        'scm.repository_auth.http_authentication', context.status);
     case 'permission':
-      throw createGithubRepositoryRemoteRejectedError('GitHub REST request was forbidden');
+      throw createGithubRepositoryRemoteRejectedError('GitHub REST request was forbidden', failureCause);
     case 'unsupportedContract':
       if (isAlreadyExistsValidationError(context.body)) {
         throw createGithubRepositoryAlreadyExistsError();
@@ -150,7 +166,7 @@ function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymo
       // GitHub answered about this exact repository: deleted, renamed, or masked
       // by a credential that cannot see it. Retrying cannot change the answer.
       if (isGithubInaccessibleResourceFailure(failure)) {
-        throw createGithubRepositoryNotFoundError();
+        throw createGithubRepositoryNotFoundError(undefined, context.status);
       }
       break;
   }
@@ -188,10 +204,10 @@ function readLabel(raw: unknown, fallback: string): string {
   return fallback;
 }
 
-function createAuthSummary(profileKey: string | undefined): ScmHostingRepositoryAuthSummary {
+function createAuthSummary(profileKey: string | undefined, account?: ConnectedAccountRef): ScmHostingRepositoryAuthSummary {
   return {
     state: 'authenticated',
-    profileKind: 'connected_account',
+    profileKind: account || profileKey ? 'connected_account' : 'provider_cli',
     ...(profileKey ? { profileKey } : {}),
   };
 }
@@ -224,12 +240,13 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
 }>): GithubRepositoryRestAdapter {
   const fetcher = params?.fetcher ?? defaultFetcher;
   const tokenResolver = params?.resolveToken ?? defaultRuntimeTokenResolver;
+  const adapterLifetime = {};
 
   async function resolveToken(
     provider: ScmHostingProviderRef,
     runtimeServices?: ScmHostingProviderRuntimeServices,
     allowAnonymous = false,
-  ): Promise<Readonly<{ token?: string; profileKey?: string }>> {
+  ): Promise<Readonly<{ token?: string; profileKey?: string; account?: ConnectedAccountRef }>> {
     const host = resolveGithubRepositoryHost(provider);
     const result = await tokenResolver({
       providerId: provider.id,
@@ -239,50 +256,56 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
     });
     if (allowAnonymous && result.kind === 'missing' && result.reason === 'account_unbound') return {};
     if (result.kind !== 'available' || !result.token.trim()) {
-      throw createGithubRepositoryAuthRequiredError();
+      throw createGithubRepositoryAuthRequiredError(
+        'GitHub credentials could not be acquired. Reconnect the selected GitHub account or sign in with GitHub CLI on this machine.',
+        'scm.repository_auth.materialization');
     }
     return {
       token: result.token.trim(),
       ...(result.profileKey ? { profileKey: result.profileKey } : {}),
+      ...(result.account ? { account: result.account } : {}),
     };
   }
 
   async function requestJson(
     provider: ScmHostingProviderRef,
     path: string,
-    init?: Omit<RequestInit, 'headers'>,
+    init?: Readonly<{ method?: GithubApiMethodV1; body?: string }>,
     runtimeServices?: ScmHostingProviderRuntimeServices,
     signal?: AbortSignal,
-    resolvedAuth?: Readonly<{ token?: string; profileKey?: string }>,
+    resolvedAuth?: Readonly<{ token?: string; profileKey?: string; account?: ConnectedAccountRef }>,
   ): Promise<Readonly<{
     raw: unknown;
     profileKey?: string;
+    account?: ConnectedAccountRef;
   }>> {
     const auth = resolvedAuth ?? await resolveToken(provider, runtimeServices);
-    const raw = await requestScmForgeJson({
+    const raw = await requestGithubAccountForgeJsonV1({
       url: `${resolveGithubRepositoryApiBaseUrl(provider)}${path}`,
-      init: {
-        ...init,
-        ...(signal ? { signal } : {}),
-        headers: buildHeaders(auth.token),
-      },
+      ...init,
+      ...(signal ? { signal } : {}),
+      headers: buildHeaders(auth.token),
+      auth,
+      executionOrigin: new URL(resolveGithubRepositoryApiBaseUrl(provider)).origin,
+      lifetime: adapterLifetime,
       fetcher,
       mapError: context => mapGithubRepositoryRestError(context, !auth.token),
     });
     return {
       raw,
       ...(auth.profileKey ? { profileKey: auth.profileKey } : {}),
+      ...(auth.account ? { account: auth.account } : {}),
     };
   }
 
   async function readRepository(input: ScmHostingProviderRepositoryGetInput,
-    auth?: Readonly<{ token?: string; profileKey?: string }>): Promise<ScmHostingRepositorySummary | null> {
+    auth?: Readonly<{ token?: string; profileKey?: string; account?: ConnectedAccountRef }>): Promise<Readonly<{ repository: ScmHostingRepositorySummary; raw: unknown }> | null> {
     try {
       const { raw } = await requestJson(input.provider, `/repos/${repoPath(input)}`, { method: 'GET' }, input.runtimeServices, input.signal, auth);
       const mapped = mapGithubRepositorySummary({ provider: input.provider, raw,
         fallbackNameWithOwner: `${input.owner}/${input.repositoryName}` });
       if (!mapped) throw createGithubRepositoryCommandFailedError('GitHub returned an invalid repository payload');
-      return mapped;
+      return { repository: mapped, raw };
     } catch (error) {
       if (isGithubRepositoryNotFoundError(error)) return null;
       throw error;
@@ -293,7 +316,7 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
     async describePublishTargets(input) {
       const user = await requestJson(input.provider, '/user', { method: 'GET' }, input.runtimeServices, input.signal);
       const orgs = await requestJson(input.provider, '/user/orgs', { method: 'GET' }, input.runtimeServices, input.signal);
-      const auth = createAuthSummary(user.profileKey);
+      const auth = createAuthSummary(user.profileKey, user.account);
       const targets: ScmHostingRepositoryPublishTarget[] = [];
       const userLogin = readLogin(user.raw);
       if (userLogin) {
@@ -325,8 +348,21 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
       };
     },
     async createRepository(input) {
+      const auth = await resolveToken(input.provider, input.runtimeServices);
+      let ownerKind = input.ownerKind;
+      if (ownerKind !== 'org') {
+        // GitHub's personal create endpoint always writes under this credential's login.
+        const { raw: user } = await requestJson(input.provider, '/user', { method: 'GET' }, input.runtimeServices, input.signal, auth);
+        const login = readLogin(user);
+        if (!login) throw createGithubRepositoryCommandFailedError('GitHub returned an invalid authenticated user');
+        const isPersonalOwner = input.owner.trim().toLowerCase() === login.toLowerCase();
+        if (ownerKind === 'user' && !isPersonalOwner) {
+          throw createGithubRepositoryRemoteRejectedError('GitHub can only create a personal repository for the authenticated user');
+        }
+        ownerKind = isPersonalOwner ? 'user' : 'org';
+      }
       const description = input.description?.trim();
-      const body = input.ownerKind === 'org'
+      const body = ownerKind === 'org'
         ? {
           name: input.repositoryName,
           visibility: input.visibility,
@@ -337,7 +373,7 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
           private: input.visibility !== 'public',
           ...(description ? { description } : {}),
         };
-      const path = input.ownerKind === 'org'
+      const path = ownerKind === 'org'
         ? `/orgs/${encodePathSegment(input.owner)}/repos`
         : '/user/repos';
       const { raw } = await requestJson(
@@ -349,6 +385,7 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
         },
         input.runtimeServices,
         input.signal,
+        auth,
       );
       const mapped = mapGithubRepositorySummary({
         provider: input.provider,
@@ -360,16 +397,38 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
       return mapped;
     },
     async getRepository(input) {
-      return readRepository(input);
+      return (await readRepository(input))?.repository ?? null;
     },
     async getRepositoryForClone(input) {
       const auth = await resolveToken(input.provider, input.runtimeServices, true);
-      const repository = await readRepository(input, auth);
+      const observed = await readRepository(input, auth);
+      const repository = observed?.repository ?? null;
       // Only observed public visibility admits no-auth cloning, not a saved locator.
-      if (!auth.token && repository?.visibility !== 'public') throw createGithubRepositoryAuthRequiredError();
-      const summary: ScmHostingRepositoryAuthSummary = auth.token ? createAuthSummary(auth.profileKey)
+      if (!auth.token && repository?.visibility !== 'public') throw createGithubRepositoryAuthRequiredError(
+        'This repository is not publicly readable. Connect a GitHub account with repository access or sign in with GitHub CLI on this machine.',
+        'scm.repository_auth.account_required');
+      const summary: ScmHostingRepositoryAuthSummary = auth.token ? createAuthSummary(auth.profileKey, auth.account)
         : { state: 'authenticated', profileKind: 'no_auth' };
-      return { repository, auth: summary };
+      if (input.revision === undefined || !repository || !observed) return { repository, auth: summary };
+      const metadata = decodeGithubRepositoryMetadata(observed.raw);
+      if (!metadata) throw createGithubRepositoryCommandFailedError('GitHub returned invalid repository identity');
+      let initialCheckoutRef: string;
+      try {
+        const { raw } = await requestJson(input.provider, `/repos/${repoPath(input)}/releases/latest`,
+          { method: 'GET' }, input.runtimeServices, input.signal, auth);
+        const release = mapGithubLatestStableReleaseV1(raw, {
+          repository: { kind: 'github', deployment: input.provider.baseUrl, repository: repository.nameWithOwner },
+          repositoryId: metadata.repositoryId,
+          repositoryVisibility: repository.visibility === 'public' ? 'public' : 'private',
+        });
+        if (!release) throw createGithubRepositoryCommandFailedError('GitHub returned an invalid latest release');
+        initialCheckoutRef = `refs/tags/${release.tagName}`;
+      } catch (error) {
+        // The same credential just established repository readability. Only no release falls back.
+        if (!isGithubRepositoryNotFoundError(error) || error.httpStatus !== 404) throw error;
+        initialCheckoutRef = 'HEAD';
+      }
+      return { repository, auth: summary, initialCheckoutRef };
     },
   });
 }

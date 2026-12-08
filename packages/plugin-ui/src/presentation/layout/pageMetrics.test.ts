@@ -71,6 +71,12 @@ describe('isHappierSectionActionStacked', () => {
     ).toBe(true);
   });
 
+  it('keeps a described phone header stacked when the action reports its width', () => {
+    const phone = { headerWidthPx: 358, gapPx: 12, hasDescription: true };
+    expect(isHappierSectionActionStacked({ ...phone, actionWidthPx: null })).toBe(true);
+    expect(isHappierSectionActionStacked({ ...phone, actionWidthPx: 28 })).toBe(true);
+  });
+
   it('keeps a trailing icon cluster on the title line at any width', () => {
     expect(
       isHappierSectionActionStacked({

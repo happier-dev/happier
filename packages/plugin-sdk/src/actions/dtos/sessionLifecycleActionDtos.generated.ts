@@ -2,153 +2,78 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { PluginActionWorkflowBlockV1, SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_04ab8ed410e38608, ActionDtoShape_05b369cc3e141759, ActionDtoShape_06051575c2fe023e, ActionDtoShape_07c0998227292e80, ActionDtoShape_0952556bebd03fa6, ActionDtoShape_111b60d28bbb268a, ActionDtoShape_18216010620586ce, ActionDtoShape_1c6757e3e9cbec0c, ActionDtoShape_1cb70446344f51f2, ActionDtoShape_2e9ff5b125192bee, ActionDtoShape_30cce765543cbc7b, ActionDtoShape_35e92ee22845f27a, ActionDtoShape_3d9a69388000b500, ActionDtoShape_3eec608d806f747f, ActionDtoShape_498cf34395f17313, ActionDtoShape_4b14909fff008046, ActionDtoShape_4efca47fa0e3c0e2, ActionDtoShape_519ae847196f3da0, ActionDtoShape_51f70645dffab75f, ActionDtoShape_64c348749a63a403, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_6ecb8ccbd5317322, ActionDtoShape_7ad0da9387df302c, ActionDtoShape_8052e7fb55384954, ActionDtoShape_994eac34721e1215, ActionDtoShape_9b0f5bcb480cd718, ActionDtoShape_a30aba1eb7791972, ActionDtoShape_a7adc49c3c46d868, ActionDtoShape_ab948ff1d00aa7ec, ActionDtoShape_b219889d3bedadb8, ActionDtoShape_b2a4f4152723f9c0, ActionDtoShape_b96a0cec64717ce5, ActionDtoShape_bd11bf5cce5cd917, ActionDtoShape_c5650123248754d2, ActionDtoShape_d159422b62cdf062, ActionDtoShape_d49b48b264f9082c, ActionDtoShape_e03921329a60143b, ActionDtoShape_ea61a32d54aa62c3, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_f217bbbd61dff1d2, ActionDtoShape_f8906a7ae21d91ba } from './pluginActionDtoShapes.generated.js';
+import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionLifecycleActionInputById = {
+    readonly "session.workspace.return.prepare": {
+        sessionId: string;
+        machineId: string;
+    };
+    readonly "session.workspace.return.apply": {
+        sessionId: string;
+        machineId: string;
+        returnId: string;
+        paths: string[];
+        replaceConflictPaths?: string[] | undefined;
+    };
+    readonly "session.workspace.return.capture": {
+        sessionId: string;
+        machineId: string;
+    };
     readonly "session.open": {
+        presentation?: 'main' | 'overlay' | 'window' | undefined;
         tabId?: string | undefined;
         sessionId?: SessionTargetV1<true> | undefined;
         sessionTitle?: string | undefined;
         serverId?: string | undefined;
         approvedNewDirectoryCreation?: boolean | undefined;
         intent?: 'resume' | undefined;
-        resumeRequest?: {
+        resumeRequest?: undefined | {
             type: 'resume-session';
             sessionId: string;
             directory: string;
-            agentTarget?: {
-                kind: 'agent';
-                identity: {
-                    pluginId: string;
-                    localId: string;
-                };
-                definitionId?: string | undefined;
-            } | undefined;
-            backendTarget?: string | {
-                kind: 'agent';
-                identity: {
-                    pluginId: string;
-                    localId: string;
-                };
-                definitionId?: string | undefined;
-            } | {
-                kind: 'backend';
-                backendId: string;
-                configuredBackendId?: string | undefined;
-                sourceKind?: 'built_in' | 'configured' | undefined;
-            } | {
-                kind: 'builtInAgent';
-                agentId: string;
-            } | {
-                kind: 'configuredAcpBackend';
-                backendId: string;
-            } | undefined;
+            agentTarget?: ActionDtoShape_6ebefebd9fe5f287;
+            backendTarget?: string | undefined | ActionDtoShape_b219889d3bedadb8 | ActionDtoShape_35e92ee22845f27a | ActionDtoShape_2e9ff5b125192bee | ActionDtoShape_4b14909fff008046;
             resume?: string | undefined;
             runtimeDescriptorV1?: JsonValue | undefined;
             environmentVariables?: Record<string, string> | undefined;
-            terminal?: {
-                mode?: 'plain' | 'tmux' | 'zellij' | 'herdr' | 'windows_terminal' | 'windows_console' | undefined;
-                tmux?: {
-                    sessionName?: string | undefined;
-                    isolated?: boolean | undefined;
-                    tmpDir?: string | null | undefined;
-                } | undefined;
-                herdr?: {
-                    sessionName?: string | undefined;
-                } | undefined;
-            } | undefined;
+            terminal?: undefined | {
+                mode?: 'herdr' | 'plain' | 'tmux' | 'windows_console' | 'windows_terminal' | 'zellij' | undefined;
+                tmux?: ActionDtoShape_05b369cc3e141759;
+                herdr?: ActionDtoShape_a7adc49c3c46d868;
+            };
             connectedServices?: JsonValue | undefined;
             connectedServicesUpdatedAt?: number | undefined;
-            transcriptStorage?: 'persisted' | 'direct' | undefined;
+            transcriptStorage?: 'direct' | 'persisted' | undefined;
             attachMetadataIdentityPolicy?: 'preserve_current_identity' | 'replace_with_runtime_identity' | undefined;
-            permissionMode?: 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
+            permissionMode?: 'acceptEdits' | 'bypassPermissions' | 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
             permissionModeUpdatedAt?: number | undefined;
-            modelSelection?: {
-                v: 1;
-                ref: {
-                    agentTargetKey: string;
-                    providerConnectionId: null;
-                    modelId: string;
-                } | {
-                    agentTargetKey: string;
-                    providerConnectionId: string;
-                    modelId: string;
-                };
-                updatedAt: number;
-            } | undefined;
+            modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
             accountSettingsVersionHint?: number | undefined;
             initialTranscriptAfterSeq?: number | undefined;
-            executionAuthorization?: {
+            executionAuthorization?: undefined | {
                 provenance: 'user_request';
                 requestId: string;
                 requestedAt?: number | undefined;
-            } | undefined;
+            };
             approvedNewDirectoryCreation?: boolean | undefined;
             initialGoal?: JsonValue | undefined;
             spawnNonce?: string | undefined;
-        } | undefined;
-        destination?: {
-            kind: 'scmReview';
-            comparison: {
-                kind: 'turnCheckpoint';
-                sessionId?: string;
-                turnId?: string;
-                checkpointReceiptId?: string;
-                evidenceMode?: 'checkpoint' | 'agent_reported' | 'reconciled';
-            } | {
-                kind: 'session';
-                sessionId: string;
-            } | {
-                kind: 'workingTree';
-            } | {
-                kind: 'branch';
-                head: string;
-                base: string;
-            } | {
-                kind: 'commit';
-                commit: string;
-                parent?: string;
-            } | {
-                kind: 'pullRequest';
-                locator: {
-                    providerId: string;
-                    repository: string;
-                    number: number;
-                    baseOid?: string;
-                    headOid?: string;
-                    sourceAction?: {
-                        action: {
-                            pluginId: string;
-                            localId: string;
-                        };
-                        input?: JsonValue;
-                        messageActionReference?: {
-                            v: 1;
-                            sessionId: string;
-                            messageId: string;
-                            observedRevision: string;
-                        };
-                    };
-                };
-            };
-            view: 'walkthrough' | 'files' | 'commits';
-            explain?: boolean | undefined;
-            comparisonId?: string | undefined;
-        } | undefined;
+        };
+        destination?: ActionDtoShape_d159422b62cdf062;
+    } & {
+        clientId?: string | undefined;
     };
     readonly "session.fork": {
+        strategy?: 'acp_fork_latest' | 'auto' | 'native' | 'provider_native' | 'replay' | undefined;
         requestId?: string | undefined;
-        strategy?: 'native' | 'auto' | 'provider_native' | 'acp_fork_latest' | 'replay' | undefined;
+        approvalProfileId?: null | string | undefined;
         replaySummaryRunner?: unknown;
         replayMaxSeedChars?: number | undefined;
         sessionId?: string | undefined;
         serverId?: string | undefined;
-        forkPoint?: {
-            type: 'latest';
-        } | {
-            type: 'seq';
-            upToSeqInclusive: number;
-        } | undefined;
+        forkPoint?: ActionDtoShape_498cf34395f17313;
     };
     readonly "session.continue_with_replay": {
         [x: string]: unknown;
@@ -159,42 +84,31 @@ export type SessionLifecycleActionInputById = {
             strategy?: 'recent_messages' | 'summary_plus_recent' | undefined;
             recentMessagesCount?: number | undefined;
             maxSeedChars?: number | undefined;
-            seedMode?: 'draft' | 'daemon_initial_prompt' | undefined;
+            seedMode?: 'daemon_initial_prompt' | 'draft' | undefined;
             summaryRunner?: unknown;
         };
         approvedNewDirectoryCreation?: boolean | undefined;
         permissionMode?: string | undefined;
         permissionModeUpdatedAt?: number | undefined;
-        modelSelection?: {
-            v: 1;
-            ref: {
-                agentTargetKey: string;
-                providerConnectionId: null;
-                modelId: string;
-            } | {
-                agentTargetKey: string;
-                providerConnectionId: string;
-                modelId: string;
-            };
-            updatedAt: number;
-        } | undefined;
+        modelSelection?: ActionDtoShape_1c6757e3e9cbec0c;
+        approvalProfileId?: null | string | undefined;
     };
     readonly "session.rollback": {
         [x: string]: unknown;
         sessionId?: string | undefined;
-        target?: {
-            type: 'latest_turn';
-        } | {
+        target?: undefined | {
             type: 'before_user_message';
             userMessageSeq: number;
-        } | undefined;
+        } | {
+            type: 'latest_turn';
+        };
     };
     readonly "session.checkpoint_code_rollback": {
         sessionId: string;
         turnId: string;
         cwd: string;
-        codeMode: 'conversation_only' | 'conversation_and_code_with_stash' | 'conversation_and_code_without_stash' | 'code_only_with_stash' | 'code_only_without_stash';
-        backupMode: 'happier_checkpoint_only' | 'happier_checkpoint_and_git_stash';
+        codeMode: 'code_only_with_stash' | 'code_only_without_stash' | 'conversation_and_code_with_stash' | 'conversation_and_code_without_stash' | 'conversation_only';
+        backupMode: 'happier_checkpoint_and_git_stash' | 'happier_checkpoint_only';
         expectedStartRef: string;
         expectedFinalRef: string;
         v?: 1 | undefined;
@@ -203,316 +117,107 @@ export type SessionLifecycleActionInputById = {
     readonly "session.checkpoint": {
         v: 1;
         sessionId: string;
-        scopes: ('workspace' | 'conversation')[];
-        candidate?: {
-            source: 'provider';
-            backendId: string;
-        } | {
+        scopes: ('conversation' | 'workspace')[];
+        candidate?: undefined | ActionDtoShape_111b60d28bbb268a | {
             source: 'happier_scm';
-        } | {
-            source: 'composed';
-            parts: {
-                scopes: ('workspace' | 'conversation')[];
-                candidate: {
-                    source: 'provider';
-                    backendId: string;
-                } | {
-                    source: 'happier_scm';
-                };
-            }[];
-        } | undefined;
-        timing?: 'idle' | 'activeTurn' | undefined;
+        } | ActionDtoShape_51f70645dffab75f;
+        timing?: 'activeTurn' | 'idle' | undefined;
         label?: string | undefined;
-        confirmation?: {
-            sourceChoiceConfirmed?: boolean | undefined;
-        } | undefined;
+        confirmation?: ActionDtoShape_0952556bebd03fa6;
     };
     readonly "session.restore": {
         v: 1;
         sessionId: string;
-        scopes: ('workspace' | 'conversation')[];
-        anchor?: {
-            kind: 'before_user_message';
-            messageId: string;
-            evidence?: {
-                turnId?: string | undefined;
-                messageSeq?: number | undefined;
-                seqRange?: {
-                    startSeqInclusive: number;
-                    endSeqInclusive: number;
-                } | undefined;
-            } | undefined;
-        } | undefined;
-        candidate?: {
-            source: 'provider';
-            backendId: string;
-            anchor?: {
-                kind: 'before_user_message';
-                messageId: string;
-                evidence?: {
-                    turnId?: string | undefined;
-                    messageSeq?: number | undefined;
-                    seqRange?: {
-                        startSeqInclusive: number;
-                        endSeqInclusive: number;
-                    } | undefined;
-                } | undefined;
-            } | undefined;
-            target?: {
-                kind: 'provider_checkpoint';
-                checkpointId: string;
-            } | {
-                kind: 'provider_message';
-                messageId: string;
-            } | {
-                kind: 'provider_turn';
-                turnId: string;
-            } | {
-                kind: 'provider_restore_token';
-                token: string;
-            } | undefined;
-        } | {
-            source: 'happier_scm';
-            checkpointRef: string;
-            turnId?: string | undefined;
-        } | {
+        scopes: ('conversation' | 'workspace')[];
+        anchor?: ActionDtoShape_64c348749a63a403;
+        candidate?: undefined | {
             source: 'composed';
             parts: {
-                scopes: ('workspace' | 'conversation')[];
-                candidate: {
-                    source: 'provider';
-                    backendId: string;
-                    anchor?: {
-                        kind: 'before_user_message';
-                        messageId: string;
-                        evidence?: {
-                            turnId?: string | undefined;
-                            messageSeq?: number | undefined;
-                            seqRange?: {
-                                startSeqInclusive: number;
-                                endSeqInclusive: number;
-                            } | undefined;
-                        } | undefined;
-                    } | undefined;
-                    target?: {
-                        kind: 'provider_checkpoint';
-                        checkpointId: string;
-                    } | {
-                        kind: 'provider_message';
-                        messageId: string;
-                    } | {
-                        kind: 'provider_turn';
-                        turnId: string;
-                    } | {
-                        kind: 'provider_restore_token';
-                        token: string;
-                    } | undefined;
-                } | {
-                    source: 'happier_scm';
-                    checkpointRef: string;
-                    turnId?: string | undefined;
-                };
+                scopes: ('conversation' | 'workspace')[];
+                candidate: ActionDtoShape_06051575c2fe023e | ActionDtoShape_1cb70446344f51f2;
             }[];
-        } | undefined;
-        confirmation?: {
-            sourceChoiceConfirmed?: boolean | undefined;
-        } | undefined;
+        } | ActionDtoShape_06051575c2fe023e | ActionDtoShape_1cb70446344f51f2;
+        confirmation?: ActionDtoShape_0952556bebd03fa6;
     };
     readonly "session.handoff": {
         sessionId?: SessionTargetV1<true> | undefined;
-        targetMachineId?: string | undefined;
         targetPath?: string | undefined;
-        targetSessionStorageMode?: 'persisted' | 'direct' | undefined;
-        stateTransfer?: 'existing' | 'transfer' | undefined;
-        workspaceAction?: {
-            kind: 'none';
-        } | {
-            kind: 'copy_once';
-            contentPolicy: {
-                v: 1;
-                selection: 'git_worktree' | 'all_files';
-                extraIgnorePatterns: readonly string[];
-                extraIncludePatterns: readonly string[];
-                policyDigest: string;
-            };
-        } | {
-            kind: 'create_relationship';
-            mode: 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-            contentPolicy: {
-                v: 1;
-                selection: 'git_worktree' | 'all_files';
-                extraIgnorePatterns: readonly string[];
-                extraIncludePatterns: readonly string[];
-                policyDigest: string;
-            };
-            flushBeforeCommit: true;
-        } | {
-            kind: 'relationship';
-            relationshipId: string;
-            flushBeforeCommit: boolean;
-        } | {
+        targetMachineId?: string | undefined;
+        workspaceAction?: undefined | ActionDtoShape_b2a4f4152723f9c0 | ActionDtoShape_3eec608d806f747f | {
             kind: 'linked_workspace';
-        } | undefined;
+        } | {
+            kind: 'none';
+        } | ActionDtoShape_b96a0cec64717ce5;
+        stateTransfer?: 'existing' | 'transfer' | undefined;
+        targetSessionStorageMode?: 'direct' | 'persisted' | undefined;
+    };
+    readonly "session.handoff.prepare_target.resume": {
+        handoffId: string;
+        jobId: string;
+        expectedRevision: number;
+        attemptId: string;
     };
     readonly "session.handoff.status.get": {
         [x: string]: unknown;
         handoffId: string;
     };
+    readonly "session.spawn_new": ActionDtoShape_f8906a7ae21d91ba;
+    readonly "workspace.sync.relationship.create": {
+        v: 1;
+        sourceWorkspaceRefId: string;
+        targetMachineId: string;
+        targetPath: string;
+        mode: 'keep_both_in_sync' | 'keep_synced' | 'mirror_exactly';
+        contentPolicy: ActionDtoShape_7ad0da9387df302c;
+        destinationIntent: 'materialize_from_source_workspace' | 'use_existing';
+        purpose?: 'worker_clean_copy' | undefined;
+    };
     readonly "workspace.sync.conflict.resolve": {
         controllerMachineId: string;
         hubWorkspaceRefId: string;
         path: string;
-        source: {
-            workspaceRefId: string;
-            expected: {
-                kind: 'missing';
-            } | {
-                kind: 'file';
-                digest: string;
-                executable: boolean;
-                size: number;
-            } | {
-                kind: 'symlink';
-                target: string;
-            } | {
-                kind: 'directory';
-                fingerprint: string;
-            };
-        };
-        targets: readonly {
-            workspaceRefId: string;
-            expected: {
-                kind: 'missing';
-            } | {
-                kind: 'file';
-                digest: string;
-                executable: boolean;
-                size: number;
-            } | {
-                kind: 'symlink';
-                target: string;
-            } | {
-                kind: 'directory';
-                fingerprint: string;
-            };
-        }[];
-        relationshipIds: readonly string[];
-        strategy: 'use_source';
-    } | {
-        controllerMachineId: string;
-        hubWorkspaceRefId: string;
-        path: string;
-        source: {
-            workspaceRefId: string;
-            expected: {
-                kind: 'missing';
-            } | {
-                kind: 'file';
-                digest: string;
-                executable: boolean;
-                size: number;
-            } | {
-                kind: 'symlink';
-                target: string;
-            } | {
-                kind: 'directory';
-                fingerprint: string;
-            };
-        };
-        targets: readonly {
-            workspaceRefId: string;
-            expected: {
-                kind: 'missing';
-            } | {
-                kind: 'file';
-                digest: string;
-                executable: boolean;
-                size: number;
-            } | {
-                kind: 'symlink';
-                target: string;
-            } | {
-                kind: 'directory';
-                fingerprint: string;
-            };
-        }[];
+        source: ActionDtoShape_18216010620586ce;
+        targets: readonly ActionDtoShape_18216010620586ce[];
         relationshipIds: readonly string[];
         strategy: 'keep_both';
         alternatives: readonly {
-            source: {
-                workspaceRefId: string;
-                expected: {
-                    kind: 'missing';
-                } | {
-                    kind: 'file';
-                    digest: string;
-                    executable: boolean;
-                    size: number;
-                } | {
-                    kind: 'symlink';
-                    target: string;
-                } | {
-                    kind: 'directory';
-                    fingerprint: string;
-                };
-            };
+            source: ActionDtoShape_18216010620586ce;
             destination: {
                 workspaceRefId: string;
                 path: string;
-                expected: {
-                    kind: 'missing';
-                } | {
-                    kind: 'file';
-                    digest: string;
-                    executable: boolean;
-                    size: number;
-                } | {
-                    kind: 'symlink';
-                    target: string;
-                } | {
-                    kind: 'directory';
-                    fingerprint: string;
-                };
+                expected: ActionDtoShape_3d9a69388000b500;
             };
             consequence: {
                 propagatingToWorkspaceRefIds: readonly string[];
                 unverifiedPropagationToWorkspaceRefIds?: readonly string[] | undefined;
             };
         }[];
+    } | {
+        controllerMachineId: string;
+        hubWorkspaceRefId: string;
+        path: string;
+        source: ActionDtoShape_18216010620586ce;
+        targets: readonly ActionDtoShape_18216010620586ce[];
+        relationshipIds: readonly string[];
+        strategy: 'use_source';
     };
-    readonly "workspace.sync.relationship.create": {
+    readonly "workspace.sync.relationship.replace": {
+        replaceRelationshipId: string;
+        destinationIntent: 'use_existing';
         v: 1;
         sourceWorkspaceRefId: string;
         targetMachineId: string;
         targetPath: string;
-        mode: 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-        contentPolicy: {
-            v: 1;
-            selection: 'git_worktree' | 'all_files';
-            extraIgnorePatterns: readonly string[];
-            extraIncludePatterns: readonly string[];
-            policyDigest: string;
-        };
-        destinationIntent: 'use_existing' | 'materialize_from_source_workspace';
+        mode: 'keep_both_in_sync' | 'keep_synced' | 'mirror_exactly';
+        contentPolicy: ActionDtoShape_7ad0da9387df302c;
         purpose?: 'worker_clean_copy' | undefined;
     };
-    readonly "workspace.sync.relationship.disable": {
-        controllerMachineId: string;
-        relationshipId: string;
-    };
-    readonly "workspace.sync.relationship.enable": {
-        controllerMachineId: string;
-        relationshipId: string;
-    };
-    readonly "workspace.sync.relationship.flush": {
-        controllerMachineId: string;
-        relationshipId: string;
-    };
-    readonly "workspace.sync.relationship.terminate": {
-        controllerMachineId: string;
-        relationshipId: string;
-    };
+    readonly "workspace.sync.relationship.disable": ActionDtoShape_ea61a32d54aa62c3;
+    readonly "workspace.sync.relationship.enable": ActionDtoShape_ea61a32d54aa62c3;
+    readonly "workspace.sync.relationship.flush": ActionDtoShape_ea61a32d54aa62c3;
+    readonly "workspace.sync.relationship.terminate": ActionDtoShape_ea61a32d54aa62c3;
     readonly "workspace.sync.relationships.list": {
+        relationshipIds?: readonly string[] | undefined;
         controllerMachineId?: string | undefined;
         workspaceRefId?: string | undefined;
     };
@@ -526,2071 +231,136 @@ export type SessionLifecycleActionInputById = {
         workspaceRefId: string;
         path: string;
         controllerMachineId?: string | undefined;
-        preview?: {
-            workspaceRefId: string;
-            expected: {
-                kind: 'missing';
-            } | {
-                kind: 'file';
-                digest: string;
-                executable: boolean;
-                size: number;
-            } | {
-                kind: 'symlink';
-                target: string;
-            } | {
-                kind: 'directory';
-                fingerprint: string;
-            };
-        } | undefined;
-    };
-    readonly "session.spawn_new": {
-        executionTarget: {
-            serverId: string;
-            machineId: string;
-        };
-        directory: {
-            kind: 'path';
-            path: string;
-        } | {
-            kind: 'managed';
-        };
-        agentTarget: {
-            kind: 'agent';
-            identity: {
-                pluginId: string;
-                localId: string;
-            };
-            definitionId?: string | undefined;
-        };
-        creationKey?: string | undefined;
-        identity?: {
-            bot?: {
-                kind: 'bot';
-            } | undefined;
-            createdAsBot?: true | undefined;
-        } | undefined;
-        attestedContext?: {
-            externalPrincipalId: string;
-            sourceMessageId: string;
-        } | undefined;
-        managedCreation?: {
-            homeId: string;
-            managedId: string;
-            controller: {
-                machineId: string;
-                installationId: string;
-            };
-        } | undefined;
-        discussionParticipant?: {
-            discussionId: string;
-            participantSlotId: string;
-        } | undefined;
-        promptStack?: {
-            id: string;
-            ref: {
-                kind: 'doc' | 'bundle';
-                artifactId: string;
-                serverId?: string | undefined;
-            };
-            enabled?: boolean | undefined;
-            placement?: 'system_append' | 'composer_insert' | 'skill_instructions' | 'provider_asset' | undefined;
-            maxChars?: number | undefined;
-            required?: boolean | undefined;
-            skillMigrationV1?: true | undefined;
-            plan?: true | undefined;
-        }[] | undefined;
-        initialInput?: {
-            text?: string | undefined;
-            attachments?: {
-                attachmentLocalId: string;
-                value: {
-                    key: string;
-                    value: unknown;
-                    presentation: {
-                        label: string;
-                        description?: string | undefined;
-                        icon?: 'file' | 'filter' | 'error' | 'check' | 'terminal' | 'workflow' | 'review' | 'new' | 'branch' | 'commit' | 'action' | 'preview' | 'browser' | 'copy' | 'globe' | 'info' | 'refresh' | 'settings' | 'warning' | 'add' | 'back' | 'close' | 'external' | 'forward' | 'more' | 'search' | 'change-open' | 'change-complete' | 'issue' | 'bug' | 'pin' | 'conversations' | 'waveform' | 'desktop' | 'pause' | 'failure' | 'unavailable' | 'denied' | 'attention' | 'escalating' | 'merge-ready' | 'mention' | 'assigned' | 'waiting' | 'list' | 'board' | 'watch' | 'link' | 'tag' | 'asset' | 'download' | 'locked' | 'run' | 'stop' | 'send' | 'generate' | 'neutral' | undefined;
-                        tone?: 'success' | 'info' | 'warning' | 'neutral' | 'danger' | undefined;
-                    };
-                };
-            }[] | undefined;
-            structuredInput?: {
-                [x: string]: unknown;
-                v?: 1 | undefined;
-                mentions?: {
-                    [x: string]: unknown;
-                    kind: string;
-                    ref: string;
-                    token: string;
-                    label?: string | undefined;
-                }[] | undefined;
-                vendorPluginMentions?: {
-                    [x: string]: unknown;
-                    vendorPluginRef: string;
-                    backendId?: string | undefined;
-                    agentId?: string | undefined;
-                    label?: string | undefined;
-                }[] | undefined;
-                skillMentions?: {
-                    [x: string]: unknown;
-                    name: string;
-                    id?: string | undefined;
-                    idSource?: 'generated' | undefined;
-                    origin?: 'vendor' | 'happier' | undefined;
-                    path?: string | undefined;
-                    label?: string | undefined;
-                    projectionRef?: string | undefined;
-                    backendId?: string | undefined;
-                    agentId?: string | undefined;
-                }[] | undefined;
-                imageInputs?: {
-                    [x: string]: unknown;
-                    id: string;
-                    kind: 'localImage' | 'image';
-                    path?: string | undefined;
-                    url?: string | undefined;
-                    mimeType?: string | undefined;
-                    label?: string | undefined;
-                }[] | undefined;
-                browserContext?: {
-                    contexts: ({
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserPageReference';
-                        disabledReason?: string | undefined;
-                        targetId?: string | undefined;
-                        targetKind?: 'externalUrl' | 'simulatorPreview' | 'localServicePreview' | 'hostedPluginWeb' | 'streamedBrowser' | undefined;
-                        display?: {
-                            title: string;
-                            addressLabel?: string | undefined;
-                            folderLabel?: string | undefined;
-                            iconToken?: string | undefined;
-                            tone?: 'success' | 'info' | 'warning' | 'neutral' | 'danger' | 'accent' | undefined;
-                        } | undefined;
-                        url?: string | undefined;
-                        title?: string | undefined;
-                        faviconUrl?: string | undefined;
-                        origin?: string | undefined;
-                    } | {
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserScreenshot';
-                        media: {
-                            mediaId: string;
-                            mediaKind: 'image';
-                            width: number;
-                            height: number;
-                            sizeBytes: number;
-                            file?: {
-                                sessionId: string;
-                                storage: 'session' | 'daemon';
-                                path: string;
-                                sha256: string;
-                                mimeType: 'image/png';
-                            } | undefined;
-                        };
-                        disabledReason?: string | undefined;
-                    } | {
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserTextSelection';
-                        text: string;
-                        disabledReason?: string | undefined;
-                        truncated?: boolean | undefined;
-                    } | {
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserPageTextSummary' | 'browserDomSnapshotSummary' | 'browserNetworkSummary' | 'browserConsoleSummary';
-                        summary: string;
-                        disabledReason?: string | undefined;
-                        truncated?: boolean | undefined;
-                    } | {
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserSelectedElement';
-                        selectorPath: string;
-                        disabledReason?: string | undefined;
-                        accessibleName?: string | undefined;
-                        rect?: {
-                            x: number;
-                            y: number;
-                            width: number;
-                            height: number;
-                        } | undefined;
-                    } | {
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserAnnotation';
-                        annotationId: string;
-                        browserSessionId: string;
-                        media: {
-                            mediaId: string;
-                            mediaKind: 'image';
-                            width: number;
-                            height: number;
-                            sizeBytes: number;
-                            file?: {
-                                sessionId: string;
-                                storage: 'session' | 'daemon';
-                                path: string;
-                                sha256: string;
-                                mimeType: 'image/png';
-                            } | undefined;
-                        };
-                        target: {
-                            kind: 'region';
-                            rect: {
-                                x: number;
-                                y: number;
-                                width: number;
-                                height: number;
-                            };
-                        } | {
-                            kind: 'element';
-                            selectorPath: string;
-                            accessibleName?: string | undefined;
-                            rect?: {
-                                x: number;
-                                y: number;
-                                width: number;
-                                height: number;
-                            } | undefined;
-                            componentName?: string | undefined;
-                            sourceLocation?: {
-                                file: string;
-                                line?: number | undefined;
-                                column?: number | undefined;
-                            } | undefined;
-                        };
-                        disabledReason?: string | undefined;
-                        comment?: string | undefined;
-                        styleIntent?: 'callout' | 'highlight' | 'redaction' | 'arrow' | 'freeform' | undefined;
-                        stroke?: {
-                            shape: 'line' | 'arrow' | 'freehand' | 'rectangle' | 'ellipse';
-                            points: {
-                                x: number;
-                                y: number;
-                            }[];
-                            colorToken?: string | undefined;
-                            widthPx?: number | undefined;
-                        } | undefined;
-                        pageUrl?: string | undefined;
-                        pageTitle?: string | undefined;
-                    } | {
-                        v: 1;
-                        contextId: string;
-                        sourceViewId: string;
-                        sourceAdapterKind: 'localPreview' | 'hostedPlugin' | 'externalUrl' | 'chromiumSidecar' | 'streamedBrowserSurface' | 'simulatorPreview';
-                        fidelity: 'unavailable' | 'cdp' | 'previewProxy' | 'injectedPage' | 'nativeCallback' | 'streamFrame';
-                        capturedAtMs: number;
-                        navigationGeneration: number;
-                        lifecycleState: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        redactionLevel: 'blocked' | 'none' | 'metadataOnly' | 'summaryOnly';
-                        kind: 'browserRecordingEvidence';
-                        recordingId: string;
-                        artifactId: string;
-                        mediaRef: {
-                            refKind: 'sessionMedia';
-                            mediaId: string;
-                            mediaKind: 'image' | 'video';
-                            mimeType: string;
-                            sizeBytes: number;
-                        };
-                        sourceNavigationGenerationRange: {
-                            start: number;
-                            end?: number | undefined;
-                        };
-                        disabledReason?: string | undefined;
-                        actionChapterRefs?: string[] | undefined;
-                    })[];
-                    attachments: {
-                        v: 1;
-                        attachmentId: string;
-                        contextId: string;
-                        sourceViewId: string;
-                        capturedNavigationGeneration: number;
-                        currentNavigationGeneration: number;
-                        state: 'available' | 'policyDenied' | 'sensitiveOrigin' | 'sensitiveFieldsPresent' | 'ephemeralOnly' | 'navigationStale' | 'adapterUnavailable' | 'captureFailed';
-                        requiresReconfirmBeforeSend?: boolean | undefined;
-                        structuredBlock?: {
-                            v: 1;
-                            kind: 'browser.annotation.v1';
-                            annotationId: string;
-                            sourceViewId: string;
-                            contextIds: string[];
-                            elements: {
-                                selectorPath: string;
-                                accessibleName?: string | undefined;
-                                rect?: {
-                                    x: number;
-                                    y: number;
-                                    width: number;
-                                    height: number;
-                                } | undefined;
-                            }[];
-                            regions: {
-                                rect: {
-                                    x: number;
-                                    y: number;
-                                    width: number;
-                                    height: number;
-                                };
-                            }[];
-                            strokes: {
-                                shape: 'line' | 'arrow' | 'freehand' | 'rectangle' | 'ellipse';
-                                points: {
-                                    x: number;
-                                    y: number;
-                                }[];
-                                colorToken?: string | undefined;
-                                widthPx?: number | undefined;
-                            }[];
-                            screenshot: {
-                                media: {
-                                    mediaId: string;
-                                    mediaKind: 'image';
-                                    width: number;
-                                    height: number;
-                                    sizeBytes: number;
-                                    file?: {
-                                        sessionId: string;
-                                        storage: 'session' | 'daemon';
-                                        path: string;
-                                        sha256: string;
-                                        mimeType: 'image/png';
-                                    } | undefined;
-                                }[];
-                                cropRect?: {
-                                    x: number;
-                                    y: number;
-                                    width: number;
-                                    height: number;
-                                } | undefined;
-                            };
-                            browserSessionId?: string | undefined;
-                            comment?: string | undefined;
-                            pageUrl?: string | undefined;
-                            pageTitle?: string | undefined;
-                        } | undefined;
-                    }[];
-                } | undefined;
-                executionRunCompletion?: {
-                    [x: string]: unknown;
-                    v: 1;
-                    runId: string;
-                    status: 'cancelled' | 'succeeded' | 'failed' | 'timeout';
-                    finishedAtMs: number;
-                    canInspect: boolean;
-                    summary?: string | undefined;
-                } | undefined;
-                discussionSelectionSourceV1?: {
-                    discussionId: string;
-                    serverId: string;
-                    kind: 'discussion';
-                    messageIds: string[];
-                } | undefined;
-                composerAttachments?: {
-                    v: 1;
-                    instanceId: string;
-                    attachment: {
-                        pluginId: string;
-                        localId: string;
-                    };
-                    key: string;
-                    value: unknown;
-                    presentation: {
-                        label: string;
-                        typeLabel: string;
-                        description?: string | undefined;
-                        icon?: 'file' | 'filter' | 'error' | 'check' | 'terminal' | 'workflow' | 'review' | 'new' | 'branch' | 'commit' | 'action' | 'preview' | 'browser' | 'copy' | 'globe' | 'info' | 'refresh' | 'settings' | 'warning' | 'add' | 'back' | 'close' | 'external' | 'forward' | 'more' | 'search' | 'change-open' | 'change-complete' | 'issue' | 'bug' | 'pin' | 'conversations' | 'waveform' | 'desktop' | 'pause' | 'failure' | 'unavailable' | 'denied' | 'attention' | 'escalating' | 'merge-ready' | 'mention' | 'assigned' | 'waiting' | 'list' | 'board' | 'watch' | 'link' | 'tag' | 'asset' | 'download' | 'locked' | 'run' | 'stop' | 'send' | 'generate' | 'neutral' | undefined;
-                        tone?: 'success' | 'info' | 'warning' | 'neutral' | 'danger' | undefined;
-                    };
-                    content?: {
-                        kind: 'stagedMedia';
-                        handle: {
-                            v: 1;
-                            id: string;
-                            executionTarget: {
-                                serverId: string;
-                                machineId: string;
-                            };
-                            owner: {
-                                pluginId: string;
-                                localId: string;
-                            };
-                            mediaKind: 'image' | 'video';
-                            mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'video/webm';
-                            name: string;
-                            sizeBytes: number;
-                            sha256: string;
-                        };
-                    } | undefined;
-                }[] | undefined;
-                reviewComments?: {
-                    sessionId: string;
-                    comments: {
-                        id: string;
-                        filePath: string;
-                        source: 'file' | 'diff';
-                        anchor: {
-                            kind: 'fileLine';
-                            startLine: number;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'diffLine';
-                            startLine: number;
-                            side: 'before' | 'after';
-                            oldLine: number | null;
-                            newLine: number | null;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'line';
-                            filePath: string;
-                            line: number;
-                            side?: 'before' | 'after' | undefined;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'range';
-                            filePath: string;
-                            startLine: number;
-                            endLine: number;
-                            side?: 'before' | 'after' | undefined;
-                            startLineHash?: `lh1:${string}` | undefined;
-                            endLineHash?: `lh1:${string}` | undefined;
-                            selectedTextHash?: `lh1:${string}` | undefined;
-                        };
-                        snapshot: {
-                            selectedLines: string[];
-                            beforeContext: string[];
-                            afterContext: string[];
-                        };
-                        body: string;
-                        createdAt: number;
-                        anchorResolution?: {
-                            filePath: string;
-                            originalAnchor: {
-                                kind: 'fileLine';
-                                startLine: number;
-                                lineHash?: `lh1:${string}` | undefined;
-                            } | {
-                                kind: 'diffLine';
-                                startLine: number;
-                                side: 'before' | 'after';
-                                oldLine: number | null;
-                                newLine: number | null;
-                                lineHash?: `lh1:${string}` | undefined;
-                            } | {
-                                kind: 'line';
-                                filePath: string;
-                                line: number;
-                                side?: 'before' | 'after' | undefined;
-                                lineHash?: `lh1:${string}` | undefined;
-                            } | {
-                                kind: 'range';
-                                filePath: string;
-                                startLine: number;
-                                endLine: number;
-                                side?: 'before' | 'after' | undefined;
-                                startLineHash?: `lh1:${string}` | undefined;
-                                endLineHash?: `lh1:${string}` | undefined;
-                                selectedTextHash?: `lh1:${string}` | undefined;
-                            };
-                            status: 'exact' | 'missing' | 'hash' | 'context' | 'ambiguous' | 'stale' | 'unsupported';
-                            confidence: number;
-                            id?: string | undefined;
-                            resolvedAnchor?: {
-                                kind: 'fileLine';
-                                startLine: number;
-                                lineHash?: `lh1:${string}` | undefined;
-                            } | {
-                                kind: 'diffLine';
-                                startLine: number;
-                                side: 'before' | 'after';
-                                oldLine: number | null;
-                                newLine: number | null;
-                                lineHash?: `lh1:${string}` | undefined;
-                            } | {
-                                kind: 'line';
-                                filePath: string;
-                                line: number;
-                                side?: 'before' | 'after' | undefined;
-                                lineHash?: `lh1:${string}` | undefined;
-                            } | {
-                                kind: 'range';
-                                filePath: string;
-                                startLine: number;
-                                endLine: number;
-                                side?: 'before' | 'after' | undefined;
-                                startLineHash?: `lh1:${string}` | undefined;
-                                endLineHash?: `lh1:${string}` | undefined;
-                                selectedTextHash?: `lh1:${string}` | undefined;
-                            } | undefined;
-                            reason?: string | undefined;
-                            preview?: {
-                                selectedLines: string[];
-                                beforeContext: string[];
-                                afterContext: string[];
-                            } | undefined;
-                        } | undefined;
-                        includeInPrompt?: boolean | undefined;
-                    }[];
-                } | undefined;
-                sessionAttachments?: {
-                    v: 1;
-                    sessionId: string;
-                    id: string;
-                }[] | undefined;
-            } | undefined;
-            reviewComments?: {
-                comments: {
-                    id: string;
-                    filePath: string;
-                    source: 'file' | 'diff';
-                    anchor: {
-                        kind: 'fileLine';
-                        startLine: number;
-                        lineHash?: `lh1:${string}` | undefined;
-                    } | {
-                        kind: 'diffLine';
-                        startLine: number;
-                        side: 'before' | 'after';
-                        oldLine: number | null;
-                        newLine: number | null;
-                        lineHash?: `lh1:${string}` | undefined;
-                    } | {
-                        kind: 'line';
-                        filePath: string;
-                        line: number;
-                        side?: 'before' | 'after' | undefined;
-                        lineHash?: `lh1:${string}` | undefined;
-                    } | {
-                        kind: 'range';
-                        filePath: string;
-                        startLine: number;
-                        endLine: number;
-                        side?: 'before' | 'after' | undefined;
-                        startLineHash?: `lh1:${string}` | undefined;
-                        endLineHash?: `lh1:${string}` | undefined;
-                        selectedTextHash?: `lh1:${string}` | undefined;
-                    };
-                    snapshot: {
-                        selectedLines: string[];
-                        beforeContext: string[];
-                        afterContext: string[];
-                    };
-                    body: string;
-                    createdAt: number;
-                    anchorResolution?: {
-                        filePath: string;
-                        originalAnchor: {
-                            kind: 'fileLine';
-                            startLine: number;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'diffLine';
-                            startLine: number;
-                            side: 'before' | 'after';
-                            oldLine: number | null;
-                            newLine: number | null;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'line';
-                            filePath: string;
-                            line: number;
-                            side?: 'before' | 'after' | undefined;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'range';
-                            filePath: string;
-                            startLine: number;
-                            endLine: number;
-                            side?: 'before' | 'after' | undefined;
-                            startLineHash?: `lh1:${string}` | undefined;
-                            endLineHash?: `lh1:${string}` | undefined;
-                            selectedTextHash?: `lh1:${string}` | undefined;
-                        };
-                        status: 'exact' | 'missing' | 'hash' | 'context' | 'ambiguous' | 'stale' | 'unsupported';
-                        confidence: number;
-                        id?: string | undefined;
-                        resolvedAnchor?: {
-                            kind: 'fileLine';
-                            startLine: number;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'diffLine';
-                            startLine: number;
-                            side: 'before' | 'after';
-                            oldLine: number | null;
-                            newLine: number | null;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'line';
-                            filePath: string;
-                            line: number;
-                            side?: 'before' | 'after' | undefined;
-                            lineHash?: `lh1:${string}` | undefined;
-                        } | {
-                            kind: 'range';
-                            filePath: string;
-                            startLine: number;
-                            endLine: number;
-                            side?: 'before' | 'after' | undefined;
-                            startLineHash?: `lh1:${string}` | undefined;
-                            endLineHash?: `lh1:${string}` | undefined;
-                            selectedTextHash?: `lh1:${string}` | undefined;
-                        } | undefined;
-                        reason?: string | undefined;
-                        preview?: {
-                            selectedLines: string[];
-                            beforeContext: string[];
-                            afterContext: string[];
-                        } | undefined;
-                    } | undefined;
-                    includeInPrompt?: boolean | undefined;
-                }[];
-                displayText: string;
-            } | undefined;
-        } | undefined;
-        initialTriggers?: {
-            trigger: {
-                kind: 'schedule';
-                schedule: {
-                    kind: 'cron';
-                    scheduleExpr: string;
-                    everyMs: null;
-                    timezone: string | null;
-                } | {
-                    kind: 'interval';
-                    scheduleExpr: null;
-                    everyMs: number;
-                    timezone: string | null;
-                };
-                enabled: boolean;
-            } | {
-                kind: 'pluginEvent';
-                eventRef: {
-                    pluginId: string;
-                    localId: string;
-                };
-                sourceInstanceId: string;
-                sourceContractVersion: number;
-                sourceConfig: JsonValue;
-                displayLabel: string;
-                observationTransport: {
-                    kind: 'checkpointedPull';
-                    watcherMaterializationRef: {
-                        machineId: string;
-                        materializationId: string;
-                        pluginId: string;
-                    };
-                } | {
-                    kind: 'socket';
-                    watcherMaterializationRef: {
-                        machineId: string;
-                        materializationId: string;
-                        pluginId: string;
-                    };
-                } | {
-                    kind: 'durablePush';
-                    webhookEndpointId: string;
-                    endpointMaterializationRef: {
-                        machineId: string;
-                        materializationId: string;
-                        pluginId: string;
-                    };
-                    webhookRoutingSourceInstanceId: string;
-                    setup: {
-                        kind: 'accountEndpointV1';
-                        credential: 'serverGenerated';
-                    } | {
-                        kind: 'githubSharedInstallationV1';
-                        installationId: string;
-                        installationAuthorizationRef: string;
-                    };
-                };
-                filter: {
-                    v: 1;
-                    all: ({
-                        op: 'eq';
-                        field: string;
-                        value: string | number | boolean | null;
-                    } | {
-                        op: 'in';
-                        field: string;
-                        values: (string | number | boolean | null)[];
-                    })[];
-                } | null;
-                maximumObservationAgeMs: number | null;
-                enabled: boolean;
-            } | {
-                kind: 'pluginEvent';
-                eventRef: {
-                    pluginId: string;
-                    localId: string;
-                };
-                sourceSelectorId: string;
-                sourceContractVersion: number;
-                observationTransport: {
-                    kind: 'checkpointedPull';
-                    watcherMaterializationRef: {
-                        machineId: string;
-                        materializationId: string;
-                        pluginId: string;
-                    };
-                } | {
-                    kind: 'socket';
-                    watcherMaterializationRef: {
-                        machineId: string;
-                        materializationId: string;
-                        pluginId: string;
-                    };
-                } | {
-                    kind: 'durablePush';
-                    webhookEndpointId: string;
-                    endpointMaterializationRef: {
-                        machineId: string;
-                        materializationId: string;
-                        pluginId: string;
-                    };
-                    webhookRoutingSourceInstanceId: string;
-                    setup: {
-                        kind: 'accountEndpointV1';
-                        credential: 'serverGenerated';
-                    } | {
-                        kind: 'githubSharedInstallationV1';
-                        installationId: string;
-                        installationAuthorizationRef: string;
-                    };
-                };
-                triggerDefinitionEnvelope: {
-                    t: 'encrypted';
-                    c: string;
-                };
-                enabled: boolean;
-            } | {
-                source: {
-                    kind: 'execution_run';
-                    machineId: string;
-                    runId: string;
-                    sessionId?: string | undefined;
-                    observation?: {
-                        kind: 'review_walkthrough';
-                        comparisonId: string;
-                        resultId?: string | undefined;
-                        afterRevision?: number | undefined;
-                    } | {
-                        comparisonId: string;
-                        kind: 'scm_diff_summary';
-                        output: 'summary' | 'walkthrough' | 'commitPlan';
-                        resultId?: string | undefined;
-                        afterRevision?: number | undefined;
-                    } | undefined;
-                } | {
-                    kind: 'workflow_run';
-                    runId: string;
-                };
-                condition: 'terminal' | 'needs_attention';
-                kind: 'runLifecycle';
-                enabled: boolean;
-            } | {
-                kind: 'sessionLifecycle';
-                enabled: boolean;
-                events: ('parentTurnCompleted' | 'parentTurnFailed' | 'parentTurnCancelled' | 'userActionRequired' | 'sessionStarted' | 'sessionArchived')[];
-                policy: {
-                    kind: 'firstMatch';
-                } | {
-                    kind: 'nextMatches';
-                    count: number;
-                } | {
-                    kind: 'everyMatch';
-                };
-            } | {
-                kind: 'prComment' | 'ciFailed';
-                enabled: boolean;
-                pullRequest?: {
-                    repository: string;
-                    number: number;
-                } | undefined;
-            };
-            target: {
-                kind: 'workflow';
-                ref: string;
-            } | {
-                kind: 'inline';
-                definition: Readonly<{
-                    version: 1;
-                    inputs: readonly {
-                        name: string;
-                        valueType: 'string' | 'number' | 'boolean' | 'json';
-                        required: boolean;
-                        multiple?: boolean | undefined;
-                        minItems?: number | undefined;
-                        uniqueItems?: boolean | undefined;
-                        conflictsWith?: string[] | undefined;
-                        enum?: string[] | undefined;
-                        default?: JsonValue | undefined;
-                        defaultFrom?: 'origin_session' | undefined;
-                        description?: string | undefined;
-                        optionsSourceId?: string | undefined;
-                        inputType?: {
-                            pluginId: string;
-                            localId: string;
-                        } | {
-                            hostType: 'usageQuery';
-                            field?: 'session' | 'period' | undefined;
-                        } | {
-                            hostType: 'workspace' | 'session' | 'machine' | 'agentParticipant';
-                        } | undefined;
-                    }[];
-                    defaults: {
-                        allowedTools?: string[] | undefined;
-                        unlistedTools?: 'deny' | 'ask' | undefined;
-                        agentTarget?: {
-                            kind: 'agent';
-                            identity: {
-                                pluginId: string;
-                                localId: string;
-                            };
-                            definitionId?: string | undefined;
-                        } | null | undefined;
-                        modelSelection?: {
-                            v: 1;
-                            ref: {
-                                agentTargetKey: string;
-                                providerConnectionId: null;
-                                modelId: string;
-                            } | {
-                                agentTargetKey: string;
-                                providerConnectionId: string;
-                                modelId: string;
-                            };
-                            updatedAt: number;
-                        } | null | undefined;
-                        profileId?: string | null | undefined;
-                        permissionMode?: string | null | undefined;
-                        acpSessionModeId?: string | null | undefined;
-                        sessionConfigOptionOverrides?: {
-                            [x: string]: unknown;
-                            v: 1;
-                            updatedAt: number;
-                            overrides: Record<string, {
-                                [x: string]: unknown;
-                                updatedAt: number;
-                                value: string | number | boolean | null;
-                            }>;
-                        } | null | undefined;
-                        capabilitySelection?: {
-                            mcp?: {
-                                forceIncludeServerIds: string[];
-                                forceExcludeServerIds: string[];
-                                v: 1;
-                                managedServersEnabled: boolean;
-                            } | undefined;
-                            skills?: {
-                                forceIncludeSkillIds: string[];
-                                forceExcludeSkillIds: string[];
-                                excludeNativeSkillNames: string[];
-                                v: 1;
-                            } | undefined;
-                        } | null | undefined;
-                        connectedServices?: {
-                            v: 2;
-                            bindingsByServiceId: Record<string, {
-                                source: 'native';
-                            } | {
-                                source: 'connected';
-                                selection: 'group';
-                                groupId: string;
-                                profileId?: string | undefined;
-                            } | {
-                                source: 'connected';
-                                selection: 'profile';
-                                profileId: string;
-                            } | {
-                                source: 'team_resource';
-                                resourceId: string;
-                                deliveryMode: 'direct';
-                                disclosedMember: {
-                                    service: {
-                                        pluginId: string;
-                                        localId: string;
-                                    };
-                                    accountId: string;
-                                };
-                            } | {
-                                source: 'team_resource';
-                                resourceId: string;
-                                deliveryMode: 'brokered';
-                                disclosedMember?: undefined;
-                            }>;
-                        } | null | undefined;
-                        transcriptStorage?: 'persisted' | 'direct' | null | undefined;
-                        terminal?: {
-                            mode?: 'integrated' | 'plain' | 'tmux' | 'zellij' | 'herdr' | 'windows_terminal' | 'windows_console' | undefined;
-                            tmux?: {
-                                sessionName?: string | undefined;
-                                isolated?: boolean | undefined;
-                                tmpDir?: string | null | undefined;
-                            } | undefined;
-                            herdr?: {
-                                sessionName?: string | undefined;
-                            } | undefined;
-                            windows?: {
-                                launchMode?: 'windows_terminal' | 'hidden' | 'console' | undefined;
-                                console?: 'hidden' | 'visible' | undefined;
-                                windowName?: string | undefined;
-                            } | undefined;
-                        } | null | undefined;
-                        windowsRemoteSessionLaunchMode?: 'windows_terminal' | 'hidden' | 'console' | null | undefined;
-                        windowsRemoteSessionConsole?: 'hidden' | 'visible' | null | undefined;
-                        windowsTerminalWindowName?: string | null | undefined;
-                        runtimeDescriptorV1?: {
-                            v: 1;
-                            agentId: string;
-                            agent: {
-                                backendMode: string;
-                                home?: 'user' | 'connectedService' | undefined;
-                                connectedServiceId?: string | undefined;
-                                connectedServiceProfileId?: string | undefined;
-                                connectedServiceGroupId?: string | undefined;
-                            };
-                        } | null | undefined;
-                        permissionModeUpdatedAt?: number | undefined;
-                        launchEnvironment?: {
-                            values: Record<string, string>;
-                            unset: string[];
-                        } | undefined;
-                        providerSessionResume?: {
-                            kind: 'provider_session.v1';
-                            providerSessionId: string;
-                        } | undefined;
-                        conversation?: {
-                            kind: 'shared_run';
-                        } | {
-                            kind: 'fresh';
-                        } | {
-                            kind: 'origin_session';
-                        } | {
-                            kind: 'input';
-                            name: string;
-                        } | {
-                            kind: 'from_step';
-                            producer: {
-                                blockId: string;
-                                scope: {
-                                    kind: 'current';
-                                } | {
-                                    kind: 'previous_iteration';
-                                    loopBlockId: string;
-                                } | {
-                                    kind: 'outer';
-                                    levels: number;
-                                };
-                            };
-                        } | {
-                            kind: 'existing_session';
-                            sessionId: string;
-                            machineId: string;
-                        } | undefined;
-                        workspace?: {
-                            kind: 'inherit';
-                        } | {
-                            kind: 'project_checkout';
-                        } | {
-                            kind: 'from_step';
-                            producer: {
-                                blockId: string;
-                                scope: {
-                                    kind: 'current';
-                                } | {
-                                    kind: 'previous_iteration';
-                                    loopBlockId: string;
-                                } | {
-                                    kind: 'outer';
-                                    levels: number;
-                                };
-                            };
-                        } | {
-                            kind: 'new_worktree';
-                            source: {
-                                kind: 'original';
-                            } | {
-                                kind: 'workflow';
-                            } | {
-                                kind: 'step';
-                                producer: {
-                                    blockId: string;
-                                    scope: {
-                                        kind: 'current';
-                                    } | {
-                                        kind: 'previous_iteration';
-                                        loopBlockId: string;
-                                    } | {
-                                        kind: 'outer';
-                                        levels: number;
-                                    };
-                                };
-                            };
-                            displayName?: string | undefined;
-                            baseRef?: string | null | undefined;
-                        } | undefined;
-                        engine?: {
-                            role: string;
-                        } | {
-                            agentTarget: {
-                                kind: 'agent';
-                                identity: {
-                                    pluginId: string;
-                                    localId: string;
-                                };
-                                definitionId?: string | undefined;
-                            };
-                            modelSelection?: {
-                                v: 1;
-                                ref: {
-                                    agentTargetKey: string;
-                                    providerConnectionId: null;
-                                    modelId: string;
-                                } | {
-                                    agentTargetKey: string;
-                                    providerConnectionId: string;
-                                    modelId: string;
-                                };
-                                updatedAt: number;
-                            } | null | undefined;
-                            effort?: string | undefined;
-                        } | {
-                            kind: 'input';
-                            name: string;
-                            path?: (string | number)[] | undefined;
-                        } | {
-                            kind: 'item';
-                            field: 'value';
-                            path?: (string | number)[] | undefined;
-                        } | undefined;
-                        participant?: {
-                            kind: 'input';
-                            name: string;
-                            path?: (string | number)[] | undefined;
-                        } | {
-                            kind: 'item';
-                            field: 'value';
-                            path?: (string | number)[] | undefined;
-                            roster?: string | undefined;
-                        } | undefined;
-                        executionTarget?: {
-                            kind: 'session';
-                        } | {
-                            kind: 'detached_run';
-                        } | undefined;
-                    };
-                    roles?: readonly ({
-                        roleId: string;
-                        engine?: {
-                            agentTargetKey: string;
-                            modelId?: string | undefined;
-                            effort?: string | undefined;
-                        } | undefined;
-                        runsAs?: {
-                            kind: 'session';
-                        } | {
-                            kind: 'background_run';
-                            intent: 'agent' | 'plan' | 'review' | 'delegate' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary';
-                        } | undefined;
-                        profileId?: string | undefined;
-                        workspaceWrites?: 'allow' | 'deny' | undefined;
-                        secondOpinion?: 'off' | 'encouraged' | undefined;
-                        canDelegateToOtherRoles?: boolean | undefined;
-                    } | {
-                        roleId: string;
-                        name: string;
-                        instructions: string;
-                        runsAs: {
-                            kind: 'session';
-                        } | {
-                            kind: 'background_run';
-                            intent: 'agent' | 'plan' | 'review' | 'delegate' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary';
-                        };
-                        engine?: {
-                            agentTargetKey: string;
-                            modelId?: string | undefined;
-                            effort?: string | undefined;
-                        } | undefined;
-                        profileId?: string | undefined;
-                        workspaceWrites?: 'allow' | 'deny' | undefined;
-                        secondOpinion?: 'off' | 'encouraged' | undefined;
-                        canDelegateToOtherRoles?: boolean | undefined;
-                    })[] | undefined;
-                    blocks: readonly PluginActionWorkflowBlockV1<true>[];
-                    finalOutput?: {
-                        kind: 'result';
-                        producer: {
-                            blockId: string;
-                            scope: {
-                                kind: 'current';
-                            } | {
-                                kind: 'previous_iteration';
-                                loopBlockId: string;
-                            } | {
-                                kind: 'outer';
-                                levels: number;
-                            };
-                        };
-                        path: (string | number)[];
-                        optional?: true | undefined;
-                    } | undefined;
-                }>;
-            };
-            executionTarget?: {
-                kind: 'session';
-            } | {
-                kind: 'detached_run';
-            } | undefined;
-            inputs?: Record<string, unknown> | undefined;
-            visibleTeamId?: string | null | undefined;
-            roleOverrides?: {
-                roleId: string;
-                engine?: {
-                    agentTargetKey: string;
-                    modelId?: string | undefined;
-                    effort?: string | undefined;
-                } | undefined;
-                runsAs?: {
-                    kind: 'session';
-                } | {
-                    kind: 'background_run';
-                    intent: 'agent' | 'plan' | 'review' | 'delegate' | 'task' | 'voice_agent' | 'memory_hints' | 'scm_commit_message' | 'scm_diff_summary';
-                } | undefined;
-                profileId?: string | undefined;
-                workspaceWrites?: 'allow' | 'deny' | undefined;
-                secondOpinion?: 'off' | 'encouraged' | undefined;
-                canDelegateToOtherRoles?: boolean | undefined;
-            }[] | undefined;
-            onComplete?: {
-                kind: 'originating_session';
-            } | undefined;
-        }[] | undefined;
-        initialAccess?: {
-            grants: ({
-                accessLevel: 'view' | 'edit' | 'admin';
-                canApprovePermissions: boolean;
-                subject: {
-                    kind: 'account';
-                    accountId: string;
-                };
-            } | {
-                accessLevel: 'view' | 'edit' | 'admin';
-                canApprovePermissions: boolean;
-                subject: {
-                    kind: 'team';
-                    teamId: string;
-                };
-            } | {
-                accessLevel: 'view' | 'edit' | 'admin';
-                canApprovePermissions: boolean;
-                subject: {
-                    kind: 'group';
-                    teamId: string;
-                    groupId: string;
-                };
-            })[];
-        } | undefined;
-        manager?: {
-            sessionId: string;
-        } | undefined;
-        agentSessionStartupInstructionsV1?: Readonly<{
-            instructions: string;
-            v: 1;
-            id: string;
-            revision: number;
-        }> | undefined;
-        sourceContext?: {
-            v: 1;
-            kind: 'session_replay';
-            sourceSessionId: string;
-            forkPoint: {
-                type: 'latest';
-            } | {
-                type: 'seq';
-                upToSeqInclusive: number;
-            };
-        } | undefined;
-        environmentVariables?: Record<string, string> | undefined;
-        placementOrigin?: {
-            kind: 'machine_pool';
-            poolId: string;
-        } | undefined;
-        organizationPlacement?: {
-            folderId: string | null;
-            tagIds: string[];
-        } | undefined;
-        roleId?: string | undefined;
-        modelSelection?: {
-            v: 1;
-            ref: {
-                agentTargetKey: string;
-                providerConnectionId: null;
-                modelId: string;
-            } | {
-                agentTargetKey: string;
-                providerConnectionId: string;
-                modelId: string;
-            };
-            updatedAt: number;
-        } | undefined;
-        profileId?: string | undefined;
-        secretReferenceOverlay?: {
-            v: 1;
-            bindings: Record<string, {
-                ref: string;
-                revision?: number | undefined;
-            }>;
-        } | undefined;
-        permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
-        agentModeId?: string | undefined;
-        configuration?: unknown;
-        connectedServices?: {
-            v: 1;
-            bindingsByServiceId: Record<string, {
-                source: 'native';
-            } | {
-                source: 'connected';
-                selection: 'group';
-                groupId: string;
-                profileId?: string | undefined;
-            } | {
-                source: 'connected';
-                profileId: string;
-                selection?: 'profile' | undefined;
-            }>;
-        } | {
-            v: 1;
-            bindingsByServiceId: Record<string, {
-                source: 'native';
-            } | {
-                source: 'connected';
-                selection: 'group';
-                groupId: string;
-                profileId?: string | undefined;
-            } | {
-                source: 'connected';
-                profileId: string;
-                selection?: 'profile' | undefined;
-            }>;
-        } | {
-            v: 2;
-            bindingsByServiceId?: Record<string, {
-                source: 'native';
-            } | {
-                source: 'connected';
-                selection: 'group';
-                groupId: string;
-                profileId?: string | undefined;
-            } | {
-                source: 'connected';
-                profileId: string;
-                selection?: 'profile' | undefined;
-            } | {
-                source: 'team_resource';
-                resourceId: string;
-                deliveryMode: 'direct';
-                disclosedMember: {
-                    service: {
-                        pluginId: string;
-                        localId: string;
-                    };
-                    accountId: string;
-                };
-            } | {
-                source: 'team_resource';
-                resourceId: string;
-                deliveryMode: 'brokered';
-                disclosedMember?: undefined;
-            }> | undefined;
-        } | undefined;
-        capabilitySelection?: {
-            mcp?: {
-                v?: 1 | undefined;
-                managedServersEnabled?: boolean | undefined;
-                forceIncludeServerIds?: string[] | undefined;
-                forceExcludeServerIds?: string[] | undefined;
-            } | undefined;
-            skills?: {
-                v?: 1 | undefined;
-                forceIncludeSkillIds?: string[] | undefined;
-                forceExcludeSkillIds?: string[] | undefined;
-                excludeNativeSkillNames?: string[] | undefined;
-            } | undefined;
-        } | undefined;
-        transcriptStorage?: 'persisted' | 'direct' | undefined;
-        terminal?: {
-            mode?: 'integrated' | 'plain' | 'tmux' | 'zellij' | 'herdr' | 'windows_terminal' | 'windows_console' | undefined;
-            tmux?: {
-                sessionName?: string | undefined;
-                isolated?: boolean | undefined;
-                tmpDir?: string | null | undefined;
-            } | undefined;
-            herdr?: {
-                sessionName?: string | undefined;
-            } | undefined;
-            windows?: {
-                launchMode?: 'windows_terminal' | 'hidden' | 'console' | undefined;
-                console?: 'hidden' | 'visible' | undefined;
-                windowName?: string | undefined;
-            } | undefined;
-        } | undefined;
-        checkoutCreationDraft?: {
-            kind: 'git_worktree';
-            displayName: string;
-            baseRef: string | null;
-            branchMode?: 'new' | 'existing' | undefined;
-        } | null | undefined;
-        title?: string | undefined;
-        memoryEnabled?: boolean | undefined;
-        primaryTeamId?: string | null | undefined;
-        teamCredentialBindings?: ({
-            v: 1;
-            slot: {
-                kind: 'provider_model';
-            } | {
-                kind: 'connected_service_purpose';
-                purpose: {
-                    consumer: {
-                        pluginId: string;
-                        localId: string;
-                    };
-                    purpose: string;
-                };
-            };
-            resourceId: string;
-            expectedResourceRevision: number;
-            deliveryMode: 'direct' | 'brokered';
-            teamId?: string | undefined;
-        } | {
-            v: 1;
-            slot: {
-                kind: 'provider_model';
-            } | {
-                kind: 'connected_service_purpose';
-                purpose: {
-                    consumer: {
-                        pluginId: string;
-                        localId: string;
-                    };
-                    purpose: string;
-                };
-            };
-            resourceId: null;
-        })[] | undefined;
-        allowedTools?: string[] | undefined;
-        unlistedTools?: 'deny' | 'ask' | undefined;
+        preview?: undefined | ActionDtoShape_18216010620586ce;
     };
 };
 export type SessionLifecycleActionResultById = {
-    readonly "session.open": JsonValue;
-    readonly "session.fork": JsonValue;
-    readonly "session.continue_with_replay": JsonValue;
-    readonly "session.rollback": JsonValue;
+    readonly "session.workspace.return.prepare": {
+        returnId: string;
+        sessionId: string;
+        repositoryRootPath: string;
+        paths: {
+            path: string;
+            files: ActionDtoShape_d49b48b264f9082c[];
+            conflicts: ActionDtoShape_6ecb8ccbd5317322[];
+        }[];
+        applyUnavailableReason?: 'baseline_unavailable' | undefined;
+    };
+    readonly "session.workspace.return.apply": {
+        appliedPaths: string[];
+        conflicts: ActionDtoShape_6ecb8ccbd5317322[];
+    };
+    readonly "session.workspace.return.capture": {
+        workspace: ActionDtoShape_eacbd2712dd8771d;
+        baseline?: ActionDtoShape_4efca47fa0e3c0e2;
+        excludedPaths?: readonly string[] | undefined;
+    };
+    readonly "session.open": ActionDtoShape_018437f8f05070dd;
+    readonly "session.fork": {
+        ok: true;
+        childSessionId: string;
+    };
+    readonly "session.continue_with_replay": ActionDtoShape_018437f8f05070dd;
+    readonly "session.rollback": ActionDtoShape_018437f8f05070dd;
     readonly "session.checkpoint_code_rollback": {
-        status: 'conversation_only' | 'unavailable' | 'applied' | 'conflict' | 'aborted';
+        status: 'aborted' | 'applied' | 'conflict' | 'conversation_only' | 'unavailable';
         changedPaths: readonly string[];
         skippedPaths: readonly string[];
-        receipts: readonly ('checkpoint.rollback_backup_captured' | 'checkpoint.rollback_applied' | 'checkpoint.rollback_conflict' | 'checkpoint.rollback_aborted')[];
+        receipts: readonly ('checkpoint.rollback_aborted' | 'checkpoint.rollback_applied' | 'checkpoint.rollback_backup_captured' | 'checkpoint.rollback_conflict')[];
         diagnostics: readonly string[];
         backupCheckpointRef?: string | undefined;
         gitStashRef?: string | undefined;
     };
     readonly "session.checkpoint": {
-        ok: true;
-        status: 'succeeded' | 'partially_succeeded';
-        source: 'provider' | 'happier_scm' | 'composed';
-        receipts: {
-            v: 1;
-            operation: 'checkpoint' | 'restore';
-            phase: 'succeeded' | 'failed' | 'partially_succeeded' | 'started';
-            lifecycleId: string;
-            source: 'provider' | 'happier_scm' | 'composed';
-            scopes: ('workspace' | 'conversation')[];
-            candidate?: {
-                source: 'happier_scm';
-                checkpointRef: string;
-                turnId?: string | undefined;
-            } | {
-                source: 'provider';
-                backendId: string;
-                anchor?: {
-                    kind: 'before_user_message';
-                    messageId: string;
-                    evidence?: {
-                        turnId?: string | undefined;
-                        messageSeq?: number | undefined;
-                        seqRange?: {
-                            startSeqInclusive: number;
-                            endSeqInclusive: number;
-                        } | undefined;
-                    } | undefined;
-                } | undefined;
-                target?: {
-                    kind: 'provider_checkpoint';
-                    checkpointId: string;
-                } | {
-                    kind: 'provider_message';
-                    messageId: string;
-                } | {
-                    kind: 'provider_turn';
-                    turnId: string;
-                } | {
-                    kind: 'provider_restore_token';
-                    redacted: true;
-                } | undefined;
-            } | {
-                source: 'composed';
-                parts: {
-                    scopes: ('workspace' | 'conversation')[];
-                    candidate: {
-                        source: 'happier_scm';
-                        checkpointRef: string;
-                        turnId?: string | undefined;
-                    } | {
-                        source: 'provider';
-                        backendId: string;
-                        anchor?: {
-                            kind: 'before_user_message';
-                            messageId: string;
-                            evidence?: {
-                                turnId?: string | undefined;
-                                messageSeq?: number | undefined;
-                                seqRange?: {
-                                    startSeqInclusive: number;
-                                    endSeqInclusive: number;
-                                } | undefined;
-                            } | undefined;
-                        } | undefined;
-                        target?: {
-                            kind: 'provider_checkpoint';
-                            checkpointId: string;
-                        } | {
-                            kind: 'provider_message';
-                            messageId: string;
-                        } | {
-                            kind: 'provider_turn';
-                            turnId: string;
-                        } | {
-                            kind: 'provider_restore_token';
-                            redacted: true;
-                        } | undefined;
-                    };
-                }[];
-            } | undefined;
-            restoredScopes?: ('workspace' | 'conversation')[] | undefined;
-            failedScopes?: {
-                scope: 'workspace' | 'conversation';
-                code: string;
-                message?: string | undefined;
-            }[] | undefined;
-        }[];
-        checkpointRef?: string | undefined;
-    } | {
         ok: false;
-        errorCode: 'source_choice_required' | 'checkpoint_source_unavailable' | 'session_not_idle' | 'checkpoint_failed' | 'confirmation_required' | 'invalid_request';
+        errorCode: 'checkpoint_failed' | 'checkpoint_source_unavailable' | 'confirmation_required' | 'invalid_request' | 'session_not_idle' | 'source_choice_required';
         error?: string | undefined;
-        candidates?: {
+        candidates?: undefined | {
             id: string;
-            source: 'provider' | 'happier_scm' | 'composed';
-            scopes: ('workspace' | 'conversation')[];
-            candidate: {
-                source: 'provider';
-                backendId: string;
-            } | {
+            source: 'composed' | 'happier_scm' | 'provider';
+            scopes: ('conversation' | 'workspace')[];
+            candidate: ActionDtoShape_111b60d28bbb268a | {
                 source: 'happier_scm';
-            } | {
-                source: 'composed';
-                parts: {
-                    scopes: ('workspace' | 'conversation')[];
-                    candidate: {
-                        source: 'provider';
-                        backendId: string;
-                    } | {
-                        source: 'happier_scm';
-                    };
-                }[];
-            };
+            } | ActionDtoShape_51f70645dffab75f;
             atomic?: boolean | undefined;
             label?: string | undefined;
             recommended?: boolean | undefined;
-            diagnostics?: {
-                code: string;
-                message?: string | undefined;
-            }[] | undefined;
-        }[] | undefined;
-        receipts?: {
-            v: 1;
-            operation: 'checkpoint' | 'restore';
-            phase: 'succeeded' | 'failed' | 'partially_succeeded' | 'started';
-            lifecycleId: string;
-            source: 'provider' | 'happier_scm' | 'composed';
-            scopes: ('workspace' | 'conversation')[];
-            candidate?: {
-                source: 'happier_scm';
-                checkpointRef: string;
-                turnId?: string | undefined;
-            } | {
-                source: 'provider';
-                backendId: string;
-                anchor?: {
-                    kind: 'before_user_message';
-                    messageId: string;
-                    evidence?: {
-                        turnId?: string | undefined;
-                        messageSeq?: number | undefined;
-                        seqRange?: {
-                            startSeqInclusive: number;
-                            endSeqInclusive: number;
-                        } | undefined;
-                    } | undefined;
-                } | undefined;
-                target?: {
-                    kind: 'provider_checkpoint';
-                    checkpointId: string;
-                } | {
-                    kind: 'provider_message';
-                    messageId: string;
-                } | {
-                    kind: 'provider_turn';
-                    turnId: string;
-                } | {
-                    kind: 'provider_restore_token';
-                    redacted: true;
-                } | undefined;
-            } | {
-                source: 'composed';
-                parts: {
-                    scopes: ('workspace' | 'conversation')[];
-                    candidate: {
-                        source: 'happier_scm';
-                        checkpointRef: string;
-                        turnId?: string | undefined;
-                    } | {
-                        source: 'provider';
-                        backendId: string;
-                        anchor?: {
-                            kind: 'before_user_message';
-                            messageId: string;
-                            evidence?: {
-                                turnId?: string | undefined;
-                                messageSeq?: number | undefined;
-                                seqRange?: {
-                                    startSeqInclusive: number;
-                                    endSeqInclusive: number;
-                                } | undefined;
-                            } | undefined;
-                        } | undefined;
-                        target?: {
-                            kind: 'provider_checkpoint';
-                            checkpointId: string;
-                        } | {
-                            kind: 'provider_message';
-                            messageId: string;
-                        } | {
-                            kind: 'provider_turn';
-                            turnId: string;
-                        } | {
-                            kind: 'provider_restore_token';
-                            redacted: true;
-                        } | undefined;
-                    };
-                }[];
-            } | undefined;
-            restoredScopes?: ('workspace' | 'conversation')[] | undefined;
-            failedScopes?: {
-                scope: 'workspace' | 'conversation';
-                code: string;
-                message?: string | undefined;
-            }[] | undefined;
-        }[] | undefined;
+            diagnostics?: ActionDtoShape_c5650123248754d2;
+        }[];
+        receipts?: ActionDtoShape_994eac34721e1215;
+    } | {
+        ok: true;
+        status: 'partially_succeeded' | 'succeeded';
+        source: 'composed' | 'happier_scm' | 'provider';
+        receipts: ActionDtoShape_bd11bf5cce5cd917[];
+        checkpointRef?: string | undefined;
     };
     readonly "session.restore": {
-        ok: true;
-        status: 'succeeded' | 'partially_succeeded';
-        source: 'provider' | 'happier_scm' | 'composed';
-        restoredScopes: ('workspace' | 'conversation')[];
-        receipts: {
-            v: 1;
-            operation: 'checkpoint' | 'restore';
-            phase: 'succeeded' | 'failed' | 'partially_succeeded' | 'started';
-            lifecycleId: string;
-            source: 'provider' | 'happier_scm' | 'composed';
-            scopes: ('workspace' | 'conversation')[];
-            candidate?: {
-                source: 'happier_scm';
-                checkpointRef: string;
-                turnId?: string | undefined;
-            } | {
-                source: 'provider';
-                backendId: string;
-                anchor?: {
-                    kind: 'before_user_message';
-                    messageId: string;
-                    evidence?: {
-                        turnId?: string | undefined;
-                        messageSeq?: number | undefined;
-                        seqRange?: {
-                            startSeqInclusive: number;
-                            endSeqInclusive: number;
-                        } | undefined;
-                    } | undefined;
-                } | undefined;
-                target?: {
-                    kind: 'provider_checkpoint';
-                    checkpointId: string;
-                } | {
-                    kind: 'provider_message';
-                    messageId: string;
-                } | {
-                    kind: 'provider_turn';
-                    turnId: string;
-                } | {
-                    kind: 'provider_restore_token';
-                    redacted: true;
-                } | undefined;
-            } | {
-                source: 'composed';
-                parts: {
-                    scopes: ('workspace' | 'conversation')[];
-                    candidate: {
-                        source: 'happier_scm';
-                        checkpointRef: string;
-                        turnId?: string | undefined;
-                    } | {
-                        source: 'provider';
-                        backendId: string;
-                        anchor?: {
-                            kind: 'before_user_message';
-                            messageId: string;
-                            evidence?: {
-                                turnId?: string | undefined;
-                                messageSeq?: number | undefined;
-                                seqRange?: {
-                                    startSeqInclusive: number;
-                                    endSeqInclusive: number;
-                                } | undefined;
-                            } | undefined;
-                        } | undefined;
-                        target?: {
-                            kind: 'provider_checkpoint';
-                            checkpointId: string;
-                        } | {
-                            kind: 'provider_message';
-                            messageId: string;
-                        } | {
-                            kind: 'provider_turn';
-                            turnId: string;
-                        } | {
-                            kind: 'provider_restore_token';
-                            redacted: true;
-                        } | undefined;
-                    };
-                }[];
-            } | undefined;
-            restoredScopes?: ('workspace' | 'conversation')[] | undefined;
-            failedScopes?: {
-                scope: 'workspace' | 'conversation';
-                code: string;
-                message?: string | undefined;
-            }[] | undefined;
-        }[];
-        failedScopes?: {
-            scope: 'workspace' | 'conversation';
-            code: string;
-            message?: string | undefined;
-        }[] | undefined;
-    } | {
         ok: false;
-        errorCode: 'source_choice_required' | 'session_not_idle' | 'confirmation_required' | 'invalid_request' | 'restore_target_missing' | 'trusted_turn_evidence_required' | 'provider_restore_unavailable' | 'scm_restore_unavailable' | 'provider_restore_failed' | 'scm_restore_failed';
+        errorCode: 'confirmation_required' | 'invalid_request' | 'provider_restore_failed' | 'provider_restore_unavailable' | 'restore_target_missing' | 'scm_restore_failed' | 'scm_restore_unavailable' | 'session_not_idle' | 'source_choice_required' | 'trusted_turn_evidence_required';
         error?: string | undefined;
-        candidates?: {
+        candidates?: undefined | {
             id: string;
-            source: 'provider' | 'happier_scm' | 'composed';
-            scopes: ('workspace' | 'conversation')[];
-            candidate: {
-                source: 'happier_scm';
-                checkpointRef: string;
-                turnId?: string | undefined;
-            } | {
-                source: 'provider';
-                backendId: string;
-                anchor?: {
-                    kind: 'before_user_message';
-                    messageId: string;
-                    evidence?: {
-                        turnId?: string | undefined;
-                        messageSeq?: number | undefined;
-                        seqRange?: {
-                            startSeqInclusive: number;
-                            endSeqInclusive: number;
-                        } | undefined;
-                    } | undefined;
-                } | undefined;
-                target?: {
-                    kind: 'provider_checkpoint';
-                    checkpointId: string;
-                } | {
-                    kind: 'provider_message';
-                    messageId: string;
-                } | {
-                    kind: 'provider_turn';
-                    turnId: string;
-                } | {
-                    kind: 'provider_restore_token';
-                    redacted: true;
-                } | undefined;
-            } | {
-                source: 'composed';
-                parts: {
-                    scopes: ('workspace' | 'conversation')[];
-                    candidate: {
-                        source: 'happier_scm';
-                        checkpointRef: string;
-                        turnId?: string | undefined;
-                    } | {
-                        source: 'provider';
-                        backendId: string;
-                        anchor?: {
-                            kind: 'before_user_message';
-                            messageId: string;
-                            evidence?: {
-                                turnId?: string | undefined;
-                                messageSeq?: number | undefined;
-                                seqRange?: {
-                                    startSeqInclusive: number;
-                                    endSeqInclusive: number;
-                                } | undefined;
-                            } | undefined;
-                        } | undefined;
-                        target?: {
-                            kind: 'provider_checkpoint';
-                            checkpointId: string;
-                        } | {
-                            kind: 'provider_message';
-                            messageId: string;
-                        } | {
-                            kind: 'provider_turn';
-                            turnId: string;
-                        } | {
-                            kind: 'provider_restore_token';
-                            redacted: true;
-                        } | undefined;
-                    };
-                }[];
-            };
+            source: 'composed' | 'happier_scm' | 'provider';
+            scopes: ('conversation' | 'workspace')[];
+            candidate: ActionDtoShape_e03921329a60143b | ActionDtoShape_06051575c2fe023e | ActionDtoShape_519ae847196f3da0;
             atomic?: boolean | undefined;
             label?: string | undefined;
             recommended?: boolean | undefined;
-            diagnostics?: {
-                code: string;
-                message?: string | undefined;
-            }[] | undefined;
-        }[] | undefined;
-        receipts?: {
-            v: 1;
-            operation: 'checkpoint' | 'restore';
-            phase: 'succeeded' | 'failed' | 'partially_succeeded' | 'started';
-            lifecycleId: string;
-            source: 'provider' | 'happier_scm' | 'composed';
-            scopes: ('workspace' | 'conversation')[];
-            candidate?: {
-                source: 'happier_scm';
-                checkpointRef: string;
-                turnId?: string | undefined;
-            } | {
-                source: 'provider';
-                backendId: string;
-                anchor?: {
-                    kind: 'before_user_message';
-                    messageId: string;
-                    evidence?: {
-                        turnId?: string | undefined;
-                        messageSeq?: number | undefined;
-                        seqRange?: {
-                            startSeqInclusive: number;
-                            endSeqInclusive: number;
-                        } | undefined;
-                    } | undefined;
-                } | undefined;
-                target?: {
-                    kind: 'provider_checkpoint';
-                    checkpointId: string;
-                } | {
-                    kind: 'provider_message';
-                    messageId: string;
-                } | {
-                    kind: 'provider_turn';
-                    turnId: string;
-                } | {
-                    kind: 'provider_restore_token';
-                    redacted: true;
-                } | undefined;
-            } | {
-                source: 'composed';
-                parts: {
-                    scopes: ('workspace' | 'conversation')[];
-                    candidate: {
-                        source: 'happier_scm';
-                        checkpointRef: string;
-                        turnId?: string | undefined;
-                    } | {
-                        source: 'provider';
-                        backendId: string;
-                        anchor?: {
-                            kind: 'before_user_message';
-                            messageId: string;
-                            evidence?: {
-                                turnId?: string | undefined;
-                                messageSeq?: number | undefined;
-                                seqRange?: {
-                                    startSeqInclusive: number;
-                                    endSeqInclusive: number;
-                                } | undefined;
-                            } | undefined;
-                        } | undefined;
-                        target?: {
-                            kind: 'provider_checkpoint';
-                            checkpointId: string;
-                        } | {
-                            kind: 'provider_message';
-                            messageId: string;
-                        } | {
-                            kind: 'provider_turn';
-                            turnId: string;
-                        } | {
-                            kind: 'provider_restore_token';
-                            redacted: true;
-                        } | undefined;
-                    };
-                }[];
-            } | undefined;
-            restoredScopes?: ('workspace' | 'conversation')[] | undefined;
-            failedScopes?: {
-                scope: 'workspace' | 'conversation';
-                code: string;
-                message?: string | undefined;
-            }[] | undefined;
-        }[] | undefined;
+            diagnostics?: ActionDtoShape_c5650123248754d2;
+        }[];
+        receipts?: ActionDtoShape_994eac34721e1215;
+    } | {
+        ok: true;
+        status: 'partially_succeeded' | 'succeeded';
+        source: 'composed' | 'happier_scm' | 'provider';
+        restoredScopes: ('conversation' | 'workspace')[];
+        receipts: ActionDtoShape_bd11bf5cce5cd917[];
+        failedScopes?: ActionDtoShape_9b0f5bcb480cd718;
     };
     readonly "session.handoff": {
         handoffId: string;
-        status: {
-            [x: string]: unknown;
-            handoffId: string;
-            status: 'pending' | 'failed' | 'aborted' | 'ready_for_cutover' | 'in_progress' | 'awaiting_user_resume' | 'reconciliation_required' | 'awaiting_recovery' | 'completed';
-            phase: 'preparing' | 'negotiating_transport' | 'staging_target' | 'cutover' | 'transferring' | 'importing' | 'resuming' | 'finalizing';
-            recoveryActions: readonly ('restart_on_source' | 'keep_stopped')[];
-            jobId?: string | undefined;
-            progress?: {
-                [x: string]: unknown;
-                updatedAtMs: number;
-                checkpoint: 'plan' | 'apply' | 'scan_source' | 'transfer_blobs' | 'stage_target' | 'import_session' | 'finalize';
-                planned: {
-                    [x: string]: unknown;
-                    totalFiles?: number | undefined;
-                    totalBytes?: number | undefined;
-                    added?: number | undefined;
-                    changed?: number | undefined;
-                    removed?: number | undefined;
-                };
-                transferred: {
-                    [x: string]: unknown;
-                    files?: number | undefined;
-                    bytes?: number | undefined;
-                    blobs?: number | undefined;
-                };
-                resumable: boolean;
-                applied?: {
-                    [x: string]: unknown;
-                    files?: number | undefined;
-                    bytes?: number | undefined;
-                } | undefined;
-                remaining?: {
-                    [x: string]: unknown;
-                    files?: number | undefined;
-                    bytes?: number | undefined;
-                } | undefined;
-                current?: {
-                    [x: string]: unknown;
-                    relativePath?: string | undefined;
-                    digest?: string | undefined;
-                    phaseDetail?: string | undefined;
-                } | undefined;
-                warnings?: readonly ('blocking_divergence_detected' | 'problematic_source_entries' | 'resumed_existing_job')[] | undefined;
-            } | undefined;
-            workspacePreflightSummary?: {
-                [x: string]: unknown;
-                addedPathsCount: number;
-                changedPathsCount: number;
-                removedPathsCount: number;
-                totalBytes?: number | undefined;
-            } | undefined;
-            transportStrategy?: 'direct_peer' | 'server_routed_stream' | null | undefined;
-            failure?: {
-                code: 'target_identity_conflict' | 'agent_version_unsupported' | 'existing_session_state_unavailable' | 'existing_session_state_unsupported';
-                message?: string | undefined;
-            } | undefined;
-        };
+        status: ActionDtoShape_30cce765543cbc7b;
         workspace: {
-            kind: 'none';
-        } | {
             kind: 'copied';
             operationId: string;
-            status?: {
-                relationshipId: string;
-                controllerMachineId: string;
-                state: 'error' | 'paused' | 'starting' | 'watching' | 'flushing' | 'disconnected' | 'conflicted' | 'controller_unavailable' | 'stopped';
-                alphaPath: string;
-                betaPath: string;
-                mode: 'copy_once' | 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-                endpointStates: {
-                    alpha: {
-                        connected: boolean;
-                        scanned: boolean;
-                        scanProblemCount: number;
-                        transitionProblemCount: number;
-                    } | null;
-                    beta: {
-                        connected: boolean;
-                        scanned: boolean;
-                        scanProblemCount: number;
-                        transitionProblemCount: number;
-                    } | null;
-                };
-                conflictCount: number;
-                lastCycleObservedAtMs: number | null;
-                lastCleanSyncAtMs?: number | null | undefined;
-                errorCode?: string | undefined;
-            } | undefined;
-            cleanupWarning?: {
-                code: string;
-                message: string;
-            } | undefined;
-        } | {
-            kind: 'relationship';
-            relationshipId: string;
-            created: boolean;
-            status?: {
-                relationshipId: string;
-                controllerMachineId: string;
-                state: 'error' | 'paused' | 'starting' | 'watching' | 'flushing' | 'disconnected' | 'conflicted' | 'controller_unavailable' | 'stopped';
-                alphaPath: string;
-                betaPath: string;
-                mode: 'copy_once' | 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-                endpointStates: {
-                    alpha: {
-                        connected: boolean;
-                        scanned: boolean;
-                        scanProblemCount: number;
-                        transitionProblemCount: number;
-                    } | null;
-                    beta: {
-                        connected: boolean;
-                        scanned: boolean;
-                        scanProblemCount: number;
-                        transitionProblemCount: number;
-                    } | null;
-                };
-                conflictCount: number;
-                lastCycleObservedAtMs: number | null;
-                lastCleanSyncAtMs?: number | null | undefined;
-                errorCode?: string | undefined;
-            } | undefined;
-            cleanupWarning?: {
-                code: string;
-                message: string;
-            } | undefined;
+            status?: ActionDtoShape_07c0998227292e80;
+            cleanupWarning?: ActionDtoShape_8052e7fb55384954;
         } | {
             kind: 'linked_workspace';
             traversed: readonly {
                 relationshipId: string;
                 policyDigest: string;
-                status: {
-                    relationshipId: string;
-                    controllerMachineId: string;
-                    state: 'error' | 'paused' | 'starting' | 'watching' | 'flushing' | 'disconnected' | 'conflicted' | 'controller_unavailable' | 'stopped';
-                    alphaPath: string;
-                    betaPath: string;
-                    mode: 'copy_once' | 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-                    endpointStates: {
-                        alpha: {
-                            connected: boolean;
-                            scanned: boolean;
-                            scanProblemCount: number;
-                            transitionProblemCount: number;
-                        } | null;
-                        beta: {
-                            connected: boolean;
-                            scanned: boolean;
-                            scanProblemCount: number;
-                            transitionProblemCount: number;
-                        } | null;
-                    };
-                    conflictCount: number;
-                    lastCycleObservedAtMs: number | null;
-                    lastCleanSyncAtMs?: number | null | undefined;
-                    errorCode?: string | undefined;
-                };
+                status: ActionDtoShape_f217bbbd61dff1d2;
             }[];
-            cleanupWarning?: {
-                code: string;
-                message: string;
-            } | undefined;
+            cleanupWarning?: ActionDtoShape_8052e7fb55384954;
+        } | {
+            kind: 'none';
+        } | {
+            kind: 'relationship';
+            relationshipId: string;
+            created: boolean;
+            status?: ActionDtoShape_07c0998227292e80;
+            cleanupWarning?: ActionDtoShape_8052e7fb55384954;
         };
-        warning?: {
-            code: string;
-            message: string;
-        } | undefined;
+        warning?: ActionDtoShape_8052e7fb55384954;
     };
-    readonly "session.handoff.status.get": JsonValue;
+    readonly "session.handoff.prepare_target.resume": {
+        ok: false;
+        error: {
+            code: 'attempt_conflict' | 'identity_conflict' | 'internal_error' | 'invalid_request' | 'invalid_state' | 'not_found' | 'reconciliation_required' | 'stale_revision';
+            message: string;
+        };
+    } | {
+        ok: true;
+        handoffId: string;
+        jobId: string;
+        transitionRevision: number;
+        status: ActionDtoShape_30cce765543cbc7b;
+    };
+    readonly "session.handoff.status.get": ActionDtoShape_018437f8f05070dd;
+    readonly "session.spawn_new": ActionDtoShape_a30aba1eb7791972;
+    readonly "workspace.sync.relationship.create": ActionDtoShape_ab948ff1d00aa7ec;
     readonly "workspace.sync.conflict.resolve": {
         endpoints: readonly ({
             workspaceRefId: string;
@@ -2600,24 +370,24 @@ export type SessionLifecycleActionResultById = {
             status: 'applied_paused';
         } | {
             workspaceRefId: string;
-            status: 'changed';
-        } | {
-            workspaceRefId: string;
-            status: 'offline';
-        } | {
-            workspaceRefId: string;
             status: 'cancelled';
         } | {
             workspaceRefId: string;
-            status: 'unknown';
+            status: 'changed';
         } | {
             workspaceRefId: string;
             status: 'failed';
             errorCode: string;
         } | {
             workspaceRefId: string;
+            status: 'offline';
+        } | {
+            workspaceRefId: string;
             status: 'recovery_needed';
             recoveryPath: string;
+        } | {
+            workspaceRefId: string;
+            status: 'unknown';
         })[];
         preserved?: readonly {
             alternativeIndex: number;
@@ -2626,63 +396,30 @@ export type SessionLifecycleActionResultById = {
             path: string;
             propagatingToWorkspaceRefIds: readonly string[];
             outcome: {
-                status: 'preserved';
-            } | {
                 status: 'already_present';
-            } | {
-                status: 'not_started';
-            } | {
-                status: 'changed';
-            } | {
-                status: 'offline';
             } | {
                 status: 'cancelled';
             } | {
-                status: 'unknown';
+                status: 'changed';
             } | {
                 status: 'failed';
                 errorCode: string;
             } | {
+                status: 'not_started';
+            } | {
+                status: 'offline';
+            } | {
+                status: 'preserved';
+            } | {
                 status: 'recovery_needed';
                 recoveryPath: string;
+            } | {
+                status: 'unknown';
             };
             unverifiedPropagationToWorkspaceRefIds?: readonly string[] | undefined;
         }[] | undefined;
     };
-    readonly "workspace.sync.relationship.create": {
-        v: 1;
-        relationshipId: string;
-        created: boolean;
-        controllerMachineId: string;
-        sourceWorkspaceRefId: string;
-        targetWorkspaceRefId: string;
-        status: {
-            relationshipId: string;
-            controllerMachineId: string;
-            state: 'error' | 'paused' | 'starting' | 'watching' | 'flushing' | 'disconnected' | 'conflicted' | 'controller_unavailable' | 'stopped';
-            alphaPath: string;
-            betaPath: string;
-            mode: 'copy_once' | 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-            endpointStates: {
-                alpha: {
-                    connected: boolean;
-                    scanned: boolean;
-                    scanProblemCount: number;
-                    transitionProblemCount: number;
-                } | null;
-                beta: {
-                    connected: boolean;
-                    scanned: boolean;
-                    scanProblemCount: number;
-                    transitionProblemCount: number;
-                } | null;
-            };
-            conflictCount: number;
-            lastCycleObservedAtMs: number | null;
-            lastCleanSyncAtMs?: number | null | undefined;
-            errorCode?: string | undefined;
-        };
-    };
+    readonly "workspace.sync.relationship.replace": ActionDtoShape_ab948ff1d00aa7ec;
     readonly "workspace.sync.relationship.disable": {
         v: 1;
         relationshipId: string;
@@ -2696,32 +433,7 @@ export type SessionLifecycleActionResultById = {
     readonly "workspace.sync.relationship.flush": {
         v: 1;
         relationshipId: string;
-        status: {
-            relationshipId: string;
-            controllerMachineId: string;
-            state: 'error' | 'paused' | 'starting' | 'watching' | 'flushing' | 'disconnected' | 'conflicted' | 'controller_unavailable' | 'stopped';
-            alphaPath: string;
-            betaPath: string;
-            mode: 'copy_once' | 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-            endpointStates: {
-                alpha: {
-                    connected: boolean;
-                    scanned: boolean;
-                    scanProblemCount: number;
-                    transitionProblemCount: number;
-                } | null;
-                beta: {
-                    connected: boolean;
-                    scanned: boolean;
-                    scanProblemCount: number;
-                    transitionProblemCount: number;
-                } | null;
-            };
-            conflictCount: number;
-            lastCycleObservedAtMs: number | null;
-            lastCleanSyncAtMs?: number | null | undefined;
-            errorCode?: string | undefined;
-        };
+        status: ActionDtoShape_f217bbbd61dff1d2;
     };
     readonly "workspace.sync.relationship.terminate": {
         v: 1;
@@ -2736,184 +448,29 @@ export type SessionLifecycleActionResultById = {
             relationshipIds: readonly string[];
         }[];
         relationships: readonly {
-            definition: {
-                v: 1;
-                relationshipId: string;
-                controllerMachineId: string;
-                alphaWorkspaceRefId: string;
-                betaWorkspaceRefId: string;
-                mode: 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-                contentPolicy: {
-                    v: 1;
-                    selection: 'git_worktree' | 'all_files';
-                    extraIgnorePatterns: readonly string[];
-                    extraIncludePatterns: readonly string[];
-                    policyDigest: string;
-                };
-                enabled: boolean;
-                createdAtMs: number;
-                updatedAtMs: number;
-                provenance?: {
-                    kind: 'worker_clean_copy';
-                    sourceWorkspaceRefId: string;
-                    targetWorkspaceRefId: string;
-                } | undefined;
-                committedAtMs?: number | null | undefined;
-            };
-            status: {
-                relationshipId: string;
-                controllerMachineId: string;
-                state: 'error' | 'paused' | 'starting' | 'watching' | 'flushing' | 'disconnected' | 'conflicted' | 'controller_unavailable' | 'stopped';
-                alphaPath: string;
-                betaPath: string;
-                mode: 'copy_once' | 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-                endpointStates: {
-                    alpha: {
-                        connected: boolean;
-                        scanned: boolean;
-                        scanProblemCount: number;
-                        transitionProblemCount: number;
-                    } | null;
-                    beta: {
-                        connected: boolean;
-                        scanned: boolean;
-                        scanProblemCount: number;
-                        transitionProblemCount: number;
-                    } | null;
-                };
-                conflictCount: number;
-                lastCycleObservedAtMs: number | null;
-                lastCleanSyncAtMs?: number | null | undefined;
-                errorCode?: string | undefined;
-            } | null;
+            definition: ActionDtoShape_04ab8ed410e38608;
+            status: null | ActionDtoShape_f217bbbd61dff1d2;
         }[];
         remoteRelationships: readonly {
-            definition: {
-                v: 1;
-                relationshipId: string;
-                controllerMachineId: string;
-                alphaWorkspaceRefId: string;
-                betaWorkspaceRefId: string;
-                mode: 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync';
-                contentPolicy: {
-                    v: 1;
-                    selection: 'git_worktree' | 'all_files';
-                    extraIgnorePatterns: readonly string[];
-                    extraIncludePatterns: readonly string[];
-                    policyDigest: string;
-                };
-                enabled: boolean;
-                createdAtMs: number;
-                updatedAtMs: number;
-                provenance?: {
-                    kind: 'worker_clean_copy';
-                    sourceWorkspaceRefId: string;
-                    targetWorkspaceRefId: string;
-                } | undefined;
-                committedAtMs?: number | null | undefined;
-            };
+            definition: ActionDtoShape_04ab8ed410e38608;
             controllerMachineId: string;
         }[];
         membership: {
-            workspaceRefId: string | null;
+            workspaceRefId: null | string;
             found: boolean | null;
         };
         discoveryAvailable: boolean;
-    };
-    readonly "workspace.sync.conflicts.list": JsonValue;
-    readonly "workspace.sync.conflict.inspect": JsonValue;
-    readonly "session.spawn_new": {
-        type: 'error';
-        code: 'cancelled' | 'invalid_request' | 'invalid_input' | 'target_required' | 'target_unavailable' | 'machine_offline' | 'incompatible_target' | 'organization_unavailable' | 'organization_invalid' | 'creation_conflict' | 'permission_denied' | 'session_access_request_failed' | 'session_data_key_unavailable' | 'spawn_failed' | 'agent_cli_missing' | 'agent_signed_out' | 'session_access_forbidden' | 'session_access_session_not_found' | 'session_access_subject_not_found' | 'session_access_subject_ineligible' | 'session_access_owner_grant_invalid' | 'session_access_self_grant_invalid' | 'session_access_permission_delegation_forbidden' | 'session_access_permission_delegation_requires_edit' | 'session_access_team_policy_required' | 'session_initial_access_creator_mismatch' | 'session_access_authentication_required' | 'session_access_authentication_unavailable' | 'session_access_external_sharing_requires_team_admin' | 'session_access_external_sharing_disabled' | 'session_access_sharing_unavailable' | 'session_access_invalid_recipient_envelope' | 'session_responsibility_assignee_unavailable' | 'invalid_cursor' | 'data_key_not_required' | 'recipient_envelope_required' | 'recipient_key_unavailable';
-        retryable: boolean;
-        agentId?: string | undefined;
-        providerError?: {
-            v: 1;
-            code: 'model_not_granted' | 'permission_mode_not_granted' | 'machine_offline' | 'provider_feature_disabled' | 'provider_connection_not_found' | 'provider_connection_changed' | 'provider_contribution_unavailable' | 'provider_connection_disabled' | 'provider_account_grant_stale' | 'provider_not_enabled_on_machine' | 'provider_machine_grant_stale' | 'provider_incompatible_with_agent' | 'provider_compatibility_unverified' | 'provider_secret_missing' | 'provider_secret_unavailable' | 'provider_credential_transport_unavailable' | 'provider_run_credential_selection_required' | 'provider_endpoint_unreachable' | 'provider_endpoint_unavailable' | 'provider_machine_unavailable' | 'agent_unavailable' | 'agent_timeout' | 'agent_error' | 'provider_probe_capacity_exhausted' | 'provider_catalog_unavailable' | 'provider_rpc_response_invalid' | 'provider_rpc_mutation_outcome_unknown' | 'provider_endpoint_rate_limited' | 'provider_endpoint_auth_required' | 'provider_endpoint_unauthorized' | 'provider_probe_response_invalid' | 'provider_model_not_found' | 'provider_model_unloaded' | 'provider_authorization_changed' | 'provider_binding_changed' | 'provider_switch_unsupported' | 'provider_agent_runtime_unsupported' | 'provider_managed_requires_daemon' | 'provider_materialization_failed' | 'provider_probe_authorization_invalid' | 'provider_settings_limit_exceeded' | 'provider_settings_invalid' | 'provider_connection_invalid' | 'provider_profile_migration_source_changed' | 'provider_profile_migration_source_not_found' | 'provider_profile_migration_conflict';
-            retryable: boolean;
-            action: 'review_features' | 'choose_connection' | 'restore_plugin' | 'enable_connection' | 'review_account_grant' | 'enable_on_machine' | 'review_machine_grant' | 'review_compatibility' | 'add_secret' | 'review_credential_transport' | 'review_connection' | 'retry' | 'replace_secret' | 'choose_model' | 'load_model' | 'review_and_restart' | 'restart_probe' | 'reduce_provider_settings' | 'review_profile_migration' | 'review_current_state';
-            connectionId?: (string) | undefined;
-            machineId?: string | undefined;
-            sourceProfileId?: string | undefined;
-            retryAfterMs?: number | undefined;
-        } | undefined;
-        terminalHostError?: {
-            kind: 'terminal_host_unavailable';
-            host: 'zellij' | 'herdr';
-            reason: 'installation_unavailable' | 'server_version_unsupported';
-        } | undefined;
-        incompatibleTarget?: {
-            reason: 'terminal_host_unavailable' | 'initial_access_unsupported' | 'target_preparation_rpc_unavailable' | 'target_preparation_invalid_result' | 'checkout_unavailable' | 'session_spawn_protocol_unavailable' | 'creation_lookup_unavailable' | 'initial_trigger_protocol_unavailable' | 'context_memory_protocol_unavailable' | 'spawn_rpc_unavailable' | 'creation_settlement_unavailable' | 'requester_credentials_unavailable' | 'daemon_rpc_unavailable';
-        } | undefined;
-        launchError?: {
-            kind: 'launch_error';
-            code: string;
-            message: string;
-            rpcErrorCode?: 'MACHINE_RPC_TIMEOUT' | 'RPC_TRANSPORT_UNAVAILABLE' | 'RPC_OUTCOME_UNKNOWN' | undefined;
-            connectionPhase?: 'reachability-start' | 'reachability-wait' | 'socket-connect' | undefined;
-        } | undefined;
-    } | {
-        type: 'success';
-        disposition: 'created' | 'rejoined';
-        sessionId: string;
-        executionTarget: {
-            serverId: string;
-            machineId: string;
-        };
-        organizationPlacement: {
-            folderId: string | null;
-            tagIds: string[];
-        };
-        initialInput: {
-            status: 'notRequested';
+        statusRevision?: number | undefined;
+        requesterAvailability?: undefined | {
+            kind: 'available';
+            homeDir: string;
+            workspaceRoot: null | string;
+            preparation?: 'member_not_prepared' | undefined;
         } | {
-            status: 'accepted';
-            localId: string;
-        } | {
-            status: 'alreadyAccepted';
-            localId: string;
-        } | {
-            status: 'rejected';
-            code: 'session_input_invalid' | 'model_not_granted' | 'permission_mode_not_granted' | 'session_input_archived' | 'session_input_unauthorized' | 'session_input_target_unavailable' | 'session_input_muted' | 'session_input_storage_unavailable' | 'session_input_target_update_required' | 'session_input_cancelled' | 'session_input_untrusted_assertion' | 'session_input_idempotency_conflict' | 'session_input_source_authority_mismatch' | 'session_input_permission_ceiling_rejected' | 'session_input_encryption_mode_mismatch';
-        } | {
-            status: 'outcomeUnknown';
-            localId: string;
-            code: string;
-        };
-        attestedContext?: {
-            externalPrincipalId: string;
-            sourceMessageId: string;
-        } | undefined;
-        filesNotCopied?: {
-            reason: 'cross_machine';
-        } | undefined;
-        sourceKeyPreparation?: {
-            kind: 'not_needed';
-        } | {
-            kind: 'prepared';
-        } | {
-            kind: 'waiting';
-            reason: 'unsupported' | 'source_key_unavailable' | 'runner_unreachable' | 'runner_key_unavailable';
-            cause?: 'source_key_unavailable' | 'credentials_unavailable' | 'action_context_unavailable' | 'preparation_exception' | 'server_features_exception' | 'source_transport_exception' | 'destination_transport_exception' | 'source_transport_unavailable' | 'destination_transport_unavailable' | 'source_key_exception' | 'home_identity_unavailable' | 'destination_machine_exception' | 'destination_machine_unresolved' | 'destination_machine_missing' | 'rpc_method_unavailable' | 'machine_content_key_unavailable' | 'machine_content_mode_mismatch' | 'machine_target_not_current' | 'machine_rpc_failed' | 'machine_rpc_invalid_response' | undefined;
-        } | undefined;
-    } | {
-        type: 'pending';
-        retryWithSameCreationKey: true;
-        outcome: 'unknown' | 'accepted';
-        operation?: {
-            operationId: string;
-            serverId: string;
-            machineId: string;
-        } | undefined;
-    } | {
-        type: 'error';
-        code: 'update_required';
-        retryable: false;
-        details: {
-            kind: 'update_required';
-            operation: string;
-            component: 'daemon' | 'server' | 'client';
-            reason: string;
+            kind: 'unavailable';
+            reason: 'agent_isolation_unavailable' | 'requester_authority_unavailable';
         };
     };
+    readonly "workspace.sync.conflicts.list": ActionDtoShape_018437f8f05070dd;
+    readonly "workspace.sync.conflict.inspect": ActionDtoShape_018437f8f05070dd;
 };

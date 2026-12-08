@@ -1,0 +1,142 @@
+/**
+ * The Growth column: the sites a person grows, each with its one quiet fact, the Account-wide Keywords library, and
+ * the Social rows (Posts and the connected accounts) that the Social plugin supplies. Drawn by the shared column
+ * owner, NavigationList.
+ */
+import type { ReactNode } from 'react';
+import { IconButton, Icon, NavigationList, Text } from '@happier-dev/plugin-ui';
+import type { SeoSiteRow } from './model.js';
+import { SiteMark } from './parts.js';
+
+export type SeoSocialColumnRow = Readonly<{
+  id: string;
+  title: string;
+  mark?: ReactNode;
+  /** The row's quiet fact ("3 need you", "Reconnect"). */
+  detail?: string;
+  /** Said as the row's attention state instead of a quiet fact ("Reconnect"). */
+  attention?: string;
+}>;
+
+export type SeoGrowthColumnProps = Readonly<{
+  sites: readonly SeoSiteRow[];
+  selectedId: string | null;
+  onSelect: (siteId: string) => void;
+  onAddSite?: () => void;
+  search: string;
+  onSearchChange: (value: string) => void;
+  /** The Account-wide Keywords library: its list names, opened without choosing a site. */
+  keywords?: Readonly<{
+    lists: readonly Readonly<{ id: string; name: string; terms: number }>[];
+    /** The open list, null for All lists, undefined when the library is not open. */
+    selectedId: string | null | undefined;
+    onSelect: (listId: string | null) => void;
+  }>;
+  /** Rows the Social plugin supplies; null when Social is not installed. */
+  social: Readonly<{
+    rows: readonly SeoSocialColumnRow[];
+    selectedId: string | null;
+    onSelect: (id: string) => void;
+  }> | null;
+}>;
+
+export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
+  const query = props.search.trim().toLowerCase();
+  const sites = query
+    ? props.sites.filter((site) => site.name.toLowerCase().includes(query))
+    : props.sites;
+  return (
+    <NavigationList
+      title="Growth"
+      count={props.sites.length}
+      testID="seo-growth-column"
+      headerAction={props.onAddSite ? (
+        <IconButton
+          accessibilityLabel="Add a site"
+          icon={<Icon name="add" />}
+          onPress={props.onAddSite}
+        />
+      ) : undefined}
+      search={{
+        value: props.search,
+        onValueChange: props.onSearchChange,
+        label: 'Search sites, pages, queries',
+      }}
+    >
+      <NavigationList.Group title="Sites" first>
+        {props.sites.length === 0 ? (
+          <Text
+            variant="meta"
+            tone="secondary"
+            value="Sites you add appear here with their health and search trend."
+          />
+        ) : (
+          sites.map((site) => (
+            <NavigationList.Row
+              key={site.id}
+              title={site.name}
+              mark={<SiteMark name={site.name} size="small" />}
+              selected={site.id === props.selectedId}
+              accessibilityLabel={site.state ? `${site.name}, ${site.state.text}` : site.name}
+              onPress={() => props.onSelect(site.id)}
+              {...(site.state?.tone === 'danger'
+                ? {
+                    status: {
+                      kind: 'attention' as const,
+                      label: site.state.text,
+                    },
+                  }
+                : site.state
+                  ? { detail: site.state.text }
+                  : {})}
+            />
+          ))
+        )}
+      </NavigationList.Group>
+      {props.keywords ? (
+        <NavigationList.Group title="Keywords">
+          <NavigationList.Row
+            title="All lists"
+            detail={String(props.keywords.lists.length)}
+            selected={props.keywords.selectedId === null}
+            accessibilityLabel={`All keyword lists, ${props.keywords.lists.length}`}
+            onPress={() => props.keywords!.onSelect(null)}
+          />
+          {props.keywords.lists.map((list) => (
+            <NavigationList.Row
+              key={list.id}
+              title={list.name}
+              detail={String(list.terms)}
+              selected={props.keywords!.selectedId === list.id}
+              accessibilityLabel={`${list.name}, ${list.terms} keywords`}
+              onPress={() => props.keywords!.onSelect(list.id)}
+            />
+          ))}
+        </NavigationList.Group>
+      ) : null}
+      {props.social ? (
+        <NavigationList.Group title="Social">
+          {props.social.rows.map((row) => (
+            <NavigationList.Row
+              key={row.id}
+              title={row.title}
+              selected={row.id === props.social!.selectedId}
+              accessibilityLabel={[row.title, row.attention ?? row.detail].filter(Boolean).join(', ')}
+              onPress={() => props.social!.onSelect(row.id)}
+              {...(row.mark ? { mark: row.mark } : {})}
+              {...(row.detail ? { detail: row.detail } : {})}
+              {...(row.attention
+                ? {
+                    status: {
+                      kind: 'attention' as const,
+                      label: row.attention,
+                    },
+                  }
+                : {})}
+            />
+          ))}
+        </NavigationList.Group>
+      ) : null}
+    </NavigationList>
+  );
+}

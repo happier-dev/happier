@@ -1,14 +1,13 @@
 import * as React from 'react';
 
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
-import { Platform } from 'react-native';
 
 import { useSetting } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { t, tLoose } from '@/text';
+import { t } from '@/text';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
-import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/control/contract';
+import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
@@ -17,6 +16,7 @@ import {
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 
 import { createVoiceSurfaceActionHandlers } from './createVoiceSurfaceActionHandlers';
+import { resolveVoiceQuotaStop } from './resolveVoiceSurfaceRecovery';
 import { useVoiceSurfaceStoreState } from './useVoiceSurfaceStoreState';
 import { useVoiceSurfaceTargetState } from './useVoiceSurfaceTargetState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
@@ -24,7 +24,6 @@ import type { VoiceSurfaceProps } from './voiceSurfaceTypes';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerSelection';
 import {
     reconcileVoiceActivityFeedExpansion,
     useVoiceActivityFeedExpansion,
@@ -32,10 +31,6 @@ import {
 import { voiceSurfaceHaptics } from './voiceSurfaceHaptics';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
-import {
-    resolveCurrentVoiceRuntimePlatform,
-    resolveVoiceStartAdmission,
-} from './resolveVoiceStartAdmission';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -50,6 +45,8 @@ const executePresentationAction = createFrontDoorUiActionExecutor();
  */
 export type VoiceSurfaceDelegatedWork = Readonly<{
     sessionId: string;
+    /** The Home of the working Session when this device knows it, so opening it targets that exact Session. */
+    serverId: string | null;
     statusText: string | null;
     thinking: boolean;
 }>;
@@ -60,7 +57,6 @@ export type VoiceSurfaceViewModel = Readonly<{
     canBargeIn: boolean;
     canCancelTurn: boolean;
     canOpenConversation: boolean;
-    canTeleportToSessionRoot: boolean;
     controlsDisabled: boolean;
     controlsLoading: boolean;
     delegatedWork: VoiceSurfaceDelegatedWork | null;
@@ -90,8 +86,12 @@ export type VoiceSurfaceViewModel = Readonly<{
     onBargeIn: () => void | Promise<boolean>;
     onCancelTurn: () => void | Promise<boolean>;
     onOpenConversation: () => void;
-    onTeleport: () => void;
+    /** Opens the Session doing the delegated work. */
+    onOpenDelegatedSession: (work: VoiceSurfaceDelegatedWork) => void;
     onToggleExpanded: () => void;
+    /** The conversation stopped at 0 Happier Voice minutes (`resolveVoiceQuotaStop`); omitted by static previews. */
+    quotaStopped?: boolean;
+    hostedLeaseWarningMinutes?: number;
     style?: unknown;
 }>;
 
@@ -122,9 +122,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         canonicalVoice,
         voiceProviderRegistry,
     ) ?? 'off';
-    const providerEntry = voiceProviderRegistry.get(providerId);
-    const providerTitleKey = resolveSelectedVoiceProviderTitleKey(canonicalVoice, voiceProviderRegistry);
-    const providerLabel = providerTitleKey ? tLoose(providerTitleKey) : null;
     /*
      * §2.8 — no active Voice surface carries a provider/data-disclosure
      * affordance. The provider's processing disclosure renders in Voice settings
@@ -132,10 +129,8 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
      * `VOICE_SETTINGS_PROVIDER_FOCUS_TARGET` remains that screen's focus target;
      * the model does not project a control for it.
      */
-    // Cheap synchronous derivation from the voice setting. Computed up front so the
-    // store hook can avoid subscribing to (and projecting) sessionMessages when the
-    // activity feed is hidden.
     const activityFeedEnabled = voice?.ui?.activityFeedEnabled === true;
+    const { expanded } = useVoiceActivityFeedExpansion();
     const {
         activeControlSession,
         currentSession,
@@ -145,7 +140,7 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         activeControlSessionId: snap.sessionId ?? null,
         providerId,
         surfaceSessionId: props.sessionAddress?.sessionId ?? props.sessionId ?? null,
-        transcriptEnabled: activityFeedEnabled,
+        transcriptEnabled: activityFeedEnabled && expanded,
         voiceSettings: voice,
         voicePrivacy,
     });
@@ -153,7 +148,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         bargeInEnabled,
         bindingScope,
         cancelResponseSupported,
-        canTeleportToSessionRoot,
         daemonLocalVoiceUnavailable,
         startSessionAddress,
         startSessionId,
@@ -174,7 +168,7 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         [bindingScope, startSessionAddress],
     );
     const baseAttemptControl = useVoiceAttemptControl(idleTarget);
-    const activityFeedExpansion = useVoiceActivityFeedExpansion();
+    const providerLabel = baseAttemptControl.serviceTitle ?? null;
     const attemptId = getVoiceSessionAttemptId();
     React.useEffect(() => {
         reconcileVoiceActivityFeedExpansion({
@@ -183,7 +177,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
             autoExpand: canonicalVoice.ui.activityFeedAutoExpandOnStart,
         });
     }, [activityFeedEnabled, attemptId, canonicalVoice.ui.activityFeedAutoExpandOnStart]);
-    const expanded = activityFeedExpansion.expanded;
     const onToggleExpanded = React.useCallback(() => {
         fireAndForget(executePresentationAction('ui.voice_global.transcript.set_visible', { visible: !expanded }),
             { tag: 'VoiceSurface.transcript' });
@@ -198,20 +191,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         providerId !== 'off'
         && !(props.variant === 'session' && isHiddenSystemSession({ metadata: currentSessionOwnerMetadata }));
 
-    const globalStartAuthorized = bindingScope === 'global';
-    // Admission has one owner, shared with every other surface that can start a conversation
-    // (§5.6). The shared idle policy resolves scope before admission; placement decides nothing.
-    const startAdmission = resolveVoiceStartAdmission({
-        bindingScope,
-        daemonLocalVoiceUnavailable,
-        globalStartAuthorized,
-        platform: resolveCurrentVoiceRuntimePlatform(Platform.OS),
-        providerId,
-        providerSettings: providerEntry?.providerSettings ?? null,
-        registry: voiceProviderRegistry,
-        startSessionId,
-        voiceSettings: canonicalVoice,
-    });
     const surfaceState = baseAttemptControl.surfaceState;
     const canStart = baseAttemptControl.canStart;
     const canStop = baseAttemptControl.canStop;
@@ -235,8 +214,8 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
                 ? (
                     daemonLocalVoiceUnavailable
                         ? t('settingsVoice.local.conversation.resumability.disabledVoiceAgent')
-                        : !startAdmission.connectedServicesBindingReady
-                            ? t('settingsVoice.realtimeProviders.authentication.referenceRequired')
+                        : baseAttemptControl.primaryAction === 'setup' || (baseAttemptControl.primaryAction === 'recover' && !baseAttemptControl.live)
+                            ? t('voice.readiness.settings_missing_required_setting', { service: baseAttemptControl.serviceTitle ?? providerLabel ?? t('voicePresence.title') })
                             : targetLabel ?? t('voiceSurface.selectSessionToStart')
                 )
                 : (targetLabel ? `${t('voiceSurface.targetSession')}: ${targetLabel}` : null)
@@ -253,17 +232,21 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         ?? normalizeNonEmptyString(outputStatus?.sessionId);
     const delegatedStatusText = normalizeNonEmptyString(outputStatus?.text);
     const delegatedThinking = controlledSession?.thinking === true;
+    const delegatedServerId = controlledSession && controlledSession.id === delegatedSessionId
+        ? normalizeNonEmptyString(controlledSession.serverId)
+        : null;
     const delegatedWork = React.useMemo<VoiceSurfaceDelegatedWork | null>(
         () => (
             delegatedSessionId !== null && (delegatedThinking || delegatedStatusText !== null)
                 ? {
                     sessionId: delegatedSessionId,
+                    serverId: delegatedServerId,
                     statusText: delegatedStatusText,
                     thinking: delegatedThinking,
                 }
                 : null
         ),
-        [delegatedSessionId, delegatedStatusText, delegatedThinking],
+        [delegatedServerId, delegatedSessionId, delegatedStatusText, delegatedThinking],
     );
     const canBargeIn =
         bargeInEnabled
@@ -280,12 +263,10 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     const controlAttemptId = getVoiceSessionAttemptId();
     const handlers = React.useMemo(
         () => createVoiceSurfaceActionHandlers({
-            sessionId: props.sessionId ?? null,
             snapSessionId: snap.sessionId ?? null,
             expectedAttempt: controlAttemptId,
         }),
         [
-            props.sessionId,
             snap.sessionId,
             controlAttemptId,
         ],
@@ -297,6 +278,7 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
      * Horizon, the orb and the composer offer the same remedy for the same failure.
      */
     const attemptControl = baseAttemptControl;
+    const quotaStopped = resolveVoiceQuotaStop(snap);
 
 
     const model = React.useMemo<VoiceSurfaceViewModel>(() => ({
@@ -305,7 +287,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         canBargeIn,
         canCancelTurn,
         canOpenConversation: baseAttemptControl.canOpenConversation,
-        canTeleportToSessionRoot,
         controlsDisabled,
         controlsLoading,
         delegatedWork,
@@ -327,14 +308,17 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         onBargeIn: handlers.onBargeIn,
         onCancelTurn: handlers.onCancelTurn,
         onOpenConversation: baseAttemptControl.onOpenConversation,
-        onTeleport: handlers.onTeleport,
+        onOpenDelegatedSession: handlers.onOpenSession,
         onToggleExpanded,
+        quotaStopped,
+        hostedLeaseWarningMinutes: snap.hostedLeaseWarningMinutes,
     }), [
+        quotaStopped,
+        snap.hostedLeaseWarningMinutes,
         attemptControl,
         activityFeedEnabled,
         canBargeIn,
         canCancelTurn,
-        canTeleportToSessionRoot,
         snap.status,
         snap.mode,
         providerId,

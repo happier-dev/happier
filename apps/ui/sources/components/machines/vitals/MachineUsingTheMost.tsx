@@ -2,7 +2,6 @@ import * as React from 'react';
 import { Collection, useHappierCollection } from '@happier-dev/plugin-ui';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
-import { StyleSheet } from 'react-native-unistyles';
 
 import {
   buildProcessesSummaryRows,
@@ -21,8 +20,6 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -49,6 +46,7 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
     processesStatus: MachineProcessesState['status'];
     /** An offline machine has no census to read; say that once, in the Processes tab's own words. */
     offline: boolean;
+    nativePresenceWord?: string | null;
     sample: MachineVitalsSampleV1;
     cpuCapacityCores: number | null;
     onOpenProcesses: () => void;
@@ -108,11 +106,13 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   );
   const anatomy = useProcessesCollectionAnatomy(anatomyInput);
   const { sample } = props;
+  const usedMemoryBytes = sample.memory.reported ? sample.memory.usedBytes : null;
+  const cpuBusyPercent = sample.cpu.reported ? sample.cpu.busyPct : null;
   const summaryRows = React.useMemo(() => {
     if (!answer) return [];
     const totals = selectMachineProcessesTotals(answer, {
-      usedMemoryBytes: sample.memory.reported ? sample.memory.usedBytes : null,
-      cpuBusyPercent: sample.cpu.reported ? sample.cpu.busyPct : null,
+      usedMemoryBytes,
+      cpuBusyPercent,
     });
     return buildProcessesSummaryRows({
       totals,
@@ -128,7 +128,7 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
         />
       ),
     });
-  }, [language, answer, onOpenProcesses, props.machineName, sample]);
+  }, [language, answer, onOpenProcesses, props.machineName, usedMemoryBytes, cpuBusyPercent]);
 
   // The section keeps its place: while the census is first read, when it cannot be read, or when a finished read
   // found nothing Happier started, it says so in one quiet line instead of disappearing (and moving the page when
@@ -136,23 +136,22 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   const quiet = items.length > 0 ? null : answer !== null
     ? { id: 'empty', kind: 'empty' as const, title: t('machineVitals.usingTheMost.empty', { machine: props.machineName }) }
     : props.offline
-      ? { id: 'offline', kind: 'unavailable' as const, title: t('machineProcesses.states.offlineTitle', { machine: props.machineName }), reason: t('machineProcesses.states.offlineReason') }
+      ? { id: 'offline', kind: 'unavailable' as const,
+          title: props.nativePresenceWord ? `${props.machineName} · ${props.nativePresenceWord}` : t('machineProcesses.states.offlineTitle', { machine: props.machineName }),
+          reason: t('machineProcesses.states.offlineReason') }
     : props.processes === null && props.processesStatus === 'loading'
       ? { id: 'reading', kind: 'loading' as const, title: t('machineVitals.usingTheMost.reading') }
       : { id: 'unavailable', kind: 'unavailable' as const, title: t('machineVitals.usingTheMost.unavailable') };
   return (
     <ItemGroup
       title={t('machineVitals.usingTheMost.title')}
-      titleAccessory={
-        <Text style={styles.meta}>
-          {t('machineVitals.usingTheMost.byWhatStartedIt')}
-        </Text>
-      }
+      description={t('machineVitals.usingTheMost.byWhatStartedIt')}
+      descriptionPlacement="inline"
       action={
         <SectionActionButton
           testID="machine-using-the-most-open"
           title={t('machineVitals.usingTheMost.processes')}
-          icon="caret-right"
+          destination
           onPress={onOpenProcesses}
         />
       }
@@ -182,10 +181,3 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
     </ItemGroup>
   );
 });
-
-const styles = StyleSheet.create((theme) => ({
-  meta: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.secondary,
-  },
-}));

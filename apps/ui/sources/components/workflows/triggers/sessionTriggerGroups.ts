@@ -1,67 +1,29 @@
-import type { TriggerTargetV1, WorkflowTriggerSetV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
+import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerSourceGoneV1 as isWorkflowTriggerSourceGone } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import { t } from '@/text';
 
-import type { TriggerRowOutcome } from './TriggerRow';
-import { readTriggerThen } from './sessionTriggerForm';
-import { resolveTriggerEventGroup, type TriggerEventGroup } from './triggerEventGroups';
-import { formatTriggerSetSummary, formatNextScheduledRun, formatNextScheduledRunAccessibilityLabel, formatTriggerLastOutcome, type ScheduledRunQualifierTime } from './formatTriggerSummary';
+import { formatTriggerSetSummary, formatNextScheduledRun, type ScheduledRunQualifierTime } from './formatTriggerSummary';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
-import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-
-export type SessionTriggerRowModel = Readonly<{
-    /** Row identity: the trigger set and the trigger. */
-    key: string;
-    automationId: string;
-    triggerId: WorkflowTriggerSetV1['triggers'][number]['id'];
-    /** The set revision a write to this trigger expects. */
-    revision: number;
-    title: string;
-    enabled: boolean;
-    outcome: TriggerRowOutcome | null;
-    /** The workflow it runs is gone: the row offers only Delete trigger (07 S16). */
-    sourceUnavailable: boolean;
-    legacy?: boolean;
-    qualifier?: string;
-    qualifierTime?: ScheduledRunQualifierTime;
-    qualifierAccessibilityLabel?: string;
-}>;
-
-export type SessionTriggerGroupModel = TriggerEventGroup & Readonly<{ rows: readonly SessionTriggerRowModel[] }>;
+import { presentScheduleHold, readSetScheduleHold } from './scheduleHoldPresentation';
 
 /**
- * Where each event reads in the section (lab `convo-W9`): the turn and the session's own moments
- * first, then outside events, then schedules.
+ * The one reading of the source-lookup result. The lookup answers the same not-found for a deleted Workflow
+ * and for access withdrawn from it, so what a surface draws for this state stays neutral and identical
+ * for both. A retained 0.2 automation keeps its own locked copy.
  */
-function groupRank(group: TriggerEventGroup): number {
-    if (group.id === 'lifecycle:turnEnds') return 0;
-    if (group.id === 'lifecycle:needsYou') return 1;
-    if (group.id === 'lifecycle:sessionStarts') return 2;
-    if (group.id.startsWith('event:')) return 3;
-    if (group.id.startsWith('schedule:')) return 4;
-    return 5;
-}
+export { isWorkflowTriggerSourceGone };
 
 /** A row is named by what it runs (07 S16 presentation item 4). */
 export function describeTriggerTarget(target: TriggerTargetV1 | undefined, resolveWorkflowTitle: (ref: string) => string | null): string {
-    if (target === undefined) return t('workflows.triggers.row.workflowDeleted');
-    const then = readTriggerThen(target);
-    const firstBlock = target.kind === 'inline' ? target.definition.blocks[0] : undefined;
-    switch (then.kind) {
-        case 'runWorkflow':
-            return (then.ref === null ? null : resolveWorkflowTitle(then.ref)) ?? t('workflows.triggers.then.runWorkflow');
-        case 'sendPrompt':
-            return firstBlock ? workflowBlockReferenceLabel(firstBlock, t('workflows.triggers.then.sendPrompt'))
-                : t('workflows.triggers.then.sendPrompt');
-        case 'notifyMe':
-            return t('workflows.triggers.then.notifyMe');
-        case 'doAction':
-            return t('workflows.triggers.then.doAction');
-        case 'kept':
-            return firstBlock ? workflowBlockReferenceLabel(firstBlock)
-                : t('workflows.triggers.row.steps', { count: 0 });
-    }
+    return workflowTriggerDisplayNameV1({ target }, {
+        then: { runWorkflow: t('workflows.triggers.then.runWorkflow'), sendPrompt: t('workflows.triggers.then.sendPrompt'),
+            notifyMe: t('workflows.triggers.then.notifyMe'), doAction: t('workflows.triggers.then.doAction') },
+        block: workflowBlockReferenceLabel, resolveWorkflowTitle,
+        empty: t('workflows.triggers.row.steps', { count: 0 }),
+    }) ?? t('workflows.triggers.row.workflowUnavailable');
 }
 
 /** Read-only predecessor presentation shared by the column, session and editor. Never write authority. */
@@ -72,10 +34,13 @@ export function describeLegacyTriggerSet(set: WorkflowTriggerSetV1, resolveMachi
     const first = set.target?.kind === 'inline' ? set.target.definition.blocks[0] : undefined;
     const prompt = first?.kind === 'step' ? first.document.text : null;
     const placements = set.legacy.placements ?? (set.project ? [set.project] : null);
-    const timezones = [...new Set(set.triggers.flatMap((trigger) => trigger.kind === 'schedule' && trigger.schedule.timezone ? [trigger.schedule.timezone] : []))];
+    const timezones = [...new Set(set.triggers.flatMap((trigger) => trigger.kind === 'schedule' && trigger.schedule.kind !== 'once' && trigger.schedule.timezone ? [trigger.schedule.timezone] : []))];
     const nextRuns = set.triggers.flatMap((trigger) => trigger.kind === 'schedule' && trigger.nextRunAt !== null ? [trigger.nextRunAt] : []);
     const next = nextRuns.length === 0 ? null : Math.min(...nextRuns);
     const prefix = [formatTriggerSetSummary(set.triggers), ...timezones].join(' · ');
+    // A due occurrence held by an earlier open run states that fact; it no longer counts down.
+    const hold = presentScheduleHold(readSetScheduleHold(set));
+    const heldNow = hold !== null && (next === null || next <= Date.now());
     const suffix = [
         placements === null ? null : `${t('workflows.triggers.editor.runsOn')}: ${placements.length === 1 ? '' : t('workflows.triggers.row.machines', { count: placements.length })}`,
         ...(placements ?? []).map((placement) => `${resolveMachineTitle?.(placement.machineId) ?? placement.machineId} · ${placement.directory}`),
@@ -87,75 +52,9 @@ export function describeLegacyTriggerSet(set: WorkflowTriggerSetV1, resolveMachi
                 : set.legacy.lockedReason === 'decryption_failed' ? t('workflows.triggers.row.templateDecryptionFailed')
                     : prompt === null ? t('workflows.triggers.row.legacyUnavailable') : prompt || t('workflows.triggers.then.sendPrompt'),
         qualifier: [prefix,
-            formatNextScheduledRun(next, set.enabled && set.triggers.some((trigger) => trigger.enabled && trigger.kind === 'schedule')),
+            formatNextScheduledRun(next, set.enabled && set.triggers.some((trigger) => trigger.enabled && trigger.kind === 'schedule'), undefined, hold),
             suffix,
         ].filter(Boolean).join('\n'),
-        ...(next === null ? {} : { qualifierTime: { atMs: next, prefix, suffix } }),
+        ...(next === null || heldNow ? {} : { qualifierTime: { atMs: next, prefix, suffix } }),
     };
-}
-
-/**
- * A session's triggers (03 §5.4, §5.7) as `session.trigger.list` returns them: one row per trigger
- * under its event. A firing timestamp alone never supplies terminal lifecycle;
- * last-result status comes from the accepted Run summary when it is loaded.
- */
-export function projectSessionTriggerGroups(params: Readonly<{
-    sets: readonly WorkflowTriggerSetV1[];
-    lastRunAtByAutomationId: Readonly<Record<string, number | null>>;
-    lastRunsByAutomationId?: Readonly<Record<string, Pick<WorkflowRunSummaryV1, 'state' | 'workflowCustodyState' | 'attentionRequired'>>>;
-    resolveWorkflowTitle: (ref: string) => string | null;
-    resolveMachineTitle?: (id: string) => string | null;
-    formatAge: (at: number) => string;
-}>): readonly SessionTriggerGroupModel[] {
-    const groups = new Map<string, TriggerEventGroup & { rows: SessionTriggerRowModel[] }>();
-    for (const set of params.sets) {
-        const legacy = describeLegacyTriggerSet(set, params.resolveMachineTitle);
-        const sourceUnavailable = set.health === 'source_unavailable';
-        const title = legacy?.title ?? (sourceUnavailable
-            ? t('workflows.triggers.row.workflowDeleted')
-            : describeTriggerTarget(set.target, params.resolveWorkflowTitle));
-        const lastRunAt = params.lastRunAtByAutomationId[set.automationId] ?? null;
-        const lastRun = params.lastRunsByAutomationId?.[set.automationId];
-        const lastState = lastRun ? describeWorkflowRunState(lastRun.state, { workflowCustodyState: lastRun.workflowCustodyState }) : null;
-        const lastTone = lastRun && lastState ? resolveWorkStatusTone({ kind: 'workflow_run', facts: {
-            state: lastRun.state, word: lastState.label, inAttentionWindow: lastRun.attentionRequired === true,
-            workflowCustodyState: lastRun.workflowCustodyState,
-        } }).tone : null;
-        for (const trigger of set.triggers) {
-            const group = resolveTriggerEventGroup(trigger);
-            const running = trigger.kind === 'sessionLifecycle'
-                && (trigger.status.state === 'running' || trigger.status.state === 'triggered');
-            const outcome: TriggerRowOutcome | null = running
-                ? { text: t('workflows.triggers.row.running'), tone: 'neutral' }
-                : lastState !== null
-                    ? { text: lastRunAt === null ? lastState.label : formatTriggerLastOutcome(params.formatAge(lastRunAt), lastState.label), tone: lastTone ?? 'neutral',
-                        ...(lastRunAt === null ? {} : { relativeAge: { atMs: lastRunAt, state: lastState.label } }) }
-                    : lastRunAt !== null
-                    ? { text: formatTriggerLastOutcome(params.formatAge(lastRunAt)), tone: 'neutral', relativeAge: { atMs: lastRunAt } }
-                    : null;
-            const row: SessionTriggerRowModel = {
-                key: `${set.automationId}:${trigger.id}`,
-                automationId: set.automationId,
-                triggerId: trigger.id,
-                revision: set.revision,
-                title,
-                enabled: set.enabled && trigger.enabled,
-                outcome,
-                sourceUnavailable,
-                ...(legacy ? { legacy: true, qualifier: legacy.qualifier,
-                    ...(legacy.qualifierTime ? { qualifierTime: legacy.qualifierTime } : {}) } : trigger.kind === 'schedule' ? {
-                    qualifier: formatNextScheduledRun(trigger.nextRunAt, set.enabled && trigger.enabled),
-                    ...(trigger.nextRunAt === null ? {} : { qualifierTime: { atMs: trigger.nextRunAt } }),
-                    qualifierAccessibilityLabel: formatNextScheduledRunAccessibilityLabel(trigger.nextRunAt, set.enabled && trigger.enabled),
-                } : {}),
-            };
-            const existing = groups.get(group.id);
-            if (existing) existing.rows.push(row);
-            else groups.set(group.id, { ...group, rows: [row] });
-        }
-    }
-    return [...groups.values()]
-        .map((group, order) => ({ group, order }))
-        .sort((a, b) => groupRank(a.group) - groupRank(b.group) || a.order - b.order)
-        .map(({ group }) => group);
 }

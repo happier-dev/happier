@@ -6,6 +6,9 @@ import type {
   VoiceAdapterRuntimeActionResult,
 } from './types';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { projectVoiceProviderDescriptorSurfaceCapabilities } from '@/voice/registry/voiceProviderSurfaceCapabilities';
+import { canAgentRealtimeVoiceStartNewConversation } from '@/voice/registry/resolveAgentRealtimeVoiceConversationBinding';
 import {
   listExternalVoiceProviderRegistrations,
   subscribeExternalVoiceProviderRegistrations,
@@ -18,13 +21,17 @@ type Registry = Readonly<{
 }>;
 
 let controllers: VoiceAdapterController[] = [];
+let controllersById = new Map<string, VoiceAdapterController>();
+let cachedControllersList: ReadonlyArray<VoiceAdapterController> = Object.freeze([]);
 const registryListeners = new Set<() => void>();
+const providerRegistry = createDefaultVoiceProviderRegistry();
 
 subscribeExternalVoiceProviderRegistrations(() => {
+  rebuildControllers();
   for (const listener of registryListeners) listener();
 });
 
-function listControllers(): VoiceAdapterController[] {
+function rebuildControllers(): void {
   const byId = new Map<string, VoiceAdapterController>();
   for (const controller of controllers) byId.set(controller.id, controller);
   for (const registration of listExternalVoiceProviderRegistrations()) {
@@ -32,7 +39,8 @@ function listControllers(): VoiceAdapterController[] {
       byId.set(registration.providerId, registration.adapter);
     }
   }
-  return [...byId.values()];
+  controllersById = byId;
+  cachedControllersList = Object.freeze([...byId.values()]);
 }
 
 export function registerVoiceAdapters(next: ReadonlyArray<VoiceAdapterController>): void {
@@ -43,22 +51,26 @@ export function registerVoiceAdapters(next: ReadonlyArray<VoiceAdapterController
     seen.add(id);
     return [{ ...controller, id }];
   });
+  rebuildControllers();
   for (const listener of registryListeners) listener();
 }
 
+const REGISTRY: Registry = Object.freeze({
+  get: (id: VoiceAdapterId) => {
+    const normalizedId = normalizeNonEmptyString(id);
+    return normalizedId === null ? null : controllersById.get(normalizedId) ?? null;
+  },
+  list: () => cachedControllersList,
+  subscribe: (listener: () => void) => {
+    registryListeners.add(listener);
+    return () => { registryListeners.delete(listener); };
+  },
+});
+
+rebuildControllers();
+
 export function getVoiceAdapterRegistry(): Registry {
-  return {
-    get: (id) => {
-      const normalizedId = normalizeNonEmptyString(id);
-      if (normalizedId === null) return null;
-      return listControllers().find((c) => c.id === normalizedId) ?? null;
-    },
-    list: () => listControllers(),
-    subscribe: (listener) => {
-      registryListeners.add(listener);
-      return () => registryListeners.delete(listener);
-    },
-  };
+  return REGISTRY;
 }
 
 /** Sole fail-closed projection for adapter-owned surface semantics. */
@@ -67,9 +79,10 @@ export function resolveVoiceAdapterSurfaceCapabilities(
   voiceSettings: unknown,
 ): VoiceAdapterSurfaceCapabilities | null {
   const adapter = getVoiceAdapterRegistry().get(adapterId);
-  if (!adapter?.resolveSurfaceCapabilities) return null;
   try {
-    const capability = adapter.resolveSurfaceCapabilities(voiceSettings);
+    const capability = adapter?.resolveSurfaceCapabilities
+      ? adapter.resolveSurfaceCapabilities(voiceSettings)
+      : projectVoiceProviderDescriptorSurfaceCapabilities(providerRegistry.get(adapterId), voiceSettings);
     if (!capability
       || typeof capability.allowsGlobalStart !== 'boolean'
       || (capability.controlSessionScope !== 'surface' && capability.controlSessionScope !== 'global')
@@ -90,7 +103,7 @@ export function resolveVoiceAdapterSurfaceCapabilities(
       allowsGlobalStart: capability.allowsGlobalStart,
       controlSessionScope: capability.controlSessionScope,
       requiresVoiceAgentFeature: capability.requiresVoiceAgentFeature,
-      bargeInEnabled: capability.bargeInEnabled && typeof adapter.bargeIn === 'function',
+      bargeInEnabled: capability.bargeInEnabled && typeof adapter?.bargeIn === 'function',
       cancelResponse: capability.cancelResponse === 'immediate' ? 'immediate' : 'unsupported',
       ...(capability.interruptionPolicy !== undefined
         ? { interruptionPolicy: capability.interruptionPolicy }
@@ -107,6 +120,19 @@ export function resolveVoiceAdapterSurfaceCapabilities(
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether the adapter's conversation is an executable Voice conversation that a deliberate New can
+ * replace at this target. Exact Agent runtimes consume their binding owner's capability;
+ * Local Voice agents own a separate carrier. Direct media has no conversation of its own.
+ */
+export function canVoiceAdapterStartNewConversation(
+  capabilities: VoiceAdapterSurfaceCapabilities | null,
+  scope: 'global' | 'session',
+): boolean {
+  if (capabilities?.requiresVoiceAgentFeature === true) return true;
+  return capabilities?.agentRuntime !== undefined && canAgentRealtimeVoiceStartNewConversation(scope);
 }
 
 /** Sole fail-closed projection for adapter-owned context delivery semantics. */
@@ -159,4 +185,5 @@ export async function performVoiceAdapterRuntimeAction(
 
 export function resetVoiceAdapterRegistryForTests(): void {
   controllers = [];
+  rebuildControllers();
 }

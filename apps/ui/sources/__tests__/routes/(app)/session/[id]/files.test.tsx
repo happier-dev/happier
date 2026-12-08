@@ -60,7 +60,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const address = new URL(String(url));
         if ((init?.method ?? 'GET') !== 'GET' || address.pathname !== '/v2/sessions/session-1') return null;
         sessionReads.push(address.origin);
-        const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol');
+        const { SessionCurrentProjectionRecordV1Schema} = await import('@happier-dev/protocol/sessions/listing/response');
         const session = createSessionFixture({ id: 'session-1', serverId: runtime.serverId });
         if (!session.access) throw new Error('Expected owner access fixture');
         return Response.json({ session: SessionCurrentProjectionRecordV1Schema.parse({
@@ -132,19 +132,17 @@ describe('/session/[id]/files', () => {
         expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'files' });
     });
 
-    it('renders the actual phone browse cockpit with the hydrated Home', async () => {
+    // Owner 2026-11-17: the phone cockpit's tabs are peer views of the Session route. An old `/files` link
+    // (deep link, saved tab) lands on that surface there, so this leaf never builds a second cockpit.
+    it('redirects an old phone cockpit link to its surface on the Session route without building a cockpit', async () => {
         phone = true;
         storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
         const { SessionCockpitShell } = await import('@/components/workspaceCockpit/session/SessionCockpitShell');
         const { SessionRightPanel } = await import('@/components/sessions/panes/SessionRightPanel');
         const { screen } = await renderRouteScreen();
-        expect(screen.findByType(SessionCockpitShell).props).toMatchObject({
-            sessionId: 'session-1', routeServerId: runtime.serverId, surface: 'browse', safeAreaPadding: false,
-        });
-        const root = screen.findHostByTestId('session-cockpit-route-screen');
-        if (!root) throw new Error('Expected cockpit route');
-        expect(getStyleValue(root, 'paddingTop')).toBe(0);
-        expect(getStyleValue(root, 'paddingBottom')).toBe(23);
+        expect(routerReplaceSpy).toHaveBeenCalledWith(`/session/session-1?mobileSurface=browse&serverId=${encodeURIComponent(runtime.serverId)}`);
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(screen.findAllByType(SessionCockpitShell)).toHaveLength(0);
         expect(screen.findAllByType(SessionRightPanel)).toHaveLength(0);
     });
 

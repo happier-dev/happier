@@ -1,3 +1,4 @@
+import { setTimeout, clearTimeout } from 'node:timers';
 import { DaemonMcpServersDetectWarningV1Schema, McpDetectedProviderV1Schema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { PluginMcpServerTransportV1Schema } from '@happier-dev/protocol/plugins/contributions/mcp';
@@ -85,9 +86,10 @@ function readDirectory(input: string | null): string | null {
   return typeof input === 'string' && input.trim().length > 0 ? input.trim() : null;
 }
 
-function toDetectionInput(directory: string | null): PluginMcpDiscoveryRequest {
+function toDetectionInput(directory: string | null, sessionId?: string): PluginMcpDiscoveryRequest {
   return Object.freeze({
     ...(directory ? { directory } : {}),
+    ...(sessionId ? { sessionId } : {}),
   });
 }
 
@@ -190,6 +192,7 @@ async function discoverWithTimeout(
   entry: PluginMcpDiscoverySourceEntry,
   input: PluginMcpDiscoveryRequest,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<
   | Readonly<{ type: 'resolved'; value: PluginMcpEndpointDiscoveryResult }>
   | Readonly<{ type: 'rejected'; error: unknown }>
@@ -198,7 +201,7 @@ async function discoverWithTimeout(
   let timeout: ReturnType<typeof setTimeout> | null = null;
   const controller = new AbortController();
   try {
-    const discovery = entry.discover(input, controller.signal)
+    const discovery = entry.discover(input, signal ? AbortSignal.any([controller.signal, signal]) : controller.signal)
       .then((value) => ({ type: 'resolved' as const, value }))
       .catch((error: unknown) => ({ type: 'rejected' as const, error }));
     const timeoutResult = new Promise<Readonly<{ type: 'timeout' }>>((resolve) => {
@@ -309,11 +312,17 @@ export async function detectProviderMcpServers(params: Readonly<{
   providers: unknown;
   env?: ProcessEnvInput;
   runtimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
+  /** Host-held Session correlation; never an assertion of filesystem authority. */
+  sessionId?: string;
+  signal?: AbortSignal;
+  assertCurrent?: () => Promise<void>;
 }>): Promise<DetectProviderMcpServersResult> {
   const providersFilter = normalizeProvidersFilter(params.providers);
   const providers = providersFilter.providers;
   const directory = readDirectory(params.directory);
-  const detectionInput = toDetectionInput(directory);
+  params.signal?.throwIfAborted();
+  await params.assertCurrent?.();
+  const detectionInput = toDetectionInput(directory, params.sessionId);
   const discoveryTimeoutMs = resolveDiscoveryTimeoutMs(params.env);
   const servers: DetectedMcpServerV1[] = [];
   const warnings: DaemonMcpServersDetectWarningV1[] = [...providersFilter.warnings];
@@ -321,42 +330,45 @@ export async function detectProviderMcpServers(params: Readonly<{
   warnings.push(...discoverySources.warnings);
 
   try {
-    for (const entry of discoverySources.entries) {
+    params.signal?.throwIfAborted();
+    const outcomes = await Promise.all(discoverySources.entries.map(async (entry) => {
+      const entryServers: DetectedMcpServerV1[] = [];
+      const entryWarnings: DaemonMcpServersDetectWarningV1[] = [];
       const provider = entry.provider;
 
       try {
-        const outcome = await discoverWithTimeout(entry, detectionInput, discoveryTimeoutMs);
+        const outcome = await discoverWithTimeout(entry, detectionInput, discoveryTimeoutMs, params.signal);
         if (outcome.type === 'timeout') {
-          warnings.push(Object.freeze({
+          entryWarnings.push(Object.freeze({
             provider,
             code: 'read_failed',
             detail: 'Plugin MCP discovery timed out',
           }));
-          continue;
+          return { servers: entryServers, warnings: entryWarnings };
         }
         if (outcome.type === 'rejected') {
           throw outcome.error;
         }
 
         const discovered = normalizeDiscoveryResult(provider, outcome.value);
-        warnings.push(...discovered.warnings);
+        entryWarnings.push(...discovered.warnings);
         for (const native of outcome.value.detectedServers ?? []) {
           const server = normalizeDetectedMcpServerV1({ ...native, provider, loadedInHappierSessions: entry.loadedInHappierSessions });
-          if (server) servers.push(server);
-          else warnings.push(Object.freeze({ provider, code: 'unsupported' as const, path: `plugin:${entry.sourceId}` }));
+          if (server) entryServers.push(server);
+          else entryWarnings.push(Object.freeze({ provider, code: 'unsupported' as const, path: `plugin:${entry.sourceId}` }));
         }
         for (const endpoint of discovered.endpoints) {
           try {
             assertDiscoveredMcpEndpointSafeForDetection(endpoint);
           } catch {
-            warnings.push(Object.freeze({
+            entryWarnings.push(Object.freeze({
               provider,
               code: 'unsupported',
               path: `plugin:${entry.sourceId}`,
             }));
             continue;
           }
-          servers.push(normalizeDiscoveredEndpoint({
+          entryServers.push(normalizeDiscoveredEndpoint({
             provider,
             loadedInHappierSessions: entry.loadedInHappierSessions,
             registrationId: entry.sourceId,
@@ -365,17 +377,24 @@ export async function detectProviderMcpServers(params: Readonly<{
           }));
         }
       } catch {
-        warnings.push(Object.freeze({
+        entryWarnings.push(Object.freeze({
           provider,
           code: 'read_failed',
           detail: 'Plugin MCP discovery failed',
         }));
       }
+      return { servers: entryServers, warnings: entryWarnings };
+    }));
+    for (const outcome of outcomes) {
+      servers.push(...outcome.servers);
+      warnings.push(...outcome.warnings);
     }
   } finally {
     await discoverySources.release();
   }
 
+  await params.assertCurrent?.();
+  params.signal?.throwIfAborted();
   return Object.freeze({
     servers: Object.freeze(servers),
     warnings: Object.freeze(warnings),

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   deriveReviewCommentPublicationIdentityV1,
@@ -143,7 +143,7 @@ export function buildReviewCommentPublicationTransportRequestV1(params: Readonly
         ...params.context, purpose: 'externalRef', components: [bound.publicationPlanId, outcome.externalRef],
       }) } : {}),
       content: params.context.mode === 'plain' ? { t: 'plain' as const, v: payload } : { t: 'encrypted' as const,
-        c: sealAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material: params.context.material!, payload, randomBytes: params.randomBytes }) },
+        c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'review_comment_sensitive', material: params.context.material!, payload, randomBytes: params.randomBytes }) },
     };
   };
   return ReviewCommentPublicationTransportRequestV1Schema.parse({ ...bound, settlement: { dispatchToken: settlement.dispatchToken, result: {

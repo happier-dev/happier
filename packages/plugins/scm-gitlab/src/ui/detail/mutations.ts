@@ -31,7 +31,7 @@
  * button whose every press fails.
  */
 
-import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import type {
   TriageDetailSurfaceInputV1,
   TriageSourceFailureV1,
@@ -316,16 +316,6 @@ export function buildGitlabMergeRequestMarkReadyInputV1(
 }
 
 /**
- * The host code that proves the user was asked and said no.
- *
- * It settles before the Action handler is entered, so it is the one rejection
- * this surface may describe as having written nothing. Every other error code is
- * reported as an incomplete write, because the generic transport cannot tell a
- * refused dispatch from a handler that ran.
- */
-export const GITLAB_CURRENT_INTENT_REJECTED_CODE = 'plugin_action_current_intent_rejected';
-
-/**
  * The effect a write actually achieved. These are kept apart rather than
  * collapsed into "done" because GitLab distinguishes them and a person acts on
  * the difference: a `scheduled` merge has not merged, and telling someone
@@ -348,6 +338,7 @@ export type GitlabWriteOutcomeV1 =
     dispatched: boolean;
     observed?: GitlabMutationStateRowV1;
     messages?: readonly string[];
+    failure?: TriageSourceFailureV1;
   }>
   /** The write was dispatched and its outcome is NOT proven. Never a blind retry. */
   | Readonly<{
@@ -360,7 +351,7 @@ export type GitlabWriteOutcomeV1 =
   /** The user was asked to confirm and declined. Nothing left this process. */
   | Readonly<{ kind: 'declined' }>
   /** The host refused or failed the dispatch itself. */
-  | Readonly<{ kind: 'rejected'; code: string; message: string }>
+  | Readonly<{ kind: 'rejected'; execution: Extract<PluginActionExecution, { status: 'error' }> }>
   /** The transport could not settle. It may already have run. */
   | Readonly<{ kind: 'uncertain' }>
   /** The Action returned and this build cannot say what it returned as. */
@@ -416,17 +407,9 @@ export function projectGitlabWriteOutcomeV1(
   if (execution.status === 'idle' || execution.status === 'pending') return null;
   if (execution.status === 'outcomeUnknown') return Object.freeze({ kind: 'uncertain' as const });
   if (execution.status === 'error') {
-    // Only the confirmation-declined code proves nothing was written. Every other
-    // host error — a refused surface, a transport fault, a handler that threw
-    // after dispatching — is reported as an INCOMPLETE write, because the generic
-    // transport cannot tell a refused dispatch from a handler that ran.
-    return execution.code === GITLAB_CURRENT_INTENT_REJECTED_CODE
+    return isPluginActionConfirmationDeclined(execution)
       ? Object.freeze({ kind: 'declined' as const })
-      : Object.freeze({
-        kind: 'rejected' as const,
-        code: execution.code,
-        message: execution.message,
-      });
+      : Object.freeze({ kind: 'rejected' as const, execution });
   }
 
   const parsed = RESULT_SCHEMA_BY_WRITE[write].safeParse(execution.result);
@@ -443,6 +426,7 @@ export function projectGitlabWriteOutcomeV1(
         dispatched: result.dispatched,
         ...(result.observed === undefined ? {} : { observed: result.observed }),
         ...(result.messages === undefined ? {} : { messages: result.messages }),
+        ...(result.failure === undefined ? {} : { failure: result.failure }),
       });
     case 'unconfirmed':
       return Object.freeze({

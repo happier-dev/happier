@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { BrowserContextCapabilities, BrowserEventV1, BrowserRecordingCapabilities, BrowserViewTargetV1 } from '@happier-dev/protocol';
+import { DEFAULT_BROWSER_CONTEXT_TEXT_CAPABILITIES, type BrowserContextCapabilities, type BrowserRecordingCapabilities } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
+import type { BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
+import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 
 import { BrowserShell } from '@/components/browser/BrowserShell';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -15,11 +17,14 @@ import { createBrowserContextState } from '@/sync/domains/browser/context';
 import { applyBrowserControlEvent, createBrowserControlState, type BrowserControlState } from '@/sync/domains/browser/control';
 import { createBrowserRecordingState } from '@/sync/domains/browser/recording';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { BrowserShellAgentPresence } from '@/components/browser/copresence/BrowserShellPresence';
 import type { BrowserStreamedSurfaceRuntime } from '@/components/browser/adapters/BrowserStreamedTarget';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
 
+import type { BrowserDiagnosticsInteractionControls } from '@/components/browser/diagnostics';
+
+import { buildSpecimenDiagnosticsState } from './diagnosticsSpecimenEvents';
 import { LUMEN_LOGIN_FRAME_DARK, LUMEN_LOGIN_FRAME_LIGHT } from './lumenLoginFrame';
 
 /**
@@ -49,7 +54,7 @@ const CONTEXT_CAPABILITIES = {
     supportedContextKinds: ['browserPageReference', 'browserAnnotation'],
     supportedAdapterKinds: ['externalUrl', 'localPreview', 'chromiumSidecar'],
     screenshot: { supported: true, requiresAttachmentUploads: true, maxBytes: 5_000_000 },
-    text: { maxSelectionChars: 2048, maxSummaryChars: 8192 },
+    text: DEFAULT_BROWSER_CONTEXT_TEXT_CAPABILITIES,
 } as unknown as BrowserContextCapabilities;
 
 const RECORDING_CAPABILITIES = {
@@ -59,8 +64,6 @@ const RECORDING_CAPABILITIES = {
     supportedCaptureKinds: ['nativeViewCapture', 'cdpScreencast', 'streamFrameCapture'],
     supportedMimeTypes: ['video/webm'],
     supportedAdapterKinds: ['externalUrl', 'chromiumSidecar'],
-    maxDurationMs: 600_000,
-    maxBytes: 64_000_000,
     maxFps: 12,
     audioSupported: false,
     cursorOverlaySupported: true,
@@ -172,6 +175,34 @@ const BROWSER_ENABLED = {
 
 type StreamFixture = 'live' | 'connecting' | 'stalled' | 'ended' | 'unavailable';
 
+/**
+ * What the page asks of the person (human input): its dialog, file request and downloads as the
+ * daemon projects them on the stream, and whether this viewer is the one in control. `letterbox`
+ * draws a page another viewer's phone has sized (390 × 844).
+ */
+type HumanInputFixture = Readonly<{
+    interaction?: NonNullable<NonNullable<BrowserStreamedSurfaceRuntime['input']>['interaction']>;
+    controlling: boolean;
+    letterbox?: boolean;
+    editable?: boolean;
+}>;
+
+const NO_INTERACTION: NonNullable<HumanInputFixture['interaction']> = { dialog: null, fileChooser: null, downloads: [] };
+
+function humanInput(fixture: HumanInputFixture): NonNullable<BrowserStreamedSurfaceRuntime['input']> {
+    return {
+        sourceId: 'specimen-source',
+        streamId: 'specimen-stream',
+        send: NOOP,
+        sendInput: NOOP,
+        saveDownload: NOOP,
+        viewerInput: { controlling: fixture.controlling, controlEpoch: 2 },
+        viewport: fixture.letterbox ? { width: 390, height: 844, deviceScaleFactor: 3 } : null,
+        editableTarget: fixture.editable ? { editable: true, inputMode: 'email', multiline: false, secret: false } : null,
+        interaction: fixture.interaction ?? NO_INTERACTION,
+    };
+}
+
 function streamRuntime(fixture: StreamFixture, frameUrl: string) {
     if (fixture === 'unavailable') return { machineName: 'MacBook Pro', playerState: null };
     const base = { selectedCodec: 'image.frame.v1', activeRenderer: 'mjpeg', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } as const;
@@ -193,7 +224,7 @@ function streamRuntime(fixture: StreamFixture, frameUrl: string) {
  * Claude catalog identity (the capture context has no signed-in account, so its store is empty).
  */
 function useSpecimenAgent(): BrowserShellAgentPresence {
-    const sessionId = getStorage()((state) => {
+    const sessionId = useStorage((state) => {
         for (const session of Object.values(state.sessions ?? {})) {
             if (session && readSessionPresentationAgentId(session) === 'claude') return session.id;
         }
@@ -212,6 +243,9 @@ function SpecimenShell(props: Readonly<{
     /** The typed first-use state of the agent's open, with what allowing the sandbox answers. */
     firstUse?: NonNullable<BrowserStreamedSurfaceRuntime['firstUse']>;
     sandboxAnswer?: BrowserSandboxInstallOutcome;
+    human?: HumanInputFixture;
+    /** Diagnostics for this view (open the drawer from ⋯). */
+    diagnostics?: 'enabled' | 'disabled';
 }>) {
     const { theme } = useUnistyles();
     const frameUrl = theme.dark ? LUMEN_LOGIN_FRAME_DARK : LUMEN_LOGIN_FRAME_LIGHT;
@@ -219,6 +253,9 @@ function SpecimenShell(props: Readonly<{
     const controlService = React.useMemo(() => createBrowserAutomationControlService({ nowMs: () => 10_000 }), []);
     const [contextState, setContextState] = React.useState(createBrowserContextState);
     const agent = useSpecimenAgent();
+    const diagnostics = React.useMemo(() => props.diagnostics
+        ? specimenDiagnostics(props.diagnostics === 'enabled' ? SPECIMEN_INTERACTION_ENABLED : SPECIMEN_INTERACTION_DISABLED)
+        : undefined, [props.diagnostics]);
     return (
         <BrowserShell
             browserSessionId={SESSION}
@@ -247,6 +284,7 @@ function SpecimenShell(props: Readonly<{
                 onCancelRecording: NOOP,
             }}
             browserAutomation={{ controlService, enabled: true }}
+            browserDiagnostics={diagnostics}
             agent={agent}
             onAllowBrowserSandbox={props.sandboxAnswer ? () => Promise.resolve(props.sandboxAnswer ?? null) : undefined}
             streamedBrowserRuntime={props.firstUse
@@ -254,10 +292,47 @@ function SpecimenShell(props: Readonly<{
                     ...(props.firstUse === 'preparing' || props.firstUse === 'opening' ? { firstUseTargetUrl: 'http://localhost:5173/login' } : {}) }
                 : props.prerequisite
                 ? { machineName: 'MacBook Pro', playerState: null, unavailableReason: 'managed_package_missing' as const, onRetry: NOOP }
-                : props.kind === 'streamed' ? streamRuntime(props.stream ?? 'live', frameUrl) : null}
+                : props.kind === 'streamed' ? { ...streamRuntime(props.stream ?? 'live', frameUrl),
+                    ...(props.human ? { input: humanInput(props.human) } : {}) } : null}
             testID={`browser-specimen-shell`}
         />
     );
+}
+
+/** Dev-only: Diagnostics with the page's tools allowed (an eval history) or still off (the Allow line). */
+const SPECIMEN_INTERACTION_ENABLED: BrowserDiagnosticsInteractionControls = {
+    state: 'enabled',
+    ownerOnly: true,
+    canEnable: true,
+    pickerState: 'idle',
+    onDisableInteraction: NOOP,
+    onStartElementPicker: NOOP,
+    evalConsole: {
+        entries: [
+            { evalRequestId: 'ev1', expression: "localStorage.getItem('lumen.theme')", objectGroupId: 'g1', status: 'completed',
+                result: { type: 'string', value: 'dark', preview: [] } },
+            { evalRequestId: 'ev2', expression: 'window.__LUMEN_FLAGS__', objectGroupId: 'g1', status: 'completed',
+                result: { type: 'object', objectId: 'obj_flags', className: 'Object', description: 'Object', preview: [] } },
+            { evalRequestId: 'ev3', expression: 'await fetch("/api/session").then(r => r.status)', objectGroupId: 'g1', status: 'failed', errorCode: 'eval_rejected' },
+        ],
+        objectProperties: {},
+        onSubmitExpression: () => true,
+        onExpandObject: () => true,
+        onCancelEval: () => {},
+    },
+};
+const SPECIMEN_INTERACTION_DISABLED: BrowserDiagnosticsInteractionControls = {
+    state: 'disabled', ownerOnly: true, canEnable: true, pickerState: 'idle', onEnableInteraction: NOOP,
+};
+
+function specimenDiagnostics(interaction: BrowserDiagnosticsInteractionControls) {
+    return {
+        state: buildSpecimenDiagnosticsState(),
+        interaction,
+        requestEval: () => true,
+        requestGetProperties: () => true,
+        requestReleaseObjectGroup: () => true,
+    };
 }
 
 type Frame = Readonly<{ id: string; title: string; render: () => React.ReactElement }>;
@@ -306,6 +381,8 @@ const FRAMES: readonly Frame[] = [
     // Q draws the page as the stream fixture so the address reads like the lab's (an iframe of a
     // data: URL would show `data:` in the field); the chrome is the same shell either way.
     { id: 'Q', title: 'Q · quiet chrome', render: () => <SpecimenShell kind="streamed" controller="idle" /> },
+    { id: 'QD', title: 'Q · Diagnostics, tools allowed', render: () => <SpecimenShell kind="streamed" controller="idle" diagnostics="enabled" /> },
+    { id: 'QDo', title: 'Q · Diagnostics, tools off', render: () => <SpecimenShell kind="streamed" controller="idle" diagnostics="disabled" /> },
     { id: 'A', title: 'A · the agent is browsing', render: () => <SpecimenShell kind="streamed" controller="agent" /> },
     { id: 'K', title: 'K · stopping', render: () => <SpecimenShell kind="streamed" controller="stopping" /> },
     { id: 'H', title: 'H · you have control', render: () => <SpecimenShell kind="streamed" controller="human" /> },
@@ -324,6 +401,25 @@ const FRAMES: readonly Frame[] = [
     { id: 'STe', title: 'ST · ended', render: () => <SpecimenShell kind="streamed" controller="idle" stream="ended" /> },
     { id: 'STu', title: 'ST · unavailable', render: () => <SpecimenShell kind="streamed" controller="agent" stream="unavailable" /> },
     { id: 'M', title: 'M · motion (takeover, stream)', render: () => <MotionSpecimen /> },
+    { id: 'Ha', title: 'Human input · page alert', render: () => <SpecimenShell kind="streamed" controller="agent" human={{ controlling: false,
+        interaction: { ...NO_INTERACTION, dialog: { dialogId: 'd1', type: 'alert', message: 'Your session expired. Sign in again to keep your changes.' } } }} /> },
+    { id: 'Hc', title: 'Human input · page confirm', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true,
+        interaction: { ...NO_INTERACTION, dialog: { dialogId: 'd2', type: 'confirm', message: 'Discard the draft “Q4 launch notes”? This can’t be undone.' } } }} /> },
+    { id: 'Hp', title: 'Human input · page prompt', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true,
+        interaction: { ...NO_INTERACTION, dialog: { dialogId: 'd3', type: 'prompt', message: 'Name this workspace', defaultPrompt: 'Lumen design' } } }} /> },
+    { id: 'Ho', title: 'Human input · another viewer answers', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: false,
+        interaction: { ...NO_INTERACTION, dialog: { dialogId: 'd4', type: 'confirm', message: 'Discard the draft “Q4 launch notes”? This can’t be undone.' } } }} /> },
+    { id: 'Hf', title: 'Human input · page asks for a file', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true,
+        interaction: { ...NO_INTERACTION, fileChooser: { chooserId: 'c1', multiple: false } } }} /> },
+    { id: 'Hd', title: 'Human input · downloads', render: () => <SpecimenShell kind="streamed" controller="agent" human={{ controlling: false,
+        interaction: { ...NO_INTERACTION, downloads: [
+            { downloadId: 'dl1', name: 'lumen-invoice-2026-10.pdf', state: 'completed', receivedBytes: 184_320, totalBytes: 184_320 },
+            { downloadId: 'dl2', name: 'brand-assets-final.zip', state: 'inProgress', receivedBytes: 23_400_000, totalBytes: 61_200_000 },
+        ] } }} /> },
+    { id: 'Hu', title: 'Human input · uploads unavailable', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true,
+        interaction: { ...NO_INTERACTION, unavailable: { fileChooser: 'runtime_unavailable' } } }} /> },
+    { id: 'Hl', title: 'Human input · sized by another viewer', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: false, letterbox: true }} /> },
+    { id: 'Hk', title: 'Human input · phone keyboard', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true, editable: true }} /> },
 ];
 
 export function BrowserSpecimen(props: Readonly<{ only: string | null; phone: boolean }>) {

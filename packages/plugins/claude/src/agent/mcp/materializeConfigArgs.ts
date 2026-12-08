@@ -1,3 +1,4 @@
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { rmdirSync, unlinkSync } from 'node:fs';
 import { rmdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -6,6 +7,7 @@ import { writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
 
 export type MaterializedClaudeMcpConfigArgs = Readonly<{
     args: string[];
+    requiredFiles: readonly string[];
     cleanup: () => Promise<void>;
 }>;
 
@@ -40,15 +42,26 @@ export function assertClaudeMcpConfigArgsSafeForDirectSpawn(inputArgs: readonly 
     }
 }
 
+/** Claude flags that accept inline JSON or a file path, and the private file prefix for each. */
+const MATERIALIZED_JSON_FLAG_PREFIXES = {
+    '--mcp-config': 'happier-claude-mcp-config',
+    // Merged hook and permission settings exceed Windows' 32,767-character command line.
+    '--settings': 'happier-claude-settings',
+} as const;
+
 /**
- * Replaces inline Claude `--mcp-config` JSON with private temporary files.
+ * Replaces inline Claude `--mcp-config` JSON (and, when asked, `--settings` JSON) with private
+ * temporary files.
  *
- * Claude accepts JSON or a file path for this flag. Existing file paths remain untouched; only
- * inline JSON is materialized so secret-bearing MCP configuration never reaches process argv.
+ * Claude accepts JSON or a file path for both flags. Existing file paths remain untouched; only
+ * inline JSON is materialized, so secret-bearing MCP configuration never reaches process argv.
+ * Claude launches (terminal and Agent SDK) also materialize `--settings`: their merged settings
+ * exceed Windows' command-line limit.
  */
 export function materializeClaudeMcpConfigArgsForSpawn(
     inputArgs: readonly string[],
     reportCleanupFailure: (message: string) => void = (message) => console.warn(message),
+    flags: readonly (keyof typeof MATERIALIZED_JSON_FLAG_PREFIXES)[] = ['--mcp-config'],
 ): MaterializedClaudeMcpConfigArgs {
     const args = [...inputArgs];
     const createdPaths: string[] = [];
@@ -61,10 +74,10 @@ export function materializeClaudeMcpConfigArgsForSpawn(
         throw new AggregateError(errors, 'Claude MCP private file cleanup incomplete');
     };
 
-    const materializeValue = (value: string): string => {
+    const materializeValue = (value: string, prefix: string): string => {
         if (!isInlineMcpConfig(value)) return value;
         const path = writeSecureTempTextFileSync({
-            prefix: 'happier-claude-mcp-config',
+            prefix,
             suffix: '.json',
             contents: value,
         });
@@ -75,17 +88,20 @@ export function materializeClaudeMcpConfigArgsForSpawn(
     try {
         for (let index = 0; index < args.length; index += 1) {
             const arg = args[index] ?? '';
-            if (arg === '--mcp-config') {
+            const flag = flags.find(candidate => candidate === arg);
+            if (flag) {
+                const prefix = MATERIALIZED_JSON_FLAG_PREFIXES[flag];
                 const valueIndex = index + 1;
                 const value = args[valueIndex];
                 if (typeof value === 'string') {
-                    args[valueIndex] = materializeValue(value);
+                    args[valueIndex] = materializeValue(value, prefix);
                     index = valueIndex;
                 }
                 continue;
             }
-            if (arg.startsWith('--mcp-config=')) {
-                args[index] = `--mcp-config=${materializeValue(arg.slice('--mcp-config='.length))}`;
+            const assigned = flags.find(candidate => arg.startsWith(`${candidate}=`));
+            if (assigned) {
+                args[index] = `${assigned}=${materializeValue(arg.slice(assigned.length + 1), MATERIALIZED_JSON_FLAG_PREFIXES[assigned])}`;
             }
         }
     } catch (error) {
@@ -95,7 +111,9 @@ export function materializeClaudeMcpConfigArgsForSpawn(
             try { rmdirSync(dirname(path)); } catch (cleanupError) { recordFailure(errors, cleanupError); }
         }
         try { throwCleanupFailure(errors); } catch (cleanupError) {
-            throw new AggregateError([error, cleanupError], 'Claude MCP materialization failed with incomplete cleanup', { cause: error });
+            throw Object.assign(new AggregateError([error, cleanupError], 'Claude MCP materialization failed with incomplete cleanup', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
         }
         throw error;
     }
@@ -103,6 +121,7 @@ export function materializeClaudeMcpConfigArgsForSpawn(
     let cleanupPromise: Promise<void> | null = null;
     return {
         args,
+        requiredFiles: createdPaths,
         cleanup: () => {
             cleanupPromise ??= (async () => {
                 const errors: unknown[] = [];

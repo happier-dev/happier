@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionTargetV1Schema, ActionSessionAddressV1Schema, normalizeSessionTargetV1 } from '../../actions/sessionTargetV1.js';
 import { ActionSessionFanoutResultV1Schema } from '../../actions/sessionTargetV1.js';
@@ -62,9 +62,11 @@ export function projectSessionMessageInvocationV1(input: Readonly<{
           code: !leaf.result.ok ? leaf.result.errorCode ?? 'action_failed' : 'unavailable' } };
       const result = sent.data;
       const outcome = result.status === 'replied' ? result.outcome : undefined;
+      const heldCauseCode = result.status === 'held' && result.failureCause && 'errorCode' in result.failureCause
+        ? result.failureCause.errorCode : undefined;
       return { target: leaf.target, ...('localId' in result ? { localId: result.localId }
         : input.requestLocalId ? { localId: input.requestLocalId } : {}),
-        immediate: { status: result.status, ...('code' in result ? { code: result.code } : {}),
+        immediate: { status: result.status, ...('code' in result ? { code: heldCauseCode ?? result.code } : {}),
           ...(outcome ? { outcome: outcome.kind } : {}),
           ...(outcome && 'messageRef' in outcome ? { resultRef: outcome.messageRef } :
             outcome && 'publicationRef' in outcome ? { resultRef: outcome.publicationRef } : {}) } };

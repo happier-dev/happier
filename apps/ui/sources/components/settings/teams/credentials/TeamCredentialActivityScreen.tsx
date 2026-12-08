@@ -3,13 +3,21 @@ import type { TeamCredentialActivityKindV1 } from '@happier-dev/protocol/teams';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { useTeamCredentialActivity } from '@/hooks/teams/useTeamCredentialResources';
+import { useOpenedPrivateLabels } from '@/sync/ops/privateLabels/useOpenedPrivateLabels';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
+import { presentCredentialReadFailure } from './teamCredentialPresentation';
 import { useTeamCredentialResourceView } from './useTeamCredentialResourceView';
+import {
+    teamCredentialDisplayNameBinding,
+    teamCredentialExternalApiKeyLabelBinding,
+} from '@/sync/ops/teams/teamCredentialLabels';
 
 /**
  * What one administrative event says.
@@ -39,12 +47,17 @@ function activityKindLabel(kind: TeamCredentialActivityKindV1): string {
     }
 }
 
+function isExternalKeyActivity(event: Readonly<{ kind: string }>): boolean {
+    return event.kind === 'external_key_created' || event.kind === 'external_key_revoked';
+}
+
 const CredentialActivity = React.memo(function CredentialActivity(props: Readonly<{
     context: TeamSectionContext;
     resourceId: string;
 }>) {
     const { context, resourceId } = props;
-    const view = useTeamCredentialResourceView({ context, resourceId });
+    const readFailureAction = useTeamReadFailureAction(context.address);
+    const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: false, failureTestIDPrefix: 'team-credential-activity-resource' });
     // The Home admits the administrative history only to a viewer who
     // administers resources, so a member's screen asks for nothing at all
     // rather than opening a request it knows will be refused.
@@ -54,8 +67,62 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
         resourceId,
         enabled: view.featureEnabled && view.resource !== null && managesResources,
     });
+    const activityFailure = activity.error;
+    let activityRefusal: ReturnType<typeof presentCredentialReadFailure> | null = null;
+    if (activityFailure?.code === 'invalid_resource_input' && activity.failedContinuation) {
+        activityRefusal = {
+            message: t('teams.errors.listCursorExpired'),
+            action: { label: t('common.refresh'), testID: 'team-credential-activity-reload', onPress: () => void activity.reload() },
+        };
+    } else if (activityFailure?.code === 'resource_corrupt') {
+        activityRefusal = { message: t('teams.credentials.activity.unreadable') };
+    } else if (activityFailure) {
+        activityRefusal = presentCredentialReadFailure(activityFailure, () => readFailureAction(activityFailure, {
+            testIDPrefix: 'team-credential-activity',
+            onPress: () => void (activity.failedContinuation ? activity.loadMore() : activity.reload()),
+        }));
+    }
+    if (activityRefusal && !activityRefusal.action
+        && view.refusal?.message === activityRefusal.message && !view.refusal.action) {
+        activityRefusal = null;
+    }
+    const activityLabelRequests = React.useMemo(() => activity.rows.map((event, index) => (
+        {
+            key: `${event.createdAt}:${index}`,
+            // Historical resource snapshots remain resource-bound; an external
+            // key snapshot deliberately carries its own immutable AAD id.
+            binding: isExternalKeyActivity(event) && 'externalApiKeyId' in event
+                ? teamCredentialExternalApiKeyLabelBinding(event.externalApiKeyId)
+                : teamCredentialDisplayNameBinding(resourceId),
+            label: event.subjectDisplayName,
+            readPolicy: { kind: 'team-resource' as const },
+        }
+    )), [activity.rows, resourceId]);
+    const openedActivityDisplayNames = useOpenedPrivateLabels({
+        scope: context.scope,
+        requests: activityLabelRequests,
+        enabled: view.featureEnabled && managesResources,
+    });
 
-    if (!view.featureEnabled || (view.resolved && view.resource === null)) {
+    const newestCredentialEvent = activity.rows.findIndex((event) => !isExternalKeyActivity(event));
+    const credentialName = newestCredentialEvent >= 0
+        ? openedActivityDisplayNames[`${activity.rows[newestCredentialEvent]!.createdAt}:${newestCredentialEvent}`] ?? null
+        : null;
+
+    const refusalLine = view.refusal ? (
+        <ItemGroup description={view.refusal.message}>
+            {view.refusal.action ? (
+                <Item
+                    testID={view.refusal.action.testID}
+                    title={view.refusal.action.label}
+                    onPress={view.refusal.action.onPress}
+                    showChevron={false}
+                />
+            ) : null}
+        </ItemGroup>
+    ) : null;
+
+    if (!view.featureEnabled || (view.resolved && view.resource === null && !view.refusal)) {
         return (
             <ItemGroup description={view.featureEnabled
                 ? t('teams.credentials.detail.notFound')
@@ -69,7 +136,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
         );
     }
 
-    if (view.resolved && !managesResources) {
+    if (view.resolved && !managesResources && !view.refusal) {
         return (
             <ItemGroup description={t('teams.credentials.forbidden')}>
                 <Item
@@ -82,18 +149,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
     }
 
     if (view.resource === null) {
-        if (view.error) {
-            return (
-                <ItemGroup description={t('teams.unavailable.offline')}>
-                    <Item
-                        testID="team-credential-activity-resource-retry"
-                        title={t('teams.unavailable.retry')}
-                        onPress={() => void view.reload()}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            );
-        }
+        if (refusalLine) return refusalLine;
         return (
             <ItemGroup>
                 <Item
@@ -119,7 +175,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
                 </ItemGroup>
             ) : null}
 
-            {activity.rows.length === 0 && activity.status === 'ready' ? (
+            {activity.rows.length === 0 && (activity.status === 'ready' || activity.status === 'refreshing') ? (
                 <ItemGroup description={t('teams.credentials.activity.empty')}>
                     <Item
                         testID="team-credential-activity-empty"
@@ -130,42 +186,47 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
             ) : null}
 
             {activity.rows.length > 0 ? (
-                <ItemGroup title={t('teams.credentials.activity.title')}>
-                    {activity.rows.map((event, index) => (
-                        <Item
+                // The page is titled Activity; the list is titled by the credential it is about (its newest
+                // name), so a row names its subject only when that is something else: an external key, or
+                // the credential under a name it had before.
+                <ItemGroup surface="none" title={credentialName ?? undefined}>
+                    <CollectionRows>
+                    {activity.rows.map((event, index) => {
+                        const key = `${event.createdAt}:${index}`;
+                        const opened = openedActivityDisplayNames[key] ?? t('common.unavailable');
+                        const subjectDisplayName = isExternalKeyActivity(event) || opened !== credentialName ? opened : null;
+                        return <Item
                             // The history has no event identity of its own, so the
                             // position in the sequence is the only stable key; the
                             // sequence is append-only and never reordered.
-                            key={`${event.createdAt}:${index}`}
+                            key={key}
                             testID={`team-credential-activity-row:${index}`}
                             title={activityKindLabel(event.kind)}
                             subtitle={[
                                 event.actorDisplayName ?? t('teams.credentials.activity.unknownActor'),
-                                event.subjectDisplayName,
-                            ].join(' · ')}
+                                subjectDisplayName,
+                            ].filter((part): part is string => part !== null).join(' · ')}
                             detail={formatShortRelativeTime(Date.parse(event.createdAt))}
                             showChevron={false}
-                        />
-                    ))}
+                        />;
+                    })}
+                    </CollectionRows>
                 </ItemGroup>
             ) : null}
 
             {/* Pages already read stay on screen through a failure. */}
-            {activity.error ? (
-                <ItemGroup description={t('teams.unavailable.offline')}>
-                    <Item
-                        testID="team-credential-activity-retry"
-                        title={t('teams.unavailable.retry')}
-                        // A failed continuation retains its exact cursor and
-                        // rows; retry that page rather than resetting the
-                        // administrative history to page one.
-                        onPress={() => void (activity.rows.length > 0
-                            ? activity.loadMore()
-                            : activity.reload())}
-                        showChevron={false}
-                    />
+            {activityRefusal ? (
+                <ItemGroup description={activityRefusal.message}>
+                    {activityRefusal.action ? (
+                        <Item
+                            testID={activityRefusal.action.testID}
+                            title={activityRefusal.action.label}
+                            onPress={activityRefusal.action.onPress}
+                            showChevron={false}
+                        />
+                    ) : null}
                 </ItemGroup>
-            ) : activity.hasMore && activity.rows.length > 0 ? (
+            ) : !activity.error && activity.hasMore && activity.rows.length > 0 ? (
                 <ItemGroup>
                     <Item
                         testID="team-credential-activity-load-more"
@@ -178,16 +239,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
                 </ItemGroup>
             ) : null}
 
-            {view.error ? (
-                <ItemGroup description={t('teams.unavailable.offline')}>
-                    <Item
-                        testID="team-credential-activity-resource-retry"
-                        title={t('teams.unavailable.retry')}
-                        onPress={() => void view.reload()}
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
+            {refusalLine}
         </>
     );
 });

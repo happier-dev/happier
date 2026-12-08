@@ -2,7 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
@@ -45,9 +46,12 @@ vi.mock('@/sync/domains/session/sessionSurfaceVisibility', () => ({
     isSessionSurfaceVisible: () => false,
 }));
 
-vi.mock('@/utils/platform/desktopHost', () => ({
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
+    const { createDesktopHostModuleMock } = await import('@/dev/testkit/mocks/desktopHost');
+    return createDesktopHostModuleMock({ importOriginal, overrides: {
     isDesktopHost: () => false,
-}));
+    } });
+});
 
 vi.mock('../channels/sendExpoLocalNotification', () => ({
     sendExpoLocalNotification,
@@ -122,6 +126,70 @@ describe('ActivityLocalNotificationRuntime settings subscriptions', () => {
 
         expect(updateCount).toBe(0);
     });
+    it('does not rerender while a Session streams a reply', async () => {
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const session = createSessionFixture({ id: 'session-streaming', active: true });
+        const transcriptAt = (text: string, messagesVersion: number) => createSessionMessagesFixture({
+            messageIdsOldestFirst: ['reply'],
+            messagesById: { reply: { kind: 'agent-text', id: 'reply', localId: null, createdAt: 1_000, text } },
+            messagesVersion,
+        });
+        getStorage().setState({ sessions: { [session.id]: session }, sessionMessages: { [session.id]: transcriptAt('', 1) } });
+        let updateCount = 0;
+
+        await renderScreen(
+            <React.Profiler
+                id="activity-local-notification-runtime"
+                onRender={(_, phase) => {
+                    if (phase === 'update') updateCount += 1;
+                }}
+            >
+                <ActivityLocalNotificationRuntime />
+            </React.Profiler>,
+        );
+
+        // Three streamed deltas of one reply: the transcript moves, no notification fact does.
+        for (const [index, text] of ['word0 ', 'word0 word1 ', 'word0 word1 word2 '].entries()) {
+            await act(async () => {
+                getStorage().setState({ sessionMessages: { [session.id]: transcriptAt(text, index + 2) } });
+            });
+        }
+
+        expect(updateCount).toBe(0);
+    });
+
+    it('does not rerender while a remote turn moves Session rows but no audience', async () => {
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const session = createSessionFixture({ id: 'session-remote-turn', active: true, seq: 1 });
+        getStorage().getState().applySessions([session]);
+        let updateCount = 0;
+
+        await renderScreen(
+            <React.Profiler
+                id="activity-local-notification-runtime"
+                onRender={(_, phase) => {
+                    if (phase === 'update') updateCount += 1;
+                }}
+            >
+                <ActivityLocalNotificationRuntime />
+            </React.Profiler>,
+        );
+
+        // A turn sent from another device: the row starts thinking, commits messages and settles.
+        const turn = [
+            { seq: 2, thinking: true, thinkingAt: 2_000, latestTurnStatus: 'in_progress' as const },
+            { seq: 3, thinking: true, thinkingAt: 2_000, latestTurnStatus: 'in_progress' as const, meaningfulActivityAt: 3_000 },
+            { seq: 4, thinking: false, latestTurnStatus: 'completed' as const, meaningfulActivityAt: 4_000 },
+        ];
+        for (const patch of turn) {
+            await act(async () => {
+                getStorage().getState().applySessions([{ ...getStorage().getState().sessions[session.id]!, ...patch }]);
+            });
+        }
+
+        expect(updateCount).toBe(0);
+    });
+
     // The closed-app `session_changed` wake exists to hydrate the woken Home so
     // this runtime can present its Activity notification, and this runtime
     // mounts on every platform. Reconciling the registration from here — with

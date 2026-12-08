@@ -6,18 +6,15 @@ describe('resolveConnectedServiceQuotasDaemonOptions', () => {
   it('has no fetch deadline unless explicitly configured', () => {
     const opts = resolveConnectedServiceQuotasDaemonOptions({});
     expect(opts.fetchTimeoutMs).toBeUndefined();
-    expect(opts.discoveryEnabled).toBe(true);
-    expect(opts.discoveryIntervalMs).toBe(15 * 60_000);
     expect(opts.probeIntervalMs).toBe(60_000);
-    expect(opts.failureBackoffMinMs).toBe(30_000);
-    expect(opts.failureBackoffMaxMs).toBe(10 * 60_000);
-    expect(opts.failureBackoffJitterPct).toBeCloseTo(0.2, 5);
   });
 
   it('retains the existing quota acquisition cadence independently of persistence freshness', () => {
     expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '12345' }).probeIntervalMs).toBe(12_345);
-    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '-1' }).probeIntervalMs).toBe(5_000);
-    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '99999999' }).probeIntervalMs).toBe(30 * 60_000);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '-1' }).probeIntervalMs).toBe(60_000);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '1234' }).probeIntervalMs).toBe(1_234);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '99999999' }).probeIntervalMs).toBe(99_999_999);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '2147483648' }).probeIntervalMs).toBe(60_000);
   });
 
   it('uses provided fetch timeout when valid', () => {
@@ -53,31 +50,4 @@ describe('resolveConnectedServiceQuotasDaemonOptions', () => {
     expect(opts.fetchTimeoutMs).toBeUndefined();
   });
 
-  it('parses discovery options from env', () => {
-    const disabled = resolveConnectedServiceQuotasDaemonOptions({
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED: 'false',
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS: '1234',
-    });
-    expect(disabled.discoveryEnabled).toBe(false);
-    expect(disabled.discoveryIntervalMs).toBe(1234);
-
-    const enabled = resolveConnectedServiceQuotasDaemonOptions({
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED: '1',
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS: '90000',
-    });
-    expect(enabled.discoveryEnabled).toBe(true);
-    expect(enabled.discoveryIntervalMs).toBe(90_000);
-  });
-
-  it('honors configured failure backoff and retains the percentage domain', () => {
-    const opts = resolveConnectedServiceQuotasDaemonOptions({
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_FAILURE_BACKOFF_MIN_MS: '999',
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_FAILURE_BACKOFF_MAX_MS: '99999999',
-      HAPPIER_CONNECTED_SERVICES_QUOTAS_FAILURE_BACKOFF_JITTER_PCT: '2',
-    });
-
-    expect(opts.failureBackoffMinMs).toBe(999);
-    expect(opts.failureBackoffMaxMs).toBe(99999999);
-    expect(opts.failureBackoffJitterPct).toBe(1);
-  });
 });

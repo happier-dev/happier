@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 
 import {
   readProviderSessionIdSessionState,
@@ -10,7 +11,7 @@ import {
   type AgentSessionRuntimeFactory,
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
@@ -33,6 +34,7 @@ import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agen
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { SessionCatalogControlAdapterParams } from '@/session/catalogControls/sessionCatalogControlTypes';
 import { projectNativeVendorPluginCatalog } from '@/session/catalogControls/nativeVendorPluginCatalog';
+import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
 import type {
   SessionGoalControlAdapter,
   SessionGoalControlAdapterParams,
@@ -278,6 +280,9 @@ async function buildControlContext(params: Readonly<{
       id: params.adapterParams.sessionId,
       cwd,
       activity: 'inactive' as const,
+      ...(params.launchScope.nativeOperation ? { nativeLaunch: issueAgentNativeLaunchQualifierForHost(
+        services.exec, undefined, undefined, params.launchScope.nativeOperation,
+      ) } : {}),
       launchEnvironment: Object.freeze({ values: params.launchScope.environment, unset: [] }),
       ...(providerSessionId ? { providerSessionId } : {}),
       connectedAccounts: params.launchScope.connectedAccounts,
@@ -355,9 +360,10 @@ async function resolveNativeInvocation(params: Readonly<{
       launchScope = await (params.dependencies?.resolveLaunchScope ?? resolveInactiveSessionControlLaunchScope)({
         agentId: params.agentId, runtimeRegistryLease, adapterParams: params.adapterParams, signal,
       });
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
-      return { resolution: { kind: 'unavailable', code: 'inactive_agent_launch_scope_unavailable' }, release };
+      return { resolution: { kind: 'unavailable', code: isPluginError(error) && error.code === 'agent_cli_not_runnable'
+        ? error.code : 'inactive_agent_launch_scope_unavailable' }, release };
     }
     const built = await buildControlContext({
       registry,
@@ -614,29 +620,7 @@ export function createNativeInactiveCatalogAdapter(params: Readonly<{
         context,
         { signal: context.signal },
       );
-      if (result.status !== 'ok' || result.kind !== 'skills') {
-        return {
-          unsupported: true,
-          skills: [],
-          diagnostic: result.status === 'ok'
-            ? 'native_skill_catalog_kind_mismatch'
-            : result.diagnostic.code,
-        };
-      }
-      return {
-        skills: result.items.map((item) => ({
-          v: 1 as const,
-          id: item.id,
-          origin: 'vendor' as const,
-          backendId: params.agentId,
-          agentId: params.agentId,
-          name: item.name,
-          displayName: item.displayName,
-          ...(item.description ? { description: item.description } : {}),
-          ...(item.path ? { path: item.path } : {}),
-          enabled: item.enabled,
-        })),
-      };
+      return projectNativeSkillCatalog(params.agentId, result);
     },
     unavailable: (code) => operation === 'vendorPlugins'
       ? { unsupported: true as const, vendorPlugins: [], diagnostic: code }
@@ -722,6 +706,9 @@ export function createNativeInactiveUsageAdapter(params: Readonly<{
     });
   };
   return Object.freeze({
+    ...(params.native.checkNow ? {
+      probeProviderReadiness: async (input: SessionUsageLimitRecoveryControlAdapterParams) => await probeNative('checkNow', input),
+    } : {}),
     ...(params.native.checkNow || params.backoffPolicy ? {
       checkNow: async (input: SessionUsageLimitRecoveryControlAdapterParams) => await execute(
         'checkNow',

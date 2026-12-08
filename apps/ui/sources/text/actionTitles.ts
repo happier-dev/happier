@@ -1,5 +1,6 @@
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { getTranslationValue, t, type TranslationKeyNoParams } from '@/text';
 
 /** UI names for catalog declarations that use machine ids. Never infer a title from an id. */
@@ -24,7 +25,7 @@ const ACTION_TITLE_KEYS = {
     'artifact.publish_from_file': 'workflows.actionTitles.artifactPublish',
     'artifact.revisions.list': 'workflows.actionTitles.artifactRevisions',
     'artifact.revisions.restore': 'workflows.actionTitles.artifactRestore',
-    'artifact.storage.usage': 'workflows.actionTitles.artifactUsage',
+    [STORAGE_INVENTORY_READ_ACTION_ID_V1]: 'workflows.actionTitles.artifactUsage',
     'artifact.public_link.create': 'workflows.actionTitles.artifactShare',
     'artifact.public_link.list': 'workflows.actionTitles.artifactLinks',
     'artifact.public_link.revoke': 'workflows.actionTitles.artifactRevoke',
@@ -65,7 +66,7 @@ const ACTION_TITLE_KEYS = {
     'widgets.definition.saveFromSession': 'workflows.actionTitles.widgetSave',
     'widgets.area.layout.create': 'projects.dashboard.create',
     'widgets.area.layout.rename': 'projects.dashboard.renameTitle',
-    'widgets.area.layout.delete': 'projects.dashboard.deleteLabel',
+    'widgets.area.layout.delete': 'actionPresentation.titles.widgets_area_layout_delete',
     'widgets.area.layout.reorder': 'projects.dashboard.reorder',
     'workspace.tabs.close': 'actionPresentation.titles.workspace_tabs_close',
     'updates.check': 'updates.action.checkNow',
@@ -82,6 +83,7 @@ const ACTION_TITLE_KEYS = {
     'reviews.comments.reply': 'files.reviewComments.durable.replyPromptTitle',
     'projects.service.relocate': 'projectServices.move',
     'projects.open': 'projects.open.title',
+    'projects.organization.update': 'sessionsList.renameWorkspace',
     'localServices.actions.stopManaged': 'localServices.managed.stopActionA11y',
     'localServices.actions.restartManaged': 'localServices.managed.restartActionA11y',
     'localServices.actions.terminateDetected': 'localServices.actions.terminateDetectedA11y',
@@ -90,7 +92,9 @@ const ACTION_TITLE_KEYS = {
     'machines.storage.trash.empty': 'machineStorage.tidy.trash.title',
     'machines.storage.protected.add': 'machineStorage.protectedFolders.addTitle',
     'machines.managed.setup.skip': 'managedMachines.creation.skipSetup',
-    'machines.environment.apply': 'machinePresets.environment.applyTitle',
+    'machines.setup.apply': 'machinePresets.setup.applyTitle',
+    'machines.reboot': 'actionPresentation.titles.machines_reboot',
+    'machines.services.exec': 'actionPresentation.titles.machines_services_exec',
     'teams.create': 'teams.create.submit',
     'teams.members.leave': 'teams.leave.action',
     'connectedServices.authentication.beginConnect': 'settings.connectAccount',
@@ -250,6 +254,7 @@ const ACTION_TITLE_KEYS = {
     'ui.voice_global.dictation.finish': 'actionPresentation.titles.ui_voice_global_dictation_finish',
     'ui.voice_global.dictation.cancel': 'actionPresentation.titles.ui_voice_global_dictation_cancel',
     'ui.voice_global.dictation.dismiss': 'actionPresentation.titles.ui_voice_global_dictation_dismiss',
+    'ui.voice_global.dictation.retry': 'actionPresentation.titles.ui_voice_global_dictation_retry',
     'workflow.library.view.get': 'actionPresentation.titles.workflow_library_view_get',
     'workflow.library.view.set': 'actionPresentation.titles.workflow_library_view_set',
     'workflow.library.view.reset': 'actionPresentation.titles.workflow_library_view_reset',
@@ -390,11 +395,6 @@ const ACTION_TITLE_KEYS = {
     'browser.context.captureConsoleSummary': 'actionPresentation.titles.browser_context_captureConsoleSummary',
     'browser.context.annotation.start': 'actionPresentation.titles.browser_context_annotation_start',
     'browser.context.annotation.cancel': 'actionPresentation.titles.browser_context_annotation_cancel',
-    'browser.context.annotation.captureRegion': 'actionPresentation.titles.browser_context_annotation_captureRegion',
-    'browser.context.annotation.captureElement': 'actionPresentation.titles.browser_context_annotation_captureElement',
-    'browser.context.annotation.attachComment': 'actionPresentation.titles.browser_context_annotation_attachComment',
-    'browser.context.annotation.attachStroke': 'actionPresentation.titles.browser_context_annotation_attachStroke',
-    'browser.context.annotation.attachStyleIntent': 'actionPresentation.titles.browser_context_annotation_attachStyleIntent',
     'browser.context.annotation.attachDraft': 'actionPresentation.titles.browser_context_annotation_attachDraft',
     'browser.context.attachToComposer': 'actionPresentation.titles.browser_context_attachToComposer',
     'browser.context.attachToAgentTurn': 'actionPresentation.titles.browser_context_attachToAgentTurn',
@@ -474,8 +474,8 @@ const ACTION_TITLE_KEYS = {
     'usage.prices.get': 'actionPresentation.titles.usage_prices_get',
     'usage.prices.refresh': 'actionPresentation.titles.usage_prices_refresh',
     'usage.calendar.export': 'actionPresentation.titles.usage_calendar_export',
-    'usage.recap.export': 'actionPresentation.titles.usage_recap_export',
-    'usage.recap.compose': 'actionPresentation.titles.usage_recap_compose',
+    'usage.recap.private.export': 'actionPresentation.titles.usage_recap_export',
+    'usage.recap.private.compose': 'actionPresentation.titles.usage_recap_compose',
     'usage.query': 'actionPresentation.titles.usage_query',
     'usage.export': 'actionPresentation.titles.usage_export',
     'usage.coach.apply': 'actionPresentation.titles.usage_coach_apply',
@@ -506,6 +506,9 @@ const ACTION_TITLE_KEYS = {
     'account.profile.get': 'actionPresentation.titles.account_profile_get',
     'account.name.set': 'actionPresentation.titles.account_name_set',
     'account.username.set': 'actionPresentation.titles.account_username_set',
+    [ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1]: 'actionPresentation.titles.account_signIns_list',
+    [ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1]: 'actionPresentation.titles.account_signIns_revoke',
+    [ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1]: 'settingsAccount.deviceSignIns.legacyConfirmTitle',
     'account.signOut': 'actionPresentation.titles.account_signOut',
     'account.credentials.forgetAll': 'actionPresentation.titles.account_credentials_forgetAll',
     'account.delete': 'actionPresentation.titles.account_delete',
@@ -723,8 +726,6 @@ const ACTION_TITLE_KEYS = {
     'connectedServices.labels.set': 'actionPresentation.titles.connectedServices_labels_set',
     'connectedServices.labels.reset': 'actionPresentation.titles.connectedServices_labels_reset',
     'connectedServices.acknowledgements.reset': 'actionPresentation.titles.connectedServices_acknowledgements_reset',
-    'connectedServices.disclosure.set': 'actionPresentation.titles.connectedServices_disclosure_set',
-    'connectedServices.disclosure.reset': 'actionPresentation.titles.connectedServices_disclosure_reset',
     'usage.sources.discover': 'actionPresentation.titles.usage_sources_discover',
     'usage.sources.get': 'actionPresentation.titles.usage_sources_get',
     'usage.sources.dismiss': 'actionPresentation.titles.usage_sources_dismiss',
@@ -931,10 +932,6 @@ const ACTION_TITLE_KEYS = {
     'workflow.trigger.update': 'actionPresentation.titles.workflow_trigger_update',
     'workflow.trigger.remove': 'actionPresentation.titles.workflow_trigger_remove',
     'workflow.trigger.run_now': 'actionPresentation.titles.workflow_trigger_run_now',
-    'session.trigger.list': 'actionPresentation.titles.session_trigger_list',
-    'session.trigger.add': 'actionPresentation.titles.session_trigger_add',
-    'session.trigger.update': 'actionPresentation.titles.session_trigger_update',
-    'session.trigger.remove': 'actionPresentation.titles.session_trigger_remove',
     'workflow.events.list': 'actionPresentation.titles.workflow_events_list',
     'machines.presets.list': 'actionPresentation.titles.machines_presets_list',
     'machines.presets.get': 'actionPresentation.titles.machines_presets_get',
@@ -986,7 +983,6 @@ const ACTION_TITLE_KEYS = {
     'account.plugins.data.erase': 'actionPresentation.titles.account_plugins_data_erase',
     'account.encryption.automationTemplates.recover': 'actionPresentation.titles.account_encryption_automationTemplates_recover',
     'account.security.get': 'actionPresentation.titles.account_security_get',
-    'account.security.terminalPresentUser.set': 'actionPresentation.titles.account_security_terminalPresentUser_set',
     'account.password.enroll': 'actionPresentation.titles.account_password_enroll',
     'account.email.change.request': 'actionPresentation.titles.account_email_change_request',
     'account.apiTokens.list': 'actionPresentation.titles.account_apiTokens_list',
@@ -1033,6 +1029,7 @@ const ACTION_TITLE_KEYS = {
     'session.handoff.status.get': 'actionPresentation.titles.session_handoff_status_get',
     'workspace.sync.conflict.resolve': 'actionPresentation.titles.workspace_sync_conflict_resolve',
     'workspace.sync.relationship.create': 'actionPresentation.titles.workspace_sync_relationship_create',
+    'workspace.sync.relationship.replace': 'workspaceSync.replace.title',
     'workspace.sync.relationship.disable': 'actionPresentation.titles.workspace_sync_relationship_disable',
     'workspace.sync.relationship.enable': 'actionPresentation.titles.workspace_sync_relationship_enable',
     'workspace.sync.relationship.flush': 'actionPresentation.titles.workspace_sync_relationship_flush',
@@ -1071,6 +1068,7 @@ const ACTION_TITLE_KEYS = {
     'sessions.spawn.mcp_servers.preview': 'actionPresentation.titles.sessions_spawn_mcp_servers_preview',
     'session.message.send': 'actionPresentation.titles.session_message_send',
     'session.turn.cancel': 'actionPresentation.titles.session_turn_cancel',
+    'session.compact': 'actionPresentation.titles.session_compact',
     'session.terminalComposer.clear': 'actionPresentation.titles.session_terminalComposer_clear',
     'session.pending.markHandled': 'actionPresentation.titles.session_pending_markHandled',
     'session.pending.dismiss': 'actionPresentation.titles.session_pending_dismiss',
@@ -1152,7 +1150,7 @@ const ACTION_TITLE_KEYS = {
     'session.permission.remote.grants.revoke': 'actionPresentation.titles.session_permission_remote_grants_revoke',
     'session.user_action.answer': 'actionPresentation.titles.session_user_action_answer',
     'session.mode.set': 'actionPresentation.titles.session_mode_set',
-    'session.config_option.set': 'actionPresentation.titles.session_config_option_set',
+    [SESSION_CONFIG_OPTION_SET_ACTION_ID_V1]: 'actionPresentation.titles.session_config_option_set',
     'session.connected_services_auth.set': 'actionPresentation.titles.session_connected_services_auth_set',
     'session.target.primary.set': 'actionPresentation.titles.session_target_primary_set',
     'session.target.tracked.set': 'actionPresentation.titles.session_target_tracked_set',
@@ -1290,6 +1288,8 @@ const ACTION_TITLE_KEYS = {
     'scm.diffSummary.refine': 'actionPresentation.titles.scm_diffSummary_refine',
     'scm.diffSummary.addOutputs': 'actionPresentation.titles.scm_diffSummary_addOutputs',
     'scm.diffSummary.discuss': 'actionPresentation.titles.scm_diffSummary_discuss',
+    'account.public_profile.unpublish': 'actionPresentation.titles.account_public_profile_unpublish',
+    'account.public_profile.resume': 'actionPresentation.titles.account_public_profile_resume',
     'ui.command_palette.list': 'actionPresentation.titles.ui_command_palette_list',
     'ui.command_palette.invoke': 'actionPresentation.titles.ui_command_palette_invoke',
     'ui.find': 'actionPresentation.titles.ui_find',
@@ -1301,9 +1301,14 @@ const ACTION_TITLE_KEYS = {
 } as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
 
 const ACTION_SUMMARY_KEYS = {
+    'session.access.context.set': 'session.access.contextChangeSummary',
+    'workflow.trigger.remove': 'workflows.page.deleteBody',
+    'workflow.definition.delete': 'workflows.page.deleteBody',
     'prompts.invocation.delete': 'promptLibrary.deleteTemplateConfirm',
     'workspace.sync.relationship.terminate': 'workspaceSync.terminate.body',
     'ui.pet.choose': 'commandPalette.pets.chooseSubtitle',
+    'account.public_profile.unpublish': 'publicIdentity.profile.unpublishConfirm',
+    'account.public_profile.resume': 'publicIdentity.profile.resumeConfirm',
 } as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
 
 /** Reuse consequence copy only while it still matches the canonical English summary. */
@@ -1322,6 +1327,22 @@ export function resolveActionConfirmVerb(value: ActionSpec['confirmVerb']): stri
 }
 
 /** Shared by the picker, block headings and reference labels. Plugin titles are already localized. */
+/**
+ * A New Session draft Action's title when its draft is a Bot draft ("Delete bot draft"). The draft's identity
+ * (`getNewSessionDraftIdentity`) decides the kind; this only names it, so every draft Action follows one owner.
+ */
+const BOT_DRAFT_ACTION_TITLE_KEYS = {
+    'session.draft.open': 'sessionDrafts.botActionTitles.open',
+    'session.draft.delete': 'sessionDrafts.botActionTitles.delete',
+    'session.draft.directory.set': 'sessionDrafts.botActionTitles.directorySet',
+    'session.draft.model.set': 'sessionDrafts.botActionTitles.modelSet',
+} as const satisfies Partial<Record<ActionId, TranslationKeyNoParams>>;
+
+export function resolveBotDraftActionTitle(actionId: string): string | null {
+    return Object.hasOwn(BOT_DRAFT_ACTION_TITLE_KEYS, actionId)
+        ? t(BOT_DRAFT_ACTION_TITLE_KEYS[actionId as keyof typeof BOT_DRAFT_ACTION_TITLE_KEYS]) : null;
+}
+
 export function resolveActionTitle(actionId: string, spec: Pick<ActionSpec, 'title'> | null): string {
     if (Object.hasOwn(ACTION_TITLE_KEYS, actionId)) {
         return t(ACTION_TITLE_KEYS[actionId as keyof typeof ACTION_TITLE_KEYS]);

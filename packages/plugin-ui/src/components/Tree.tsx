@@ -1,17 +1,23 @@
 import {
   Fragment,
   useCallback,
+  useEffect,
+  useMemo,
   useState,
   type ReactElement,
   type ReactNode,
+  type ComponentProps,
 } from 'react';
-import { View } from 'react-native';
+import { I18nManager, Platform, View } from 'react-native';
+import { activateListItem, ListMultiSelectionProvider, useListMultiSelectionRow, type ListMultiSelectionStore } from './ListMultiSelection.js';
+import { readHappierPointerModifiers, resolveHappierPointerPlatform, resolveHappierListMultiSelectionKeyboardIntent } from '../presentation/collection/multiSelection.js';
 
-import { useHappierUiAccessibility } from '../environment/context.js';
+import { useHappierUiAccessibility, useOptionalHappierUiLocalization } from '../environment/context.js';
 import { useHappierNativeMinimumInteractiveTargetSize } from '../environment/interactiveTarget.js';
 import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
-import { HappierTreeRow } from '../presentation/navigation/TreeRow.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
+import { HAPPIER_TREE_ROW_METRICS, HappierTreeRow, resolveHappierTreeRowIndentPx } from '../presentation/navigation/TreeRow.js';
 import {
   useHappierTreeInteraction,
   type HappierTreeNode,
@@ -43,6 +49,14 @@ export type TreeProps = Readonly<{
   collapseLabel: (item: TreeItem) => string;
   /** The item whose detail is shown, drawn on the selected chip. */
   selectedKey?: string | null;
+  /** Shares the ordinary Collection selection owner; disclosures and control rows remain unselectable. */
+  multiple?: Readonly<{
+    store: ListMultiSelectionStore;
+    /** An entity can keep its selection identity while a tree uses qualified occurrence keys. */
+    keyOf?: (item: TreeItem) => string;
+    isItemSelectable?: (item: TreeItem) => boolean;
+    retainedSelectionKeys?: readonly string[];
+  }>;
   /** Controlled keyboard focus; omitted, the tree keeps its own. */
   focusedKey?: string | null;
   onFocusedKeyChange?: (key: string) => void;
@@ -66,8 +80,30 @@ export type TreeProps = Readonly<{
  * End move focus, Right expands or enters a child, Left collapses or returns to the parent, Enter activates.
  * Disclosure and activation stay separate intents, so opening a branch never opens an item.
  */
+/** The shared tree row's own outset from its column (its hover chip's inset), already part of where a row starts. */
+const TREE_ROW_MARGIN_PX = HAPPIER_COLLECTION_LIST_METRICS.rowInset - HAPPIER_TREE_ROW_METRICS.basePaddingPx;
+
+function SelectionTreeRow(props: ComponentProps<typeof HappierTreeRow> & Readonly<{
+  store: ListMultiSelectionStore | null;
+  selectable: boolean;
+  selectionKey: string;
+}>) {
+  const selection = useListMultiSelectionRow(props.selectionKey);
+  const { store, selectable, selectionKey, ...row } = props;
+  return <HappierTreeRow {...row}
+    selected={selection.isSelectionMode && selectable ? selection.isSelected : row.selected}
+    onLongPress={store && selectable ? () => store.enter(selectionKey) : row.onLongPress}
+    onActivate={event => {
+      if (!store || !selectable) { row.onActivate(event); return; }
+      activateListItem({ key: selectionKey, event, store,
+        focus: key => { store.setFocusedKey(key); row.onFocus(); }, open: () => row.onActivate(event) });
+    }} />;
+}
+
 export function Tree(props: TreeProps): ReactElement {
   const theme = usePluginTheme();
+  const localization = useOptionalHappierUiLocalization();
+  const rtl = localization ? localization.direction === 'rtl' : I18nManager.isRTL;
   const { reducedMotion } = useHappierUiAccessibility();
   const [ownFocusedKey, setOwnFocusedKey] = useState<string | null>(null);
   const focusedKey =
@@ -87,6 +123,15 @@ export function Tree(props: TreeProps): ReactElement {
     onExpandedChange: props.onExpandedChange,
     onActivate: props.onActivate,
   });
+  const multiple = props.multiple;
+  const selectionKeyOf = multiple?.keyOf ?? readTreeItemKey;
+  const selectableKeys = useMemo(() => props.items.filter(item => !item.disabled && multiple?.isItemSelectable?.(item) !== false)
+    .map(selectionKeyOf), [multiple?.isItemSelectable, props.items, selectionKeyOf]);
+  const selectable = useMemo(() => new Set(selectableKeys), [selectableKeys]);
+  const eligibleKeys = useMemo(() => [...selectableKeys, ...(multiple?.retainedSelectionKeys ?? [])],
+    [multiple?.retainedSelectionKeys, selectableKeys]);
+  useEffect(() => { multiple?.store.setVisibleRows({ visibleOrderedKeys: selectableKeys, eligibleKeys }); },
+    [eligibleKeys, multiple?.store, selectableKeys]);
   // A touch host (its native target floor) draws the touch row height.
   const touch = useHappierNativeMinimumInteractiveTargetSize() !== undefined;
   // Phone-narrow by the tree's own measured width, the Collection's rule: before the first measurement the host's
@@ -94,8 +139,10 @@ export function Tree(props: TreeProps): ReactElement {
   const pageChrome = useHappierPageChromeInternal();
   const [width, setWidth] = useState<number | null>(null);
   const compact = width === null ? pageChrome?.showsTitle === true : width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
+  // Only a tree with something to disclose keeps the disclosure column: a flat one is a list, its marks on the edge.
+  const disclosureColumn = props.items.some((item) => item.kind === 'branch');
   return (
-    <View
+    <ListMultiSelectionProvider store={multiple?.store ?? null}><View
       onLayout={(event) => {
         const next = event.nativeEvent.layout.width;
         setWidth((current) => (current === next ? current : next));
@@ -107,9 +154,13 @@ export function Tree(props: TreeProps): ReactElement {
     >
       {props.items.map((item) => {
         const row = (
-          <HappierTreeRow
+          <SelectionTreeRow
             key={item.key}
+            store={multiple?.store ?? null}
+            selectable={selectable.has(selectionKeyOf(item))}
+            selectionKey={selectionKeyOf(item)}
             node={item}
+            position={interaction.positionOf(item.key)}
             title={item.title}
             mark={item.mark}
             meta={item.meta}
@@ -118,16 +169,42 @@ export function Tree(props: TreeProps): ReactElement {
             selected={props.selectedKey === item.key}
             tabStop={interaction.activeKey === item.key}
             presentation={props.presentation}
+            disclosureColumn={disclosureColumn}
+            // A table tree stands on a page's sheet: its rows start where the page's rows do (their marks on one edge).
+            {...(props.presentation === 'table' ? { style: { paddingLeft: resolveHappierTreeRowIndentPx(item.depth, {
+              basePaddingPx: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx - TREE_ROW_MARGIN_PX }) } } : {})}
             touch={touch}
             compact={compact}
             theme={theme}
             reducedMotion={reducedMotion}
             onActivate={() => props.onActivate(item.key)}
-            onFocus={() => interaction.onFocusChange(item.key, true)}
+            onFocus={() => { multiple?.store.setFocusedKey(selectionKeyOf(item)); interaction.onFocusChange(item.key, true); }}
             onBlur={() => interaction.onFocusChange(item.key, false)}
-            onKeyDown={(keyboardKey, event) =>
-              interaction.onKeyDown(item.key, keyboardKey, event)
-            }
+            onKeyDown={(keyboardKey, event) => {
+              const nested = event && typeof event === 'object' && 'target' in event && 'currentTarget' in event
+                && event.target !== event.currentTarget;
+              if (nested) return false;
+              const store = multiple?.store;
+              const intent = store ? resolveHappierListMultiSelectionKeyboardIntent({ key: keyboardKey,
+                ...readHappierPointerModifiers(event), platform: resolveHappierPointerPlatform(Platform.OS), rtl,
+                entries: props.items.map(node => ({ disabled: !selectable.has(selectionKeyOf(node)) })),
+                currentIndex: props.items.indexOf(item) }) : null;
+              if (store && intent && (intent.kind !== 'toggleFocused' || selectable.has(selectionKeyOf(item)))) {
+                if (intent.kind === 'exit') { if (!store.getSnapshot().isSelectionMode) return false; store.exit(); }
+                else if (intent.kind === 'selectAllVisible') store.selectAllVisible();
+                else if (intent.kind === 'toggleFocused') store.toggle(selectionKeyOf(item));
+                else {
+                  const next = props.items[intent.toIndex];
+                  if (next) {
+                    if (store.getSnapshot().count === 0) store.replaceWith(selectionKeyOf(item));
+                    store.selectRange(selectionKeyOf(next));
+                    interaction.focusKey(next.key);
+                  }
+                }
+                return true;
+              }
+              return interaction.onKeyDown(item.key, keyboardKey, event);
+            }}
             controlRef={(target) => interaction.bindFocusTarget(item.key, target)}
             disclosure={
               item.kind === 'branch'
@@ -154,6 +231,8 @@ export function Tree(props: TreeProps): ReactElement {
           row
         );
       })}
-    </View>
+    </View></ListMultiSelectionProvider>
   );
 }
+
+function readTreeItemKey(item: TreeItem): string { return item.key; }

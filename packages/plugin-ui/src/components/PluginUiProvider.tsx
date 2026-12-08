@@ -24,7 +24,8 @@ import {
 } from '../environment/context.js';
 import { projectHappierUiEnvironment } from '../environment/projectEnvironment.js';
 import { HappierPageChromeProvider } from '../presentation/layout/pageChrome.js';
-import type { HappierUiAccessibility, HappierUiEnvironment, HappierUiLocalization } from '../environment/types.js';
+import type { HappierUiAccessibility, HappierUiEnvironment } from '../environment/types.js';
+import type { PluginTranslate } from '../environment/translation.js';
 import { PluginUiDataProviderInternal } from '../data/context.js';
 import type { PluginUiDataClient } from '../data/types.js';
 import { PluginHostApiProviderInternal } from '../hostApi/context.js';
@@ -34,6 +35,7 @@ import type { PluginUiEphemeralSharedScope } from '../hostApi/ephemeralSharedSco
 import type { ComposerRefV1 } from '../composer/types.js';
 import {
   PluginUiPresentationHostProviderInternal,
+  useOptionalPluginUiPresentationHost,
   type PluginUiPresentationHost,
 } from '../presentationHost/context.js';
 import { PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY } from '../privateCarrierKeys.js';
@@ -143,8 +145,12 @@ function installHostPresentationFacts(host: PluginUiPresentationHost, children: 
 export function PluginUiHostPresentationScope(props: Readonly<{
   environment: HappierUiEnvironment;
   presentationHost: PluginUiPresentationHost;
+  /** Supply a host only when this subtree does not already inherit one. */
+  inherit?: boolean;
   children?: ReactNode;
 }>) {
+  const inherited = useOptionalPluginUiPresentationHost();
+  if (props.inherit === true && inherited !== null) return <>{props.children}</>;
   return (
     <HappierUiEnvironmentProvider environment={props.environment}>
       <PluginUiPresentationHostProviderInternal host={props.presentationHost}>
@@ -331,9 +337,7 @@ export function usePluginTheme(): PluginUiThemeV1 {
   return useHappierUiTheme();
 }
 
-export type PluginTranslationValues = NonNullable<Parameters<HappierUiLocalization['translate']>[2]>;
-
-export type PluginTranslate = HappierUiLocalization['translate'];
+export type { PluginTranslate, PluginTranslationValues } from '../environment/translation.js';
 
 /**
  * Resolve one of this plugin's declared translation keys for the active locale.

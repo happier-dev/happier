@@ -11,22 +11,24 @@ import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/conne
 import * as persistence from '@/persistence';
 import { configuration } from '@/configuration';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { projectDaemonRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createLocalPathPluginDistributionIdentity, createPluginTrustRecord } from '@/plugins/store/install/trustIdentity';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 
 import { createPluginReloadController, type PluginReloadController } from './reload/controller';
-import { resolveExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
 /** Real installed Provider, purpose authority, registry and OS gateway fixture. */
 export function createSharedGatewayRegistryTestkit(input: Readonly<{
     directory: string;
     happyHomeDir?: string;
     controller?: PluginReloadController;
+    agentIsolation?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['agentIsolation'];
     pluginId?: string;
     includeBundledDeclarations?: boolean;
     peerId?: string;
@@ -35,6 +37,8 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     compatibilityOverrides?: ProviderContributionV1['compatibilityOverrides'];
     catalog?: ProviderContributionV1['catalog'];
     catalogModels?: readonly ProviderCatalogProbeModelV1[];
+    connectedAccountModels?: readonly Readonly<{ id: string; name: string }>[];
+    sourceEnvelopeTransport?: 'cpx-v1';
     holdResponseForInput?: string;
     upstreamUrl?: string;
 }>) {
@@ -56,12 +60,12 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
         store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected,
             subscribe: () => ({ dispose() {} }) },
         selectTarget: unexpected, resolveTarget: input.resolveAccountTarget ?? unexpected,
-        ...(input.upstreamUrl ? { resolveCredentialRevision: async () => 'csr_0123456789ABCDEFGHJKMNPQRS' } : {}),
-        materializeAccount: input.upstreamUrl ? async request => {
+        resolveCredentialRevision: async () => 'csr_0123456789ABCDEFGHJKMNPQRS',
+        materializeAccount: async request => {
             request.signal.throwIfAborted();
             request.credentialRevisionBasis?.captureCredentialRevision('csr_0123456789ABCDEFGHJKMNPQRS');
             return { kind: 'httpHeaders' as const, headers: { authorization: 'Bearer fixture-upstream' } };
-        } : unexpected,
+        },
         projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
     });
     const requestAuthRegistry = createConnectedAccountRequestAuthSubjectRegistry();
@@ -75,7 +79,7 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
         await mkdir(join(root, '.happier-plugin'), { recursive: true });
         const manifestPath = join(root, '.happier-plugin', 'plugin.json');
         await writeFile(manifestPath, JSON.stringify({
-            schemaVersion: 2, id, version, displayName: id, engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            schemaVersion: 2, id, version, displayName: id, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: gateway ? {
                 connectedAccountDescriptors: [{ id: 'accounts', title: 'Fixture account',
@@ -87,9 +91,11 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
                     endpointTemplates: [{ id: 'api', protocol: 'openai-responses', baseUrl: 'https://example.test/v1',
                         capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } }],
                     catalog: input.catalog ?? { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'example', name: 'Example' }] },
+                    connectedAccounts: [{ purpose: 'upstream', title: { key: 'upstream.title', fallback: 'Upstream account' }, service: 'accounts', required: false, materializationKinds: ['httpHeaders'], endpointTemplateIds: ['api'], ...(input.connectedAccountModels ? { staticModels: input.connectedAccountModels } : {}) }],
+                    requestAuthUses: [{ purpose: 'upstream', materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } }],
                     managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['api'],
-                        connectedAccounts: [{ purpose: 'upstream', title: { key: 'upstream.title', fallback: 'Upstream account' }, service: 'accounts', required: false, materializationKinds: ['httpHeaders'] }],
-                        requestAuthUses: [{ purpose: 'upstream', materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } }] } }],
+                        ...(input.sourceEnvelopeTransport ? { sourceEnvelopeTransport: input.sourceEnvelopeTransport } : {}),
+                         } }],
             } : {},
         }));
         if (gateway) {
@@ -147,21 +153,31 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
                 install: { mode: 'link', manifestVersion: version, installedPath: null,
                     trust: createPluginTrustRecord({ pluginId: id, distribution, approvedAtMs: Date.now() }) }, state: { enabled: true } } });
     };
-    const createRegistry = async (changed: ReadonlySet<string>) => {
+    const createRegistry = async (changed: ReadonlySet<string>): Promise<ResolvedExecutablePluginRuntimeRegistry> => {
         const contributes = createMergedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external', existingAgentIds: new Set(),
-        }), input.includeBundledDeclarations ? undefined : {});
+        }), input.includeBundledDeclarations
+            ? (await import('@/plugins/projection/registry/builtIn/snapshot')).getResolvedContributionRegistry()
+            : {});
         const generationAuthority = await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({ happyHomeDir }), {});
         if (!generationAuthority) throw new Error('Expected installed generation authority');
         const serving = controller.retainServingSlots?.(changed);
         return await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority,
+            ...(input.agentIsolation ? { agentIsolation: input.agentIsolation } : {}),
+            ...(input.includeBundledDeclarations ? {
+                resolveDevelopmentSourceAuthority: ({ pluginId, rootPath }) => ({
+                    kind: 'development' as const, registeredRootId: `shared-gateway:${pluginId}`,
+                    canonicalRoot: rootPath, observedRevision: 1,
+                }),
+            } : {}),
             connectedAccounts: purposeBindingOwner,
             ...(serving ? { servingPluginOccurrences: serving.occurrencesByPluginId, retainedActivationRegistryLeases: serving.leases } : {}),
             managedProviderOperationAuthority: operationAuthority, resolveCurrentMachineId: () => 'machine',
+            externalActionHomeBinding: { serverId: configuration.activeServerId, serverIdentityId: 'home' },
             readDaemonRequesterWorkAttribution: () => {
                 const installation = readInstallationIdentityIfExistsSync(join(happyHomeDir, 'installation-identity.json'));
-                return installation ? { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine',
-                    installationId: installation.installationId } : null;
+                return projectDaemonRequesterWorkAttribution(installation ? { serverId: configuration.activeServerId,
+                    custodianAccountId: 'account', machineId: 'machine', installationId: installation.installationId } : null, 'home');
             },
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }),
         });
