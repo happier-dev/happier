@@ -20,7 +20,6 @@ import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOp
 import { canAgentResume } from '@/agents/runtime/resumeCapabilities';
 import {
     isAgentSelectableForNewSession,
-    isBackendEntrySelectableForNewSession,
     resolveBackendEntryUnavailabilityReasonForNewSession,
     resolveProfileAvailabilityForNewSession,
 } from '@/components/sessions/new/modules/newSessionAgentSelection';
@@ -33,20 +32,30 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { useSettingsSelector } from '@/sync/store/hooks';
+import { getAgentUiSettingsKeys } from '@/agents/catalog/useAgentUiSettings';
 import type {
     AgentPluginSettingsReadiness,
     AgentPluginSettingsSnapshot,
 } from '@/agents/registry/registryUiBehavior';
-import type { PersistedBackendTargetRefV2, PluginProjectionV2 } from '@happier-dev/protocol';
+import type { PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modules/newSessionBehaviorAgent';
+import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
+import { resolvePluginProjectScopeRefusalV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
 type ProfileAvailability = Readonly<{ available: boolean; reason?: string }>;
 
 export function useNewSessionAvailabilityState(params: Readonly<{
     selectedMachineId: string | null;
     selectedMachine: Machine | null;
+    projectDirectory?: string | null;
     /** The selection owner and launch admission consume the same credential-qualified inventory. */
     machineAgents: ReturnType<typeof useMachineAgents>;
     /** Embedded composers read cached availability until the person reaches for them. */
@@ -95,6 +104,11 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     const getBackendEntryMachineAgent = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         findMachineAgentForBackendTargetKey(machineAgents.agents, entry.backendTargetKey), [machineAgents.agents]);
     const tmuxRequested = resolveTerminalHost({ settings: params.settings, machineId: params.selectedMachineId }) === 'tmux';
+    const availabilitySettingsKeys = getAgentUiSettingsKeys({
+        agentIds: behaviorAgentId ? [behaviorAgentId] : [],
+        machineId: params.selectedMachineId,
+        domain: 'availability',
+    });
     const relevantInstallableDepKeys = useSettingsSelector(React.useCallback((settings) => {
         if (!params.selectedMachineId || !behaviorAgentId) return [];
 
@@ -107,7 +121,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
             resumeSessionId: params.resumeSessionId ?? '',
             machineId: params.selectedMachineId,
         });
-    }, [behaviorAgentId, params.pluginSettings, params.pluginProjectionV2, params.resumeSessionId, params.selectedMachineId]));
+    }, [behaviorAgentId, params.pluginSettings, params.pluginProjectionV2, params.resumeSessionId, params.selectedMachineId]), availabilitySettingsKeys);
     const selectedInstallables = React.useMemo(() => relevantInstallableDepKeys.length === 0 ? []
         : getInstallablesRegistryEntries({ pluginProjection: params.pluginProjectionV2 ?? undefined })
             .filter((entry) => relevantInstallableDepKeys.includes(entry.key)), [params.pluginProjectionV2, relevantInstallableDepKeys]);
@@ -173,22 +187,32 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         return isAgentSelectableForNewSession({
             agentId,
             machineAgentsById,
+            machineAgentsStatus: machineAgents.status,
         });
-    }, [machineAgentsById]);
+    }, [machineAgentsById, machineAgents.status]);
 
-    const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry): boolean => {
-        return isBackendEntrySelectableForNewSession({
-            entry,
-            machineAgentsById,
-        });
-    }, [machineAgentsById]);
-
+    const hasPluginAgents = params.resolvedBackendEntries.some(entry => entry.agentCatalogEntry?.identity);
+    const accountAvailability = usePluginAccountAvailabilityReader(scope, undefined, { enabled: scope !== null && hasPluginAgents });
+    const hasProjectLimitedAgent = scope !== null && params.resolvedBackendEntries.some(entry => {
+        const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
+        return pluginId && accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope;
+    });
+    const acceptedProjectKey = useProjectAccountRows(rows => {
+        if (!params.projectDirectory || !params.selectedMachineId || rows?.coverage !== 'complete'
+            || !areServerAccountScopesEqual(rows.scope, scope)) return null;
+        const metadata = { machineId: params.selectedMachineId, path: params.projectDirectory };
+        const project = rows.sessionProjectKeyResolver?.(metadata, rows.scope.serverId)
+            ?? resolveSessionProjectKeyV1(metadata, rows.scope.serverId, rows.workspaceRefs, workspaceRefResolutionContextV1());
+        return project?.kind === 'resolved' ? project.projectKey.projectKey : null;
+    }, hasProjectLimitedAgent && !!params.projectDirectory);
     const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
-        return resolveBackendEntryUnavailabilityReasonForNewSession({
-            entry,
-            machineAgentsById,
-        });
-    }, [machineAgentsById]);
+        const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
+        const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
+        return resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
+            ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status });
+    }, [acceptedProjectKey, accountAvailability, machineAgentsById, machineAgents.status]);
+    const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        getBackendEntryUnavailabilityReason(entry) === null, [getBackendEntryUnavailabilityReason]);
 
     const readPresenceMachines = React.useCallback(() => [params.selectedMachine], [params.selectedMachine]);
     const readReachability = React.useCallback((nowMs: number) => (
@@ -199,31 +223,17 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         [scope?.serverId, params.selectedMachineId]);
     const selectedMachineReachability = useMachinePresenceSnapshot(readPresenceMachines, readReachability, presenceTargets);
     const selectedMachineOnline = selectedMachineReachability === 'reachable';
+    const selectedMachineManagedPresence = useMachineManagedPresence(params.capabilityServerId, params.selectedMachine);
 
     const selectedMachineSpawnReadiness = React.useMemo(() => {
-        const rpcAvailable =
-            selectedMachineCapabilities.status === 'loaded'
-                ? true
-                : selectedMachineCapabilities.status === 'loading'
-                    ? 'probing'
-                    : selectedMachineCapabilities.status === 'error'
-                        ? 'unknown'
-                        : selectedMachineOnline
-                            ? 'unknown'
-                            : undefined;
-        const keyAvailable = rpcAvailable === true
-            ? true
-            : rpcAvailable === 'probing'
-                ? 'probing'
-                : rpcAvailable === 'unknown'
-                    ? 'unknown'
-                    : undefined;
+        const rpcAvailable = selectedMachineCapabilities.status === 'loaded' ? true
+            : selectedMachineOnline ? 'unknown' : undefined;
         return resolveMachineSpawnReadiness({
             selectedMachineId: params.selectedMachineId,
             machine: params.selectedMachine,
             scope,
             rpcAvailable,
-            keyAvailable,
+            keyAvailable: rpcAvailable,
             machineReachable: selectedMachineOnline,
             requireExactSpawnReadiness: true,
         });
@@ -281,8 +291,9 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         return resolveProfileAvailabilityForNewSession({
             candidateBackendEntries: getCompatibleProfileBackendEntries(profile),
             machineAgentsById,
+            machineAgentsStatus: machineAgents.status,
         });
-    }, [getCompatibleProfileBackendEntries, machineAgentsById]);
+    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status]);
 
     const profileAvailabilityById = React.useMemo(() => {
         const map = new Map<string, ProfileAvailability>();
@@ -302,6 +313,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         cliAvailability,
         selectedMachineOnline,
         selectedMachineReachability,
+        selectedMachineManagedPresence,
         selectedMachineCapabilities,
         capabilitiesCacheKeySalt: cacheKeySalt,
         selectedMachineCapabilitiesSnapshot,

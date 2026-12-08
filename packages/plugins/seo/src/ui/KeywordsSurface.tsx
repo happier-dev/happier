@@ -1,0 +1,296 @@
+/**
+ * The Account Keywords library as a mounted page: reads lists and sites through the SEO Actions, sends Search & add
+ * with AI to an agent Session that saves through `seo/keywords/save`, and undoes exactly that add through the same
+ * Action. A list's attachments are read from each site's own record.
+ */
+import * as React from 'react';
+import {
+  ErrorState,
+  LoadingState,
+  usePluginHostApi,
+} from '@happier-dev/plugin-ui';
+import type { Site } from '../sites.js';
+import { dataForSeoKeywordIdeasRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
+import {
+  aiAddition,
+  libraryRows,
+  siteKeywordRows,
+  undoAiAddition,
+  type SeoKeywordList,
+} from './keywordModel.js';
+import { useSeoRead } from './useSeoRead.js';
+
+const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
+const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
+
+type Page<T> = Readonly<{ items: readonly T[]; nextCursor: string | null }>;
+
+async function readAll<T>(
+  run: (
+    input: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => Promise<unknown>,
+  signal: AbortSignal,
+): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = (await run(cursor ? { cursor } : {}, signal)) as Page<T>;
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return items;
+}
+
+export function SeoKeywordLibrarySurface(
+  props: Readonly<{ listId: string | null }>,
+) {
+  const host = usePluginHostApi();
+  const exec = React.useCallback(
+    (localId: string) =>
+      (input: Record<string, unknown>, signal: AbortSignal) =>
+        host.executeAction(action(localId), input as never, {
+          signal,
+        }) as Promise<unknown>,
+    [host],
+  );
+  const [selectedId, setSelectedId] = React.useState(props.listId);
+  const [prompt, setPrompt] = React.useState('');
+  /** The list as it was when the person asked the agent to add; the add is what appeared since. */
+  const [snapshot, setSnapshot] = React.useState<SeoKeywordList | null>(null);
+  const [undoing, setUndoing] = React.useState(false);
+  const [read, retry] = useSeoRead(
+    async (signal) => {
+      const [lists, sites] = await Promise.all([
+        readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
+        readAll<Site>(exec(SEO_ACTION_IDS.sitesList), signal),
+      ]);
+      return { lists, sites };
+    },
+    [exec],
+  );
+  const [discovery] = useSeoRead(
+    signal => host.executeAction('action.spec.get', {
+      id: `${dataForSeoKeywordIdeasRef.pluginId}/actions/${dataForSeoKeywordIdeasRef.localId}`,
+      includeOutputSchema: false,
+    }, { signal }),
+    [host],
+  );
+  const research: SeoPaidResearch = discovery.kind === 'ready'
+    ? { kind: 'ready', estimate: null }
+    : discovery.kind === 'loading' ? { kind: 'checking' } : { kind: 'missing' };
+
+  if (read.kind === 'loading')
+    return <LoadingState title="Reading keyword lists" rows={4} />;
+  if (read.kind === 'failed') {
+    return (
+      <ErrorState
+        title="Keyword lists could not be read"
+        description={read.message}
+        details={read.code}
+        retryLabel="Retry"
+        onRetry={retry}
+      />
+    );
+  }
+  const rows = libraryRows(read.value.lists, read.value.sites);
+  const selected =
+    rows.find((row) => row.list.id === selectedId)?.list ??
+    rows[0]?.list ??
+    null;
+  const added =
+    snapshot && selected && snapshot.id === selected.id
+      ? aiAddition(snapshot, selected)
+      : null;
+
+  return (
+    <SeoKeywordLibrary
+      rows={rows}
+      selectedId={selected?.id ?? null}
+      onSelect={(id) => {
+        setSelectedId(id);
+        setSnapshot(null);
+      }}
+      onNewList={() =>
+        void host.openNewSession({
+          sessionName: 'New keyword list',
+          prompt:
+            'Use the seo-growth skill to create a reusable keyword list with seo_keywords_save from our Search Console queries.',
+        })
+      }
+      onOpenSite={(siteId) =>
+        void host.openSurface(growthView, { siteId }).catch(() => undefined)
+      }
+      onAttach={() =>
+        void host.openNewSession({
+          sessionName: `Attach ${selected?.name ?? 'a keyword list'}`,
+          prompt: `Use the seo-growth skill to attach the keyword list "${selected?.name ?? ''}" to a site with seo_keywords_save, setting each term's target page for that site only.`,
+        })
+      }
+      aiAdd={
+        selected
+          ? {
+              list: selected,
+              research,
+              prompt,
+              onPromptChange: setPrompt,
+              onSearch: () => {
+                setSnapshot(selected);
+                void host.openNewSession({
+                  sessionName: `Add keywords to ${selected.name}`,
+                  prompt: `Use the seo-growth skill to research keywords for: ${prompt.trim()}. Propose them for review, then add the approved ones to the list "${selected.name}" (id ${selected.id}) with seo_keywords_save and source "agent". Any paid research asks first.`,
+                });
+                retry();
+              },
+              added,
+              undoing,
+              onUndo: async () => {
+                if (!added) return;
+                setUndoing(true);
+                const outcome = await host
+                  .executeAction(
+                    action(SEO_ACTION_IDS.keywordsSave),
+                    undoAiAddition(selected, added) as never,
+                  )
+                  .then(
+                    () => true,
+                    () => false,
+                  );
+                setUndoing(false);
+                if (outcome) setSnapshot(null);
+                retry();
+              },
+              onConnectResearch: () =>
+                void host.openNewSession({
+                  sessionName: 'Connect DataForSEO',
+                  prompt:
+                    'Help me connect my DataForSEO account to Happier for keyword volume and difficulty.',
+                }),
+            }
+          : null
+      }
+    />
+  );
+}
+
+const normalizeKeyword = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+/** Match the straight quotes emitted by the keyword cannibalization owner. */
+const CANNIBAL_KEYWORD = /"([^"]+)"/;
+
+/**
+ * A site's Keywords tab as mounted: the lists attached to this site (with this site's target pages) from
+ * `seo/keywords/list`, Google positions from the Search Console report the page already read, Bing positions from
+ * `seo/search/report` when a Bing property is set, and competing pages from the audit's cannibalization findings.
+ */
+export function SeoSiteKeywordsSurface(
+  props: Readonly<{
+    site: Site;
+    report: Readonly<{ queries: readonly Readonly<{ key: string; position: number }>[] }> | null;
+    findings: readonly Readonly<{ code: string; message: string; urls: readonly string[] }>[];
+    onInspect: (url: string) => void;
+    onAgent: (intent: Readonly<{ skill: string; title: string; prompt: string }>) => void;
+  }>,
+) {
+  const { site } = props;
+  const host = usePluginHostApi();
+  const [read, retry] = useSeoRead(
+    (signal) =>
+      host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id } as never, {
+        signal,
+      }) as Promise<Page<SeoKeywordList>>,
+    [host, site.id],
+  );
+  const [bingRead] = useSeoRead(
+    site.bingProperty
+      ? (signal) =>
+          host.executeAction(
+            action(SEO_ACTION_IDS.searchReport),
+            { siteId: site.id, source: 'bing' } as never,
+            { signal },
+          ) as Promise<{
+            dimensions: readonly { dimension: string; key: string; position: number | null; windowEnd: string | null }[];
+          }>
+      : null,
+    [host, site.id, site.bingProperty],
+  );
+  if (read.kind === 'loading') return <LoadingState title="Reading keywords" rows={4} />;
+  if (read.kind === 'failed') {
+    return (
+      <ErrorState
+        title="Keywords could not be read"
+        description={read.message}
+        details={read.code}
+        retryLabel="Retry"
+        onRetry={retry}
+      />
+    );
+  }
+  const lists = read.value.items;
+  const google = new Map(
+    (props.report?.queries ?? []).map((row) => [normalizeKeyword(row.key), row.position]),
+  );
+  const bingRows =
+    bingRead.kind === 'ready'
+      ? bingRead.value.dimensions.filter((row) => row.dimension === 'query')
+      : [];
+  const latestBingWindow = bingRows.reduce<string>(
+    (latest, row) => (row.windowEnd && row.windowEnd > latest ? row.windowEnd : latest),
+    '',
+  );
+  const bing = new Map(
+    bingRows
+      .filter((row) => (row.windowEnd ?? '') === latestBingWindow)
+      .map((row) => [normalizeKeyword(row.key), row.position]),
+  );
+  const competing = new Map(
+    props.findings.flatMap((finding) => {
+      const keyword =
+        finding.code === 'gsc_keyword_cannibalization'
+          ? CANNIBAL_KEYWORD.exec(finding.message)?.[1]
+          : undefined;
+      return keyword ? [[normalizeKeyword(keyword), finding.urls.length] as const] : [];
+    }),
+  );
+  const terms = lists.flatMap((list) => list.terms);
+  const positions = Object.fromEntries(
+    terms.map((term) => {
+      const key = normalizeKeyword(term.keyword);
+      const googlePosition = google.get(key);
+      const bingPosition = bing.get(key);
+      return [
+        term.id,
+        {
+          google: typeof googlePosition === 'number' ? googlePosition.toFixed(1) : '—',
+          bing: typeof bingPosition === 'number' ? bingPosition.toFixed(1) : '—',
+        },
+      ];
+    }),
+  );
+  const cannibalized = new Map(
+    terms.flatMap((term) => {
+      const count = competing.get(normalizeKeyword(term.keyword));
+      return count ? [[term.id, count] as const] : [];
+    }),
+  );
+
+  return (
+    <SeoSiteKeywords
+      rows={siteKeywordRows(lists, site.baseUrl)}
+      lists={lists.map((list) => list.name)}
+      positions={positions}
+      cannibalized={cannibalized}
+      onAttach={() =>
+        props.onAgent({
+          skill: 'seo-growth',
+          title: `Attach keywords to ${site.displayName}`,
+          prompt: `Use the seo-growth skill to attach a keyword list from the Account library to ${site.displayName} with seo_keywords_save, setting each term's target page for this site only.`,
+        })
+      }
+      onOpenLibrary={() =>
+        void host.openSurface(growthView, { view: 'keywords' }).catch(() => undefined)
+      }
+      onInspect={props.onInspect}
+    />
+  );
+}

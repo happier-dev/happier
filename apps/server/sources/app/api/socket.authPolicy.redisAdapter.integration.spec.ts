@@ -265,7 +265,7 @@ describe("startSocket account revocation with the configured Redis adapter", () 
                 data: { publicKey: `pk-redis-revocation-${admission.name}-${Date.now()}` },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const socketAuth = await admission.configure(account.id);
             const socket = await connectClient({
                 port: replicaB.port,
@@ -340,29 +340,29 @@ describe("startSocket account revocation with the configured Redis adapter", () 
             accountId: actor.id,
             role: "member",
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "view",
             effectiveAt: new Date(),
         } });
-        await db.sessionShare.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: session.id,
-            sharedByUserId: owner.id,
-            sharedWithUserId: directActor.id,
+            createdByAccountId: owner.id,
+            accountId: directActor.id,
             accessLevel: "view",
         } });
 
-        const qualifiedToken = await auth.createToken(actor.id, undefined, {
+        const qualifiedToken = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const unqualifiedToken = await auth.createToken(actor.id, undefined, {
+        const unqualifiedToken = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
-        const directToken = await auth.createToken(directActor.id, undefined, {
+        const directToken = await auth.createToken(directActor.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -445,7 +445,7 @@ describe("startSocket account revocation with the configured Redis adapter", () 
             await db.teamMembership.update({ where: { id: membership.id }, data: { status: "active" } });
         }
 
-        await workerEmitter.forwardCredentialQualifiedSessionDelivery({
+        await workerEmitter.serverSideEmit(CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, {
             v: 1,
             accountId: actor.id,
             sessionId: session.id,

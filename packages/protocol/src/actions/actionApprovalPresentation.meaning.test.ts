@@ -1,12 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
 import { describeApprovalActionFields, type ApprovalActionFieldRow } from './actionApprovalPresentation.js';
+import { getActionSpec } from './actionSpecs.js';
 
 function visible(rows: readonly ApprovalActionFieldRow[]) {
   return rows.filter((row) => !(row.kind === 'value' && row.technical));
 }
 
 describe('Action arguments read by meaning', () => {
+  it('reads replacement, added and removed tag lists through the same tag reference owner', () => {
+    for (const key of ['tagIds', 'addTagIds', 'removeTagIds']) {
+      const { rows } = describeApprovalActionFields({ actionId: 'session.tags.set',
+        actionArgs: { sessionId: 'session-1', [key]: ['tag-review', 'tag-follow-up'] } });
+      const row = rows.find(row => row.kind === 'value' && row.path === key);
+      expect(row).toMatchObject({ entries: [
+        { reference: { kind: 'sessionTag', id: 'tag-review' } },
+        { reference: { kind: 'sessionTag', id: 'tag-follow-up' } },
+      ] });
+    }
+  });
+
   const createSession = describeApprovalActionFields({
     actionId: 'session.spawn_new',
     actionArgs: {
@@ -97,5 +110,50 @@ describe('Action arguments read by meaning', () => {
     const row = visible(presentation.rows).find((candidate) => candidate.path === 'configuration');
     const readable = row?.kind === 'value' ? row.entries?.filter((entry) => entry.value !== null && !entry.technical) : [];
     expect(readable).toEqual([{ label: 'Reasoning effort', value: 'Low', depth: 0 }]);
+  });
+
+  it('keeps a deploy\'s retry key, target link and content pins under Technical details', () => {
+    const presentation = describeApprovalActionFields({
+      actionId: 'deployments.deploy',
+      actionArgs: {
+        serverId: 'server-1', environmentId: 'env-1', expectedRevision: 3, requestKey: 'deploy-1',
+        targetLinkId: 'link-1', expectedTargetLinkRevision: 2, contentArtifactId: 'content-1',
+        contentHeaderVersion: 1, contentBodyVersion: 1,
+      },
+    });
+    expect(visible(presentation.rows).map((row) => row.path)).toEqual(['serverId', 'environmentId']);
+    expect(presentation.rows.filter((row) => row.kind === 'value' && row.technical).map((row) => row.path))
+      .toEqual(expect.arrayContaining(['requestKey', 'targetLinkId', 'contentArtifactId', 'contentHeaderVersion', 'contentBodyVersion']));
+  });
+
+  it('reads an Agent install by the Agent it installs and says the install in words, not raw intent and consent', () => {
+    const input = { machineId: 'machine-1', agentId: 'muse', intent: 'install', consent: { vendorRecipe: true } };
+    const presentation = describeApprovalActionFields({ actionId: 'machines.agents.install', actionArgs: input });
+    const byPath = Object.fromEntries(visible(presentation.rows).map((row) => [row.path, row]));
+    expect(byPath.agentId).toMatchObject({ reference: { kind: 'agent', id: 'muse' } });
+    expect(Object.keys(byPath)).not.toEqual(expect.arrayContaining(['intent']));
+    expect(Object.keys(byPath).some((path) => path === 'consent' || path.startsWith('consent.'))).toBe(false);
+    const summary = getActionSpec('machines.agents.install').approvalPresentation?.summary;
+    expect(summary?.(input, undefined as never)).not.toBe(summary?.({ ...input, intent: 'update' }, undefined as never));
+  });
+
+  it('confirms turning off a public link by its document, keeping the raw share id under Technical details', () => {
+    const presentation = describeApprovalActionFields({
+      actionId: 'artifact.public_link.revoke',
+      actionArgs: { artifactId: 'artifact-1', shareId: '6285393a-4f4f-4829-bffd-3e09f473882e', revoked: true },
+    });
+    expect(visible(presentation.rows).map((row) => row.path)).not.toContain('shareId');
+    expect(presentation.rows.filter((row) => row.kind === 'value' && row.technical).map((row) => row.path)).toContain('shareId');
+  });
+  it('reads an epoch moment as a date and time', () => {
+    const rows = describeApprovalActionFields({
+      actionId: 'artifact.public_link.create',
+      actionArgs: { artifactId: 'pricing-notes', expiresAt: 1795400000000, maxUses: 50, isConsentRequired: true, audience: 'anonymous' },
+    }).rows;
+    const row = (path: string) => rows.find((entry): entry is Extract<ApprovalActionFieldRow, { kind: 'value' }> =>
+      entry.kind === 'value' && entry.path === path);
+    // The exact literal stays; the client formats it as a date and time.
+    expect(row('expiresAt')).toMatchObject({ value: '1795400000000', valueFormat: 'timestamp' });
+    expect(row('maxUses')?.valueFormat).toBeUndefined();
   });
 });

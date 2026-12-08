@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useActiveServerAccountScope, useSession } from '@/sync/domains/state/storage';
-import { useSessionListRelativeNowMs, useSessionListRuntimeWake } from '@/hooks/session/sessionListRuntimeClock';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { nowServerMs } from '@/sync/runtime/time';
 import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession, listPendingSessionRequests } from '../pending/listPendingSessionRequests';
 import { readSessionRuntimePresentationFreshnessExpirations } from '../attention/runtimePresentation';
@@ -74,26 +74,42 @@ export function useSessionAwareness(sessionId: string, serverId: string | null, 
     // Summary retains its already-authorized shell while a live row is absent.
     // App transcripts deliberately provide no fallback and never invent activity.
     const session = currentScope ? liveSession ?? fallbackSession ?? null : null;
-    const localNow = useSessionListRelativeNowMs(session !== null);
-    const serverNow = React.useMemo(() => nowServerMs(), [localNow, session]);
-    const wakeAt = React.useMemo(() => {
-        if (!session) return null;
-        const pending = derivePendingRequestFlagsFromSession(session, []);
+    const pendingFacts = React.useMemo(() => session ? {
+        flags: derivePendingRequestFlagsFromSession(session, []),
+        observedAt: deriveLatestPendingRequestObservedAtFromSession(session, []),
+    } : null, [session]);
+    const readNextRefreshAtMs = React.useCallback((nowLocalMs: number): number | null => {
+        if (!session || !pendingFacts) return null;
+        const clockOffset = nowServerMs() - Date.now();
+        const nowSrvMs = nowLocalMs + clockOffset;
         const expirations = readSessionRuntimePresentationFreshnessExpirations({
             ...session,
-            ...pending,
-            pendingRequestObservedAt: deriveLatestPendingRequestObservedAtFromSession(session, []),
-        }, serverNow).filter((expiry) => expiry > serverNow);
-        return expirations.length > 0 ? Math.min(...expirations) - (serverNow - localNow) : null;
-    }, [localNow, serverNow, session]);
-    useSessionListRuntimeWake(wakeAt, session !== null);
-    const awareness = React.useMemo(() => session ? projectUiSessionAwareness(session, serverNow) : null, [serverNow, session]);
+            ...pendingFacts.flags,
+            pendingRequestObservedAt: pendingFacts.observedAt,
+        }, nowSrvMs).filter((expiry) => expiry > nowSrvMs);
+        return expirations.length > 0 ? Math.min(...expirations) - clockOffset : null;
+    }, [pendingFacts, session]);
+    const localNow = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, session !== null);
+    const serverNow = React.useMemo(() => localNow + (nowServerMs() - Date.now()), [localNow, session]);
+    const awareness = React.useMemo(() => session && pendingFacts ? projectUiSessionAwareness(session, serverNow, {
+        hasPendingPermissionRequests: pendingFacts.flags.hasPendingPermissionRequests,
+        hasPendingUserActionRequests: pendingFacts.flags.hasPendingUserActionRequests,
+        pendingRequestObservedAt: pendingFacts.observedAt,
+    }) : null, [pendingFacts, serverNow, session]);
     const turnStartedAtMs = session ? readSessionTurnStartedAtMs(session) : null;
     const pendingRequests = React.useMemo(() => session && isSessionContentReadable(readSessionContentAvailability(session))
         // Explicit empty transcript prevents a same-id ambient transcript from another Home entering this scoped row.
         ? listPendingSessionRequests(session, []) : NO_PENDING_REQUESTS, [session]);
     const oldestPendingRequest = React.useMemo(() => selectOldestPendingRequest(pendingRequests), [pendingRequests]);
     const requestHref = oldestPendingRequest && serverId ? buildPermissionToolCallRoute({ sessionId, serverId, location: null }) : null;
-    return { session, awareness, contentPending: scopeRequired && currentScope && settledAcquisition !== acquisition,
-        turnStartedAtMs, pendingRequests, oldestPendingRequest, requestHref };
+    const contentPending = scopeRequired && currentScope && settledAcquisition !== acquisition;
+    return React.useMemo(() => ({
+        session,
+        awareness,
+        contentPending,
+        turnStartedAtMs,
+        pendingRequests,
+        oldestPendingRequest,
+        requestHref,
+    }), [awareness, contentPending, oldestPendingRequest, pendingRequests, requestHref, session, turnStartedAtMs]);
 }

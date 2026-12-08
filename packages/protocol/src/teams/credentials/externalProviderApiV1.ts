@@ -1,10 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { ProviderPublicHeadersV1Schema } from '../../providers/publicHeadersSchema.js';
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS } from '../../providers/safety/limits.js';
-import { ProviderBrokerAdmissionFailureCodeV1Schema, ProviderBrokerApplicationBindingV1Schema, ProviderBrokerRequestFactsV1Schema } from '../../providers/brokerRouteGrantV1.js';
+import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
+import { ProviderBrokerAdmissionFailureCodeV1Schema, ProviderBrokerSourceApplicationBindingV1Schema, ProviderBrokerRequestFactsV1Schema } from '../../providers/brokerRouteGrantV1.js';
 import {
   ProviderBrokerExternalApiKeyRelayBindingV1Schema,
   ProviderBrokerResourceTestRelayBindingV1Schema,
@@ -14,8 +15,10 @@ import { UsageObservationTokensSchema } from '../../usage/usageAnalyticsContract
 import { TeamCredentialSourceBindingV1Schema } from './sourceBindingV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from './usageV1.js';
 
-/** Stable public base URL used by compatible OpenAI and Anthropic clients. */
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1 = '/api/provider-broker/v1' as const;
+export {
+  TEAM_CREDENTIAL_EXTERNAL_PROVIDER_API_BASE_PATH_V1,
+  TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1,
+} from './externalApiCapabilityKindsV1.js';
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_ADMISSION_HTTP_PATH_V1 = '/v1/teams/credential-resources/broker/external/admit' as const;
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_TERMINAL_USAGE_HTTP_PATH_V1 = '/v1/teams/credential-resources/broker/external/terminal-usage' as const;
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 = 'team-credential-external-provider-operation-retire-v1' as const;
@@ -33,21 +36,6 @@ export const TeamCredentialExternalProviderOperationRetireResponseV1Schema = laz
 export type TeamCredentialExternalProviderOperationRetireResponseV1 = z.infer<typeof TeamCredentialExternalProviderOperationRetireResponseV1Schema>;
 export const TEAM_CREDENTIAL_RESOURCE_TEST_ADMISSION_HTTP_PATH_V1 = '/v1/teams/credential-resources/broker/resource-test/admit' as const;
 export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1 = '/__happier/provider-broker/external/v1' as const;
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_RAW_BODY_MAX_BYTES_V1 =
-  PROVIDER_ENDPOINT_SAFETY_LIMITS.maxDecodedBodyBytes;
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_BODY_BASE64_MAX_CHARS_V1 =
-  Math.ceil(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_RAW_BODY_MAX_BYTES_V1 / 3) * 4;
-/** Canonical Provider request metadata/header reserve above the maximally
- * encoded body. The boundary is derived from the shared Provider safety
- * catalog rather than a public-ingress-only byte ceiling. */
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_ENVELOPE_MAX_BYTES_V1 =
-  TEAM_CREDENTIAL_EXTERNAL_PROVIDER_BODY_BASE64_MAX_CHARS_V1
-  + PROVIDER_ENDPOINT_SAFETY_LIMITS.maxUrlChars
-  + PROVIDER_ENDPOINT_SAFETY_LIMITS.maxPublicHeaders * (
-    PROVIDER_ENDPOINT_SAFETY_LIMITS.maxHeaderNameChars
-    + PROVIDER_ENDPOINT_SAFETY_LIMITS.maxHeaderValueChars
-    + 8
-  );
 
 export const TeamCredentialExternalProviderRouteV1Schema = lazyZodSchema(() => z.enum([
   'models',
@@ -82,7 +70,7 @@ export const TeamCredentialExternalProviderCallerV1Schema = lazyZodSchema(() => 
 }));
 export type TeamCredentialExternalProviderCallerV1 = z.infer<typeof TeamCredentialExternalProviderCallerV1Schema>;
 
-const CanonicalRequestBodyBase64V1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_BODY_BASE64_MAX_CHARS_V1), z.refine((value) => {
+const CanonicalRequestBodyBase64V1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.refine((value) => {
   try {
     return encodeBase64(decodeBase64(value, 'base64'), 'base64') === value;
   } catch {
@@ -100,13 +88,6 @@ export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_HTTP_ROUTES_V1 = Object.freeze({
   TeamCredentialExternalProviderRouteV1,
   Readonly<{ method: 'GET' | 'POST'; publicPath: string; providerPath: string; inference: boolean }>
 >>);
-
-/** Exact request-policy protocol families exposed by the public ingress. */
-export const TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1 = Object.freeze([
-  'openai_responses',
-  'openai_chat_completions',
-  'anthropic_messages',
-] as const);
 
 /**
  * Strict Home-edge to broker-application DTO. Machine selection and local
@@ -172,7 +153,7 @@ export const TeamCredentialExternalProviderAdmissionV1Schema = lazyZodSchema(() 
   binding: ProviderBrokerExternalApiKeyRelayBindingV1Schema,
   brokerMachineId: ExternalProviderIdentityV1Schema,
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
-  application: ProviderBrokerApplicationBindingV1Schema,
+  application: ProviderBrokerSourceApplicationBindingV1Schema,
   requestFacts: ProviderBrokerRequestFactsV1Schema,
 }));
 
@@ -183,7 +164,7 @@ export const TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema = l
   binding: ProviderBrokerExternalApiKeyRelayBindingV1Schema,
   brokerMachineId: ExternalProviderIdentityV1Schema,
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
-  application: ProviderBrokerApplicationBindingV1Schema,
+  application: ProviderBrokerSourceApplicationBindingV1Schema,
 }));
 export type TeamCredentialExternalProviderModelCatalogAuthorizationV1 = z.infer<
   typeof TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema
@@ -205,11 +186,13 @@ export const TeamCredentialExternalProviderAdmissionResponseV1Schema = lazyZodSc
     }),
     usageEventId: z.nullable(ExternalProviderIdentityV1Schema),
     terminalRequestId: z.nullable(ExternalProviderIdentityV1Schema),
+    quotaVisible: z.boolean(),
   }),
   z.strictObject({
     ok: z.literal(false),
     reasonCode: z.enum([
       'invalid_request', 'resource_forbidden', 'resource_unavailable', 'resource_changed',
+      CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
       'operation_not_current', 'broker_unavailable', 'team_credential_usage_limit',
       'token_limit_unavailable', 'cost_limit_unavailable', 'duplicate_request',
     ]),
@@ -230,8 +213,8 @@ export type TeamCredentialExternalProviderAdmissionResponseV1 = z.infer<typeof T
  * token block when that route's protocol carries one; otherwise the fact stays
  * `unavailable` and analytics leaves the request's tokens unknown.
  *
- * Cost is deliberately absent: no canonical price exists for these routes, an
- * estimate is not a Team fact, and an omitted field cannot decay into `$0.00`.
+ * Only an explicitly observed request charge may accompany the token fact;
+ * missing cost remains absent, and estimates never cross this boundary.
  * Reuse the canonical UsageEvent token shape so the writer, the personal
  * observation path and this report cannot drift into three token vocabularies.
  */
@@ -244,9 +227,13 @@ export const TeamCredentialExternalProviderTerminalUsageV1Schema = lazyZodSchema
   outcome: z.enum(['succeeded', 'failed', 'cancelled']),
   measurement: z.enum(['reported', 'unavailable']),
   /** The model the Provider actually answered with, when it names one. */
-  actualModelId: z.nullable(z.string().check(z.minLength(1), z.maxLength(PROVIDER_ENDPOINT_SAFETY_LIMITS.maxHeaderValueChars))),
+  actualModelId: z.nullable(z.string().check(z.minLength(1))),
   tokens: z.nullable(UsageObservationTokensSchema),
+  reportedCostUsd: z.optional(z.number().check(z.minimum(0))),
 }).check(z.superRefine((usage, context) => {
+  if (usage.reportedCostUsd !== undefined && (usage.outcome !== 'succeeded' || usage.measurement !== 'reported')) {
+    context.addIssue({ code: 'custom', path: ['reportedCostUsd'], message: 'A reported request charge requires successful terminal usage.' });
+  }
   if ((usage.measurement === 'reported') !== (usage.tokens !== null)) {
     context.addIssue({
       code: 'custom',
@@ -295,8 +282,9 @@ export const TeamCredentialResourceTestAdmissionResponseV1Schema = lazyZodSchema
   z.strictObject({
     ok: z.literal(false),
     reasonCode: z.enum([
+      CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
       'invalid_request', 'resource_forbidden', 'resource_unavailable', 'resource_changed',
-      'operation_not_current', 'broker_unavailable', 'team_credential_usage_limit',
+      'operation_not_current', 'broker_unavailable', 'update_required', 'team_credential_usage_limit',
       'token_limit_unavailable', 'cost_limit_unavailable', 'duplicate_request',
     ]),
     usageLimit: z.optional(TeamCredentialUsageLimitDenialV1Schema),
@@ -310,6 +298,7 @@ export type TeamCredentialResourceTestAdmissionV1 = z.infer<typeof TeamCredentia
 export type TeamCredentialResourceTestAdmissionResponseV1 = z.infer<typeof TeamCredentialResourceTestAdmissionResponseV1Schema>;
 
 export const TeamCredentialExternalProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
+  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
   'invalid_api_key',
   'invalid_request',
   'resource_unavailable',
@@ -326,9 +315,10 @@ export type TeamCredentialExternalProviderErrorCodeV1 = z.infer<typeof TeamCrede
  * Public external API classification remains separate from this exact diagnostic. */
 export const TeamCredentialBrokerApplicationFailureCodeV1Schema = lazyZodSchema(() => z.union([
   ProviderBrokerAdmissionFailureCodeV1Schema,
+  ProviderErrorCodeV1Schema,
   z.enum([
     'source_invalid', 'source_unavailable',
-    'request_malformed', 'route_not_allowed', 'model_not_allowed',
+    'request_malformed', 'route_not_allowed',
     'reasoning_effort_not_allowed', 'request_constraint_unsupported',
     'grant_invalid', 'grant_unknown_key', 'grant_bad_signature', 'grant_expired',
     'grant_not_yet_valid', 'grant_binding_mismatch', 'transport_identity_mismatch',

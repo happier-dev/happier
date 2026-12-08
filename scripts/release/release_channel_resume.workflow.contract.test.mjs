@@ -19,14 +19,15 @@ function context(source) {
   }]));
   for (const [, , , requested] of products) needs.plan.outputs[requested] = 'false';
   Object.assign(needs.plan.outputs, { bump_app: 'none', publish_plugin_sdk: 'false', publish_sdk: 'false' });
-  return { needs, inputs: { dry_run: false, environment: 'preview', deploy_targets: 'website', force_deploy: false, ui_expo_action: 'none', desktop_mode: 'none' } };
+  const steps = Object.fromEntries((source.jobs.plan.steps ?? []).filter((step) => step.id).map((step) => [step.id, { outputs: new Proxy({}, { get: (value, key) => value[key] ?? '' }) }]));
+  return { needs, steps, inputs: { dry_run: false, environment: 'preview', deploy_targets: 'website', force_deploy: false, ui_expo_action: 'none', desktop_mode: 'none' } };
 }
 
 function evaluate(expression, state) {
   if (typeof expression !== 'string') return expression;
-  const body = expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-  return Function('inputs', 'needs', 'always', 'contains', 'format', `return (${body});`)(
-    state.inputs, state.needs, () => true, (value, part) => value.includes(part),
+  const body = expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.*.result', 'Object.values(needs).map(job => job.result)');
+  return Function('inputs', 'needs', 'steps', 'always', 'contains', 'format', `return (${body});`)(
+    state.inputs, state.needs, state.steps, () => true, (value, part) => value.includes(part),
     (pattern, ...args) => pattern.replace(/\{(\d+)\}/g, (_, index) => args[Number(index)]),
   );
 }
@@ -34,7 +35,7 @@ function evaluate(expression, state) {
 test('UI-web publication and status consume the canonical fresh or resumed request decision', () => {
   const source = workflow();
   const state = context(source);
-  state.needs.resolve_resume.outputs.ui_web_requested = 'true';
+  state.steps.resolve_resume.outputs.ui_web_requested = 'true';
   assert.ok(source.jobs.plan.outputs.publish_ui_web_needed, 'UI-web publisher must have an active request producer');
   assert.equal(evaluate(source.jobs.plan.outputs.publish_ui_web_needed, state), true);
   state.needs.plan.outputs.publish_ui_web_needed = 'true';
@@ -56,23 +57,24 @@ test('immutable verification cannot accept a skipped requested product publisher
 test('final verification requires each requested rolling publication or admitted resume and rechecks its mutable ref', () => {
   const source = workflow();
   const verify = source.jobs.release_verify;
+  const identity = verify.steps.find((step) => step.name === 'Verify release candidate identity');
   for (const [product, publisher, promotion, requested] of products) {
     for (const resumed of [false, true]) {
       const state = context(source);
       state.needs.plan.outputs[requested] = 'true';
       state.needs[publisher].outputs.version = '0.3.0-preview.1';
       state.needs[promotion].result = resumed ? 'skipped' : 'success';
-      state.needs.resolve_resume.outputs[`${product}_rolling_complete`] = String(resumed);
+      state.needs.plan.outputs[`resume_${product}_rolling_complete`] = String(resumed);
       assert.equal(evaluate(verify.if, state), true, `${product} resumed=${resumed}`);
-      assert.equal(evaluate(verify.with[`verify_${product}_release`], state), true, `${product} must verify the current rolling ref`);
+      assert.equal(evaluate(identity.env[`VERIFY_${product.toUpperCase()}_RELEASE`], state), true, `${product} must verify the current rolling ref`);
       const productId = product.replace('_', '-');
       const targets = resolveCandidateVerificationTargets({
-        channel: 'preview', versions: { [productId]: evaluate(verify.with[`candidate_${product}_version`], state) ?? '' },
+        channel: 'preview', versions: { [productId]: identity.env[`CANDIDATE_${product.toUpperCase()}_VERSION`] },
         verifyDeploy: { ui: false, server: false, website: false, docs: false },
         verifyRelease: { cli: false, stack: false, server: false, runner: false, 'ui-web': false, [productId]: true },
       });
       assert.deepEqual(targets.tags, [`${productId}-preview`]);
-      state.needs.resolve_resume.outputs[`${product}_rolling_complete`] = 'false';
+      state.needs.plan.outputs[`resume_${product}_rolling_complete`] = 'false';
       state.needs[promotion].result = 'skipped';
       assert.equal(evaluate(verify.if, state), false, `${product} skipped without completion must block verification`);
     }
@@ -83,29 +85,32 @@ test('Runner rolling completion is consumed by promotion and projected into the 
   const source = workflow();
   const state = context(source);
   state.needs.publish_runner_binaries.outputs.version = '0.3.0-preview.1';
-  state.needs.resolve_resume.outputs.runner_rolling_complete = 'true';
+  state.needs.plan.outputs.resume_runner_rolling_complete = 'true';
   assert.equal(evaluate(source.jobs.promote_runner_binaries.if, state), false);
   const projection = source.jobs.release_status.steps.find((step) => step.name === 'Project release status facts');
-  assert.equal(projection.env.RUNNER_ROLLING_RESUME_COMPLETE, '${{ needs.resolve_resume.outputs.runner_rolling_complete }}');
+  assert.equal(projection.env.RUNNER_ROLLING_RESUME_COMPLETE, '${{ needs.plan.outputs.resume_runner_rolling_complete }}');
 });
 
 test('resumed UI work consumes effective plan intent even when UI is absent from current targets', () => {
   const source = workflow();
   const state = context(source);
-  Object.assign(state.needs.resolve_resume.outputs, {
+  Object.assign(state.steps.resolve_resume.outputs, {
     deploy_ui_requested: 'true', deploy_ui_complete: 'false', deploy_ui_intent_recorded: 'true',
     deploy_ui_expo_action: 'ota', deploy_ui_desktop_mode: 'none', deploy_ui_web_requested: 'false', ui_ota_complete: 'true',
   });
-  Object.assign(state.needs.deploy_plan.outputs, {
+  Object.assign(state.needs.plan.outputs, {
     deploy_ui_requested: 'true', deploy_ui_resume_complete: 'false', deploy_ui_web: 'false', deploy_ui_expo_action: 'ota', deploy_ui_desktop_mode: 'none',
   });
+  state.needs.trusted_decisions.outputs.deploy_ui_requested = 'true';
+  state.needs.plan.outputs.resume_ui_ota_complete = 'true';
+  state.needs.plan.outputs.resume_deploy_ui_expo_action = 'ota';
   assert.equal(evaluate(source.jobs.deploy_ui.if, state), true);
   assert.equal(evaluate(source.jobs.deploy_ui.with.ui_ota_complete, state), true);
   const projection = source.jobs.release_status.steps.find((step) => step.name === 'Project release status facts');
-  assert.equal(projection.env.REQUEST_DEPLOY_UI, "${{ needs.deploy_plan.outputs.deploy_ui_requested == 'true' }}");
-  state.needs.resolve_resume.outputs.deploy_ui_complete = 'true';
-  state.needs.resolve_resume.outputs.deploy_ui_intent_recorded = 'false';
-  assert.equal(evaluate(source.jobs.deploy_plan.outputs.deploy_ui_resume_complete, state), false, 'unknown legacy UI intent cannot suppress a requested flow');
+  assert.equal(projection.env.REQUEST_DEPLOY_UI, "${{ needs.trusted_decisions.outputs.deploy_ui_requested == 'true' }}");
+  state.steps.resolve_resume.outputs.deploy_ui_complete = 'true';
+  state.steps.resolve_resume.outputs.deploy_ui_intent_recorded = 'false';
+  assert.equal(evaluate(source.jobs.plan.outputs.deploy_ui_resume_complete, state), false, 'unknown legacy UI intent cannot suppress a requested flow');
 });
 
 test('a fresh preview mobile or desktop request runs the canonical UI intent producer', () => {
@@ -113,7 +118,8 @@ test('a fresh preview mobile or desktop request runs the canonical UI intent pro
   const state = context(source);
   state.inputs.deploy_targets = 'ui';
   state.inputs.ui_expo_action = 'ota';
-  assert.equal(evaluate(source.jobs.deploy_plan.if, state), true);
+  state.steps.deploy_plan = { outputs: { deploy_ui_needed: 'true' } };
+  assert.equal(evaluate(source.jobs.trusted_decisions.outputs.deploy_ui_requested, state), true);
 });
 
 test('every channel job reads outputs only from existing directly declared dependencies', () => {
@@ -138,7 +144,8 @@ test('rolling verification receives retained versions solely from the admitted r
   const identity = verifier.jobs.verify_candidate_identity.steps.find((step) => step.name === 'Verify release candidate identity');
   for (const product of ['cli', 'stack', 'server', 'runner']) {
     const input = `retained_${product}_version`;
-    assert.equal(source.jobs.release_verify.with[input], `\${{ needs.resolve_resume.outputs.${product}_version }}`);
+    const rolling = source.jobs.release_verify.steps.find((step) => step.name === 'Verify release candidate identity');
+    assert.equal(rolling.env[`RETAINED_${product.toUpperCase()}_VERSION`], `\${{ needs.plan.outputs.resume_${product}_version }}`);
     assert.equal(verifier.on.workflow_call.inputs[input]?.default, '');
     assert.equal(identity.env[`RETAINED_${product.toUpperCase()}_VERSION`], `\${{ inputs.${input} }}`);
     assert.ok(identity.run.includes(`--retained-${product}-version`));

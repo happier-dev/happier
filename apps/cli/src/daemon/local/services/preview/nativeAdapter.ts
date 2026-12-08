@@ -5,6 +5,8 @@ import { proxyLocalServicePreviewHttpRequest, type LocalServicePreviewTunnelStre
 import { proxyLocalServicePreviewWebSocketUpgrade } from '@happier-dev/peer-mediation/localServices/preview/websocketAdapter';
 import { createLocalServicePreviewUpgradeClient, writeLocalServicePreviewUpgradeError } from '@happier-dev/peer-mediation/localServices/preview/upgradeClient';
 import { writeLocalServicePreviewDownstream } from '@happier-dev/peer-mediation/localServices/preview/downstream';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 
 function requestLocation(target: string | undefined): URL | null {
     try { return new URL(target ?? '/', 'http://127.0.0.1'); }
@@ -15,17 +17,21 @@ function requestLocation(target: string | undefined): URL | null {
 export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
     preview: LocalServicePreviewResourceV1;
     signal: AbortSignal;
+    externalProtocol?: 'http' | 'https';
+    resolvePreview(): Promise<LocalServicePreviewResourceV1>;
 }>): Promise<Readonly<{ port: number; close: () => Promise<void> }>> {
     input.signal.throwIfAborted();
     const sockets = new Set<Socket>();
     const track = (socket: Socket) => {
         sockets.add(socket);
-        socket.on('error', () => undefined);
+        socket.on('error', error => logger.warnLocalFile('[local-service] Preview socket failed',
+            projectActionFailureCauseV1(error, 'local_service.preview.socket', { allowUnknownErrorCode: false })));
         socket.once('close', () => sockets.delete(socket));
     };
     let nextStreamId = 0;
     const openTunnel = async (): Promise<LocalServicePreviewTunnelStream> => {
         input.signal.throwIfAborted();
+        await input.resolvePreview();
         const socket = connect({ host: input.preview.target.host, port: input.preview.target.port, allowHalfOpen: true });
         track(socket);
         await new Promise<void>((resolve, reject) => {
@@ -34,7 +40,10 @@ export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
             socket.once('close', onClose);
             socket.once('connect', () => { socket.off('error', reject); socket.off('close', onClose); resolve(); });
         });
-        input.signal.throwIfAborted();
+        try {
+            input.signal.throwIfAborted();
+            await input.resolvePreview();
+        } catch (error) { socket.destroy(); throw error; }
         const close = () => socket.destroy();
         return {
             tunnelId: input.preview.previewId, substreamId: String(++nextStreamId),
@@ -53,7 +62,7 @@ export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
         void proxyLocalServicePreviewHttpRequest({
             preview: input.preview,
             request: { method: request.method ?? 'GET', path: location.pathname, search: location.search,
-                headers: request.headers, body: request, signal: abort.signal, externalProtocol: 'http' },
+                headers: request.headers, body: request, signal: abort.signal, externalProtocol: input.externalProtocol ?? 'http' },
             response: {
                 writeHead: (status, message, headers) => {
                     const outgoingHeaders: Record<string, string | string[]> = {};
@@ -79,7 +88,7 @@ export async function startLocalServicePreviewNativeAdapter(input: Readonly<{
         void proxyLocalServicePreviewWebSocketUpgrade({
             preview: input.preview,
             request: { path: location.pathname, search: location.search, headers: request.headers,
-                rawHeaders: request.rawHeaders, head, client: createLocalServicePreviewUpgradeClient(socket), externalProtocol: 'http' },
+                rawHeaders: request.rawHeaders, head, client: createLocalServicePreviewUpgradeClient(socket), externalProtocol: input.externalProtocol ?? 'http' },
             openTunnel,
         }).catch(() => socket.destroy());
     });

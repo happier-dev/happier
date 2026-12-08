@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// The worker's first import loads the full storage and B2 runtime in this suite.
+vi.setConfig({ testTimeout: 60_000 });
+
 const maybeCaptureSentryMonitorCheckIn = vi.fn(async ({ run }: { run: () => Promise<void> }) => {
     await run();
 });
@@ -54,11 +57,12 @@ function createPolicy(intervalMs: number) {
         domains: {
             sessions: { mode: 'keep_forever' },
             sessionSidechainMessages: { mode: 'keep_forever' },
+            toolOutputs: { mode: 'keep_forever' },
             accountChanges: { mode: 'keep_forever' },
             usageEvents: { mode: 'keep_forever' },
+            providerAccountUsageHistory: { mode: 'keep_forever' },
             voiceSessionLeases: { mode: 'delete_older_than', days: 7 },
             userFeedItems: { mode: 'keep_forever' },
-            sessionShareAccessLogs: { mode: 'keep_forever' },
             publicShareAccessLogs: { mode: 'keep_forever' },
             terminalAuthRequests: { mode: 'keep_forever' },
             accountAuthRequests: { mode: 'keep_forever' },
@@ -68,6 +72,7 @@ function createPolicy(intervalMs: number) {
             automationRuns: { mode: 'keep_forever' },
             automationRunEvents: { mode: 'keep_forever' },
             homeAdministrationEvents: { mode: 'keep_forever' },
+            reviews: { mode: 'keep_forever' },
         },
     };
 }
@@ -114,6 +119,32 @@ describe('startRetentionWorker', () => {
 
         expect(acquireRetentionSweepLock).toHaveBeenCalledTimes(2);
         expect(runRetentionSweep).toHaveBeenCalledTimes(1);
+        worker?.stop();
+    });
+
+    it('does not materialize costs when another replica owns the sweep lock', async () => {
+        readRetentionPolicyFromEnv.mockReturnValue(createPolicy(15_000));
+        acquireRetentionSweepLock.mockResolvedValue(null);
+        const { startRetentionWorker } = await import('./startRetentionWorker');
+        const worker = startRetentionWorker({ readEnv: async () => ({ HAPPIER_PLANS__CONFIG: 'cloud' }) });
+        for (let i = 0; i < 4; i++) await Promise.resolve();
+        expect(acquireRetentionSweepLock).toHaveBeenCalledTimes(1);
+        expect(logRetentionSweepFailed).not.toHaveBeenCalled();
+        worker.stop();
+    });
+
+    it('reclaims SQLite free pages inside each retention sweep instead of on its own timer', async () => {
+        readRetentionPolicyFromEnv.mockReturnValue(createPolicy(60 * 60 * 1000));
+        const reclaimStorage = vi.fn(async () => {});
+
+        const { startRetentionWorker } = await import('./startRetentionWorker');
+        const worker = startRetentionWorker({ readEnv, reclaimStorage });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reclaimStorage).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+        expect(reclaimStorage).toHaveBeenCalledTimes(2);
+        expect(runRetentionSweep).toHaveBeenCalledTimes(2);
         worker?.stop();
     });
 

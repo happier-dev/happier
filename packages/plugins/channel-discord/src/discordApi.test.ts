@@ -18,6 +18,145 @@ function response(value: unknown, status = 200) {
 }
 
 describe('Discord Gateway Bot snapshot', () => {
+  it('creates one multipart message with selected channel text and chart bytes', async () => {
+    const request = vi.fn(async (input: { url: string; headers?: Readonly<Record<string, string>>; body?: Uint8Array }) => {
+      expect(new URL(input.url).pathname).toBe('/api/v10/channels/301/messages');
+      expect(input.headers?.['content-type']).toMatch(/^multipart\/form-data; boundary=/u);
+      const body = new TextDecoder().decode(input.body);
+      expect(body).toContain('name="payload_json"');
+      expect(body).toContain('name="files[0]"; filename="chart.png"');
+      expect(body).toContain('"content":"Report"');
+      return response({ id: '601', channel_id: '301' });
+    });
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.sendMessage({ channelId: '301', payload: { content: 'Report', allowed_mentions: { parse: [] } },
+      attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }))
+      .resolves.toEqual({ kind: 'sent', messageId: '601', channelId: '301' });
+    expect(request).toHaveBeenCalledOnce();
+  });
+  it('retains a safe send failure cause without replaying an uncertain effect', async () => {
+    const privateDetails = 'private-token-and-message';
+    const warn = vi.fn();
+    const request = vi.fn(async () => { throw Object.assign(new Error(privateDetails), { code: 'ECONNRESET' }); });
+    const api = createDiscordBotApi({ token: privateDetails, http: { request }, logger: { warn } });
+    await expect(api.sendMessage({ channelId: '301', payload: { content: privateDetails, allowed_mentions: { parse: [] } } }))
+      .resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.any(String), { failureCause: expect.objectContaining({ errorCode: 'ECONNRESET' }) });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(privateDetails);
+  });
+
+  it('pages every bot guild and discovers supported guild channels and active threads', async () => {
+    const requests: URL[] = [];
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { async request(input) {
+      const url = new URL(input.url);
+      requests.push(url);
+      if (url.pathname.endsWith('/users/@me/guilds')) {
+        return response(url.searchParams.has('after') ? [{ id: '201' }] : Array.from({ length: 200 }, (_, index) => ({ id: String(index + 1) })));
+      }
+      if (url.pathname.endsWith('/channels')) return response([
+        { id: '301', type: 0, name: 'General', permission_overwrites: [] },
+        { id: '302', type: 2, name: 'Voice' },
+      ]);
+      if (url.pathname.endsWith('/threads/active')) return response({ threads: [{ id: '303', type: 11, name: 'Review', parent_id: '301' }], members: [] });
+      throw new Error(`Unexpected Discord path: ${url.pathname}`);
+    } } });
+    await expect(api.listGuilds()).resolves.toEqual(Array.from({ length: 201 }, (_, index) => String(index + 1)));
+    expect(requests.map(url => url.search)).toEqual(['?limit=200', '?limit=200&after=200']);
+    await expect(api.getGuildChannels({ guildId: '201' })).resolves.toEqual([
+      { channelId: '301', kind: 'shared', label: 'General', guildId: '201', permissionOverwrites: [] },
+    ]);
+    await expect(api.getGuildActiveThreads({ guildId: '201' })).resolves.toEqual([
+      { channelId: '303', kind: 'thread', label: 'Review', guildId: '201', parentChannelId: '301' },
+    ]);
+  });
+
+  it.each([
+    { name: 'malformed guild list', body: {}, read: (api: ReturnType<typeof createDiscordBotApi>) => api.listGuilds() },
+    { name: 'cross-guild channel', body: [{ id: '301', type: 0, guild_id: 'another-guild' }], read: (api: ReturnType<typeof createDiscordBotApi>) => api.getGuildChannels({ guildId: 'guild-1' }) },
+    { name: 'malformed active-thread envelope', body: [], read: (api: ReturnType<typeof createDiscordBotApi>) => api.getGuildActiveThreads({ guildId: 'guild-1' }) },
+  ])('keeps $name distinct from an empty discovery result', async ({ body, read }) => {
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { request: async () => response(body) } });
+    await expect(read(api)).resolves.toMatchObject({ kind: 'notReady', reason: 'invalidConfiguration' });
+  });
+
+  it('creates an explicitly public thread without a starter message and verifies its parent', async () => {
+    const requests: { url: string; body?: Uint8Array }[] = [];
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { async request(input) {
+      requests.push(input);
+      return response({ id: 'thread-1', type: 11, parent_id: 'parent-1', name: 'Brief' }, 201);
+    } } });
+    await expect(api.createThread({ channelId: 'parent-1', name: 'Brief' }))
+      .resolves.toEqual({ kind: 'created', channelId: 'thread-1' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe('https://discord.com/api/v10/channels/parent-1/threads');
+    expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toEqual({ name: 'Brief', type: 11 });
+  });
+
+  it.each([
+    { status: 403, body: { code: 50013, message: 'Missing Permissions' }, expected: { kind: 'notSent', retry: 'never' } },
+    { status: 429, body: { retry_after: 9 }, expected: { kind: 'notSent', retry: 'after', retryAfterMs: 9000 } },
+    { status: 503, body: {}, expected: { kind: 'outcomeUnknown' } },
+    { status: 201, body: { id: 'thread-1', type: 12, parent_id: 'other' }, expected: { kind: 'outcomeUnknown' } },
+  ])('classifies native thread creation without retrying HTTP ($status)', async ({ status, body, expected }) => {
+    const request = vi.fn(async () => response(body, status));
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.createThread({ channelId: 'parent-1', name: 'Brief' })).resolves.toMatchObject(expected);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('accepts the native 100-code-point thread name boundary and rejects longer names before HTTP', async () => {
+    const request = vi.fn(async () => response({ id: 'thread-1', type: 11, parent_id: 'parent-1' }, 201));
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.createThread({ channelId: 'parent-1', name: '🦉'.repeat(100) }))
+      .resolves.toEqual({ kind: 'created', channelId: 'thread-1' });
+    await expect(api.createThread({ channelId: 'parent-1', name: '🦉'.repeat(101) }))
+      .resolves.toMatchObject({ kind: 'notSent', retry: 'never' });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('accepts a slow REST response while the caller remains active', async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const api = createDiscordBotApi({ token: 'bot-token', http: {
+        request(input, options) {
+          expect(options?.signal).toBe(controller.signal);
+          return new Promise((resolve, reject) => {
+            const responseTimer = setTimeout(() => resolve(response({
+              url: 'wss://gateway.discord.gg', shards: 1,
+              session_start_limit: { total: 1_000, remaining: 1_000, reset_after: 0, max_concurrency: 1 },
+            })), 15_001);
+            if (input.timeoutMs !== undefined) setTimeout(() => {
+              clearTimeout(responseTimer);
+              reject(new Error('HTTP deadline exceeded'));
+            }, input.timeoutMs);
+          });
+        },
+      } });
+      const result = api.getGatewayBot({ signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(15_001);
+      await expect(result).resolves.toMatchObject({ gatewayUrl: 'wss://gateway.discord.gg/?v=10&encoding=json' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels an outstanding REST request with its caller', async () => {
+    const controller = new AbortController();
+    const cancelled = new Error('connection retired');
+    const api = createDiscordBotApi({ token: 'bot-token', http: {
+      request(_input, options) {
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+        });
+      },
+    } });
+    const result = api.getGatewayBot({ signal: controller.signal });
+    controller.abort(cancelled);
+    await expect(result).rejects.toBe(cancelled);
+  });
+
   it('does not convert retired HTTP host generations into retryable Discord network failures', async () => {
     const error = new PluginError({ code: 'plugin_final_generation_retired', message: 'Retired HTTP host' });
     const api = createDiscordBotApi({ token: 'bot-token', http: { request: async () => { throw error; } } });
@@ -192,12 +331,18 @@ describe('Discord channel lookup', () => {
       http: { request: vi.fn(async () => response({ message: 'Unknown Channel' }, 404)) },
     });
     await expect(absent.getChannel({ channelId: 'channel-1' })).resolves.toBeNull();
+    const unsupported = createDiscordBotApi({
+      token: 'bot-token',
+      http: { request: vi.fn(async () => response({ id: 'channel-1', type: 2 })) },
+    });
+    await expect(unsupported.getChannel({ channelId: 'channel-1' })).resolves.toMatchObject({
+      kind: 'notReady', reason: 'unsupported',
+    });
 
     const malformedResponses = [
       ['mismatched channel id', { id: 'other-channel', type: 1 }],
       ['missing channel id', { type: 1 }],
       ['missing channel type', { id: 'channel-1' }],
-      ['unsupported channel type', { id: 'channel-1', type: 2 }],
       ['thread without a usable parent', { id: 'channel-1', type: 11, parent_id: '' }],
       [
         'malformed permission overwrites',
@@ -217,5 +362,36 @@ describe('Discord channel lookup', () => {
         diagnostic: 'Discord returned an invalid channel response.',
       });
     }
+  });
+});
+
+describe('Discord identity concurrency', () => {
+  it('fetches /oauth2/applications/@me and /users/@me in parallel', async () => {
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const api = createDiscordBotApi({
+      token: 'bot-token',
+      http: {
+        request: vi.fn(async (input) => {
+          inFlight += 1;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          inFlight -= 1;
+          if (input.url.endsWith('/oauth2/applications/@me')) {
+            return response({ id: 'app-1', flags: 1 << 18 });
+          }
+          if (input.url.endsWith('/users/@me')) {
+            return response({ id: 'bot-1', username: 'Happier', bot: true });
+          }
+          throw new Error(`Unexpected URL: ${input.url}`);
+        }),
+      },
+    });
+    await expect(api.getIdentity()).resolves.toMatchObject({
+      applicationId: 'app-1',
+      botUserId: 'bot-1',
+      botLabel: 'Happier',
+    });
+    expect(maxConcurrent).toBe(2);
   });
 });

@@ -14,6 +14,8 @@ export type ReviewWalkthroughTranslations = {
     tailDescription: string;
     inContext: string;
     fromReviewAt: (params: Readonly<{ time: string }>) => string;
+    /** An opened finding's earlier appearance: the earlier Review by name when known, and how long ago. */
+    alsoInReview: (params: Readonly<{ title: string | null; time: string }>) => string;
     reviewLabel: string;
     enginesOf: (params: Readonly<{ count: number; total: number }>) => string;
     enginesFinished: (params: Count) => string;
@@ -49,6 +51,7 @@ export type ReviewWalkthroughTranslations = {
         selected: (params: Count) => string;
         loadingEngines: string;
         noEngines: string;
+        moreEngines: (params: Readonly<{ count: number; machine: string | null }>) => string;
         findingsOnly: string;
         changes: string;
         instructions: string;
@@ -63,6 +66,216 @@ export type ReviewWalkthroughTranslations = {
         noNarrator: string;
         footerReviewThenWalkthrough: string;
         footerHandover: (params: Readonly<{ reviewer: string; narrator: string }>) => string;
+        walkMeThroughAfter: string;
+        findingsOnlyChoice: string;
+    };
+    start: {
+        scopeRepositoryOnly: string;
+        scopeChangesOnly: string;
+        whoReviews: string;
+        step: (params: Readonly<{ n: number; title: string }>) => string;
+        kindReview: string;
+        kindVerify: string;
+        checksFindingsOf: (params: Readonly<{ n: number }>) => string;
+        reviewsSameChanges: string;
+        stepNew: string;
+        stepOptions: (params: Readonly<{ n: number }>) => string;
+        removeStep: string;
+        addStep: string;
+        addStepLine: (params: Readonly<{ n: number }>) => string;
+        addPanelMember: string;
+        focus: string;
+        focusPlaceholder: string;
+        focusVerifyPlaceholder: string;
+        moreReviewers: (params: Count) => string;
+        noReviewers: string;
+        then: string;
+        reportOnly: string;
+        fixInSession: string;
+        walkMeThrough: string;
+        walkMeThroughLine: string;
+        advanced: string;
+        advancedContents: string;
+        advancedContentsWithCost: string;
+        keysAndAccounts: string;
+        costEstimate: string;
+        acceptEstimate: (params: Readonly<{ engine: string; estimate: string }>) => string;
+        billedTo: (params: Readonly<{ engine: string }>) => string;
+        includeTranscript: string;
+        includeTranscriptLine: string;
+        sheetDescription: string;
+        subjectPending: string;
+        subjectPendingLine: string;
+        subjectStaged: string;
+        subjectStagedLine: string;
+        subjectAll: string;
+        subjectAllLine: string;
+        subjectBranch: string;
+        subjectBranchLine: string;
+        compareWith: string;
+        chooseBranch: string;
+    };
+    collection: {
+        needsYourDecision: string;
+        /** The Reviews page's purpose line. */
+        description: string;
+        /** Home's short Reviews list opens the whole collection. */
+        showAll: (params: Count) => string;
+        caughtUp: string;
+        columnEmpty: string;
+        noneOpenTitle: string;
+        noneOpenDescription: string;
+        noProject: string;
+        search: string;
+        filteredWithinLoaded: string;
+        rowOptions: string;
+        addToSpace: (params: Readonly<{ space: string }>) => string;
+        removeFromSpace: string;
+        fieldSubject: string;
+        fieldState: string;
+        fieldSource: string;
+        fieldPending: string;
+        subjectComparison: string;
+        subjectPullRequest: string;
+        subjectRepository: string;
+        stateRunning: string;
+        stateCompleted: string;
+        statePartial: string;
+        stateFailed: string;
+        stateCancelled: string;
+        sourceDirect: string;
+        sourceWorkflow: string;
+        pendingFacet: string;
+    };
+    detail: {
+        tabFindings: string;
+        tabChanges: string;
+        tabRuns: string;
+        tabActivity: string;
+        historyEarlierRuns: (params: Count) => string;
+        seenBefore: string;
+        /** Where an opened finding sits in the Review ("3 of 6"), on its pushed phone page. */
+        findingPosition: (params: Readonly<{ index: number; total: number }>) => string;
+        newInRound: (params: Readonly<{ round: number }>) => string;
+        stillThere: string;
+        notFoundInRound: (params: Readonly<{ round: number }>) => string;
+        preExisting: string;
+        historyNewSincePrevious: string;
+        historyOpenElsewhere: (params: Count) => string;
+        historyNotFoundThisTime: string;
+        openReview: string;
+        emptyTitle: string;
+        emptyReason: string;
+        startReview: string;
+        reviewHabitTitle: string;
+        reviewHabitEachTurn: string;
+        reviewHabitEachTurnDescription: string;
+        reviewHabitOffDescription: string;
+        reviewHabitReviewers: string;
+        reviewHabitReviewersDetail: string;
+        reviewHabitReviewersOn: (params: Readonly<{ reviewer: string }>) => string;
+        reviewAfterEachTurn: string;
+        reviewSuggestionUnreviewed: (params: Count) => string;
+        reviewSuggestionReviewThem: (params: Count) => string;
+        round: (params: Readonly<{ round: number }>) => string;
+        rounds: string;
+        failedTitle: string;
+        unreadable: string;
+        reviewersCount: (params: Count) => string;
+        people: string;
+        you: string;
+        verdictApproved: string;
+        verdictChangesRequested: string;
+        verdictCommented: string;
+        requestedFromYou: string;
+        waitingForYou: string;
+        required: string;
+        optional: string;
+        glanceRunning: string;
+        glanceFailed: string;
+        glanceToDecide: (params: Count) => string;
+        quality: (params: Readonly<{ score: number }>) => string;
+        qualityOutOf: (params: Readonly<{ score: number }>) => string;
+        qualityLowest: (params: Count) => string;
+        qualityMedian: (params: Count) => string;
+        qualityShowAll: string;
+        qualityShowReason: string;
+        qualityNoScore: string;
+        qualityCoverage: (params: Readonly<{ count: number; total: number }>) => string;
+        qualityPartial: string;
+        qualityShowLess: string;
+        glanceAllDecided: string;
+        glanceNoFindings: string;
+        glancePartialNoFindings: string;
+        findingsEmpty: string;
+        findingNoDetails: string;
+        findingNoDetailsAt: (params: Readonly<{ location: string }>) => string;
+        findingUnreadable: string;
+        findingRedacted: string;
+        showInChanges: string;
+        findingsCount: (params: Count) => string;
+        startedAt: (params: Readonly<{ time: string }>) => string;
+        submitReview: string;
+        submitTitle: string;
+        approve: string;
+        requestChanges: string;
+        comment: string;
+        summaryPlaceholder: string;
+        newRound: string;
+        copyFixPrompt: string;
+        newRoundDescription: string;
+        newRoundNote: (params: Readonly<{ round: number }>) => string;
+        startRound: string;
+        continuesSession: string;
+        startsFresh: string;
+        askedAgain: string;
+        needsAccess: string;
+        noRuns: string;
+        workflowRun: string;
+        reviewerRun: (params: Count) => string;
+        fixed: string;
+        fixedIn: (params: Readonly<{ sha: string }>) => string;
+        retryReviewer: (params: Readonly<{ name: string }>) => string;
+        retryReviewerUnavailable: string;
+        retryRoundDescription: string;
+        reviewerInStep: (params: Readonly<{ name: string; step: number }>) => string;
+        reviewerOrdinal: (params: Readonly<{ name: string; count: number }>) => string;
+        reviewerDidntFinish: string;
+        retryUnfinished: (params: Count) => string;
+        retryRoundDescriptionMany: string;
+        retryRoundDescriptionAll: string;
+        reasonLaunchFailed: string;
+        reasonStopped: string;
+        reasonFindingsNotSaved: string;
+        reasonStoppedEarly: string;
+        reasonNoResult: string;
+        suggestedFix: string;
+        revisionAt: string;
+        runningSince: (params: Readonly<{ time: string }>) => string;
+        findingsNoneYet: string;
+        checkingReviewer: string;
+        reviewers: string;
+        reviewersReadRepository: string;
+        reviewersReadComparison: string;
+        reviewersReadPullRequest: string;
+        fixedCount: (params: Count) => string;
+        reviewersDidntFinish: (params: Readonly<{ names: string; count: number }>) => string;
+        reviewersFinishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        reviewerCoverageUnavailable: string;
+        eventDecided: (params: Readonly<{ decision: string; title: string }>) => string;
+        eventFixed: (params: Readonly<{ title: string }>) => string;
+        eventApproved: string;
+        eventRequestedChanges: string;
+        eventCommented: string;
+        eventRunFinished: string;
+        eventRunFinishedWith: (params: Count) => string;
+        eventRunDidntFinish: string;
+        eventRoundStarted: (params: Readonly<{ round: number }>) => string;
+        eventRoundFinished: (params: Readonly<{ round: number }>) => string;
+        eventRoundPartial: (params: Readonly<{ round: number }>) => string;
+        eventRoundFailed: (params: Readonly<{ round: number }>) => string;
+        noMachineTitle: string;
+        noMachineReason: string;
     };
     generated: {
         continues: (params: Readonly<{ model: string }>) => string;
@@ -103,6 +316,7 @@ export const en: ReviewWalkthroughTranslations = {
     tailDescription: 'Kept here so nothing disappears when its lines can’t be placed.',
     inContext: 'in context',
     fromReviewAt: ({ time }) => `from the ${time} review`,
+    alsoInReview: ({ title, time }) => (title ? `Also in ${title} · ${time} ago` : `Also in an earlier review · ${time} ago`),
     reviewLabel: 'Review:',
     enginesOf: ({ count, total }) => `${count} of ${total}`,
     enginesFinished: ({ count }) => count === 1 ? 'engine finished' : 'engines finished',
@@ -141,6 +355,9 @@ export const en: ReviewWalkthroughTranslations = {
         selected: ({ count }) => `${count} selected`,
         loadingEngines: 'Finding review engines…',
         noEngines: 'No review engine can run on this Session’s machine.',
+        moreEngines: ({ count, machine }) => count === 1
+            ? (machine ? `1 more agent isn’t set up on ${machine}` : '1 more agent isn’t set up here')
+            : (machine ? `${count} more agents aren’t set up on ${machine}` : `${count} more agents aren’t set up here`),
         findingsOnly: 'findings only',
         changes: 'Changes',
         instructions: 'Instructions',
@@ -155,6 +372,213 @@ export const en: ReviewWalkthroughTranslations = {
         noNarrator: 'None of these engines can write a walkthrough. Add a model engine, or turn the walkthrough off.',
         footerReviewThenWalkthrough: 'Reviewing, then writing the walkthrough',
         footerHandover: ({ reviewer, narrator }) => `${reviewer} reviews · ${narrator} writes`,
+        walkMeThroughAfter: 'Walk me through after',
+        findingsOnlyChoice: 'Findings only',
+    },
+    start: {
+        scopeRepositoryOnly: 'Whole repository only. Start it from a Hunt.',
+        scopeChangesOnly: 'Reviews changes, not the whole repository.',
+        whoReviews: 'Who reviews',
+        step: ({ n, title }) => `Step ${n} · ${title}`,
+        kindReview: 'Review the changes',
+        kindVerify: 'Double-check',
+        checksFindingsOf: ({ n }) => `Checks the findings from step ${n}`,
+        reviewsSameChanges: 'Reviews the same changes',
+        stepNew: 'New',
+        stepOptions: ({ n }) => `Step ${n} options`,
+        removeStep: 'Remove this step',
+        addStep: 'Add a step',
+        addStepLine: ({ n }) => `Runs after step ${n}, on its findings or the same changes`,
+        addPanelMember: 'Add a panel member',
+        focus: 'Focus',
+        focusPlaceholder: 'Anything the reviewers should look at first',
+        focusVerifyPlaceholder: 'How to check them (optional)',
+        moreReviewers: ({ count }) => `+${count}`,
+        noReviewers: 'No reviewers yet',
+        then: 'Then',
+        reportOnly: 'Report only',
+        fixInSession: 'Fix in this session',
+        walkMeThrough: 'Walk me through it',
+        walkMeThroughLine: 'A guided tour of the changes, in reading order.',
+        advanced: 'Advanced',
+        advancedContents: 'Narrator, keys and accounts',
+        advancedContentsWithCost: 'Narrator, keys and accounts, cost estimate',
+        keysAndAccounts: 'Keys and accounts',
+        costEstimate: 'Cost estimate',
+        acceptEstimate: ({ engine, estimate }) => `Accept ${engine}’s ${estimate} estimate`,
+        billedTo: ({ engine }) => `Billed to your ${engine} account, not to Happier.`,
+        includeTranscript: 'Include the session’s transcript',
+        includeTranscriptLine: 'Every reviewer in this step reads the conversation as well as the changes.',
+        sheetDescription: 'Reviewers read the changes without editing them, and report here.',
+        subjectPending: 'Pending changes',
+        subjectPendingLine: 'Not committed yet',
+        subjectStaged: 'Staged changes',
+        subjectStagedLine: 'Included in the next commit',
+        subjectAll: 'All changes',
+        subjectAllLine: 'Staged and pending',
+        subjectBranch: 'A branch',
+        subjectBranchLine: 'Its commits, compared with another branch',
+        compareWith: 'Compare with',
+        chooseBranch: 'Choose a branch',
+    },
+    collection: {
+        needsYourDecision: 'Needs your decision',
+        description: 'What your agents changed, checked before it ships.',
+        showAll: ({ count }) => `Show all ${count}`,
+        caughtUp: 'Nothing needs your decision',
+        columnEmpty: "Reviews you start, and the ones automations start, show here.",
+        noneOpenTitle: 'No review open',
+        noneOpenDescription: 'Choose one from the list, or start a review.',
+        noProject: 'Without a project',
+        search: 'Search reviews',
+        filteredWithinLoaded: 'Filtered within the loaded reviews',
+        rowOptions: 'Review options',
+        addToSpace: ({ space }) => `Add to ${space}`,
+        removeFromSpace: 'Remove from this space',
+        fieldSubject: 'What',
+        fieldState: 'State',
+        fieldSource: 'Started',
+        fieldPending: 'Pending',
+        subjectComparison: 'Changes',
+        subjectPullRequest: 'Pull request',
+        subjectRepository: 'Whole repository',
+        stateRunning: 'Running',
+        stateCompleted: 'Finished',
+        statePartial: 'Partial',
+        stateFailed: 'Couldn’t finish',
+        stateCancelled: 'Stopped',
+        sourceDirect: 'Directly',
+        sourceWorkflow: 'From a workflow',
+        pendingFacet: 'Pending',
+    },
+    detail: {
+        tabFindings: 'Findings',
+        tabChanges: 'Changes',
+        tabRuns: 'Runs',
+        tabActivity: 'Activity',
+        historyEarlierRuns: ({ count }) => count === 1 ? 'Also in 1 earlier run' : `Also in ${count} earlier runs`,
+        seenBefore: 'Seen before',
+        findingPosition: ({ index, total }) => `${index} of ${total}`,
+        newInRound: ({ round }) => `New in round ${round}`,
+        stillThere: 'Still there',
+        notFoundInRound: ({ round }) => `Not found in round ${round}`,
+        preExisting: 'Was there before these changes',
+        historyNewSincePrevious: 'New since the last run',
+        historyOpenElsewhere: ({ count }) => count === 1 ? 'Open in 1 other review' : `Open in ${count} other reviews`,
+        historyNotFoundThisTime: 'Not found this time',
+        openReview: 'Open review',
+        emptyTitle: 'No reviews yet',
+        emptyReason: 'Ask reviewers to check a session, a branch or a pull request before you merge. Findings land here, and fixes go back to a session.',
+        startReview: 'Start a review',
+        reviewHabitTitle: 'Review my changes',
+        reviewHabitEachTurn: 'Each turn',
+        reviewHabitEachTurnDescription: 'A review when a turn ends with changes.',
+        reviewHabitOffDescription: 'You can still start one any time.',
+        reviewHabitReviewers: 'Who reviews',
+        reviewHabitReviewersDetail: 'Findings land in Reviews',
+        reviewHabitReviewersOn: ({ reviewer }: { reviewer: string }) => `${reviewer} · findings land in Reviews`,
+        reviewAfterEachTurn: 'Review after each turn',
+        reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 changed file hasn\'t been reviewed.' : `${count} changed files haven\'t been reviewed.`,
+        reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Review it' : 'Review them',
+        round: ({ round }) => `Round ${round}`,
+        rounds: 'Rounds',
+        failedTitle: 'This review didn’t open',
+        unreadable: 'This review’s record can’t be read on this device.',
+        reviewersCount: ({ count }) => count === 1 ? '1 reviewer' : `${count} reviewers`,
+        people: 'People',
+        you: 'You',
+        verdictApproved: 'Approved',
+        verdictChangesRequested: 'Changes requested',
+        verdictCommented: 'Commented',
+        requestedFromYou: 'Review requested from you',
+        waitingForYou: 'Waiting for you',
+        required: 'Required',
+        optional: 'Optional',
+        glanceRunning: 'Reviewing…',
+        glanceFailed: 'The review couldn’t finish',
+        glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
+        quality: ({ score }) => `Quality ${score}/5`,
+        qualityOutOf: ({ score }) => `${score}/5`,
+        qualityLowest: ({ count }) => (count === 1 ? 'From 1 reviewer' : `Lowest of ${count} reviewers`),
+        qualityMedian: ({ count }) => (count === 1 ? 'From 1 reviewer' : `Median of ${count} reviewers`),
+        qualityShowAll: 'Show all',
+        qualityShowReason: 'Show reason',
+        qualityNoScore: 'No overall score',
+        qualityCoverage: ({ count, total }) => `${count} of ${total} reviewers scored`,
+        qualityPartial: 'Not every reviewer finished',
+        qualityShowLess: 'Show less',
+        glanceAllDecided: 'Every finding is decided',
+        glanceNoFindings: 'Nothing to fix',
+        glancePartialNoFindings: 'Didn’t finish · no findings yet',
+        findingsEmpty: 'No findings in this round',
+        findingNoDetails: 'A finding has no details',
+        findingNoDetailsAt: ({ location }) => `The finding at ${location} has no details`,
+        findingUnreadable: 'Couldn’t read a finding',
+        findingRedacted: 'A finding was redacted',
+        showInChanges: 'Show in Changes',
+        findingsCount: ({ count }) => count === 1 ? '1 finding' : `${count} findings`,
+        startedAt: ({ time }) => `Started ${time}`,
+        submitReview: 'Submit review',
+        submitTitle: 'Submit your review',
+        approve: 'Approve',
+        requestChanges: 'Request changes',
+        comment: 'Comment',
+        summaryPlaceholder: 'Add a summary (optional)',
+        newRound: 'New round',
+        copyFixPrompt: 'Copy fix prompt',
+        newRoundDescription: 'The same reviewers read the updated code in this review.',
+        newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched exactly against round ${round}: new, still there or not found. You decide what is fixed.`,
+        startRound: 'Start round',
+        continuesSession: 'continues its session',
+        startsFresh: 'starts fresh',
+        askedAgain: 'asked again',
+        needsAccess: 'Needs access',
+        noRuns: 'No runs in this round yet',
+        workflowRun: 'Workflow run',
+        reviewerRun: ({ count }) => `Reviewer ${count}`,
+        fixed: 'Fixed',
+        fixedIn: ({ sha }) => `Fixed in ${sha}`,
+        retryReviewer: ({ name }) => `Retry ${name}`,
+        retryReviewerUnavailable: 'This Review can’t retry one reviewer. Start a new round with every reviewer instead.',
+        retryRoundDescription: 'Only this reviewer reads the code again, in a new round. The others’ results stay as they are.',
+        reviewerInStep: ({ name, step }) => `${name} · step ${step}`,
+        reviewerOrdinal: ({ name, count }) => `${name} ${count}`,
+        reviewerDidntFinish: 'Didn’t finish',
+        retryUnfinished: ({ count }) => count === 2 ? 'Retry both' : `Retry ${count} reviewers`,
+        retryRoundDescriptionMany: 'Only these reviewers read the code again, in a new round. The others’ results stay as they are.',
+        retryRoundDescriptionAll: 'These reviewers read the code again, in a new round.',
+        reasonLaunchFailed: 'Couldn’t start',
+        reasonStopped: 'Stopped',
+        reasonFindingsNotSaved: 'Its findings weren’t all saved',
+        reasonStoppedEarly: 'Stopped before reading everything',
+        reasonNoResult: 'Its result couldn’t be read',
+        suggestedFix: 'Suggested fix',
+        revisionAt: 'at',
+        runningSince: ({ time }) => `Running since ${time}`,
+        findingsNoneYet: 'Nothing found yet',
+        checkingReviewer: 'Checking…',
+        reviewers: 'Reviewers',
+        reviewersReadRepository: 'Each read the whole repository.',
+        reviewersReadComparison: 'Each read the same changes.',
+        reviewersReadPullRequest: 'Each read the pull request.',
+        fixedCount: ({ count }) => `${count} fixed`,
+        reviewersDidntFinish: ({ names }) => `${names} didn’t finish`,
+        reviewersFinishedOf: ({ count, total }) => `${count} of ${total} reviewers finished`,
+        reviewerCoverageUnavailable: 'Couldn’t read which reviewers finished',
+        eventDecided: ({ decision, title }) => `chose ${decision} for “${title}”`,
+        eventFixed: ({ title }) => `marked “${title}” fixed`,
+        eventApproved: 'approved the changes',
+        eventRequestedChanges: 'requested changes',
+        eventCommented: 'commented',
+        eventRunFinished: 'finished',
+        eventRunFinishedWith: ({ count }) => count === 1 ? 'finished with 1 finding' : `finished with ${count} findings`,
+        eventRunDidntFinish: 'didn’t finish',
+        eventRoundStarted: ({ round }) => `Round ${round} started`,
+        eventRoundFinished: ({ round }) => `Round ${round} finished`,
+        eventRoundPartial: ({ round }) => `Round ${round} finished without every reviewer`,
+        eventRoundFailed: ({ round }) => `Round ${round} couldn’t finish`,
+        noMachineTitle: 'Open the full changes on a Machine you can use',
+        noMachineReason: 'These changes are on a Machine that isn’t shared with you. Each finding’s code excerpt is below.',
     },
     generated: {
         continues: ({ model }) => `${model} · continues the review`,

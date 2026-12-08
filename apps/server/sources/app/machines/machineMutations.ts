@@ -1,28 +1,46 @@
+import { auth } from "@/app/auth/auth";
+import { deleteMachineSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
+import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
+import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } from "@happier-dev/protocol/machines/machineStoredContent";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     buildNewMachineUpdate,
     buildUpdateMachineUpdate,
     eventRouter,
 } from "@/app/events/eventRouter";
-import { activityCache } from "@/app/presence/sessionCache";
+import { getActivePrismaRuntime } from "@/storage/db";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { serializeMachineKeyBasis } from "./machineSerialization";
-import { acquireManagedMachinePublicationAccountsInTx, readMachineDevcontainerChildInTx } from './managed/managedRows';
-import { linkManagedEnrollmentInTx } from './managed/managedMutations';
-import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { acquireManagedMachinePublicationAccountsInTx, readMachineDevcontainerChildInTx, readManagedMachineInTx,
+    readManagedAdmissionState, readManagedRowDeclarationBodiesInTx, type ManagedDeclarationBodies } from './managed/managedRows';
+import { linkMachineEnrollmentInTx } from './machineEnrollment';
+import { isDeploymentAppEnrollmentCorrelationV1, type MachineEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { resolveMachineAccessInTx } from './machineAccess';
+import { withManagedWakeAvailabilityInTx, invalidateManagedWakeControllerInTx,
+    readManagedWakeControllerPublicationAccountIdsInTx } from './managed/managedWakeAvailability';
 
 import {
     applyVerifiedMachineRegistrationReplacement,
+    MachineRegistrationReplacementError,
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
-import type { VerifiedMachineInstallationIdentity } from "./installationProof";
+import { MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { readInstallationReplacementPublicationAccountIdsInTx, resolveMachineContentPublicKeyFingerprintForStorage } from "./installationIdentityUpdate";
 
 function copyToArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     const copy = new Uint8Array(bytes.byteLength);
@@ -39,12 +57,24 @@ export class MachineStorageModeMismatchError extends Error {
     }
 }
 
-/** Normalize persistence only; callers must verify the complete signed proof first. */
-export function resolveMachineContentPublicKeyFingerprintForStorage(params: Readonly<{
-    dataEncryptionKey: string | Uint8Array | null | undefined;
-    contentPublicKeyFingerprint: string | null;
-}>): string | null {
-    return isPlainMachineDataKeyMarker(params.dataEncryptionKey) ? null : params.contentPublicKeyFingerprint;
+export class MachineRegistrationLimitError extends Error {
+    readonly statusCode: 403 | 503;
+    readonly code: "registered_persistent_machines_limit" | "plan_config_unavailable";
+    readonly limit?: number;
+    readonly current?: number;
+
+    constructor(
+        code: "registered_persistent_machines_limit" | "plan_config_unavailable",
+        limit?: number,
+        current?: number,
+    ) {
+        super(code);
+        this.name = "MachineRegistrationLimitError";
+        this.code = code;
+        this.statusCode = code === "plan_config_unavailable" ? 503 : 403;
+        this.limit = limit;
+        this.current = current;
+    }
 }
 
 /** A peer key transition cannot make a legacy mutation return a plain carrier. */
@@ -63,15 +93,148 @@ export function recheckMachineStoredContentMutationAdmissionInTx(tx: Tx, input: 
 
 /** Persistent registration fences its predicates; Runner creation keeps activation's content admission. */
 export async function acquireMachineRegistrationAccountsInTx(tx: Tx, input: Readonly<{
-    accountId: string; machineId: string; kind?: MachineKind; managedEnrollment?: ManagedEnrollmentCorrelationV1;
-}>): Promise<void> {
+    accountId: string; machineId: string; kind?: MachineKind; managedEnrollment?: MachineEnrollmentCorrelationV1;
+    installationIdentity?: VerifiedMachineInstallationIdentity | null;
+    declarationBodies?: ManagedDeclarationBodies;
+}>): Promise<ManagedDeclarationBodies | undefined> {
     const intent = isPersistentMachine(input) ? 'exclusive' : 'content';
-    if (input.managedEnrollment) {
-        await acquireManagedMachinePublicationAccountsInTx(tx, input.managedEnrollment,
-            { intent, additionalAccountIds: [input.accountId], additionalMachineIds: [input.machineId] });
+    const managedEnrollment = input.managedEnrollment && !isDeploymentAppEnrollmentCorrelationV1(input.managedEnrollment)
+        ? input.managedEnrollment : undefined;
+    const declarationBodies = input.declarationBodies ?? (intent === 'exclusive' && managedEnrollment
+        ? await readManagedRowDeclarationBodiesInTx(tx, await readManagedMachineInTx(tx, managedEnrollment)) : undefined);
+    const replacesMachineId = input.installationIdentity?.replacesMachineId;
+    const replacesMachine = replacesMachineId && replacesMachineId !== input.machineId && intent === 'exclusive'
+        ? await tx.machine.findFirst({ where: { id: replacesMachineId, accountId: input.accountId, kind: 'persistent' },
+            select: { id: true } })
+        : null;
+    const replacementControllers = replacesMachine ? [replacesMachine.id] : [];
+    const installationAccounts = intent === 'exclusive' && input.installationIdentity
+        ? await readInstallationReplacementPublicationAccountIdsInTx(tx, { accountId: input.accountId,
+            machineId: input.machineId, installationId: input.installationIdentity.installationId }) : [];
+    const registrationAccounts = [input.accountId, ...installationAccounts];
+    if (managedEnrollment) {
+        await acquireManagedMachinePublicationAccountsInTx(tx, managedEnrollment,
+            { intent, additionalAccountIds: registrationAccounts, additionalMachineIds: [input.machineId],
+                readAdditionalAccountIdsInTx: (client, row) => {
+                    const previousId = readManagedAdmissionState(row.admittedInput).replacementEnrollment?.machineId;
+                    return readManagedWakeControllerPublicationAccountIdsInTx(client,
+                        previousId && previousId !== input.machineId ? [...replacementControllers, previousId] : replacementControllers);
+                },
+            });
     } else {
-        await acquireAccountChangePublicationLocksInTx(tx, [input.accountId], { includeSingleAccount: true, intent });
+        const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, replacementControllers);
+        await acquireAccountChangePublicationLocksInTx(tx, [...registrationAccounts, ...guestAccountIds], { includeSingleAccount: true, intent });
     }
+    return declarationBodies;
+}
+
+type MachineTerminalBinding = Readonly<{
+    id: string;
+    kind: MachineKind;
+    accountId: string;
+    signInId: string | null;
+    deploymentAppDeploymentId: string | null;
+    replacedByMachineId: string | null;
+    installationId: string | null;
+    installationPublicKey: Uint8Array | null;
+}>;
+
+export type MachineRegistrationCredential = Readonly<{
+    legacySignIn?: true;
+    tokenEpoch?: number;
+    currentSignInId?: string;
+    managedEnrollment?: MachineEnrollmentCorrelationV1;
+    signInId?: string;
+    rePairInstallation?: VerifiedMachineInstallationIdentity;
+}>;
+
+/** The legacy bearer can reconnect an incumbent but cannot introduce or retire installation identity. */
+export function assertLegacyMachineRegistrationAllowed(
+    machine: MachineTerminalBinding | null,
+    identity: VerifiedMachineInstallationIdentity | null,
+    credential: MachineRegistrationCredential,
+): void {
+    if (credential.legacySignIn && (
+        !machine || credential.managedEnrollment || identity?.replacesMachineId
+        || (identity && !matchesMachineInstallationIdentity(machine, identity))
+    )) {
+        throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
+    }
+}
+
+/** A signed registration that installs a key must carry a live, real sign-in, not a pairing correlation. */
+export async function requireCurrentMachineInstallationSignInInTx(
+    tx: Tx,
+    accountId: string,
+    credential: MachineRegistrationCredential,
+): Promise<string | undefined> {
+    if (credential.tokenEpoch === undefined || credential.managedEnrollment) return undefined;
+    if (!credential.currentSignInId || !await auth.isSignedCredentialCurrent(tx, {
+        accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.currentSignInId,
+    })) {
+        throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
+    }
+    return credential.currentSignInId;
+}
+
+/** Check the durable binding after registration, including the replacement owner's transfer path. */
+export async function assertMachineInstallationSignInBoundInTx(
+    tx: Tx,
+    machineId: string,
+    signInId: string | undefined,
+): Promise<void> {
+    if (!signInId) return;
+    const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
+    if (bound?.id !== machineId) {
+        throw new MachineRegistrationReplacementError(409, "machine_registration_sign_in_conflict");
+    }
+}
+
+function supportsRegistrationCredentialBinding(machine: MachineTerminalBinding, { managedEnrollment }: MachineRegistrationCredential): boolean {
+    return !managedEnrollment && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId && isPersistentMachine(machine);
+}
+
+export function readMachineRegistrationCredentialToBind(
+    machine: MachineTerminalBinding,
+    credential: MachineRegistrationCredential,
+): string | undefined {
+    // Ordinary registration preserves any incumbent, including a retained legacy credential.
+    return supportsRegistrationCredentialBinding(machine, credential) && machine.signInId === null ? credential.signInId : undefined;
+}
+
+/** The registration Account lock serializes writers for the signed, Account-owned terminal id. */
+export async function bindMachineRegistrationCredentialInTx(
+    tx: Tx,
+    machine: MachineTerminalBinding,
+    credential: MachineRegistrationCredential,
+): Promise<void> {
+    const explicitlyRePairing = credential.rePairInstallation;
+    const signInId = explicitlyRePairing ? credential.signInId : readMachineRegistrationCredentialToBind(machine, credential);
+    const previousSignInId = machine.signInId;
+    if (explicitlyRePairing && (
+        !supportsRegistrationCredentialBinding(machine, credential) || !signInId
+        || !matchesMachineInstallationIdentity(machine, explicitlyRePairing)
+        || await requireCurrentMachineInstallationSignInInTx(tx, machine.accountId, credential) !== signInId
+    )) {
+        throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+    }
+    if (!signInId || signInId === previousSignInId) return;
+    const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
+    if (bound) {
+        if (explicitlyRePairing) throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+        return;
+    }
+    if (previousSignInId) {
+        // A retained terminal binding has no row to delete. Leave it available to Remove.
+        if (!await revokeAccountSignInInTx(tx, machine.accountId, previousSignInId)) {
+            throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+        }
+        afterTx(tx, () => eventRouter.disconnectSignInSockets(machine.accountId, previousSignInId));
+    }
+    await tx.machine.update({
+        where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
+        data: { signInId, installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
+    });
 }
 
 export async function createMachineWithInstallationIdentityInTx(
@@ -88,19 +251,29 @@ export async function createMachineWithInstallationIdentityInTx(
         installationIdentity: VerifiedMachineInstallationIdentity | null;
         contentPublicKeyFingerprint: string | null;
         replacementReason: string;
-        managedEnrollment?: ManagedEnrollmentCorrelationV1;
-    }>,
+        managedEnrollment?: MachineEnrollmentCorrelationV1;
+        declarationBodies?: ManagedDeclarationBodies;
+        registrationAccountsAcquired?: boolean;
+    }> & MachineRegistrationCredential,
 ): Promise<Readonly<{
-    machine: Awaited<ReturnType<Tx["machine"]["create"]>>;
+    machine: Awaited<ReturnType<Tx["machine"]["create"]>> & Readonly<{
+        managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
+    }>;
     machineReplacement: MachineRegistrationReplacementResult | null;
 }>> {
-    await acquireMachineRegistrationAccountsInTx(tx, params);
+    const declarationBodies = params.registrationAccountsAcquired
+        ? params.declarationBodies
+        : await acquireMachineRegistrationAccountsInTx(tx, params);
+    assertLegacyMachineRegistrationAllowed(null, params.installationIdentity, params);
+    const requiredSignInId = params.installationIdentity
+        ? await requireCurrentMachineInstallationSignInInTx(tx, params.accountId, params)
+        : undefined;
     // Persistent registration must recheck Account mode in its creation transaction;
     // Runner content is admitted separately against its signed activation facts.
     if (isPersistentMachine(params)) {
         const account = await tx.account.findUnique({
             where: { id: params.accountId },
-            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true, pqRecoveryRotationProofV1: true },
         });
         const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
         if (currentness?.status !== "ready" || !machineStoredContentMatchesAccountMode({
@@ -111,10 +284,40 @@ export async function createMachineWithInstallationIdentityInTx(
         })) {
             throw new MachineStorageModeMismatchError();
         }
+        if (currentness.currentness.encryptionMode === "e2ee") {
+            const envelope = typeof params.dataEncryptionKey === "string"
+                ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : null;
+            if (account?.pqRecoveryRotationProofV1 !== null) {
+                if (!pqcWriterActivationEnabled || !requiredSignInId || !params.installationIdentity?.contentPublicKeyFingerprint
+                    || !envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
+                    throw new MachineStorageModeMismatchError();
+                }
+                const current = await readCurrentAccountPqBindingInTx(tx, params.accountId);
+                if (current?.binding.v !== 2 || params.installationIdentity.contentPublicKeyFingerprint !==
+                    computeContentPublicKeyFingerprint(decodeBase64(current.binding.xWingDraft11Pk, 'base64url'))) {
+                    throw new MachineStorageModeMismatchError();
+                }
+            } else if (typeof params.dataEncryptionKey === "string" && (!envelope || !isLegacyEncryptedDataKeyEnvelopeV1(envelope))) {
+                throw new MachineStorageModeMismatchError();
+            }
+        }
+        const machineCap = await admitRegisteredPersistentMachineInTx(tx, {
+            accountId: params.accountId,
+            replacesMachineId: params.installationIdentity?.replacesMachineId,
+            env: await readHomeEffectiveEnv({ tx }),
+            now: await readTransactionDatabaseTime(tx),
+        });
+        if (!machineCap.ok) {
+            throw new MachineRegistrationLimitError(
+                machineCap.error === "plan_config_unavailable" ? "plan_config_unavailable" : "registered_persistent_machines_limit",
+                machineCap.limit,
+                machineCap.current,
+            );
+        }
     }
 
     const machine = await tx.machine.create({
-        data: {
+        data: encodeMachineStoredContent({
             id: params.machineId,
             kind: params.kind,
             accountId: params.accountId,
@@ -132,6 +335,9 @@ export async function createMachineWithInstallationIdentityInTx(
                 ? {
                     installationId: params.installationIdentity.installationId,
                     installationPublicKey: params.installationIdentity.installationPublicKey,
+                    installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
+                    ...(params.installationIdentity.installationBinding
+                        ? { installationBinding: params.installationIdentity.installationBinding } : {}),
                 }
                 : {}),
             contentPublicKeyFingerprint: resolveMachineContentPublicKeyFingerprintForStorage({
@@ -141,8 +347,10 @@ export async function createMachineWithInstallationIdentityInTx(
                     : params.contentPublicKeyFingerprint,
             }),
             active: false,
-        },
-    });
+        }),
+    }).then(decodeMachineStoredContent);
+
+    if (!params.managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, machine, params);
 
     const machineReplacement = isPersistentMachine(machine) && params.installationIdentity?.replacesMachineId
         ? await applyVerifiedMachineRegistrationReplacement({
@@ -152,12 +360,19 @@ export async function createMachineWithInstallationIdentityInTx(
             replacementMachine: machine,
             replacesMachineId: params.installationIdentity.replacesMachineId,
             reason: params.replacementReason,
+            signInId: readMachineRegistrationCredentialToBind(machine, params),
         })
         : null;
 
-    if (params.managedEnrollment) await linkManagedEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id);
-    const child = await readMachineDevcontainerChildInTx(tx, machine.id);
-    const access = await resolveMachineAccessInTx(tx, { actorAccountId: params.accountId, machineId: machine.id });
+    if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.signInId);
+    await assertMachineInstallationSignInBoundInTx(tx, machine.id, requiredSignInId);
+    const [enrolled] = params.managedEnrollment
+        ? await withManagedWakeAvailabilityInTx(tx, [await tx.machine.findUniqueOrThrow({ where: { id: machine.id }, select: {
+            managedResource: true,
+        } })])
+        : [{ managedResource: null, managedWakeAvailability: undefined }];
+    const child = params.managedEnrollment ? await readMachineDevcontainerChildInTx(tx, machine.id) : null;
+    const access = child ? await resolveMachineAccessInTx(tx, { actorAccountId: params.accountId, machineId: machine.id }) : null;
     const devcontainerChild = access?.accessState === 'ready' ? child : null;
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
@@ -168,7 +383,7 @@ export async function createMachineWithInstallationIdentityInTx(
     afterTx(tx, () => {
         // Legacy inventory subscribers cannot distinguish temporary Machines.
         if (isPersistentMachine(machine)) {
-            const newMachinePayload = buildNewMachineUpdate({ ...machine, devcontainerChild }, cursor.resolveCursor(), randomKeyNaked(12));
+            const newMachinePayload = buildNewMachineUpdate({ ...machine, ...enrolled, devcontainerChild }, cursor.resolveCursor(), randomKeyNaked(12));
             eventRouter.emitUpdate({
                 userId: params.accountId,
                 payload: newMachinePayload,
@@ -191,14 +406,16 @@ export async function createMachineWithInstallationIdentityInTx(
         });
     });
 
-    return { machine, machineReplacement };
+    return { machine: { ...machine, managedResource: enrolled.managedResource }, machineReplacement };
 }
 
 export type RevokeMachineInTxResult =
     | Readonly<{ ok: false; reason: "machine_not_found" }>
     | Readonly<{
         ok: true;
-        machine: Awaited<ReturnType<Tx["machine"]["update"]>>;
+        machine: Awaited<ReturnType<Tx["machine"]["update"]>> & Readonly<{
+            managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
+        }>;
         deletedAccessKeys: number;
     }>;
 
@@ -208,9 +425,12 @@ export async function revokeMachineInTx(
 ): Promise<RevokeMachineInTxResult> {
     const machine = await tx.machine.findFirst({
         where: { accountId: params.accountId, id: params.machineId },
-    });
+        include: { managedResource: true },
+    }).then(decodeMachineStoredContent);
     if (!machine) return { ok: false, reason: "machine_not_found" };
 
+    const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
+        && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
     let updated = machine;
     let invalidatedSessionBindings: Readonly<{ accountId: string; sessionId: string }>[] = [];
@@ -222,6 +442,7 @@ export async function revokeMachineInTx(
         tx,
         accountId: params.accountId,
         machineId: params.machineId,
+        ...(withdrawsContentReader ? { accountFenceIntent: "exclusive" as const } : {}),
         markMachineUnavailableTx: async (fencedTx) => {
             invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(fencedTx, {
                 accountId: params.accountId,
@@ -234,17 +455,22 @@ export async function revokeMachineInTx(
                         id: params.machineId,
                     },
                 },
-                data: { active: false, revokedAt },
-            });
+                data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
+                include: { managedResource: true },
+            }).then(decodeMachineStoredContent);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {
                     machineId: params.machineId,
                 },
             });
             deletedAccessKeys = deleted.count;
+            await deleteMachineSessionSecretGrantsInTx(fencedTx, params.machineId);
         },
     });
 
+    if (updated.signInId) await revokeAccountSignInInTx(tx, params.accountId, updated.signInId);
+    if (withdrawsContentReader) await completeAccountContentRootUpgradeInTx(tx, params.accountId);
+    await invalidateManagedWakeControllerInTx(tx, updated.id);
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "machine",
@@ -255,6 +481,7 @@ export async function revokeMachineInTx(
         eventRouter.disconnectMachineAndSessionSockets({
             accountId: params.accountId,
             machineId: params.machineId,
+            signInId: updated.signInId,
             sessionBindings: invalidatedSessionBindings,
         });
         eventRouter.emitUpdate({
@@ -271,7 +498,6 @@ export async function revokeMachineInTx(
                 ? { type: "user-scoped-only" }
                 : { type: "machine-scoped-only", machineId: updated.id },
         });
-        activityCache.invalidateMachine(updated.id);
     });
 
     return { ok: true, machine: updated, deletedAccessKeys };

@@ -1,9 +1,13 @@
+import { isDeepStrictEqual } from 'node:util';
 import { MachineLiveStreamCaptureSourceV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/captureV1';
 import { simulatorCaptureStreamFamilyV1 } from '@happier-dev/protocol/devices/simulator/v1';
+import { BACKED_SIMULATOR_SIDEBAND_KINDS_V1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 import type { MachineLiveStreamCaptureSourceV1, SimulatorCaptureCapabilitiesV1, SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
 
 import type { MachineLiveStreamCaptureAdapter } from '../../peer/mediation/stream/captureAdapter';
 import type { MachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
+import type { SimulatorCaptureAdapterSelection, SimulatorPreviewResourceReadResult } from './adapter';
+import type { SimulatorInputLeaseManager } from './lease';
 
 export type SimulatorCaptureRegistrationDiagnostic = Readonly<{
     reasonCode: string;
@@ -20,13 +24,16 @@ export type SimulatorCaptureRegistrationReconcileResult = Readonly<{
 }>;
 
 export type SimulatorCaptureRegistryReconciler = Readonly<{
-    reconcile(resources: readonly SimulatorDeviceResourceV1[]): SimulatorCaptureRegistrationReconcileResult;
+    reconcile(
+        read: SimulatorPreviewResourceReadResult,
+        retireInputLease?: SimulatorInputLeaseManager['retireAttachment'],
+    ): SimulatorCaptureRegistrationReconcileResult;
     stop(): SimulatorCaptureRegistrationReconcileResult;
 }>;
 
 export type CreateSimulatorCaptureRegistryReconcilerInput = Readonly<{
     registry: MachineLiveStreamCaptureRegistry;
-    createAdapter(resource: SimulatorDeviceResourceV1): MachineLiveStreamCaptureAdapter;
+    createAdapter(resource: SimulatorDeviceResourceV1): MachineLiveStreamCaptureAdapter | SimulatorCaptureAdapterSelection | null;
     maxFramesPerSecond?: number;
 }>;
 
@@ -54,7 +61,7 @@ function capabilitiesForResource(
         supportedCodecs: resource.capture.supportedCodecs,
         maxFramesPerSecond,
         inputMode: resource.capture.inputMode,
-        sidebands: ['capture_health'],
+        sidebands: [...BACKED_SIMULATOR_SIDEBAND_KINDS_V1],
         health: { status: 'available' },
     });
 }
@@ -62,34 +69,48 @@ function capabilitiesForResource(
 export function createSimulatorCaptureRegistryReconciler(
     input: CreateSimulatorCaptureRegistryReconcilerInput,
 ): SimulatorCaptureRegistryReconciler {
-    const managedSourceIds = new Set<string>();
+    const managedResources = new Map<string, Readonly<{
+        resource: SimulatorDeviceResourceV1;
+        retirementSignal?: AbortSignal;
+        hasActiveAttachment?: () => boolean;
+    }>>();
     const maxFramesPerSecond = input.maxFramesPerSecond ?? 30;
 
-    const unregisterMissing = (nextSourceIds: ReadonlySet<string>): readonly string[] => {
+    const unregisterMissing = (nextSourceIds: ReadonlySet<string>, stopping = false): readonly string[] => {
         const unregistered: string[] = [];
-        for (const sourceId of [...managedSourceIds]) {
-            if (nextSourceIds.has(sourceId)) continue;
+        for (const [sourceId, managed] of managedResources) {
+            if (nextSourceIds.has(sourceId) || (!stopping && managed.hasActiveAttachment?.())) continue;
             input.registry.unregister(sourceId);
-            managedSourceIds.delete(sourceId);
+            managedResources.delete(sourceId);
             unregistered.push(sourceId);
         }
         return unregistered;
     };
 
     return Object.freeze({
-        reconcile: (resources) => {
+        reconcile: (read, retireInputLease) => {
             const registered: string[] = [];
             const diagnostics: SimulatorCaptureRegistrationDiagnostic[] = [];
             const nextSourceIds = new Set<string>();
 
-            for (const resource of resources) {
+            for (const resource of read.resources) {
                 if (!isCaptureAvailable(resource)) continue;
 
                 const sourceId = resource.capture.sourceId;
+                // Re-registering retires the admitted occurrence and its active capture.
+                // Snapshot and sideband reads must preserve unchanged registrations.
+                const existing = managedResources.get(sourceId);
+                if (existing && !existing.retirementSignal?.aborted
+                    && (existing.hasActiveAttachment?.() || isDeepStrictEqual(existing.resource, resource))) {
+                    nextSourceIds.add(sourceId);
+                    registered.push(sourceId);
+                    continue;
+                }
 
-                let adapter: MachineLiveStreamCaptureAdapter;
+                let selection: SimulatorCaptureAdapterSelection | null;
                 try {
-                    adapter = input.createAdapter(resource);
+                    const selected = input.createAdapter(resource);
+                    selection = selected && ('adapter' in selected ? selected : { adapter: selected });
                 } catch (error) {
                     diagnostics.push({
                         reasonCode: 'simulator_capture_adapter_unavailable',
@@ -100,6 +121,7 @@ export function createSimulatorCaptureRegistryReconciler(
                     });
                     continue;
                 }
+                if (!selection || selection.retirementSignal?.aborted) continue;
 
                 const streamFamily = simulatorCaptureStreamFamilyV1(sourceId);
                 if (!streamFamily) {
@@ -112,26 +134,45 @@ export function createSimulatorCaptureRegistryReconciler(
                     continue;
                 }
 
+                const captureAdapter = selection.adapter;
+                const adapter: MachineLiveStreamCaptureAdapter = resource.pool && retireInputLease ? {
+                    async start(capture) {
+                        const started = await captureAdapter.start(capture);
+                        if (!started.ok) return started;
+                        return {
+                            ...started,
+                            session: {
+                                ...started.session,
+                                stop() {
+                                    retireInputLease({ streamId: capture.streamId, sourceId });
+                                    return started.session.stop();
+                                },
+                            },
+                        };
+                    },
+                } : captureAdapter;
                 input.registry.register({
                     sourceId,
                     streamFamily,
+                    ...selection,
                     adapter,
                     capabilities: capabilitiesForResource(resource, maxFramesPerSecond),
                 });
-                managedSourceIds.add(sourceId);
+                managedResources.set(sourceId, { resource, retirementSignal: selection.retirementSignal,
+                    hasActiveAttachment: selection.hasActiveAttachment });
                 nextSourceIds.add(sourceId);
                 registered.push(sourceId);
             }
 
             return {
                 registered,
-                unregistered: unregisterMissing(nextSourceIds),
+                unregistered: read.refreshState === 'idle' ? unregisterMissing(nextSourceIds) : [],
                 diagnostics,
             };
         },
         stop: () => ({
             registered: [],
-            unregistered: unregisterMissing(new Set()),
+            unregistered: unregisterMissing(new Set(), true),
             diagnostics: [],
         }),
     });

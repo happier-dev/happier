@@ -1,11 +1,18 @@
+import { readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
+import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
+import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
+import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
+import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
+import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   createVoiceToolHandlers,
   resolveVoiceToolEffectClass,
   type VoiceToolHandler,
 } from '@/voice/tools/handlers';
-import { resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
+import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
+import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
 import {
   readVoiceAgentActionEffectId,
   type VoiceAgentAcceptedOutputV1,
@@ -20,6 +27,7 @@ import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePriva
 import type { VoiceToolResultRedactionPrefs } from '@/voice/context/redactVoiceToolResult';
 import { buildToolResultsFollowUpPrompt, projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
+import { resolveVoiceToolExecutionFailure } from '@/voice/tools/voiceToolExecutionFailure';
 
 type VoiceToolAction = Readonly<{ t?: unknown; args?: unknown }>;
 
@@ -44,8 +52,8 @@ function resolveVoiceToolResultPrivacyPrefs(): VoiceToolResultPrivacyPrefs {
 }
 
 type VoiceAgentSessionsLike = Readonly<{
+  readVoiceAgentHandle?: (sessionId: string) => import('@/voice/agent/types').VoiceAgentHandle | undefined;
   commitUserTranscript?: (sessionId: string, userText: string, localId: string) => Promise<void>;
-  stop?: (sessionId: string) => Promise<void>;
   sendTurn: (
     sessionId: string,
     userText: string,
@@ -55,7 +63,7 @@ type VoiceAgentSessionsLike = Readonly<{
 
 export type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 
-export type LocalVoiceAgentTurnDisposition = 'completed' | 'tool_round_limit_reached';
+export type LocalVoiceAgentTurnDisposition = 'completed';
 
 function createAbortError() {
   return Object.assign(new Error('turn_aborted'), { name: 'AbortError' });
@@ -132,10 +140,13 @@ function redactCompletedLocalEffectOutcome(
 export async function runVoiceAgentTurnWithTools(params: Readonly<{
   sessionId: string;
   userText: string;
+  context?: string;
+  turnOrigin?: SpokenActionTurnOrigin;
   durableLocalId: string;
   currentToolSessionId?: string | null;
   currentToolSessionAddress?: SessionAddress | null;
   currentUiContext?: VoiceCurrentUiToolPort;
+  playHostText?: VoiceHostTextPlayback;
   voiceAgentSessions: VoiceAgentSessionsLike;
   signal?: AbortSignal;
   onOutputEvent?: (output: VoiceAgentAcceptedOutputV1) => void | Promise<void>;
@@ -150,7 +161,6 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>;
     turnIndex: number;
   }>) => void | Promise<void>;
-  maxToolRounds?: number;
 }>): Promise<
   Readonly<{
     disposition: LocalVoiceAgentTurnDisposition;
@@ -159,22 +169,30 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     totalActions: number;
   }>
 > {
-  const maxToolRoundsRaw = Number(params.maxToolRounds ?? 3);
-  const maxToolRounds =
-    Number.isFinite(maxToolRoundsRaw) && maxToolRoundsRaw > 0
-      ? Math.max(1, Math.min(8, Math.floor(maxToolRoundsRaw)))
-      : 3;
-
   throwIfAborted(params.signal);
 
   // Global Voice has no coding Session target, but its admitted conversation
   // still owns an exact Home. Capture it before any provider/tool await so
   // Account Actions never depend on whichever Home the UI focuses later.
+  const binding = resolveVoiceBindingBySessionId({ sessionId: params.sessionId });
   const serverId = params.currentToolSessionAddress?.serverId
-    ?? resolveVoiceBindingBySessionId({ sessionId: params.sessionId })?.conversationSessionAddress.serverId;
-  const tools = createVoiceToolHandlers({
+    ?? binding?.conversationSessionAddress.serverId;
+  const currentExecutionTarget = binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
+    controlSessionId: binding.controlSessionId, serverId }) : null;
+  let tools: ReturnType<typeof createVoiceToolHandlers> | undefined;
+  const getTools = () => tools ??= createVoiceToolHandlers({
+    ...(params.voiceAgentSessions.readVoiceAgentHandle ? {
+      readVoiceAgentHandle: () => params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId),
+    } : {}),
+    voiceSessionBinding: binding,
     currentSessionAddress: params.currentToolSessionAddress ?? null,
+    resolveCurrentSessionAddress: () => resolveToolSessionAddress({
+      binding: resolveVoiceBindingBySessionId({ sessionId: params.sessionId }),
+      currentSessionId: params.currentToolSessionAddress?.sessionId ?? params.currentToolSessionId ?? null,
+      currentServerId: params.currentToolSessionAddress?.serverId ?? null,
+    }),
     currentServerId: serverId,
+    currentExecutionTarget,
     resolveSessionId: async (explicitSessionId) =>
       await resolveToolSessionId({
         explicitSessionId,
@@ -182,6 +200,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         currentServerId: params.currentToolSessionAddress?.serverId ?? null,
       }),
     ...(params.currentUiContext ? { currentUiContext: params.currentUiContext } : {}),
+    ...(params.playHostText ? { playHostText: params.playHostText } : {}),
   });
 
   let userTranscriptAccepted = false;
@@ -198,6 +217,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     toolName: string;
     args: unknown;
     handler: VoiceToolHandler;
+    turnOrigin: SpokenActionTurnOrigin;
   }>): Promise<Readonly<{
     result: LocalVoiceAgentToolResultEntry;
     completedOrReused: boolean;
@@ -219,15 +239,15 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         const parsedResult = parseToolResult(await input.handler(input.args, {
           ...(params.signal ? { signal: params.signal } : {}),
           effectId: input.effectId,
+          turnOrigin: input.turnOrigin,
         }));
         const result = readToolResultErrorCode(parsedResult) === 'action_failed'
           ? createLocalToolErrorResult(input.toolName, input.args, 'outcome_unknown')
           : { t: input.toolName, args: input.args, result: parsedResult };
         return redactCompletedLocalEffectOutcome(result);
-      } catch {
-        return redactCompletedLocalEffectOutcome(
-          createLocalToolErrorResult(input.toolName, input.args, 'outcome_unknown'),
-        );
+      } catch (error) {
+        return redactCompletedLocalEffectOutcome({ t: input.toolName, args: input.args,
+          result: resolveVoiceToolExecutionFailure(error, true) });
       }
     })();
     retainedEffectOutcomes.set(input.effectId, { fingerprint, outcome });
@@ -236,6 +256,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
   const runActionsOnce = async (
     actions: ReadonlyArray<unknown>,
+    turnOrigin: SpokenActionTurnOrigin,
   ): Promise<Readonly<{
     results: LocalVoiceAgentToolResultEntry[];
     interruptedAfterRetainedOutcome: boolean;
@@ -247,7 +268,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       const toolName = typeof action?.t === 'string' ? action.t.trim() : '';
       if (!toolName) continue;
 
-      const handler = (tools as Record<string, VoiceToolHandler>)[toolName];
+      const handler = (getTools() as Record<string, VoiceToolHandler>)[toolName];
       if (typeof handler !== 'function') {
         results.push({
           t: toolName,
@@ -273,6 +294,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           toolName,
           args: action?.args ?? null,
           handler,
+          turnOrigin,
         });
         results.push(retained.result);
         if (retained.completedOrReused && isAbortRequested(params.signal)) {
@@ -285,6 +307,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         const value = await handler(action?.args ?? null, {
           ...(params.signal ? { signal: params.signal } : {}),
           ...(effectId ? { effectId } : {}),
+          turnOrigin,
         });
         throwIfAborted(params.signal);
         results.push({
@@ -297,11 +320,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         results.push({
           t: toolName,
           args: action?.args ?? null,
-          result: {
-            ok: false,
-            errorCode: 'tool_failed',
-            errorMessage: error instanceof Error ? error.message : 'tool_failed',
-          },
+          result: resolveVoiceToolExecutionFailure(error, false),
         });
       }
     }
@@ -312,15 +331,28 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const toolResultBatches: Array<ReadonlyArray<LocalVoiceAgentToolResultEntry>> = [];
   let totalActions = 0;
   let nextPrompt = params.userText;
+  let spokenActionOutcome: string | null = null;
+  let ownerPresentsOutcome = false;
 
-  for (let turnIndex = 0; turnIndex <= maxToolRounds; turnIndex += 1) {
+  for (let turnIndex = 0; ; turnIndex += 1) {
     throwIfAborted(params.signal);
 
     const response = await params.voiceAgentSessions.sendTurn(
       params.sessionId,
       nextPrompt,
       {
-        ...(params.onOutputEvent && turnIndex < maxToolRounds ? { onOutputEvent: params.onOutputEvent } : {}),
+        turnOrigin: params.turnOrigin ?? 'person',
+        ...(params.playHostText ? { playHostText: params.playHostText } : {}),
+        ...(turnIndex === 0 && params.context ? { context: params.context } : {}),
+        onOutputEvent: async output => {
+          if (output.effects.some(effect => effect.kind === 'execute_side_effect'
+            && readSpokenActionOutcomeOwner(effect.action.t, effect.action.args))) ownerPresentsOutcome = true;
+          // Action-bearing prose precedes execution; follow-up prose can contradict
+          // a refusal. Neither can replace this mutation owner's settlement.
+          await params.onOutputEvent?.(ownerPresentsOutcome ? { ...output,
+            effects: output.effects.filter(effect => effect.kind !== 'speak' && effect.kind !== 'persist_final'),
+          } : output);
+        },
         ...(params.onPreparedInstructionsFor ? { onPreparedInstructionsFor: params.onPreparedInstructionsFor } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(turnIndex === 0
@@ -339,24 +371,11 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     throwIfAborted(params.signal);
 
     const actions = Array.isArray(response.actions) ? response.actions : [];
-    if (actions.length > 0 && turnIndex === maxToolRounds) {
-      if (!params.voiceAgentSessions.stop) {
-        throw new Error('voice_agent_session_retirement_required');
-      }
-      await params.voiceAgentSessions.stop(params.sessionId);
-      return {
-        disposition: 'tool_round_limit_reached',
-        assistantTurns,
-        toolResultBatches,
-        totalActions,
-      };
-    }
-
     totalActions += actions.length;
     if (actions.length === 0) {
       // Action-bearing text precedes execution and cannot confirm an outcome.
       // Only the follow-up informed by the real result is a spoken answer.
-      const assistantText = String(response.assistantText ?? '').trim();
+      const assistantText = spokenActionOutcome ?? String(response.assistantText ?? '').trim();
       assistantTurns.push(assistantText);
       await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
       return {
@@ -367,15 +386,37 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       };
     }
 
-    const actionRun = await runActionsOnce(actions);
+    // Tool-result rounds continue the initiating turn, including its approval authority.
+    const actionRun = await runActionsOnce(actions, params.turnOrigin ?? 'person');
     const toolResults = actionRun.results;
     toolResultBatches.push(toolResults);
+    const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
+    const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => resolveVoiceToolResultHumanSummary({
+      toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
+      shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
+      outcomeOnly: true,
+      resolveSentToLabel: input => {
+        const sessionId = input?.sessionId ?? params.currentToolSessionAddress?.sessionId;
+        const serverId = input?.serverId ?? params.currentToolSessionAddress?.serverId;
+        if (typeof sessionId !== 'string' || typeof serverId !== 'string') return null;
+        const target = { serverId, sessionId };
+        const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings,
+          sessionId, sessionAddress: target });
+        return resolveVoiceSessionLabel(target, prefs, { fallbackLabel: 'the session' });
+      },
+    })).filter(outcome => outcome !== null);
+    if (outcomes.length > 0) {
+      ownerPresentsOutcome = true;
+      spokenActionOutcome = [spokenActionOutcome, ...outcomes.filter(outcome => typeof outcome === 'string')]
+        .filter(Boolean).join(' ');
+    }
     await params.onToolResults?.({
       toolResults,
       turnIndex,
     });
 
-    if (actionRun.interruptedAfterRetainedOutcome) {
+    if (actionRun.interruptedAfterRetainedOutcome || outcomes.some(outcome =>
+      typeof outcome !== 'string' && outcome.kind === 'delegated_reply')) {
       return {
         disposition: 'completed',
         assistantTurns,
@@ -396,10 +437,4 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs());
   }
 
-  return {
-    disposition: 'completed',
-    assistantTurns,
-    toolResultBatches,
-    totalActions,
-  };
 }

@@ -31,6 +31,7 @@ export type PendingMaterializationReconcileWhenEmpty = 'force' | 'throttled' | '
 export type SessionProviderInputConsumerSession = Readonly<{
   waitForMetadataUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
   getMetadataSnapshot?: () => unknown;
+  getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot?: () => AgentState | null;
   readSubagentLiveWork?: () => Readonly<{ state: 'active' | 'settled' | 'unknown'; activeCount: number }>;
   subscribeSubagentLiveWork?: (listener: () => void) => () => void;
@@ -46,8 +47,10 @@ export type SessionProviderInputConsumerSession = Readonly<{
   shouldAttemptPendingMaterialization?: () => boolean | Promise<boolean>;
   /** Synchronous observed Pending state at the context-only dispatch ordering point. */
   hasPendingProviderInput?: () => boolean;
-  reconcilePendingProviderInputCustodyBeforeMaterialization?: () => Promise<boolean>;
+  /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
+  reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[] }>) => Promise<boolean>;
   reconcilePendingQueueState?: (opts: { force: boolean }) => unknown | Promise<unknown>;
+  getCurrentPendingQueueStateForLiveWork?: () => PendingQueueState | undefined;
   readPendingQueueStateForLiveWork?: () => Promise<PendingQueueState>;
   /** Incumbent synchronous projection, used only to detect change edges. */
   getPendingQueueState?: () => PendingQueueState;
@@ -61,11 +64,10 @@ export type DrainPendingStoppedReason =
   | 'drain_disallowed'
   | 'error'
   | 'materialization_blocked'
-  | 'max_pop_per_wake'
+  | 'materialized'
   | 'no_pending';
 
 export type DrainPendingOptions = Readonly<{
-  maxPopPerWake?: number;
   reason?: string;
   abortSignal?: AbortSignal;
   shouldContinue?: () => boolean | Promise<boolean>;
@@ -86,13 +88,17 @@ export type ActiveTurnPendingPumpOptions = Omit<DrainPendingOptions, 'abortSigna
 export type WaitForNextProviderInputOptions = Readonly<{
   abortSignal: AbortSignal;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
+  readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
   onMetadataUpdate?: (() => void | Promise<void>) | null;
 }>;
 
 export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
+  /** Re-evaluate Pending eligibility after the runtime's settled-turn boundary. */
+  notifyInputReadinessChanged: () => void;
   readLiveWork: () => Promise<SessionInputLiveWork>;
-  subscribeLiveWork: (listener: () => void) => () => void;
+  /** An observation without current Pending facts requires a fresh read before publication. */
+  subscribeLiveWork: (listener: (activity: SessionInputLiveWork | undefined) => void) => () => void;
   /** The prompt-loop owner releases the batch after preparation/turn custody settles. */
   releaseInputBatch: () => void;
   waitForNextInput: (opts: WaitForNextProviderInputOptions) => Promise<MessageBatch<Mode, Message> | null>;

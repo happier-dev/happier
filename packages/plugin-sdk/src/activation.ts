@@ -1,3 +1,5 @@
+import type { PluginDatabaseEngineRuntimeV1 } from './databaseEngines.js';
+import type { PluginServiceLaunchEnvironmentRuntimeV1 } from './serviceLaunchEnvironments.js';
 /** @moduleRealm daemon */
 import type {
     AgentCliAuthContributionV1,
@@ -31,7 +33,8 @@ import type { ProvidersRegistrationApi } from './managed-services/contract.js';
 import type {
     PluginConnectedAccountRegistrationApi,
 } from './services/index.js';
-import type { HttpMethod } from './services/io.js';
+import type { ConnectedAccountPortableRuntime } from './connectedAccounts.js';
+import type { PluginInterceptedRequest, PluginInterceptorResult } from '@happier-dev/cli-common/plugins/http/contracts';
 import type { DetectedMcpServerV1 } from './mcp.js';
 import type {
     PluginMcpDiscoveredServer,
@@ -44,6 +47,7 @@ import type {
     PluginMcpTool,
     PluginMcpToolPage,
     PluginNotificationSendResult as NotificationSendResult,
+    PluginNotificationAttachment,
     PluginDynamicResourceRuntime,
 } from './services/resources.js';
 import type { AgentExternalSessionsContribution } from './externalSessions.js';
@@ -57,7 +61,9 @@ import type {
 import type { PluginUiIconTokenV1 } from './ui.js';
 import type { VoiceProvidersRegistrationApi } from './voice/projections.js';
 import type { PluginCaptureSourceRuntime } from './captureSources.js';
+import type { PluginSecretSourceRuntimeV1 } from './secretSources.js';
 import type { PluginProjectNativeAdapterRuntimeV1 } from './projectNativeAdapters.js';
+import type { DeploymentTargetDatabaseRuntimeV1 } from './deploymentTargets.js';
 import type { PluginDragSourceRuntime, PluginDropTargetRuntime } from './entityDragDrop.js';
 import type { PluginWorkItemsRuntime } from './workItems.js';
 
@@ -207,7 +213,11 @@ export type PluginNotificationSendRequest = Readonly<{
     channelId: string;
     title: string;
     body?: string;
+    html?: string;
+    attachments?: readonly PluginNotificationAttachment[];
     data?: JsonValue;
+    /** Provider-owned saved destination, separate from notification content. */
+    destination?: JsonValue;
 }>;
 export type PluginNotificationSendResult = NotificationSendResult;
 export type PluginNotificationSender = (
@@ -332,18 +342,12 @@ export interface PluginMcpRegistrationApi {
     ): void;
 }
 
-export type PluginInterceptedRequest = Readonly<{
-    url: string;
-    method: HttpMethod;
-    headers: Readonly<Record<string, string>>;
-}>;
-export type PluginInterceptorResult =
-    | Readonly<{ decision: 'continue'; request: PluginInterceptedRequest }>
-    | Readonly<{ decision: 'deny'; code: string }>;
+export type { PluginInterceptedRequest, PluginInterceptorResult } from '@happier-dev/cli-common/plugins/http/contracts';
 export type PluginRequestInterceptor = (request: PluginInterceptedRequest, context: PluginInvocationContext) =>
     PluginInterceptorResult | Promise<PluginInterceptorResult>;
 export interface PluginInterceptorRegistrationApi { register(id: string, interceptor: PluginRequestInterceptor): void }
 
+/** @realm any */
 export interface ResourcesRegistrationApi {
     /**
      * Bind the runtime producer for one manifest-declared dynamic resource
@@ -364,6 +368,7 @@ export interface PluginApi {
         register<I extends JsonValue = JsonValue, O extends JsonValue | void = JsonValue | void>(
             id: string,
             handler: ActionHandler<I, O>,
+            options?: Readonly<{ observeRead?: import('./actions/contracts.js').PluginActionReadObserver<I> }>,
         ): void;
     };
     readonly hooks: { register(id: string, handler: HookHandler): void };
@@ -408,7 +413,11 @@ export interface PluginApi {
     readonly resources: ResourcesRegistrationApi;
     readonly backgroundServices: BackgroundServicesRegistrationApi;
     readonly captureSources: { register(id: string, runtime: PluginCaptureSourceRuntime): void };
+    readonly secretSources: { register(id: string, runtime: PluginSecretSourceRuntimeV1): void };
+    readonly databaseEngines: { register<TConnection>(id: string, runtime: PluginDatabaseEngineRuntimeV1<TConnection>): void };
+    readonly serviceLaunchEnvironments: { register(id: string, runtime: PluginServiceLaunchEnvironmentRuntimeV1): void };
     readonly projectNativeAdapters: { register(id: string, runtime: PluginProjectNativeAdapterRuntimeV1): void };
+    readonly deploymentTargets: { register(id: string, runtime: DeploymentTargetDatabaseRuntimeV1): void };
 }
 
 /**
@@ -431,9 +440,14 @@ export interface PluginClientApi {
 
 /** Portable Account artifact uses the same activate(api) registration ABI. @realm any */
 export interface PluginAccountApi {
+    readonly resources: ResourcesRegistrationApi;
+    readonly connectedAccounts: {
+        register(id: string, runtime: ConnectedAccountPortableRuntime): void;
+    };
     readonly actions: {
         register<I extends JsonValue = JsonValue, O extends JsonValue | void = JsonValue | void>(
             id: string, handler: PluginAccountActionHandler<I, O>,
+            options?: Readonly<{ observeRead?: import('./actions/contracts.js').PluginActionReadObserver<I, import('./actions/contracts.js').PluginAccountActionContext> }>,
         ): void;
     };
 }

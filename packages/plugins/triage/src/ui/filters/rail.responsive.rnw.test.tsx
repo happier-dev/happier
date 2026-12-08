@@ -23,22 +23,21 @@ import {
 import { renderSurface as renderShellSurface } from '../surface.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1 } from '../shell/root.js';
 import { refreshTriageListWindow } from '../window/mountedWindow.js';
-import { filterFacetOption, openToolbarMenu, toolbarMenuItem } from '../shell/toolbarMenus.test-support.js';
+import { closeFilters, filterFacetOption, filterMenuItem, openToolbarMenu, toolbarMenuItem } from '../shell/toolbarMenus.test-support.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
 import { CORPUS_DEFAULT_SMART_POLICY_V1 } from '../../corpus/query/smartPolicy.js';
-import { readTriageFilterSheetV1 } from './rail.js';
+import { readTriageFilterDoneLabelV1 } from './rail.js';
 import type { TriageListShellStateV1 } from '../shell/windowState.js';
 
 /**
  * `core/SURFACE.md` §6's two lens compositions, decided by the SAME measurement
  * §2.1 already publishes.
  *
- * Wide exposes the five facet controls individually. Compact folds exactly
- * those five into one labelled **Filters** trigger presented by the public
- * `Popover` — so focus, dismissal, focus return, Escape and Android Back stay
- * with the host — and keeps every selected constraint visible and removable as
- * a chip outside it. **Views** stays in the toolbar in both; on a phone **Order**
- * joins the facets in that Filters form (the shared Collection toolbar).
+ * At every width the facets are conditions of the one shared filter menu (polish lab `filters:menu`), opened by
+ * the funnel named **Filter** at the search field's end: anchored under the field on a wide page, the shared sheet
+ * on a phone, so focus, dismissal, focus return, Escape and Android Back stay with the host. The saved views are the
+ * menu's last section. Every selected constraint stays visible and removable as a token under the toolbar. Folded
+ * (a phone), **Order** joins ⋯ (the shared Collection toolbar).
  *
  * The measurement is supplied the way `shell/splitComposition.rnw.test.tsx`
  * supplies it: jsdom ships no `ResizeObserver`, so React Native Web's shared
@@ -46,7 +45,7 @@ import type { TriageListShellStateV1 } from '../shell/windowState.js';
  * node under `__reactLayoutHandler`. Everything from there to the rendered
  * composition is the production path.
  *
- * Every facet, Views and Order is a shared menu picker in the toolbar. The
+ * The filter menu, Order and ⋯ are shared menus in the toolbar. The
  * semantic adapter is mounted with `overlays`, so an open menu's rows are
  * reachable by role the way a reader reaches them: press the trigger, then the
  * row. Positioning, dismissal and focus return stay the host's and are proved
@@ -82,7 +81,7 @@ function listResult(): TriageListEntriesResultV1 {
     return TriageListEntriesResultV1Schema.parse({
         v: 1,
         configuredSources: [{
-            sourceInstanceId: INSTANCE,
+            sourceInstanceId: INSTANCE, configurationRowId: INSTANCE,
             source: SOURCE,
             displayLabel: 'Example account',
             available: true,
@@ -131,7 +130,7 @@ async function executeAction(action: string, result: TriageListEntriesResultV1 =
         return { v: 1, pins: [] };
     }
     if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) {
-        return { v: 1, availability: 'absent', views: [], selectedViewId: null, revision: 'revision-1' };
+        return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
     }
     if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
         return { kind: 'unavailable' };
@@ -141,7 +140,7 @@ async function executeAction(action: string, result: TriageListEntriesResultV1 =
 
 const mounted: PluginUiTestkit[] = [];
 
-async function mountShell(result: TriageListEntriesResultV1 = listResult()): Promise<PluginUiTestkit> {
+async function mountShell(result: TriageListEntriesResultV1 = listResult(), readInputs: unknown[] = []): Promise<PluginUiTestkit> {
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -159,7 +158,7 @@ async function mountShell(result: TriageListEntriesResultV1 = listResult()): Pro
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
             handlers: {
                 publishCurrentUiContext: () => undefined,
-                executeAction: async ({ action }) => await executeAction(action, result),
+                executeAction: async ({ action, input }) => { if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) readInputs.push(input); return await executeAction(action, result); },
                 replacePageLocation: ({ subPath }) => subPath,
             },
         });
@@ -212,14 +211,19 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
         await measureFillRegion(WIDE_WIDTH);
         const work = await filterFacetOption(shell, 'Source', { name: 'Work account' });
         await act(async () => { await shell.press(work); });
-        await expect(shell.getByRole('button', { name: 'Remove Source Work account' })).resolves.toBeDefined();
+        // The token's property and value segments both open its values, each named for the whole condition.
+        expect(await shell.queryAllByRole('button', { name: 'Source: Work account' })).not.toHaveLength(0);
+        await closeFilters(shell);
         await measureFillRegion(COMPACT_WIDTH);
         await expect(filterFacetOption(shell, 'Scope', { name: 'Platform — Work account' })).resolves.toBeDefined();
         await expect(filterFacetOption(shell, 'Scope', { name: 'All projects — Personal account' })).resolves.toBeDefined();
         const personal = await filterFacetOption(shell, 'Source', { name: 'Personal account' });
         await act(async () => { await shell.press(personal); });
-        await expect(shell.getByRole('button', { name: 'Remove Source Work account' })).resolves.toBeDefined();
-        await expect(shell.getByRole('button', { name: 'Remove Source Personal account' })).resolves.toBeDefined();
+        // One token per facet says every value it holds, and one × removes the facet.
+        await expect(filterFacetOption(shell, 'Source', { name: 'Work account', state: { checked: true } })).resolves.toBeDefined();
+        await expect(filterFacetOption(shell, 'Source', { name: 'Personal account', state: { checked: true } })).resolves.toBeDefined();
+        await closeFilters(shell);
+        await expect(shell.getByRole('button', { name: 'Remove Source' })).resolves.toBeDefined();
     });
 
     it.each([
@@ -227,14 +231,8 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
         [{ kind: 'sourcesUnreachable', message: 'Offline', retryable: true }, 'Show results · Unavailable'],
         [{ kind: 'unavailable', message: 'Offline', retryable: true }, 'Show results · Unavailable'],
     ] satisfies readonly (readonly [TriageListShellStateV1, string])[])('carries %j into the completion label without a zero-result claim', (windowState, expected) => {
-        const input = {
-            facets: [], order: 'newest' as const, smartPolicy: CORPUS_DEFAULT_SMART_POLICY_V1, filtered: false,
-            text: (_key: string, fallback = '') => fallback, resultCount: 0,
-            windowState,
-            onToggleFilterValue() {}, onClearFilters() {}, onChangeOrder() {}, onChangeSmartPolicy() {},
-        };
-        const sheet = readTriageFilterSheetV1(input);
-        expect(sheet?.showResultsLabel).toBe(expected);
+        expect(readTriageFilterDoneLabelV1({ text: (_key: string, fallback = '') => fallback, resultCount: 0, windowState }))
+            .toBe(expected);
     });
 
     it.each([0, 1])('keeps partial coverage in the phone completion control with %s matches', async (count) => {
@@ -249,9 +247,8 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
             },
         }));
         await measureFillRegion(COMPACT_WIDTH);
-        await openToolbarMenu(shell, 'Filters');
+        await openToolbarMenu(shell, 'Filter');
         await expect(shell.getByRole('button', { name: count === 0 ? 'Show 0 results so far' : 'Show 1 result so far' })).resolves.toBeDefined();
-        await expect(shell.getByRole('menuitemradio', { name: 'Newest', state: { checked: true } })).resolves.toBeDefined();
     });
 
     it('orders through the table title header and retains the toolbar order for list and board', async () => {
@@ -262,85 +259,91 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
         await act(async () => { await shell.press(oldest); });
         await expect(toolbarMenuItem(shell, 'Entry', 'menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
         await measureFillRegion(COMPACT_WIDTH);
-        // A phone keeps the order inside the one Filters sheet (the shared Collection toolbar folds it there).
-        await openToolbarMenu(shell, 'Filters');
-        await expect(shell.getByRole('menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
-        // Finish the modal filter sheet before reaching the toolbar behind it.
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Show 1 result' })); });
-        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'Board' })); });
-        await expect(shell.getByRole('radio', { name: 'Board', state: { checked: true } })).resolves.toBeDefined();
+        // Folded, the order joins ⋯ (the shared Collection toolbar), carrying the current choice.
+        const oldestFolded = await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Oldest', state: { checked: true } });
+        await act(async () => { await shell.press(oldestFolded); });
+        const board = await toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Board' });
+        await act(async () => { await shell.press(board); });
+        await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Board', state: { checked: true } })).resolves.toBeDefined();
         await measureFillRegion(WIDE_WIDTH);
-        await expect(toolbarMenuItem(shell, 'Order', 'menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
+        await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Oldest', state: { checked: true } })).resolves.toBeDefined();
     });
 
-    it('keeps the facets behind one Filters trigger at every width, beside one search', async () => {
+    it('keeps the facets behind one Filter trigger at every width, beside one search', async () => {
         const shell = await mountShell();
         await measureFillRegion(WIDE_WIDTH);
 
-        // The lab's toolbar is one search with its tokens, not a row of facet pills: the narrowings in force are
-        // already said as tokens in the search field, so a pill per facet beside them says each one twice.
-        await expect(shell.getByRole('button', { name: 'Filters' })).resolves.toBeDefined();
+        // The lab's toolbar is one search with its funnel, not a row of facet pills: the narrowings in force are
+        // said as tokens under the field, so a pill per facet would say each one twice.
+        await expect(shell.getByRole('button', { name: 'Filter' })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: 'State' })).resolves.toBeUndefined();
         await expect(shell.queryByRole('button', { name: 'Source' })).resolves.toBeUndefined();
-        // Every facet value stays one trigger away, inside the one grouped form.
+        // Every facet value stays one trigger away, inside the one filter menu.
         await expect(filterFacetOption(shell, 'State', { name: 'Open' })).resolves.toBeDefined();
         await expect(filterFacetOption(shell, 'Source', { name: 'Example account' })).resolves.toBeDefined();
     });
 
-    it('folds the facets into one Filters trigger when the measured region cannot carry them', async () => {
+    it('draws no chips at rest, at either width: the funnel is the one way into the filters', async () => {
         const shell = await mountShell();
-        await measureFillRegion(COMPACT_WIDTH);
-
-        await expect(shell.getByRole('button', { name: 'Filters' })).resolves.toBeDefined();
-        await expect(shell.queryByRole('button', { name: 'State' })).resolves.toBeUndefined();
-        await expect(shell.queryByRole('checkbox', { name: 'Open' })).resolves.toBeUndefined();
-        await expect(shell.queryByRole('checkbox', { name: 'Example account' })).resolves.toBeUndefined();
+        for (const width of [WIDE_WIDTH, COMPACT_WIDTH]) {
+            await measureFillRegion(width);
+            await expect(shell.getByRole('button', { name: 'Filter' })).resolves.toBeDefined();
+            await expect(shell.queryByRole('menuitemcheckbox', { name: 'Open · State' })).resolves.toBeUndefined();
+            await expect(shell.queryByRole('button', { name: 'Remove Attention' })).resolves.toBeUndefined();
+        }
     });
 
-    it('on a phone keeps Views in the toolbar and folds Order into the Filters form', async () => {
+    it('on a phone opens the same filter menu from Filter and folds Order into ⋯', async () => {
         const shell = await mountShell();
         await measureFillRegion(COMPACT_WIDTH);
 
-        // Views names which saved lens this is and stays a toolbar control at every width. Order joins the facets
-        // in the round Filters button's form (lab `merged-list-phone`), so the phone toolbar is one search row and
-        // one lens row; no separate Order picker is left in the row.
-        await expect(toolbarMenuItem(shell, 'Views', 'menuitemradio', { name: 'No saved view' })).resolves.toBeDefined();
+        // No separate Order picker is left in the row (lab `merged-list-phone`): it joins ⋯ with the current choice.
         const triggers = await shell.getAllByRole('button');
         expect(triggers.some((trigger) => trigger.name?.startsWith('Order') === true)).toBe(false);
-        await openToolbarMenu(shell, 'Filters');
-        // The sheet holds the wide menu's grouped facet rows, Order as one radio group, and one way back to the
-        // list that says what it shows.
-        await expect(shell.getByRole('menuitemcheckbox', { name: 'Open' })).resolves.toBeDefined();
-        await expect(shell.getByRole('menuitemradio', { name: 'Newest', state: { checked: true } })).resolves.toBeDefined();
+        await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Newest', state: { checked: true } }))
+            .resolves.toBeDefined();
+        // One filter UI at every width: the sheet holds the menu the wide funnel opens — its facets, the saved views
+        // as its last section — and one way back to the list that says what it shows.
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'No saved view', state: { checked: true } }))
+            .resolves.toBeDefined();
         await expect(shell.getByRole('button', { name: 'Show 1 result' })).resolves.toBeDefined();
-        await expect(shell.queryByRole('radio', { name: 'Newest' })).resolves.toBeUndefined();
+        await expect(filterFacetOption(shell, 'State', { name: 'Open' })).resolves.toBeDefined();
     });
 
-    it('keeps every selected constraint visible and removable as a token in the search field, in both arms', async () => {
+    it('says a common value set from the funnel as a token too, like any other', async () => {
         const shell = await mountShell();
         await measureFillRegion(WIDE_WIDTH);
-        const openFacet = await filterFacetOption(shell, 'State', { name: 'Open' });
-        await act(async () => { await shell.press(openFacet); });
+        await act(async () => { await shell.press(await filterFacetOption(shell, 'State', { name: 'Open' })); });
+        // The token's property and value segments both open its values, each named for the whole condition.
+        expect(await shell.queryAllByRole('button', { name: 'State: Open' })).not.toHaveLength(0);
+        await expect(shell.getByRole('button', { name: 'Remove State' })).resolves.toBeDefined();
+    });
 
-        // The narrowing in force is said in the one place a reader looks for what they are looking at: the
-        // search field, as a token. The Filters form stays the way to add one.
-        await expect(shell.getByRole('button', { name: 'Remove State Open' })).resolves.toBeDefined();
+    it('keeps a constraint visible and removable as a token under the search field, in both arms', async () => {
+        const shell = await mountShell();
+        await measureFillRegion(WIDE_WIDTH);
+        const doneFacet = await filterFacetOption(shell, 'State', { name: 'Done' });
+        await act(async () => { await shell.press(doneFacet); });
+        await closeFilters(shell);
+
+        // A value in force is said in the one place a reader looks for what they are looking at: the token line
+        // under the search field. The funnel's menu stays the way to add one.
+        // The token's property and value segments both open its values, each named for the whole condition.
+        expect(await shell.queryAllByRole('button', { name: 'State: Done' })).not.toHaveLength(0);
 
         await measureFillRegion(COMPACT_WIDTH);
 
-        // The facet controls are now behind a trigger, so the token is the only thing naming the constraint.
-        // There is one such place, never a token and a chip saying it twice.
-        const token = await shell.getByRole('button', { name: 'Remove State Open' });
+        const token = await shell.getByRole('button', { name: 'Remove State' });
         const buttons = await shell.queryAllByRole('button');
         expect(buttons.filter((button) => (button.name ?? '').startsWith('Remove filter'))).toEqual([]);
         await act(async () => { await shell.press(token); });
 
-        await expect(shell.queryByRole('button', { name: 'Remove State Open' }))
+        await expect(shell.queryByRole('button', { name: 'Remove State' }))
             .resolves.toBeUndefined();
         // The token removed the constraint itself rather than only its own label.
         await measureFillRegion(WIDE_WIDTH);
         await expect(filterFacetOption(shell, 'State', {
-            name: 'Open',
+            name: 'Done',
             state: { checked: false },
         })).resolves.toBeDefined();
     });
@@ -357,4 +360,18 @@ describe('the PRs & Issues lens under the shell’s own measurement', () => {
         const buttons = await shell.queryAllByRole('button');
         expect(buttons.filter((button) => /^Remove (filter|State|Attention)/u.test(button.name ?? ''))).toEqual([]);
     });
+});
+
+it('keeps a capability-backed field sort in the source requests and the phone Order menu', async () => {
+ const result = listResult();
+ const inputs: unknown[] = [];
+ const shell = await mountShell(TriageListEntriesResultV1Schema.parse({ ...result,
+   configuredSources: result.configuredSources.map(source => ({ ...source, sortFields: ['created', 'updated'] })),
+ }), inputs);
+ await measureFillRegion(WIDE_WIDTH);
+ const oldest = await toolbarMenuItem(shell, 'Entry', 'menuitemradio', { name: 'Created: oldest first' });
+ await act(async () => { await shell.press(oldest); });
+ expect(inputs).toContainEqual(expect.objectContaining({ sort: { field: 'created', direction: 'asc' } }));
+ await measureFillRegion(COMPACT_WIDTH);
+ await expect(toolbarMenuItem(shell, 'View', 'menuitemradio', { name: 'Created: oldest first', state: { checked: true } })).resolves.toBeDefined();
 });

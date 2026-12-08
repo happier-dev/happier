@@ -1,5 +1,8 @@
+import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc/providers';
+import type { AgentAcpProviderTurnSourceFactory } from './acpProviderTurns.js';
 import type { PluginAgentAcpTransport, PluginAgentAcpSkillsSessionDeliveryV2 } from '@happier-dev/protocol';
 
+import type { SessionTaskSnapshotEntry } from '../sessions/taskSnapshotPublisher.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue, PluginContributionRef } from '../identity.js';
 import type {
@@ -16,6 +19,7 @@ import type {
   AgentSessionOpenRequest,
   AgentSessionProviderCheckpoint,
   AgentSessionRuntime,
+  AgentSessionRuntimeEvent,
 } from './session.js';
 import type { AgentSessionConversationRollbackControl } from './controls.js';
 import type {
@@ -64,19 +68,30 @@ export type AgentAcpNotificationExtension = (
 ) => void | Promise<void>;
 
 export type AgentAcpRuntimeExtensions = Readonly<{
+  /** Publish the standard ACP plan through the Agent’s existing checklist owner. */
+  publishPlan?: (items: readonly SessionTaskSnapshotEntry[], signal?: AbortSignal) => Promise<void>;
   requests?: Readonly<Record<string, AgentAcpRequestExtension>>;
   notifications?: Readonly<Record<string, AgentAcpNotificationExtension>>;
 }>;
 
 export type AgentAcpRuntimeOptions = Readonly<{
   transport: PluginAgentAcpTransport;
+  /** Files required by this native launch; checked by the exec materialization owner. */
+  requiredFiles?: readonly string[];
   definition?: AgentAcpRuntimeDefinition;
   extensions?: AgentAcpRuntimeExtensions;
+  providerTurnSource?: AgentAcpProviderTurnSourceFactory;
+  initialSessionModeId?: string;
+  disableSessionModeUpdates?: boolean;
+  /** Expose only advertised modes in this provider's negotiated workflow. An empty list disables controls. */
+  resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
 }>;
 
 export type AgentAcpAuthenticationContext = Readonly<{
   advertisedMethodIds: readonly string[];
   initializeMetadata: Readonly<Record<string, JsonValue>> | null;
+  /** `initialize` agentInfo.version; selection runs before any Session is created or loaded. */
+  agentVersion?: string | null;
 }>;
 
 export type AgentAcpAuthenticationSelection = Readonly<{
@@ -118,9 +133,11 @@ export type AgentAcpModelOption = Readonly<{
   id: string;
   name: string;
   description?: string;
+  category?: string;
   type: string;
   currentValue: string;
   options?: readonly Readonly<{ value: string; name: string; description?: string }>[];
+  groups?: readonly Readonly<{ id: string; name: string; options: readonly Readonly<{ value: string; name: string; description?: string }>[] }>[];
 }>;
 
 export type AgentAcpModel = Readonly<{
@@ -137,6 +154,8 @@ export type AgentAcpModelState = Readonly<{
 }>;
 
 export type AgentAcpModelControls = Readonly<{
+  /** Native catalog provenance; this does not alter private active-model controls. */
+  catalogConfidence?: DaemonProviderModelProjectionRowV1['confidence'];
   projectModel(rawModel: JsonValue, normalizedModel: AgentAcpModel): AgentAcpModel;
   projectModelState?(input: Readonly<{
     normalizedModelState: AgentAcpModelState;
@@ -152,6 +171,12 @@ export type AgentAcpModelControls = Readonly<{
     | Readonly<{
         modelId: string;
         requestMeta?: Readonly<Record<string, JsonValue>>;
+        /**
+         * Advertised ACP config options the host applies after selecting `modelId`
+         * through `session/set_config_option`, for a retired id that also encoded
+         * one (for example an effort suffix). Admits that id as `modelId`.
+         */
+        configOptions?: Readonly<Record<string, string>>;
       }>
     | null
     | undefined;
@@ -176,6 +201,9 @@ export type AgentAcpModelControls = Readonly<{
 
 export type AgentAcpInFlightSteerDefinition = Readonly<{
   method: string;
+  /** Optional native capability negotiation; false refuses delivery before a transport write. */
+  isSupported?(agentCapabilities: JsonValue): boolean;
+  /** Return null when the native steer cannot represent this input; the host retains custody. */
   buildParams(input: Readonly<{
     providerSessionId: string;
     inputIds: readonly [string, ...string[]];
@@ -184,13 +212,21 @@ export type AgentAcpInFlightSteerDefinition = Readonly<{
     content: readonly JsonValue[];
   }>): JsonValue;
   isAccepted(response: JsonValue): boolean;
+  /** A definite native refusal, safe for the host's existing retry/resend contract. */
+  isRejected?(response: JsonValue): boolean;
 }>;
 
 export type AgentAcpPromptUsageDefinition = Readonly<{
   projectPromptUsage(input: Readonly<{
     usage: JsonValue;
     promptResponse: JsonValue;
-  }>): JsonValue | null;
+    /** Native completion evidence; present when the host settles a prompt response. */
+    completion?: Readonly<{
+      providerSessionId: string;
+      env: Readonly<Record<string, string | undefined>>;
+      signal: AbortSignal;
+    }>;
+  }>): JsonValue | null | Promise<JsonValue | null>;
 }>;
 
 /** Provider-declared quota diagnostic carried as ordinary ACP assistant output. */
@@ -199,15 +235,34 @@ export type AgentAcpUsageLimitDiagnosticDefinition = Readonly<{
   connectedAccountService: PluginContributionRef;
 }>;
 
+/**
+ * Native terminal evidence the ACP host would otherwise discard: a JSON-RPC request error before
+ * the peer strips its `data`, or a prompt response's `_meta` when the turn ends (completed or
+ * refused). The projection is pure and returns only bounded facts; nothing else of the payload is kept.
+ */
+export type AgentAcpTerminalEvidence =
+  | Readonly<{ kind: 'request_error'; code: number | string | null; message: string; data: JsonValue | null }>
+  | Readonly<{ kind: 'prompt_response'; stopReason: string; meta: JsonValue | null }>;
+
 export type AgentAcpRuntimeDefinition = Readonly<{
-  /** Native child requests use the root session; the provider settles the requesting tool. */
-  permissions?: Readonly<{ scope: 'session' }>;
+  permissions?: Readonly<{
+    /** Native child requests use the root session; the provider settles the requesting tool. */
+    scope?: 'session';
+    /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
+    projectPlanReview?(request: Readonly<{
+      toolCall: Readonly<{ title?: string | null; content?: readonly unknown[] | null }>;
+      options: readonly Readonly<{ optionId: string; kind: string }>[];
+    }>): Readonly<{ plan?: string }> | null;
+  }>;
   auth?: AgentAcpAuthenticationDefinition;
   parameterizedModelPicker?: boolean;
   modelConfigOptionId?: string;
+  /** Forward explicit unlisted choices for native acceptance/refusal; inherited choices still use the advertised catalog. */
+  allowExplicitUnlistedModels?: boolean;
+  /** Ordered candidates require an advertised Session mode; no match refuses configuration. */
   permissionModeMapping?: Readonly<Partial<Record<
     AgentPermissionIntent,
-    string | null
+    string | readonly string[] | null
   >>>;
   permissionModeArgv?: Readonly<{
     flag: string;
@@ -223,6 +278,24 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   toolNameResolver?: AgentAcpToolNameResolver;
   sanitizeToolUpdateContent?: AgentAcpToolUpdateContentSanitizer;
   toolUpdates?: AgentAcpToolUpdatePolicy;
+  /** Native metadata codec only; the host retains tool accumulation and lifecycle ownership. */
+  sessionUpdates?: Readonly<{
+    /** Interpret an exact native diagnostic emitted as assistant text, once at terminal completion. */
+    projectOutputDiagnostic?(text: string): PluginDiagnosticData | null;
+    /** Interpret native terminal evidence (request error data, prompt response `_meta`); null keeps the host default. */
+    projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null;
+    /** Translate an Agent extension to ACP v1; null leaves an unknown reason unclassified. */
+    projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
+    project(update: JsonValue): Readonly<{
+      toolMetadata?: Readonly<{
+        internal?: boolean;
+        mcp?: Readonly<{ server: string; tool: string }>;
+      }>;
+      diagnostic?: PluginDiagnosticData;
+      /** Correlated response retry evidence; null denotes observed recovery or an explicit clear. */
+      retry?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry'] | null;
+    }> | null;
+  }>;
   generatedMedia?: Readonly<{
     projectTerminalOutput(input: Readonly<{
       rawOutput: unknown;

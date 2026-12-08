@@ -23,6 +23,8 @@ export type RemoteSshChecklistExecutionPhaseProps = Readonly<{
     promptBlock: React.ReactNode;
     startErrorMessage: string | null;
     activeTaskSnapshot: SystemTaskRunState | null;
+    /** False when a host draws this phase's title and subtitle in its own head (the Add a Home sheet). */
+    showHeading?: boolean;
 }>;
 
 export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChecklistExecutionPhase(
@@ -32,10 +34,10 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
 
     return (
         <View testID={props.testID} style={styles.root}>
-            <View style={styles.heading}>
+            {props.showHeading === false ? null : <View style={styles.heading}>
                 <Text style={styles.title}>{props.copy.executionTitle}</Text>
                 <Text style={styles.subtitle}>{props.copy.executionSubtitle}</Text>
-            </View>
+            </View>}
 
             {props.startErrorMessage ? (
                 <Text style={styles.subtitle}>{props.startErrorMessage}</Text>

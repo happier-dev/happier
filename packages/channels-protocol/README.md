@@ -7,6 +7,43 @@ schemas, role contracts, contribution-point definitions, and public
 conformance fixtures. It does not contain a runtime, provider implementation,
 registry, UI, polling loop, persistence, or credential materialization.
 
+## Connection observation policy (unreleased 0.3)
+
+Connection create/update inputs and connection reads no longer carry
+`maximumObservationAgeMs`; provider setup/preparation no longer carries
+`recommendedMaximumObservationAgeMs`. Channels applies no common message-age
+cutoff or expansion floor. Providers retain their native continuity boundary and
+replay identity; delivery and recovery keep their existing lifecycle owners.
+Historical connection-age properties remain accepted in stored rows and are
+ignored. No data rewrite is required. These closed development contracts require
+matching Channels core, provider and UI versions; older strict development
+readers and writers are not an interoperability target for this removal.
+
+## Session PR relationship batches (unreleased 0.3)
+
+The existing `session-pull-request-binding-v1` Action accepts `kind: 'attach'`
+with one `pullRequest` or `pullRequestUrl`, or a nonempty `pullRequests` or
+`pullRequestUrls` array. All PRs must match the Session's accepted repository.
+Duplicate operands are linked once; a batch shares Session admission and
+repository setup. Singular attach retains its `attached` result; bulk attach
+returns the existing `links` projection. Automation trigger targets remain
+singular.
+
+For `kind: 'unlink'`, pass the existing `bindingId` and `expectedRevision`, a
+nonempty `bindings: [{ bindingId, expectedRevision }]` array, or a nonempty
+`states` array. Explicit revisions are checked before any unlink. State selection
+uses the freshest retained PR observation, shared with the Session link
+projection; absent observations are `unknown`. It does not refresh remote state.
+Unlink returns `removed` and removes local relationships, including related
+trigger bindings, without deleting or changing a remote PR. A later provider or
+concurrent-write failure can leave a batch partially applied; read the current
+links before retrying.
+
+Each operand form is closed and mutually exclusive. Matching development
+producer and consumer versions are required for the new forms; older strict
+readers reject them. Existing singular inputs and results remain valid. This
+extends V1 without a new epoch, persisted shape or runtime ABI.
+
 ## Provider setup guidance (unreleased 0.3)
 
 The provider descriptor's optional `setupGuidance` exposes static instructions
@@ -303,6 +340,15 @@ Author recipes must not contain the host-only `attestedContext` field. `/new`
 rotates a single-sender routed child with the current verified sender and command
 message identity only when the existing Session confirms attested birth facts.
 Started conversations and multi-participant audiences remain unattested.
+In current 0.3 development source, `/new` rejoins the Session owner's deterministic
+creation key and uses an idempotent initial prompt. The binding's old target and
+current row CAS select the linked Session; there is no binding-scoped claim row.
+The same transaction records the retargeted input-authority stamp on its existing
+ingress obligation. Prompt replay keeps that stored stamp and ceiling, including
+historical already-retargeted stamps; it never substitutes today's policy epoch.
+Concurrent commands may create an unlinked Session. The losing command keeps the
+current binding, admits no prompt to its unlinked Session, and returns a visible
+control response rather than a silent superseded result.
 Unmatched routes produce a content-free `routeNotMatched`
 record. Disabling the router stops child admission, projection and new outward
 effects through the shared live parent-policy reader; it does not undo provider
@@ -365,8 +411,17 @@ shape as `pairing-v1`: challenge handoff or proposal id, immutable proved
 principal, exact proof location, state and expiry. The current Account must
 own the connection; absent, expired or superseded challenges are
 `unavailable`, and a retired generation is `restarted`. This safe read needs
-no confirmation. Create and finalize retain their existing confirmations,
-and finalize still creates a paused binding for owner review before enablement.
+no confirmation. Create, cancel and finalize skip the plugin's own confirmation
+for a present user in the UI. Agent/automation approval and explicit Action
+settings remain host policy. Finalize enables a binding only when both the
+destination and authenticated proof location are private. Shared destinations
+or shared proof locations remain paused for owner review before enablement.
+
+Binding updates use the same canonical present-user policy: the person's own
+UI Create/Save/Enable click confirms the change in place. Agent/MCP and automated
+UI updates retain ordinary default Ask for widening and narrowing alike. Trusted
+plugin calls follow host policy, and explicit Ask remains effective.
+No contextual confirmation hook or second domain approval owner is required.
 
 The Action and watched UI Resource share the pairing manager's projection;
 neither creates another store or proof flow. Requester failure accounting
@@ -542,6 +597,13 @@ addressing, freshness, command, target, and permission policy. Providers do
 not infer addressing from text and do not supply `pluginId`, Account,
 binding, Session, or permission authority.
 
+In current 0.3 development source, a socket observer also sends the
+`authorityEpoch` from its held core connection snapshot with each observation.
+Core admission compares that captured generation; an old worker cannot adopt a
+replacement connection's authority. Request-scoped poll and webhook ingress may
+omit it. This authority-bearing input requires matching development core and
+provider source, not an older reader that silently drops the field.
+
 Development-source sender-specific readiness reports may supply
 `senderEligibility: { endpoint, principalId }` beside a `providerReadiness`
 transport fact. The principal is an unverified diagnostic candidate. The core
@@ -553,37 +615,23 @@ retained in the connection's readiness record.
 Development-source poll `bindings` also includes retained ordinary thread
 endpoints, alongside the existing linked PR and scoped-trigger context. A
 thread entry may carry `excludedMessageIds` for its inbound birth message.
-That binding-owned fact preserves first-message shaping if the first census
-write fails after child creation.
+That binding-owned fact preserves first-message shaping if input retention
+fails after child creation.
 
-Providers whose shaping depends on retained thread context can decode the
-actual batch's identities, then call the existing
-`provider/connection-read-v1` Action with optional
-`pollOccurrences: [occurrenceId, ...]`. The caller-filtered connection snapshot
-then includes `pollShaping: [{ occurrenceId, endpointWasRetainedAtPoll }]` for
-the requested occurrences that have a census. A requested read that cannot
-supply its shaping projection is unavailable, not permission to guess. An
-occurrence without a retained entry uses the original poll's binding context.
-The bound is the existing provider batch bound; an empty poll needs no census
-read. Ordinary callers omitting the selector retain the original read result.
+Email decodes MIME once and shapes each message from the current retained-thread
+context supplied with the poll. It does not reverse-read a per-occurrence shaping
+snapshot. Channels keeps the first admitted occurrence on replay, so a later
+presentation change neither replaces its accepted content nor creates another
+input. Sender trust remains independently enforced for inbound mail, reply
+refetches and attachments.
 
-The census owner performs exact keyed reads, including compacted censuses;
-polling does not enumerate retained history to construct an exception list.
-Decode MIME once, resolve this batch's context once, then shape the retained
-decoded messages without polling or fetching them again. No separate thread,
-shaping store, cache or checkpoint exists. This is an in-place, one-way 0.3
-development contract extension, not support for older 0.3 core binaries.
-
-In current 0.3 development source, setup may return
-`recommendedMaximumObservationAgeMs`. Preparation preserves it and the setup
-form seeds that value; a provider without a recommendation uses the existing
-30-day suggestion. Freshness values and provider retry hints accept nonnegative
-safe-integer milliseconds, without a one-minute floor or 30-day/24-hour ceiling.
-Telegram recommends 24 hours because of its
-[update retention](https://core.telegram.org/bots/api#getting-updates).
-GitHub and Discord recommend 30 days as provider-owned policy, not a retention
-promise: GitHub exposes [comment history with `since`](https://docs.github.com/en/rest/issues/comments#list-issue-comments-for-a-repository),
-whereas Discord's [Gateway replay is session-bound](https://docs.discord.com/developers/events/gateway#resuming).
+In unreleased 0.3 development source, inbound history follows the provider's
+available history and checkpoint. Channels has no common message-age cutoff,
+per-connection age setting or expansion floor. A healthy reconnect catches up
+unseen messages the provider still returns, regardless of their timestamps.
+A first connection or real continuity gap establishes a provider-owned baseline
+and presents the existing dismissible history-gap notice. Provider retry hints
+remain nonnegative safe-integer milliseconds.
 
 The c0.69 limit ruling supersedes the historical Packet 01 §1.4 count/text/
 retry/debounce caps. Channels imposes no per-Account connection or binding
@@ -591,6 +639,13 @@ count, generic ingress/delivery text ceiling, chunk-count ceiling, five-attempt
 delivery budget, or debounce upper policy limit. Enumerators exhaust paged
 Collection queries. Collection request, encoded-row and transport envelopes,
 safe-integer representation, and verified provider-native bounds still apply.
+In current 0.3 development source, opaque checkpoint tokens have no separate
+48 KiB policy cap across poll inputs, batches or checkpoint-only results.
+The enclosing Action and Collection envelopes remain authoritative. Collection
+storage measures the complete plain or encrypted envelope and returns its
+existing typed `collection_quota_incompatible` refusal when it cannot fit;
+the committed checkpoint remains unchanged and native revision identities are
+never truncated to fit a local quota.
 Channels core owns native message splitting at each provider's declared
 `outboundTextLimit`, preserving grapheme boundaries and complete custody text.
 It does not multiply a native message size into a whole-answer limit. Providers
@@ -606,7 +661,7 @@ splitting if their retained `outboundTextLimit` is absent. Creating a connection
 or successfully transferring it runs setup and retains the current bound;
 Retest re-observes readiness only and does not refresh this setup fact.
 
-Known-no-effect delivery failures retain `retryDue` custody and attention,
+Known-no-effect delivery failures retain `retryDue` custody without owner attention,
 with growing exponential backoff; a positive provider `retryAfterMs` takes
 precedence, while a zero wait uses the growing fallback rather than hot retry.
 In current 0.3 development source, an unavailable Account/currentness read before
@@ -721,17 +776,19 @@ validation and connection/binding authority checks still apply. The existing
 full `expectedExecutionOrigin` contract is unchanged.
 
 Connection management `revision` is the logical configuration revision.
-Bindings, pairing, Test, Retry, transfer and recovery guard that subject, so
-poll/readiness bookkeeping does not invalidate an approved action or an open
-setup form. Configuration edits and changes to history-gap or pending-stop
-custody advance it, including observation-age edits that keep `authorityEpoch`
-unchanged. Storage CAS and captured poll/stop invocation witnesses still use
-physical Collection revisions. The V8→V9 Collection migration seeds each retained
+Owner edits and transfer guard that subject; Retry and Retest take only the
+connection ID and use the current saved connection. Poll/readiness bookkeeping
+does not advance the logical revision. Configuration edits and changes to
+history-gap recovery advance it, including observation-age edits that keep
+`authorityEpoch` unchanged. Storage CAS still uses the latest exact physical
+Collection revision. The V8→V9 Collection migration seeds each retained
 connection from its source row revision; fresh connections start at 1. This is
 0.3 development behavior and requires the updated host and plugin to be loaded.
 
 An actual placement, transport, credential or config replacement still uses
-the canonical transfer Action and its checkpoint/predecessor-stop recovery.
+the canonical transfer Action and generation-carrying checkpoint fence, without
+waiting for predecessor stop proof. Deletion uses `finalizingDelete` only for
+resumable relation cleanup and honest settlement of attempted sends.
 Generic durable webhook endpoints keep exact materialization targets and
 their existing endpoint-convergence recovery; following a current provider does
 not automatically repair an endpoint after reinstall. Retained V7 connection,
@@ -740,6 +797,13 @@ which also compacts endpoint-only pending intent while preserving IDs, config,
 cursors, epochs and unresolved effects.
 
 ## Cancellation, currentness, and lifecycle
+
+In 0.3 development source, the provider checks the Channels caller and uses
+`parseConversationProviderAutomationEventObservationV1` to read the frozen
+observation from the Action input. Discord and Slack submit it through the SDK's
+session-socket admission function. Telegram uses checkpointed-pull admission.
+The provider returns the SDK's settlement kind through the closed Channels
+result schema. Channels retains retry and checkpoint custody.
 
 Use the invocation `AbortSignal` for every network, credential, and provider
 operation. Re-check current Account/connection/binding/plugin generation before

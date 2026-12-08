@@ -11,6 +11,15 @@ const workflow = { kind: 'workflow', id: 'child', workflowRef: 'builtin:review-a
 const wait = { kind: 'wait', id: 'review', document: { text: 'Choose a value', references: [], attachments: [] }, result: { kind: 'text' } };
 
 describe('workflow leaf seam', () => {
+  it('reads Run summaries as an Action while keeping Workflow composition on its own leaf', () => {
+    const read = { kind: 'action', id: 'history', actionId: 'workflow.run.summaries',
+      input: { automationIds: { kind: 'literal', value: [] } } };
+    const definition = { version: 1, defaults: {}, inputs: [], blocks: [read] };
+    expect(WorkflowDefinitionV1Schema.safeParse(definition).success).toBe(true);
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    expect(WorkflowDefinitionV1Schema.safeParse({ ...definition, blocks: [{ ...read, actionId: 'workflow.run.start' }] }).success).toBe(false);
+  });
+
   it('reports missing and invalid literal Action inputs through canonical validity', () => {
     const check = (input: unknown) => validateWorkflowDefinition({ blocks: [{
       kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input,
@@ -18,6 +27,7 @@ describe('workflow leaf seam', () => {
     for (const input of [
       {},
       { message: { kind: 'literal', value: 42 } },
+      { message: { kind: 'object', fields: { text: { kind: 'literal', value: 'Done' } } } },
       { message: { kind: 'literal', value: '' } },
       { message: { kind: 'literal', value: ' \t\n ' } },
     ]) {
@@ -48,30 +58,30 @@ describe('workflow leaf seam', () => {
   it('checks required built-in child bindings and literal values without requiring optional defaults', () => {
     const check = (input: unknown) => validateWorkflowDefinition({
       inputs: [
-        { name: 'engines', valueType: 'json', required: true },
+        { name: 'reviewers', valueType: 'json', required: true },
         { name: 'reviewSession', valueType: 'json', required: true, inputType: { hostType: 'session' } },
       ],
       blocks: [{ kind: 'workflow', id: 'child', workflowRef: 'builtin:review-and-converge', input }],
     });
     const input = {
-      engines: { kind: 'input', name: 'engines' },
+      reviewers: { kind: 'input', name: 'reviewers' },
       reviewSession: { kind: 'input', name: 'reviewSession' },
     };
     expect(check(input).valid).toBe(true);
-    const { engines: _engines, ...withoutEngines } = input;
-    expect(check(withoutEngines).issues).toEqual(expect.arrayContaining([expect.objectContaining({
-      code: 'invalid_input', blockId: 'child', path: '/blocks/0/input/engines',
+    const { reviewers: _reviewers, ...withoutReviewers } = input;
+    expect(check(withoutReviewers).issues).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'invalid_input', blockId: 'child', path: '/blocks/0/input/reviewers',
     })]));
     const { reviewSession: _reviewSession, ...withoutReviewSession } = input;
     expect(check(withoutReviewSession).issues).toEqual(expect.arrayContaining([expect.objectContaining({
       code: 'invalid_input', blockId: 'child', path: '/blocks/0/input/reviewSession',
     })]));
-    const literalInput = { ...input, engines: { kind: 'literal', value: ['engine'] } };
+    const literalInput = { ...input, reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'agent:happier.agent.codex/codex' }] } };
     expect(check(literalInput).valid).toBe(true);
-    expect(check({ ...literalInput, maxRounds: { kind: 'literal', value: 'three' } }).issues)
-      .toEqual(expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/input/maxRounds', code: 'invalid_input' })]));
-    expect(check({ ...literalInput, apply: { kind: 'literal', value: 'other' } }).issues)
-      .toEqual(expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/input/apply', code: 'invalid_input' })]));
+    expect(check({ ...literalInput, focus: { kind: 'literal', value: 3 } }).issues)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/input/focus', code: 'invalid_input' })]));
+    expect(check({ ...literalInput, then: { kind: 'literal', value: 'other' } }).issues)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/input/then', code: 'invalid_input' })]));
   });
 
   it('validates Action inputs after the canonical Workflow selection projection', () => {
@@ -94,21 +104,21 @@ describe('workflow leaf seam', () => {
   });
 
   it('leaves role resolution at admission while validating Action bindings', () => {
-    expect(validateWorkflowDefinition({ defaults: { engine: { role: 'account_builder' } }, blocks: [{
+    expect(validateWorkflowDefinition({ defaults: { roleId: 'account_builder' }, blocks: [{
       kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } },
     }] }).valid).toBe(true);
   });
 
   it('defers only missing role-selected Action targets to admission', () => {
-    const check = (input: unknown) => validateWorkflowDefinition({ defaults: { engine: { role: 'account_builder' } }, blocks: [{
+    const check = (input: unknown) => validateWorkflowDefinition({ defaults: { roleId: 'account_builder' }, blocks: [{
       kind: 'action', id: 'review', actionId: 'review.start', input,
     }] });
     expect(check({ instructions: { kind: 'literal', value: 'Review the changes' } }).valid).toBe(true);
     expect(check({}).issues).toEqual(expect.arrayContaining([expect.objectContaining({
       code: 'invalid_input', path: '/blocks/0/input/instructions',
     })]));
-    expect(check({ instructions: { kind: 'literal', value: 'Review the changes' }, engineIds: { kind: 'literal', value: 42 } }).issues)
-      .toEqual(expect.arrayContaining([expect.objectContaining({ code: 'invalid_input', path: '/blocks/0/input/engineIds' })]));
+    expect(check({ instructions: { kind: 'literal', value: 'Review the changes' }, reviewers: { kind: 'literal', value: 42 } }).issues)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ code: 'invalid_input', path: '/blocks/0/input/reviewers' })]));
   });
 
   it('accepts native Action targets supplied by the canonical Workflow selection', () => {
@@ -179,11 +189,11 @@ describe('workflow leaf seam', () => {
 
   it('accepts only session or detached targets and exactly one engine arm', () => {
     for (const kind of ['session', 'detached_run']) {
-      expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { executionTarget: { kind }, engine: { role: 'reviewer' } } }).success).toBe(true);
+      expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { executionTarget: { kind }, roleId: 'reviewer' } }).success).toBe(true);
     }
     expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { executionTarget: { kind: 'attached_run' } } }).success).toBe(false);
-    expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { engine: { role: 'reviewer', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } }).success).toBe(false);
-    expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { engine: { role: 'reviewer' }, agentTarget: null } }).success).toBe(false);
-    expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { engine: { role: 'reviewer', unknown: true } } }).success).toBe(false);
+    expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { roleId: 'reviewer', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }).success).toBe(false);
+    expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { roleId: 'reviewer', agentTarget: null } }).success).toBe(false);
+    expect(leaves.WorkflowLeafV1Schema.safeParse({ ...agent, execution: { roleId: 'reviewer', unknown: true } }).success).toBe(false);
   });
 });

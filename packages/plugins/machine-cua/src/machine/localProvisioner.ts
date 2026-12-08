@@ -1,9 +1,11 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
+import { observeMachineProvisionerNativeRead, projectMachineProvisionerActionFailure, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerAcquireResultV1, MachineProvisionerObservationV1, MachineProvisionerOptionsResultV1,
     MachineProvisionerPowerResultV1, MachineProvisionerNativeIntentV1,
-    MachineProvisionerProcessConfigV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { createCuaLocalSandbox } from './localSandbox.js';
+    MachineProvisionerProcessConfigV1, MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { createCuaLocalSandbox, cuaLocalImageMatches } from './localSandbox.js';
 import { createCuaLocalSpace } from './localSpace.js';
 import { createCuaNativeFacts } from './nativeFacts.js';
 import { CUA_UNSUPPORTED_INTENT, cuaPowerAfter } from './nativePower.js';
@@ -24,8 +26,8 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
     const leaf = localId === 'local-space' ? space : sandbox;
     const facts = createCuaNativeFacts(native);
     function reference<T>(value: T) { return { contributionRef, schemaVersion: 1, value }; }
-    function pending(value: ReturnType<typeof CuaLocalNativeOperationV1Schema.parse>) {
-        return { kind: 'pending' as const, nativeOperationRef: reference(value) };
+    function pending(value: ReturnType<typeof CuaLocalNativeOperationV1Schema.parse>, nativeCause?: MachineProvisionerNativeCauseV1) {
+        return { kind: 'pending' as const, nativeOperationRef: reference(value), ...(nativeCause ? { nativeCause } : {}) };
     }
     function resource(input: unknown) {
         const value = parseCuaLocalResource(input);
@@ -54,11 +56,16 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
     async function inspect(input: unknown): Promise<MachineProvisionerObservationV1> {
         const value = resource(input);
         const observed = await leaf.inspect(value, signal);
-        return { observedAt, availability: observed.existence === 'unknown' ? 'unavailable' : observed.existence,
-            ...(observed.existence === 'present' ? { power: observed.power } : {}), billing,
-            ...(observed.existence === 'unknown' ? { reason: 'cua_native_resource_unknown' } : {}) };
+        return observeMachineProvisionerNativeRead(observedAt, { kind: observed.existence,
+            // The leaf proves exact, non-ephemeral native presence, including parked resources.
+            ...(observed.existence === 'present' ? { power: observed.power, storage: 'retained' } : {}), billing,
+            ...(observed.existence === 'unknown' ? { reason: 'cua_native_resource_unknown' } : {}) });
     }
     return {
+        async stream(input: unknown, argv: readonly string[], exec: Pick<ExecService, 'spawn'>) {
+            const value = await running(input);
+            return native.streamGuest(value.sandboxId, argv, exec, signal);
+        },
         check: () => facts.check(signal),
         async options(input: unknown): Promise<MachineProvisionerOptionsResultV1> {
             const selectors = CuaLocalOptionsQueryV1Schema.parse(input);
@@ -69,11 +76,11 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
             const value = resource(operation.resource);
             try {
                 const observed = await leaf.inspect(value, signal);
-                if (observed.existence === 'present' && observed.imageId === operation.imageId
+                if (observed.existence === 'present' && cuaLocalImageMatches(value.kind, observed.imageId, operation.imageId)
                     && (!('registry' in observed) || observed.registry === 'present')) {
-                    return { kind: 'bound' as const, resource: reference(value) };
+                    return { kind: 'bound' as const, resource: { ...reference(value), origin: 'created' as const } };
                 }
-            } catch { /* A canceled or unavailable read cannot prove absence. */ }
+            } catch (error) { projectMachineProvisionerActionFailure(error, () => {}); /* A canceled or unavailable read cannot prove absence. */ }
             return pending(operation);
         },
         async acquire(input: unknown, managedId?: string): Promise<MachineProvisionerAcquireResultV1<CuaLocalResourceV1, ReturnType<typeof CuaLocalNativeOperationV1Schema.parse>>> {
@@ -83,14 +90,17 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
             const parsed = CuaLocalLaunchV1Schema.safeParse(input);
             if (!parsed.success) return { kind: 'rejected', code: 'invalid_request' };
             const launch = parsed.data;
-            const choices = await this.options({ runtimeId: launch.runtimeId, imageId: launch.imageId, size: launch.size });
-            if (!choices.choices.some((choice) => choice.available && choice.launch)) return { kind: 'rejected', code: 'invalid_request' };
+            const options = await this.options({ runtimeId: launch.runtimeId, imageId: launch.imageId, size: launch.size });
+            const selected = projectMachineProvisionerSelectionV1({ options, launchSchema: CuaLocalLaunchV1Schema.jsonSchema,
+                selection: { size: options.dimensions.size[0]?.id, image: launch.imageId, location: launch.runtimeId } });
+            if (selected.kind !== 'ready') return { kind: 'rejected', code: selected.unavailableReason?.code ?? 'invalid_request' };
             const recovery = localAcquireOperation(localId, launch, managedId);
             try {
                 const created = await leaf.create(launch, name, launch.size.diskBytes, signal);
-                if (created.kind === 'bound') return { kind: 'bound', resource: reference(created.resource) };
+                if (created.kind === 'bound') return { kind: 'bound', resource: { ...reference(created.resource), origin: 'created' as const } };
                 if (created.kind === 'unavailable') return { kind: 'rejected', code: 'invalid_request' };
-            } catch { /* Native creation may already exist; retain exact lookup custody. */ }
+                return pending(recovery, created.nativeCause);
+            } catch (error) { projectMachineProvisionerActionFailure(error, () => {}); /* Native creation may already exist; retain exact lookup custody. */ }
             return pending(recovery);
         },
         async bootstrap(input: unknown) {
@@ -117,20 +127,15 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
             return result.kind === 'observed' && result.existence === 'present'
                 && result.power === cuaPowerAfter(intent, 'local') ? { kind: 'confirmed' } : { kind: 'unknown' };
         },
-        async destroy(input: unknown): Promise<MachineProvisionerPowerResultV1> {
-            const result = await leaf.destroy(resource(input), signal);
+        async destroy(input: unknown, expectedImageId?: string): Promise<MachineProvisionerPowerResultV1> {
+            const result = await leaf.destroy(resource(input), signal, expectedImageId);
             return result.kind === 'deleted' ? { kind: 'confirmed' } : { kind: 'unknown', code: 'cua_cleanup_incomplete' };
         },
         async destroyPending(input: unknown): Promise<MachineProvisionerPowerResultV1> {
             const operation = CuaLocalNativeOperationV1Schema.parse(input);
-            const value = resource(operation.resource);
-            // Native identity/runtime/image qualifies created compute even when
-            // Space registration never completed. Enrollment still uses reconcile.
-            const observed = await leaf.inspect(value, signal);
-            if (observed.existence !== 'present' || observed.imageId !== operation.imageId) {
-                return { kind: 'unknown', code: 'cua_cleanup_incomplete' };
-            }
-            return this.destroy(value);
+            // The exact cleanup owner qualifies present compute and can settle
+            // remaining registration when that compute is already absent.
+            return this.destroy(operation.resource, operation.imageId);
         },
         async exec(input: unknown, argv: readonly string[], inputBytes?: Uint8Array, timeoutMs?: number | null,
             processConfig?: MachineProvisionerProcessConfigV1, managedServices?: ManagedServices) {

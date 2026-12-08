@@ -1,9 +1,14 @@
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { logger } from '@/ui/logger';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
+import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { readAgentStartupFailureDetails, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -11,34 +16,27 @@ import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime
 import { redactDiagnosticsUrl } from '@happier-dev/protocol/browser/diagnostics/egress/headers';
 import { isSensitiveUrlPathSegment } from '@happier-dev/protocol/browser/diagnostics/egress/url';
 import axios from 'axios';
+import { normalizeConnectedServiceUxDiagnosticV1, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
+import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
-/**
- * Preparation precedes fresh Run creation. The refusal keeps the error's own typed code; an error with
- * none gets the fallback code and keeps its message as the reason, so the Action result and the daemon
- * log say why no Run was created instead of only that preparation failed.
- */
+/** Publish the preparation refusal with its closed cause before Run creation. */
 export function markExecutionRunStartPreparationFailure(
   error: unknown,
   fallbackCode: 'execution_run_contribution_snapshot_unavailable' | 'execution_run_profile_preparation_failed',
 ): Error {
   const failure = error instanceof Error ? error : new Error(fallbackCode);
   const details = 'details' in failure ? failure.details : undefined;
-  const typedCode = readRpcErrorCode(error) ?? readExecutionRunErrorCode(error);
-  const code = typedCode ?? fallbackCode;
-  const reason = failure.message.trim() || null;
-  logger.warn('[EXECUTION RUN] Start preparation failed', { code, ...(reason ? { reason } : {}) });
-  return Object.assign(failure, {
+  const code = readRpcErrorCode(error) ?? readExecutionRunErrorCode(error) ?? fallbackCode;
+  const phase = 'execution.run.start';
+  const cause = projectActionFailureCauseV1(failure, phase);
+  logger.warn('[EXECUTION RUN] Start preparation failed', { code });
+  return withActionFailureCauseDiagnostic(Object.assign(failure, {
     rpcErrorCode: code,
-    ...(!typedCode && reason ? { executionRunStartPreparationReason: reason } : {}),
     details: withExecutionRunStartFailureDetails(details, 'noRunCreated'),
-  });
-}
-
-/** The reason an untyped preparation failure carried, for the Action result's human text. */
-export function readExecutionRunStartPreparationReason(error: unknown): string | null {
-  if (!error || typeof error !== 'object') return null;
-  const reason = (error as { executionRunStartPreparationReason?: unknown }).executionRunStartPreparationReason;
-  return typeof reason === 'string' && reason ? reason : null;
+  }), { failureCause: { ...cause, errorCode: cause.errorCode ?? code } }, phase);
 }
 
 /** Provider evidence that the initial input was definitively refused before work. */
@@ -89,10 +87,11 @@ export function readExecutionRunErrorCode(error: unknown): string | null {
   return null;
 }
 
-export function readExecutionRunErrorMessage(error: unknown): string {
+/** Agent and provider errors can echo a registered secret; every Run error message is redacted here. */
+export function readExecutionRunErrorMessage(error: unknown, fallback = 'Execution failed'): string {
   if (error && typeof error === 'object' && 'message' in error
-    && typeof error.message === 'string' && error.message.trim()) return error.message;
-  return 'Execution failed';
+    && typeof error.message === 'string' && error.message.trim()) return redactTranscriptSecrets(error.message);
+  return fallback;
 }
 
 /** Reuse the runtime's typed failure evidence; untyped errors do not acquire a guessed issue. */
@@ -100,15 +99,66 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
   if (!error || typeof error !== 'object') return undefined;
   const issue = sanitizeSessionRuntimeIssueV1('runtimeIssueV1' in error ? error.runtimeIssueV1 : undefined);
   if (issue) return issue;
+  const provider = ProviderErrorV1Schema.safeParse(error);
+  if (provider.success && provider.data.failureCause?.phase.startsWith('account_snapshot.')) {
+    return classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error: provider.data });
+  }
+  const details = 'details' in error && error.details && typeof error.details === 'object' ? error.details : null;
+  if (details && 'failureCause' in details) {
+    const agent = AgentIdV1Schema.safeParse(details && 'agentId' in details ? details.agentId : undefined);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: agent.success ? agent.data : undefined,
+      error: { code: readExecutionRunErrorCode(error), severity: 'error', message: 'Agent runtime failed.', details } });
+    if (issue.failureCause) return issue;
+  }
   const event = readRuntimeTurnFailureAlreadySurfacedEvent(error);
   return event ? classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: event.diagnostic,
     occurredAt: event.emittedAtMs, agentTurnId: event.turnId }) : undefined;
 }
 
+export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1 | undefined {
+  const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details
+    ? details.providerError : error);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function readExecutionRunFailureCause(error: unknown, providerError?: ProviderErrorV1) {
+  return providerError?.failureCause
+    ?? ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
+      ? error.failureCause : undefined).data
+    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined);
+}
+
+export function readTeamCredentialRefusal(error: unknown) {
+  if (!error || typeof error !== 'object' || !('reason' in error)) return undefined;
+  const parsed = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+    code: readExecutionRunErrorCode(error),
+    reason: error.reason,
+  });
+  return parsed.success ? parsed.data : undefined;
+}
+
+function readExecutionRunContextRefusalReason(error: unknown) {
+  if (readExecutionRunErrorCode(error) !== 'execution_run_context_unavailable'
+    || !error || typeof error !== 'object' || !('details' in error)
+    || !error.details || typeof error.details !== 'object' || !('reason' in error.details)) return;
+  return ExecutionRunContextRefusalReasonSchema.safeParse(error.details.reason).data;
+}
+
 export function projectExecutionRunError(error: unknown, context?: Readonly<{ runId: string }>): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
   recordExecutionRunHttpFailure(error, value => value, context);
-  const runtimeIssueV1 = readExecutionRunRuntimeIssue(error);
-  return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message: readExecutionRunErrorMessage(error),
+  const issue = readExecutionRunRuntimeIssue(error);
+  const runtimeIssueV1 = issue ? projectRuntimeIssueForServer(issue) : undefined;
+  const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
+  const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
+  const providerError = readExecutionRunProviderRefusal(error);
+  const failureCause = readExecutionRunFailureCause(error, providerError);
+  const message = runtimeIssueV1 ? runtimeIssueV1.sanitizedPreview ?? 'Execution failed' : readExecutionRunErrorMessage(error);
+  return { code: readExecutionRunErrorCode(error) ?? 'execution_run_failed', message,
+    ...(uxDiagnostic ? { uxDiagnostic } : {}),
+    ...(reason ? { details: { reason } } : {}),
+    ...(providerError ? { providerError } : {}),
+    ...(failureCause ? { failureCause } : {}),
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
 }
 
@@ -152,13 +202,39 @@ export function sanitizeExecutionRunError(
 ): Error & { code?: string } {
   recordExecutionRunHttpFailure(error, sanitize, context);
   const sanitized = new Error(sanitize(typeof error === 'string' ? error : readExecutionRunErrorMessage(error)));
-  if (error instanceof Error) sanitized.name = error.name;
+  if (error instanceof Error) sanitized.name = sanitize(error.name);
   const code = readExecutionRunErrorCode(error);
   const runtimeIssueV1 = readExecutionRunRuntimeIssue(error);
-  return Object.assign(sanitized, code ? { code } : {}, runtimeIssueV1 ? { runtimeIssueV1: {
-    ...runtimeIssueV1,
-    ...(runtimeIssueV1.sanitizedPreview ? { sanitizedPreview: sanitize(runtimeIssueV1.sanitizedPreview) } : {}),
-  } } : {});
+  const providerError = readExecutionRunProviderRefusal(error);
+  const safeProviderError = providerError
+    ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
+  const failureCause = readExecutionRunFailureCause(error, providerError);
+  const safeFailureCause = failureCause
+    ? ActionFailureCauseV1Schema.safeParse(redactPluginInvocationResultData(failureCause, sanitize)).data : undefined;
+  const startupDetails = readAgentStartupFailureDetails(error);
+  const contextReason = readExecutionRunContextRefusalReason(error);
+  const details = safeProviderError || contextReason ? {
+    ...startupDetails,
+    ...(safeProviderError ? { providerError: safeProviderError } : {}),
+    ...(contextReason ? { reason: contextReason } : {}),
+  } : startupDetails;
+  const teamRefusal = readTeamCredentialRefusal(error);
+  const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
+  // Redaction can invalidate a typed identifier or enum. Omit that projection
+  // rather than retaining the original private diagnostic as a fallback.
+  const safeRuntimeIssue = runtimeIssueV1
+    ? sanitizeSessionRuntimeIssueV1(redactPluginInvocationResultData(runtimeIssueV1, sanitize)) : null;
+  const safeUxDiagnostic = uxDiagnostic
+    ? normalizeConnectedServiceUxDiagnosticV1(redactPluginInvocationResultData(uxDiagnostic, sanitize)) : null;
+  return Object.assign(sanitized, code ? { code: sanitize(code) } : {}, details ? { details } : {},
+    teamRefusal ? { reason: teamRefusal.reason } : {},
+    safeRuntimeIssue ? { runtimeIssueV1: safeRuntimeIssue } : {},
+    safeFailureCause ? { failureCause: safeFailureCause } : {},
+    safeUxDiagnostic ? { uxDiagnostic: safeUxDiagnostic, details: { ...details, uxDiagnostic: safeUxDiagnostic } } : {});
+}
+
+export function createExecutionRunProviderRefusal(error: ProviderErrorV1): Error & { code: string } {
+  return Object.assign(new Error(error.code), { code: error.code, details: { providerError: error } });
 }
 
 export function createExecutionRunCodedError(code: string, message: string): Error {
@@ -169,7 +245,9 @@ export function createExecutionRunCodedError(code: string, message: string): Err
 
 export function createExecutionRunDiagnosticError(diagnostic: AgentRuntimeDiagnosticDataV1, occurredAt: number, agentId?: string): Error {
   return Object.assign(createExecutionRunCodedError(diagnostic.code, diagnostic.message ?? diagnostic.code), {
-    runtimeIssueV1: classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: diagnostic, occurredAt, provider: agentId }),
+    // The issue's preview quotes the message; the Error keeps it raw for the one masking projector.
+    runtimeIssueV1: classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt, provider: agentId,
+      error: diagnostic.message === undefined ? diagnostic : { ...diagnostic, message: readExecutionRunErrorMessage(diagnostic, '') } }),
   });
 }
 

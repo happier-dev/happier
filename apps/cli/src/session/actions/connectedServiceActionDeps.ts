@@ -1,12 +1,16 @@
-import axios from 'axios';
-import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
+import axios from '@/api/client/credentialAxios';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { executeConnectedServiceConfigurationActionV1, prepareConnectedServiceRevokeInputV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
 import { ConnectedServiceQuotaRecoveryCreditConsumeRequestV1Schema, ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAttemptResponseSchema, ConnectedAccountDaemonControlResponseSchema, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import type { ConnectedAccountAuthenticationActionPorts } from '@/plugins/runtime/connectedAccounts/authenticationHost';
+import type { AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -18,10 +22,8 @@ import type { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/c
 import type { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import type { classifyActionTransportFailure } from '@/api/client/classifyServerEndpointError';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { readDeclaredConnectedAccountPurposeV1, resolveConnectedAccountPurposeSelectedAccountV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
-import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
-import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { DaemonContributionRegistryProjectionDescribeRequestSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { admitCliConnectedAccountPurposeDefaultTarget } from './purposeDefaultAdmission';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { captureSavedSecretReferencesForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import type { promoteSavedSecretsWithConnectedAccountCatalog } from "@/settings/secrets/hydrateSavedSecretCatalog";
@@ -29,17 +31,68 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { commitActiveConnectedAccountCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import type { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
-import type { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
+import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema, QualifiedConnectedAccountCredentialErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+
+export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  storage: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>;
+  source: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>;
+  settings: ReturnType<typeof accountSettingsParse>;
+  signal?: AbortSignal;
+}>) {
+  let admittedCatalog: Promise<ConnectedMetadataCatalogV1> | undefined;
+  return {
+    mode: input.storage.mode,
+    targets: input.settings.usagePacingTargetsV1,
+    async readEnteredMonthlyPrice(ref: QualifiedConnectedAccountRef,
+      boundary: Readonly<{ assertCurrent(): Promise<void>; authorizeRequest: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null }>) {
+      await boundary.assertCurrent();
+      admittedCatalog ??= (async () => {
+        const [{ createInvocationSavedSecretOperationContextV1 }, { createCliConnectedMetadataStore }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+          import('@/settings/secrets/hydrateSavedSecretCatalog'), import('@/settings/connected/connectedMetadataStore'),
+          import('@/settings/accountSettings/accountSettingsScopeKey'),
+        ]);
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: input.credentials,
+          serverHttpBaseUrl: input.serverHttpBaseUrl, snapshot: { source: 'network', settings: input.settings,
+            rawSettings: input.source.raw, settingsVersion: input.source.version, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKey(input.credentials) },
+          isCurrent: async () => { try { await boundary.assertCurrent(); return true; } catch { return false; } },
+        });
+        return await createCliConnectedMetadataStore({ credentials: input.credentials, signal: input.signal, operationContext,
+          authorizeRequest: boundary.authorizeRequest, serverHttpBaseUrl: input.serverHttpBaseUrl }).readAdmittedCatalog(input.storage);
+      })();
+      const catalog = await admittedCatalog;
+      await boundary.assertCurrent();
+      const [{ readConnectedSubscriptionMonthlyPriceV1 }, { isConnectedPresentationCatalogUsableV1 }] = await Promise.all([
+        import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1'),
+        import('@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1'),
+      ]);
+      return isConnectedPresentationCatalogUsableV1(catalog.presentation) ? readConnectedSubscriptionMonthlyPriceV1(catalog.presentation, ref) : undefined;
+    },
+  };
+}
 
 export function createCliConnectedServiceAction(params: Readonly<{
   credentials: StoredCredentials;
+  authenticationHost?: ConnectedAccountAuthenticationActionPorts;
   serverHttpBaseUrl?: string;
-  serverId?: string;
+  serverId: string;
   operationContext?: SavedSecretOperationContextV1;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
+  requirePublishedQuotaSource?: true;
+  openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
+  quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
+  quotaHead?: import('@/api/client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4;
+  readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
-  callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal;
+  callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal; timeoutMs?: number | null;
     authority?: ActionExecutorContext['authority']; authorization?: ActionExecutorContext['rpcSessionAuthorization'];
     context?: ActionExecutorContext; effectActionId?: string; exactMachine?: true }>): Promise<unknown>;
 }>): NonNullable<ActionExecutorDeps['connectedServiceAction']> {
@@ -63,30 +116,138 @@ export function createCliConnectedServiceAction(params: Readonly<{
         signal?.throwIfAborted();
         const operation = params.operationContext;
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
-          throw Object.assign(new Error('Captured Connected Account retired'), { code: 'scope-retired' });
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
         }
         const { getActiveAccountSettingsSnapshotLifetimeToken } = await import("@/settings/accountSettings/activeAccountSettingsSnapshot");
         if (operation ? operation.credentials.token !== params.credentials.token || !await operation.isCurrent()
           : getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken) {
-          throw Object.assign(new Error('Captured Connected Account retired'), { code: 'scope-retired' });
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
         }
         signal?.throwIfAborted();
       };
+      let authenticationRuntime: Promise<AccountExecutionRuntime> | undefined;
+      const readAuthenticationHost = async () => {
+        if (params.authenticationHost) return params.authenticationHost;
+        // Daemon/core Action factories do not carry the CLI journey's retained
+        // host. Compose the same Account owner here, after ordinary admission,
+        // so attempt-only continuations never become unaddressed native RPCs.
+        authenticationRuntime ??= import('@/plugins/runtime/accountExecutionRuntime').then(({ resolveAccountExecutionRuntime }) =>
+          resolveAccountExecutionRuntime({ ...(signal ? { signal } : {}), accountExecution: {
+            credentials: params.credentials, serverUrl: serverHttpBaseUrl, serverId: params.serverId,
+            isCurrent: () => !signal?.aborted,
+            ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
+            ...(params.operationContext ? { savedSecretOperationContext: params.operationContext } : {}),
+          } }));
+        const authenticationHost = (await authenticationRuntime).registry.connectedAccountAuthenticationHost;
+        if (!authenticationHost) throw createActionExecuteFailureError({ ok: false, errorCode: 'connected_account_service_unavailable', error: 'connected_account_service_unavailable' });
+        return authenticationHost;
+      };
+      const resolveCredentialStorage = async () => {
+        await assertReadCurrent();
+        const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
+        if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
+        const current = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: serverHttpBaseUrl,
+          authorizationHeaders: headers, ...(signal ? { signal } : {}), usage: 'fresh-authority' });
+        await assertReadCurrent();
+        return current;
+      };
       const host: ConnectedServiceConfigurationActionHostV1 = {
+      readAccountCredential: async ref => {
+        await assertReadCurrent();
+        const encoded = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
+        const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(await host.request({ method: 'GET',
+          path: `/v4/connect/qualified/credential?ref=${encoded}` }));
+        await assertReadCurrent();
+        return credential;
+      },
+      openAccountCredential: async envelope => {
+        const current = await resolveCredentialStorage();
+        return current.mode === 'plain'
+          ? openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope })
+          : openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', envelope, material: current.material });
+      },
+      sealAccountCredential: async payload => {
+        const current = await resolveCredentialStorage();
+        return current.mode === 'plain'
+          ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
+          : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, randomBytes });
+      },
+      createSavedSecretResourceId: randomUUID,
+      rotateAccountCredentialSecrets: async ({ secrets }) => {
+        const home = params.readHomeDomainAction?.();
+        if (!home) return 'unavailable';
+        const { updateOwnedSavedSecretResourceForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
+        for (const secret of secrets) await updateOwnedSavedSecretResourceForOperation({ credentials: params.credentials,
+          resourceId: secret.resourceId, nextValue: secret.value, serverHttpBaseUrl, signal,
+          ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+          ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
+          executeMutation: input => home({ actionId: 'secrets.shared.update', input, context, signal }) });
+        return 'applied';
+      },
+      // The Saved Secret owner's one transaction: the key resources and the credential that references them.
+      promoteAccountCredentialSecrets: async ({ secrets, credential }) => {
+        const current = await resolveCredentialStorage();
+        const { promoteConnectedAccountCredentialSecrets } = await import('@/settings/secrets/promoteConnectedAccountCredentialSecrets');
+        const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => promoteConnectedAccountCredentialSecrets({
+          credentials: params.credentials, accountMode: current.mode, secrets, credential,
+          ...(params.operationContext ? { operationContext: params.operationContext } : {}), ...(signal ? { signal } : {}),
+          authorizeRequest: request => {
+            const headers = params.resolveHeaders(context, 'secrets.shared.promote', request);
+            // Authority that retired while authorizing never sends the write.
+            return params.isCredentialCurrent?.() === false ? null : headers;
+          } }));
+        if (result.status === 'unavailable') await assertReadCurrent();
+        return result.status;
+      },
+      deleteCreatedAccountSecrets: async ({ resourceIds }) => {
+        const home = params.readHomeDomainAction?.();
+        if (!home) return 'incomplete';
+        const [{ createCliPersonalSavedSecretActionExecute }, { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 }] = await Promise.all([
+          import('@/settings/secrets/personalSavedSecretActionHost'),
+          import('@happier-dev/protocol/account/settings/personalSavedSecretActionsV1'),
+        ]);
+        const execute = createCliPersonalSavedSecretActionExecute({ credentials: params.credentials, home, serverHttpBaseUrl,
+          operationContext: params.operationContext, isCredentialCurrent: params.isCredentialCurrent, onlyIfUnshared: true });
+        const actionContext = { ...context, signal };
+        const { secrets } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(
+          await execute({ actionId: 'secrets.list', input: {}, context: actionContext }));
+        const candidates = new Set(resourceIds);
+        let status: 'complete' | 'incomplete' = 'complete';
+        for (const secret of secrets) {
+          if (!candidates.has(secret.secretId)) continue;
+          try {
+            await execute({ actionId: 'secrets.delete', input: { secretId: secret.secretId, expectedUpdatedAt: secret.updatedAt }, context: actionContext });
+          } catch (error) {
+            const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+            if (code !== 'in_use' && code !== 'resource_in_use' && code !== 'resource_not_found'
+              && code !== 'not_found' && code !== 'managed_resources_review_required') status = 'incomplete';
+          }
+        }
+        return status;
+      },
       readSetupCatalog: async () => {
         await assertReadCurrent();
-        const [{ readCurrentContributionRegistry }, { projectConnectedAccountDescriptors }, { listProviderGatewayContributionsV1 }] = await Promise.all([
+        const [{ readCurrentContributionRegistry }, { projectConnectedAccountDescriptors }, { listProviderGatewayContributionsV1 },
+          { resolveCredentialedConnectedAccountAuthenticationPlacement }, { isAccountDirectConnectedAccountModeV1 }] = await Promise.all([
           import('@/agent/catalog/snapshot'), import('@/plugins/projection/registry/connectedAccounts'),
           import('@happier-dev/protocol/providers/gatewayContributionsV1'),
+          import('@/plugins/runtime/connectedAccounts/authenticationHost'),
+          import('@happier-dev/protocol/connect/plugin-connected-account-authentication-v2'),
         ]);
         const registry = readCurrentContributionRegistry();
         const descriptors = Object.values(projectConnectedAccountDescriptors(registry));
         await assertReadCurrent();
-        return { status: 'ready', services: descriptors.flatMap(descriptor => descriptor.pluginId ? [{
-          service: { pluginId: descriptor.pluginId, localId: descriptor.id }, descriptor,
-          canAdd: descriptor.availability.state === 'available',
-          reason: descriptor.availability.state === 'available' ? null : descriptor.availability.reason,
-        }] : []), gateways: listProviderGatewayContributionsV1([...registry.providersByContributionKey.entries()]
+        return { status: 'ready', services: descriptors.flatMap(descriptor => {
+          const placement = resolveCredentialedConnectedAccountAuthenticationPlacement(descriptor.authentication);
+          // Saved-key authoring uses the Account credential owner rather than beginning a provider attempt.
+          const unavailableReason = descriptor.availability.state !== 'available' ? descriptor.availability.reason
+            : placement.kind === 'unavailable' && !descriptor.authentication.modes.some(isAccountDirectConnectedAccountModeV1)
+              ? placement.code : null;
+          return descriptor.pluginId ? [{
+            service: { pluginId: descriptor.pluginId, localId: descriptor.id }, descriptor,
+            canAdd: unavailableReason === null, reason: unavailableReason,
+          }] : [];
+        }), gateways: listProviderGatewayContributionsV1([...registry.providersByContributionKey.entries()]
           .map(([contributionKey, provider]) => ({ contributionKey, definition: provider.definition, provenance: provider.provenance }))),
         };
       },
@@ -124,6 +285,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
                 record: SavedSecretSchema.parse({ id, name: `Connected Account ${fieldId}`.slice(0, 100), kind: 'other',
                   encryptedValue: { _isSecretValue: true, value }, createdAt: timestamp, updatedAt: timestamp }) })),
               connectedAccountCatalog: { expectedRevision: write.expectedRevision, record: write.record },
+              selectedSecrets: Object.values(write.selectedSecrets ?? {}),
               authorizeRequest: request => params.resolveHeaders(context, 'secrets.shared.promote', request) });
             if (result.status === 'applied') return { status: 'applied' };
             if (result.status === 'conflict') return { status: 'conflict' };
@@ -157,6 +319,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
         if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
         signal?.throwIfAborted();
         const [{ resolveConnectedServicesServerApiTimeoutMs }, { classifyActionTransportFailure }] = await Promise.all([import("@/api/client/connectedServicesServerApiTimeout"), import("@/api/client/classifyServerEndpointError")]);
+        if (actionId === 'connectedServices.accounts.credentials.save') await assertReadCurrent();
         const response = await axios.request<unknown>({
           url: `${serverHttpBaseUrl}${request.path}`,
           method: request.method, headers: { ...headers,
@@ -171,12 +334,20 @@ export function createCliConnectedServiceAction(params: Readonly<{
           });
           if (!failure) throw error;
           const code = failure === 'network' ? 'server_unreachable' : failure;
-          throw Object.assign(new Error(code), { code });
+          if (code === 'cancelled') throw Object.assign(new Error(code), { code });
+          const stage = 'connected_services.home_request';
+          const requestId = context.actionRequestId ?? randomUUID();
+          logger.warnLocalFile('[ConnectedServices] Action refused', JSON.stringify({ requestId, code, stage }));
+          throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, requestId,
+            failureCause: projectActionFailureCauseV1(error, stage) });
         });
         if (response.status < 200 || response.status >= 300) {
           const code = response.data && typeof response.data === 'object' && 'error' in response.data && typeof response.data.error === 'string'
             ? response.data.error : [404, 405, 501].includes(response.status) ? 'unsupported' : 'connected_service_operation_failed';
-          throw Object.assign(new Error(code), { code });
+          const credentialError = QualifiedConnectedAccountCredentialErrorV4Schema.safeParse(response.data);
+          throw Object.assign(new Error(code), { code,
+            ...(credentialError.success && credentialError.data.error === 'managed_resources_review_required'
+              ? { resources: credentialError.data.resources } : {}) });
         }
         return response.data;
       },
@@ -185,17 +356,10 @@ export function createCliConnectedServiceAction(params: Readonly<{
         const current = await readActiveConnectedAccountCatalog({ ...catalogInput, key: 'purposes' });
         if (current.status !== 'ready' || current.record.key !== 'purposes') throw Object.assign(
           new Error('Connected Account purpose authority unavailable'), { code: 'connected_account_purpose_catalog_unavailable' });
-        const source = await catalogStore.readSourceSnapshot();
-        const mutation = mutate(current.record.value, source.raw);
+        const mutation = mutate(current.record.value);
         if (!mutation) return;
         const value = ConnectedPurposeCatalogV1Schema.parse(mutation.purposeBindings);
-        const raw = { ...source.raw };
-        for (const [key, entry] of Object.entries(mutation.legacySettingsDelta)) {
-          if (entry !== undefined) raw[key] = entry;
-        }
-        const settingsMutation = isDeepStrictEqual(raw, source.raw) ? undefined : catalogStore.sealSettingsMutation(source, raw);
-        const result = await catalogStore.writeRecord({ record: { key: 'purposes', value }, expectedRevision: current.revision,
-          ...(settingsMutation ? { settingsMutation } : {}) });
+        const result = await catalogStore.writeRecord({ record: { key: 'purposes', value }, expectedRevision: current.revision });
         if (result.status !== 'updated') throw Object.assign(new Error(`Connected purpose mutation ${result.status}`), {
           code: result.status === 'conflict' || result.status === 'settings-conflict'
             ? 'account_settings_conflict' : 'connected_account_purpose_catalog_unavailable',
@@ -205,12 +369,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
         try {
           catalogStore.assertCurrent();
           const catalog = { status: 'ready' as const, revision: result.revision, record: { key: 'purposes' as const, value } };
-          if (settingsMutation) {
-            if (result.settingsVersion === undefined) return;
-            // The acknowledged row and genuine legacy cleanup are one observed
-            // Account state; publishing either half first resurrects defaults.
-            await catalogStore.publishSource(raw, result.settingsVersion, catalog);
-          } else if (params.operationContext) await params.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog });
+          if (params.operationContext) await params.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog });
           else {
             const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
             commitActiveConnectedAccountCatalog({ scopeKey: resolveAccountSettingsScopeKey(params.credentials), lifetimeToken,
@@ -223,48 +382,20 @@ export function createCliConnectedServiceAction(params: Readonly<{
       },
       admitPurposeTarget: async input => {
         await assertReadCurrent();
-        const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse({
-          machineId: input.machineId,
-          selection: 'connectedAccountAdmission',
-        });
-        let rawProjection: unknown;
-        try {
-          rawProjection = await params.callMachineAction({ machineId: input.machineId,
+        const admitted = await admitCliConnectedAccountPurposeDefaultTarget({ input,
+          runtime: { credentials: params.credentials, serverHttpBaseUrl,
+            isCurrent: async () => { await assertReadCurrent(); return true; } },
+          ...(signal ? { signal } : {}),
+          readProfile: () => host.request({ method: 'GET', path: '/v1/account/profile' }),
+          readMachineProjection: machineId => params.callMachineAction({ machineId,
             ...(params.serverId ? { serverId: params.serverId } : {}),
             method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-            request, ...(signal ? { signal } : {}),
+            request: DaemonContributionRegistryProjectionDescribeRequestSchema.parse({ machineId, selection: 'connectedAccountAdmission' }),
+            ...(signal ? { signal } : {}),
             authority: context.authority, authorization: context.rpcSessionAuthorization, context, effectActionId: actionId, exactMachine: true,
-          });
-        } catch {
-          await assertReadCurrent();
-          return null;
-        }
-        await assertReadCurrent();
-        const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(rawProjection);
-        if (!described.success) return null;
-        const projection = described.data.projection;
-        const declaration = readDeclaredConnectedAccountPurposeV1({ purpose: input.purpose, projection,
-          machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {} });
-        if (!declaration || declaration.consumerKind === 'machineProvisioner') return null;
-        let rawProfile: unknown;
-        try { rawProfile = await host.request({ method: 'GET', path: '/v1/account/profile' }); }
-        catch { await assertReadCurrent(); return null; }
-        await assertReadCurrent();
-        const profile = AccountProfileSchema.safeParse(rawProfile);
-        if (!profile.success) return null;
-        const descriptors = Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {}).flatMap(entry => {
-          const parsed = ConnectedAccountUiProjectionEntryV1Schema.safeParse(entry);
-          return parsed.success && parsed.data.availability.state === 'available' ? [parsed.data] : [];
+          }),
         });
-        const selected = resolveConnectedAccountPurposeSelectedAccountV1({ purpose: input.purpose,
-          serviceRefs: declaration.serviceRefs, bindings: { v: 1, bindings: [{ purpose: input.purpose, target: input.target }] },
-          accounts: profile.data.connectedAccountsV4, groups: profile.data.connectedAccountGroupsV4, now: Date.now(),
-          readAuthentication: service => {
-            const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.serviceId === service.localId);
-            return matching.length === 1 ? matching[0]!.authentication : null;
-          },
-        });
-        if (!selected) return null;
+        if (!admitted) return null;
         // This is a preference, not consumer permission. Its runtime re-admits the
         // declaration; the existing catalog transport fences captured Account CAS.
         return () => catalogStore.assertCurrent();
@@ -287,54 +418,64 @@ export function createCliConnectedServiceAction(params: Readonly<{
         });
         return ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.parse(await params.callMachineAction({
           machineId, ...(params.serverId ? { serverId: params.serverId } : {}),
-          method: RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME, request, ...(signal ? { signal } : {}),
+          method: RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME, request, timeoutMs: null, ...(signal ? { signal } : {}),
         }));
+      },
+      readTeamCredentialQuota: async ({ resourceId }) => {
+        await assertReadCurrent();
+        const { createTeamCredentialQuotaReader, openTeamCredentialQuotaAtHome } = await import('@/providers/broker/teamCredentialQuotaClient');
+        const { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } = await import('@happier-dev/protocol/providers/brokerRouteGrantV1');
+        const binding = context.externalActionExecutionAuthorization?.binding;
+        const read = createTeamCredentialQuotaReader({
+          ...(binding ? { initiatorMachineId: binding.machineId, initiatorAccountId: binding.accountId } : {}),
+          openBroker: async (request, readSignal) => {
+            const requestHeaders = authorizeRequest({ method: 'POST', path: PROVIDER_BROKER_OPEN_HTTP_PATH_V1, body: request });
+            if (!requestHeaders) return { ok: false, reasonCode: 'access_removed' };
+            const opened = await openTeamCredentialQuotaAtHome({ serverHttpBaseUrl, request, requestHeaders, signal: readSignal });
+            if (!opened.ok || opened.routes.length === 0) return opened;
+            if (binding?.accountEncryptionMode !== 'e2ee') {
+              return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
+            }
+            return params.openTeamCredentialQuotaTunnel ? opened
+              : { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };
+          },
+          openTunnel: params.openTeamCredentialQuotaTunnel ?? (async () => { throw new Error('recipient_quota_tunnel_unavailable'); }),
+        });
+        return await read({ resourceId, sessionId: binding?.sessionActionOrigin?.caller.sessionId, signal });
       },
       readQuota: async (input) => {
         await assertReadCurrent();
         const { readProviderAccountUsageQuotaV4 } = await import('@/daemon/connectedServices/accountUsage/readQuota');
         await assertReadCurrent();
         const base = serverHttpBaseUrl;
-        const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
-        if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
         const { runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
         const result = await runWithServerHttpBaseUrl(base, async () => {
-          const [{ resolveCliAccountStorageContext }, { readAccountSettingsV2Raw }] = await Promise.all([import("@/api/client/accountKvJsonTransport"), import("@/settings/accountSettings/updateAccountSettingsV2WithRetry")]);
-          const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
-            authorizationHeaders: headers, ...(signal ? { signal } : {}) });
-          await assertReadCurrent();
-          const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
-            resolveAccountEncryptionMode: async () => storage.mode,
-            fetchSettings: async () => {
-              await assertReadCurrent();
-              const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
-              await assertReadCurrent();
-              return AccountSettingsV2GetResponseSchema.parse(fetched);
-            },
-          } });
+          const admitted = params.quotaAccountRead ?? await (async () => {
+            const headers = authorizeRequest({ method: 'GET', path: '/v1/account/encryption/currentness' });
+            if (!headers) throw Object.assign(new Error('action_authorization_unavailable'), { code: 'action_authorization_unavailable' });
+            const { readAccountSettingsV2Raw } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
+            const storage = await resolveCliAccountStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+              authorizationHeaders: headers, signal });
+            await assertReadCurrent();
+            const source = await readAccountSettingsV2Raw({ credentials: params.credentials, signal, deps: {
+              resolveAccountEncryptionMode: async () => storage.mode,
+              fetchSettings: async () => {
+                await assertReadCurrent();
+                const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
+                await assertReadCurrent();
+                return AccountSettingsV2GetResponseSchema.parse(fetched);
+              },
+            } });
+            return createCliConnectedServiceQuotaAccountRead({ credentials: params.credentials, serverHttpBaseUrl: base,
+              storage, source, settings: accountSettingsParse(source.raw), signal });
+          })();
           await assertReadCurrent();
           return await readProviderAccountUsageQuotaV4(input, {
-            credentials: params.credentials, accountMode: storage.mode,
-            targets: accountSettingsParse(source.raw).usagePacingTargetsV1,
-            readEnteredMonthlyPrice: async () => {
-              const [{ createInvocationSavedSecretOperationContextV1 }, { createCliConnectedMetadataStore }] = await Promise.all([
-                import('@/settings/secrets/hydrateSavedSecretCatalog'), import('@/settings/connected/connectedMetadataStore'),
-              ]);
-              // A finite cold quota read owns its freshly admitted Account
-              // baseline; it never borrows a daemon's publication or starts cleanup.
-              const { resolveAccountSettingsScopeKey } = await import("@/settings/accountSettings/accountSettingsScopeKey");
-              const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: params.credentials,
-                serverHttpBaseUrl: base, snapshot: { source: 'network', settings: accountSettingsParse(source.raw), rawSettings: source.raw,
-                  settingsVersion: source.version, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-                  scopeKey: resolveAccountSettingsScopeKey(params.credentials) },
-                isCurrent: async () => { try { await assertReadCurrent(); return true; } catch { return false; } },
-              });
-              const catalog = await createCliConnectedMetadataStore({ ...catalogInput, operationContext,
-                serverHttpBaseUrl: base, isCredentialCurrent: async () => operationContext.isCurrent() }).readAdmittedCatalog();
-              await assertReadCurrent();
-              const { readConnectedSubscriptionMonthlyPriceV1 } = await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
-              return catalog.presentation.status === 'ready' ? readConnectedSubscriptionMonthlyPriceV1(catalog.presentation, input.source.ref) : undefined;
-            },
+            credentials: params.credentials, accountMode: admitted.mode,
+            ...(params.quotaHead ? { head: params.quotaHead } : {}),
+            ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
+            targets: admitted.targets,
+            readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),
             authorizeRequest, authorizePendingReadRequest: authorizeRequest,
             assertCurrent: assertReadCurrent, ...(signal ? { signal } : {}),
           });
@@ -354,34 +495,53 @@ export function createCliConnectedServiceAction(params: Readonly<{
       },
       authenticationCommand: async (machineId, command) => {
         await assertReadCurrent();
-        const response = await params.callMachineAction({ machineId, ...(params.serverId ? { serverId: params.serverId } : {}),
+        const native = async (target: string, nativeCommand: typeof command) => ConnectedAccountAttemptResponseSchema.parse(await params.callMachineAction({ machineId: target, ...(params.serverId ? { serverId: params.serverId } : {}),
           method: CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
-          request: ConnectedAccountAuthenticationCommandRequestSchema.parse({ v: 1, machineId, command }),
+          request: ConnectedAccountAuthenticationCommandRequestSchema.parse({ v: 1, machineId: target, command: nativeCommand }),
           authority: context.authority, authorization: context.rpcSessionAuthorization, context, effectActionId: actionId, exactMachine: true,
           ...(signal ? { signal } : {}),
-        });
+        }));
+        const response = await (await readAuthenticationHost()).authenticationCommand(machineId, command, { signal, native });
         await assertReadCurrent();
         return response;
       },
       controlCommand: async (machineId, command) => {
         await assertReadCurrent();
-        const response = await params.callMachineAction({
-          machineId, ...(params.serverId ? { serverId: params.serverId } : {}),
+        const native = async (target: string, nativeCommand: typeof command) => ConnectedAccountDaemonControlResponseSchema.parse(await params.callMachineAction({
+          machineId: target, ...(params.serverId ? { serverId: params.serverId } : {}),
           method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
-          request: ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId, command }),
+          request: ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: target, command: nativeCommand }),
           authority: context.authority, authorization: context.rpcSessionAuthorization, context, effectActionId: actionId, exactMachine: true,
           ...(signal ? { signal } : {}),
-        });
+        }));
+        const response = await (await readAuthenticationHost()).controlCommand(machineId, command, { signal, native });
         if (command.operation === 'listPendingAttempts' || command.operation === 'describeService'
           || command.operation === 'readConfiguration') await assertReadCurrent();
         return response;
       },
+      listPendingAuthenticationAttempts: async ({ machineId, service }) => host.controlCommand!(machineId,
+        { operation: 'listPendingAttempts', service }),
       };
-      const readOnlyCatalog = actionId === 'connectedServices.accounts.list' || actionId === 'connectedServices.catalog.list';
-      if (readOnlyCatalog) await assertReadCurrent();
-      const result = await (prepare ? prepareConnectedServiceRevokeInputV1(host, input) : executeConnectedServiceConfigurationActionV1(host, actionId, input));
-      if (readOnlyCatalog) await assertReadCurrent();
-      return result;
+      const readOnlyAction = getActionSpec(actionId).sideEffectClass === 'read';
+      if (readOnlyAction) await assertReadCurrent();
+      try {
+        const result = await (prepare ? prepareConnectedServiceRevokeInputV1(host, input) : executeConnectedServiceConfigurationActionV1(host, actionId, input));
+        if (readOnlyAction) await assertReadCurrent();
+        return result;
+      } catch (error) {
+        // This Account owner supplies a typed refusal; publish its cause before
+        // the generic Action boundary classifies ordinary transport exceptions.
+        if (error instanceof AccountEncryptionCurrentnessUnavailableError) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'action_failed',
+            error: 'Account encryption currentness is unavailable',
+            failureCause: projectActionFailureCauseV1(error, undefined, { allowUnknownErrorCode: true }) });
+        }
+        throw error;
+      } finally {
+        // A supplied journey/Session host keeps its own lifetime. Only this
+        // one-shot Account composition belongs to the current Action.
+        await authenticationRuntime?.then(runtime => runtime.registry.dispose(), () => undefined);
+      }
     };
     return runWithServerHttpBaseUrl(serverHttpBaseUrl, run);
   };

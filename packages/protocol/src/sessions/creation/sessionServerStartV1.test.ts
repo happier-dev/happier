@@ -7,8 +7,6 @@ import {
 import {
   SessionServerStartSpawnDraftV1Schema,
   SessionServerStartIngressRequestV1Schema,
-  SessionSpawnNewInputV2Schema,
-  type SessionServerStartHandlerV1,
   type SessionServerStartSpawnDraftV1,
 } from './sessionServerStartV1.js';
 import {
@@ -60,18 +58,6 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
     }).success).toBe(false);
   });
 
-  it('defines the canonical start handler over exact V2 input and result', () => {
-    const handler: SessionServerStartHandlerV1 = async (input) => {
-      SessionSpawnNewInputV2Schema.parse(input);
-      return {
-        type: 'error',
-        code: 'cancelled',
-        retryable: false,
-      };
-    };
-    expect(typeof handler).toBe('function');
-  });
-
   it('defines one mode-correct opaque Run-to-exact-machine transport without exposing a Session V2 parser to the server', async () => {
     const contract = await import('./sessionServerStartV1.js') as unknown as Readonly<{
       SESSION_SERVER_START_DAEMON_RPC_METHOD_V1?: string;
@@ -111,6 +97,7 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
     const encryptedRequestEnvelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_session_start_request' as never,
         material: material.material,
         // This is intentionally not a Session V2 input. The server must only
@@ -173,6 +160,7 @@ describe('SessionServerStartSpawnDraftV1Schema', () => {
       requestEnvelope: {
         t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({
+          writeRule: 'predecessor',
           kind: 'automation_session_start_request' as never,
           material: material.material,
           payload: { opaqueToServer: true },

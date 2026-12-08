@@ -1,10 +1,16 @@
+import { decodeSessionStoredContent, encodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/readState";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { attachCreatedSessionManagerInTx, type SessionManagerSetResult } from "@/app/session/follow/sessionManagerService";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
-import { encodeSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
@@ -14,12 +20,13 @@ import { isPrismaErrorCode } from "@/storage/prisma";
 import { createAutomationInTx } from "@/app/automations/automationCrudService";
 import { AutomationValidationError } from "@/app/automations/automationValidation";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
-import { admitSessionLifecycleAutomationRunsTx } from "@/app/automations/automationSessionLifecycleAdmission";
+import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelections } from "@/app/automations/automationSessionLifecycleAdmission";
 import { resolveAutomationRecipeFeaturePolicy } from "@/app/automations/automationRecipeFeaturePolicy";
 import type { AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { publishSessionCreationInTx } from "./publishSessionCreationInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
+import { lockMachinePublicationInTx, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { readSessionCreationApiTokenIdInTx } from "./apiTokenSessionCreationAuthorization";
 import { beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
@@ -32,18 +39,22 @@ import {
     scheduleReleasedDirectShareEvent,
 } from "@/app/session/access/publishSessionAccessChange";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
+import { randomUUID } from "node:crypto";
+import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { bindManagedCreationScopeRetentionInTx, recordManagedPresetSessionBirthInTx, readSignedSessionBirthInTx, validateManagedCreationBirthInTx } from "@/app/machines/managed/managedCreationBirth";
 import { validateDiscussionParticipantBirthInTx, bindDiscussionParticipantSessionInTx } from "@/app/discussions/accessService";
 import {
-    validatePlannedSessionTeamCredentialBindingIntentInTx,
-    validateSessionTeamCredentialBindingIntentInTx,
+    validateSessionTeamCredentialBindingIntentsInTx,
     writeSessionTeamCredentialBindingsInTx,
     type SessionTeamCredentialBindingRejection,
 } from "@/app/teams/credentials/sessionBinding";
 
+import type { SessionCreatorOwnerAccountRow } from "./layout1SessionCreateInvariants";
 import type {
     Layout1SessionCreateRejection,
     PreparedLayout1SessionCreate,
 } from "./prepareLayout1SessionCreate";
+import { readOwnSessionContentRootTargetInTx } from './readOwnSessionContentRootTargetInTx';
 
 export type CreatedSessionRow = Awaited<ReturnType<Tx["session"]["create"]>>;
 
@@ -58,6 +69,8 @@ export type Layout1SessionCreateOutcome<
     | Readonly<{
         kind: "created";
         session: CreatedSessionRow;
+        ownerDataEncryptionKey: string | null;
+        machineAccessBindingCommittedFor?: string;
         ownerAccountMode: "e2ee" | "plain";
         organizationPlacement: SessionOrganizationPlacement;
     }>
@@ -99,6 +112,13 @@ export class SessionOwnerEnvelopeError extends Error {
     constructor() {
         super("invalid-owner-envelope");
         this.name = "SessionOwnerEnvelopeError";
+    }
+}
+
+export class SessionContentRootUpgradePendingError extends Error {
+    constructor() {
+        super('session-content-root-upgrade-pending');
+        this.name = 'SessionContentRootUpgradePendingError';
     }
 }
 
@@ -164,52 +184,20 @@ export async function insertLayout1SessionRowInTx(
         prepared: PreparedLayout1SessionCreate;
         effectiveEncryptionMode: "e2ee" | "plain";
         ownerAccountMode: "e2ee" | "plain";
+        ownerAccount?: SessionCreatorOwnerAccountRow;
         authentication: SessionAccessAuthentication;
         sessionId?: string;
+        validatedInitialAccessAudience?: readonly string[];
         sessionCreationAuthorization?: SessionCreationExecutionAuthorization;
+        presetPoolSelections?: SessionLifecyclePoolSelections;
     }>,
-): Promise<CreatedSessionRow> {
+): Promise<Readonly<{ session: CreatedSessionRow; ownerDataEncryptionKey: string | null; machineAccessBindingCommittedFor?: string }>> {
     const { prepared, effectiveEncryptionMode } = params;
     const display = prepared.displayProjectionV1 == null ? null
         : validateSessionDisplayProjectionV1({ projection: prepared.displayProjectionV1,
             sessionMode: effectiveEncryptionMode, accountMode: params.ownerAccountMode,
             metadataVersion: 0, metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1 });
     if (prepared.displayProjectionV1 != null && !display?.ok) throw new SessionOwnerEnvelopeError();
-    const selectedTeamCredentialBindings = (prepared.teamCredentialBindings ?? []).filter((intent) => (
-        intent.resourceId !== null
-    ));
-    if (selectedTeamCredentialBindings.length > 0) {
-        const visibleTeamIds = new Set(
-            (prepared.initialAccess?.grants ?? []).flatMap((grant) =>
-                grant.subject.kind === "team" ? [grant.subject.teamId] : []),
-        );
-        if (prepared.primaryTeamId) {
-            const primaryTeam = await tx.team.findUnique({
-                where: { id: prepared.primaryTeamId },
-                select: { archivedAt: true, sessionCreationPolicy: true },
-            });
-            if (
-                primaryTeam?.archivedAt === null
-                && primaryTeam.sessionCreationPolicy === "team_required"
-            ) {
-                visibleTeamIds.add(prepared.primaryTeamId);
-            }
-        }
-        for (const binding of selectedTeamCredentialBindings) {
-            const bindingAdmission = await validatePlannedSessionTeamCredentialBindingIntentInTx(tx, {
-                accountId: prepared.accountId,
-                intent: binding,
-                plannedSession: {
-                    primaryTeamId: prepared.primaryTeamId ?? null,
-                    teamVisibilityTeamIds: [...visibleTeamIds],
-                },
-                authentication: params.authentication,
-            });
-            if (!bindingAdmission.ok) {
-                throw new SessionTeamCredentialBindingError(bindingAdmission.reason);
-            }
-        }
-    }
     if (prepared.originSessionId !== undefined) {
         const originAccess = await resolveSessionAccessForOperation(tx, {
             accountId: prepared.accountId,
@@ -234,13 +222,57 @@ export async function insertLayout1SessionRowInTx(
         });
         if (!admission.ok || admission.value.sessionId !== null) throw new SessionCreationOriginError();
     }
-    const createdAt = new Date();
-    const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, params.sessionCreationAuthorization);
+    const now = new Date();
+    const sourceDates = prepared.externalSourceDates;
+    const activityMs = Math.min(now.getTime(), sourceDates?.updatedAtMs ?? sourceDates?.createdAtMs ?? now.getTime());
+    const createdAt = sourceDates ? new Date(Math.min(activityMs, sourceDates.createdAtMs ?? activityMs)) : now;
+    const authorization = params.sessionCreationAuthorization;
+    // The verified spawn binding already names the admitted Machine. An ordinary
+    // Account request can name a target only through Home's Machine admission.
+    const authorizedMachineId = authorization && ('modelBirth' in authorization
+        ? authorization.modelBirth.proof.machineAdmission.machineId
+        : 'binding' in authorization ? authorization.binding.machineId : authorization.machineId);
+    const inPlace = prepared.managedCreation?.inPlace === true;
+    const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace)
+        ? await readSignedSessionBirthInTx(tx, prepared.accountId, prepared.enrolledManagedBirth)
+        : null;
+    const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, { accountId: prepared.accountId,
+        birth: prepared.managedCreation, ...(inPlace ? { inPlace: signedBirth, executionMachineId: authorizedMachineId } : {}) }) : undefined;
+    if (managedBirth === false) throw new SessionCreationOriginError();
+    const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, authorization);
+    let birthMachineId = managedBirth?.enrolledMachineId ?? authorizedMachineId ?? signedBirth?.machineId;
+    if (!birthMachineId && prepared.launch?.machineId && !authorization && !prepared.enrolledManagedBirth) {
+        const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: prepared.accountId,
+            machineId: prepared.launch.machineId, requiredRole: 'use' });
+        if (admission.kind === 'admitted') birthMachineId = admission.machineId;
+    }
+    const writesSelfEnvelope = prepared.dataEncryptionKey !== null
+        && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
+    if (writesSelfEnvelope) {
+        const launch = prepared.launch;
+        if (!pqcWriterActivationEnabled || !birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId
+            || params.ownerAccountMode !== 'e2ee'
+            || effectiveEncryptionMode !== 'e2ee') throw new SessionOwnerEnvelopeError();
+        // Initial audience materialization still uses the predecessor recipient format.
+        if (hasSessionInitialAccessAudienceV1(prepared)) throw new SessionInitialAccessError('recipient_key_unavailable');
+        await lockMachinePublicationInTx(tx, birthMachineId);
+        const target = await readOwnSessionContentRootTargetInTx(tx, {
+            accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
+        });
+        if (target === 'upgrade-pending') throw new SessionContentRootUpgradePendingError();
+        if (target !== 'ready') throw new SessionOwnerEnvelopeError();
+    }
+    const plainManagedDirectory = effectiveEncryptionMode === 'plain' && prepared.ownerMetadata.t === 'plain'
+        && readSessionDirectoryKind(prepared.ownerMetadata.v.workspace) === 'managed';
+    const projectKey = plainManagedDirectory ? null : prepared.initialProjectKey;
     const session = await tx.session.create({
-        data: {
+        data: encodeSessionStoredContent({
             ...(params.sessionId ? { id: params.sessionId } : {}),
             accountId: prepared.accountId,
+            managedCreationId: prepared.managedCreation?.managedId ?? null,
+            ...(inPlace ? { managedCreationInPlace: true } : {}),
             createdByApiTokenId,
+            launchProfileDigest: birthMachineId ? prepared.launch?.profileDigest : undefined,
             originKind: prepared.originKind ?? "none",
             originSessionId: prepared.originSessionId ?? null,
             originRunId: prepared.originRunId ?? null,
@@ -250,19 +282,40 @@ export async function insertLayout1SessionRowInTx(
             tag: prepared.tag,
             encryptionMode: effectiveEncryptionMode,
             metadata: prepared.metadata,
+            projectKey,
+            projectKeyNone: projectKey === null,
             metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-            ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(prepared.ownerMetadata),
+            ownerMetadata: JSON.stringify(prepared.ownerMetadata),
             displayProjectionV1: display?.ok ? JSON.stringify(display.projection) : null,
             agentState: prepared.agentState,
+            ...(prepared.usageTimingV1 ? { usageTimingV1: prepared.usageTimingV1 } : {}),
             createdAt,
-            lastActiveAt: createdAt,
-            meaningfulActivityAt: createdAt,
+            lastActiveAt: now,
+            meaningfulActivityAt: sourceDates ? new Date(activityMs) : now,
             ...(prepared.requestedStorageState
                 ? { currentStorageState: prepared.requestedStorageState }
                 : {}),
             ...(prepared.primaryTeamId !== undefined ? { primaryTeamId: prepared.primaryTeamId } : {}),
-        },
-    });
+        }),
+    }).then(decodeSessionStoredContent);
+    // The Account-local birth fence already covers binding an owned installation.
+    // Shared or unproven targets keep the independently admitted binding request.
+    const signedOwnedMachineId = authorization && !('binding' in authorization)
+        && authorization.actionId === 'session.spawn_new' && authorization.custodianAccountId === prepared.accountId
+        ? authorization.machineId
+        : !authorization && signedBirth?.custodianAccountId === prepared.accountId ? signedBirth.machineId : undefined;
+    let machineAccessBindingCommittedFor: string | undefined;
+    if (!managedBirth && signedOwnedMachineId) {
+        const binding = await createSessionMachineAccessKeyInTx(tx, {
+            accountId: prepared.accountId, sessionId: session.id, machineId: signedOwnedMachineId, data: randomUUID(),
+        });
+        if (binding.ok || binding.reason === 'already-exists') machineAccessBindingCommittedFor = signedOwnedMachineId;
+    }
+    if (managedBirth && !inPlace) {
+        await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'session', sessionId: session.id });
+    }
+    const presetBirth = managedBirth ?? signedBirth?.preset;
+    if (presetBirth) await recordManagedPresetSessionBirthInTx(tx, presetBirth, now);
     // The owner is an ordinary recipient of their own Session key, so their
     // envelope lands in the one canonical tuple inside this same transaction. A
     // plain Session is genuinely keyless and writes nothing; a legacy-credential
@@ -273,6 +326,7 @@ export async function insertLayout1SessionRowInTx(
             sessionId: session.id,
             recipientAccountId: session.accountId,
             encryptedDataKey: prepared.dataEncryptionKey,
+            ...(writesSelfEnvelope ? { suite: 'self' as const } : {}),
             markRecipientChanged: false,
         });
         if (!owner.ok) throw new SessionOwnerEnvelopeError();
@@ -284,6 +338,14 @@ export async function insertLayout1SessionRowInTx(
         sessionId: session.id,
         initialAccess,
         authentication: params.authentication,
+        newborn: {
+            validatedAudience: params.validatedInitialAccessAudience,
+            session: {
+                accountId: session.accountId,
+                primaryTeamId: session.primaryTeamId,
+                encryptionMode: session.encryptionMode,
+            },
+        },
     });
     if (!accessResult.ok) throw new SessionInitialAccessError(accessResult.error);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch) {
@@ -320,25 +382,30 @@ export async function insertLayout1SessionRowInTx(
             });
         }
     }
-    if (prepared.teamCredentialBindings !== undefined) {
+    const teamCredentialBindings = prepared.teamCredentialBindings;
+    if (teamCredentialBindings !== undefined) {
         const bindingResult = await writeSessionTeamCredentialBindingsInTx(tx, {
             sessionId: session.id,
             accountId: prepared.accountId,
-            intents: prepared.teamCredentialBindings,
+            intents: teamCredentialBindings,
             authentication: params.authentication,
+            ...(params.sessionCreationAuthorization && !('modelBirth' in params.sessionCreationAuthorization)
+                ? { creationAuthorization: 'binding' in params.sessionCreationAuthorization
+                    ? params.sessionCreationAuthorization.binding : params.sessionCreationAuthorization } : {}),
         });
         if (!bindingResult.ok) throw new SessionTeamCredentialBindingError(bindingResult.reason);
-        if (prepared.teamCredentialBindings.length > 0) {
+        if (teamCredentialBindings.length > 0) {
             beforeAccountChangePublication(tx, [prepared.accountId], async client => {
-                for (const intent of prepared.teamCredentialBindings ?? []) {
-                    const current = await validateSessionTeamCredentialBindingIntentInTx(client, {
-                        sessionId: session.id, accountId: prepared.accountId, intent, authentication: params.authentication,
-                    });
-                    if (!current.ok) throw new SessionTeamCredentialBindingError(current.reason);
-                }
+                const current = await validateSessionTeamCredentialBindingIntentsInTx(client, {
+                    sessionId: session.id, accountId: prepared.accountId, intents: teamCredentialBindings,
+                    authentication: params.authentication,
+                });
+                if (!current.ok) throw new SessionTeamCredentialBindingError(current.reason);
             });
         }
     }
+    const initialLifecycleTriggerIds = new Set<string>(prepared.initialTriggers?.flatMap(admission => admission.triggers
+        .flatMap(({ triggerId, trigger }) => trigger.kind === 'sessionLifecycle' ? [triggerId] : [])) ?? []);
     if (prepared.initialTriggers?.length) {
         const featurePolicy = await resolveAutomationRecipeFeaturePolicy({ tx });
         if (!featurePolicy.workflowsEnabled) throw new SessionInitialTriggerAdmissionError("feature_disabled");
@@ -346,9 +413,7 @@ export async function insertLayout1SessionRowInTx(
             for (const admission of prepared.initialTriggers) {
                 const triggers: AutomationTriggerCreateRequest[] = [];
                 for (const { triggerId, trigger } of admission.triggers) {
-                    if (trigger.kind === "sessionLifecycle") {
-                        triggers.push({ triggerId, trigger: { ...trigger, sourceSessionId: session.id } });
-                    } else if (trigger.kind === "schedule") {
+                    if (trigger.kind === "sessionLifecycle" || trigger.kind === "schedule") {
                         triggers.push({ triggerId, trigger });
                     } else {
                         // PR triggers need their Session's Channel binding; plugin/run
@@ -364,19 +429,8 @@ export async function insertLayout1SessionRowInTx(
                     accountId: prepared.accountId,
                     input: boundInput.data,
                     newbornSession: session,
+                    presetPoolSelections: params.presetPoolSelections?.get(prepared.accountId),
                 });
-            }
-            const admissions = await admitSessionLifecycleAutomationRunsTx({
-                tx, accountId: prepared.accountId,
-                occurrence: { v: 1, kind: "sessionLifecycle", event: "sessionStarted",
-                    sourceSessionId: session.id, occurredAt: session.createdAt.getTime() },
-            });
-            for (const admission of admissions) {
-                if (admission.result.kind === "ineligible") {
-                    throw new SessionInitialTriggerAdmissionError(
-                        admission.result.reason === "featureDisabled" ? "feature_disabled" : "invalid_input",
-                    );
-                }
             }
         } catch (error) {
             if (error instanceof AutomationValidationError || error instanceof AutomationStoredContentReadError
@@ -386,8 +440,33 @@ export async function insertLayout1SessionRowInTx(
             throw error;
         }
     }
-    await publishSessionCreationInTx(tx, { session, ownerAccountMode: params.ownerAccountMode });
-    return session;
+    const birthRecipientAccountIds = [prepared.accountId, ...accessResult.effects.accountCursors.keys()];
+    const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
+        tx, accountId: prepared.accountId,
+        presetPoolSelections: params.presetPoolSelections,
+        sourceSession: { ...session, birthMachineId, birthRecipientAccountIds },
+        recipientAccountIds: birthRecipientAccountIds,
+        occurrence: { v: 1, kind: "sessionLifecycle", event: "sessionStarted",
+            sourceSessionId: session.id, occurredAt: session.createdAt.getTime() },
+    });
+    for (const admission of lifecycleAdmissions) {
+        if (initialLifecycleTriggerIds.has(admission.triggerId) && admission.result.kind === 'ineligible') {
+            throw new SessionInitialTriggerAdmissionError(
+                admission.result.reason === 'featureDisabled' ? 'feature_disabled' : 'invalid_input',
+            );
+        }
+    }
+    const ownerDataEncryptionKey = await publishSessionCreationInTx(tx, {
+        session,
+        ownerAccountMode: params.ownerAccountMode,
+        ...(params.ownerAccount ? {
+            newborn: {
+                ownerAccount: params.ownerAccount,
+                ownerDataEncryptionKeyBytes: effectiveEncryptionMode !== "plain" ? prepared.dataEncryptionKey : null,
+            },
+        } : {}),
+    });
+    return { session, ownerDataEncryptionKey, ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}) };
 }
 
 /** Applies the submitted organization placement to a freshly created Session. */

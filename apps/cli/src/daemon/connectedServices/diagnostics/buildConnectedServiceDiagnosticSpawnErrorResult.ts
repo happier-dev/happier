@@ -1,5 +1,8 @@
-import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
+import { readSessionStartupFailurePreview, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceCredentialReconnectCauseV1Schema, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { isConnectedServiceUxDiagnosticSpawnErrorDetail, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import type { ConnectedServiceUxDiagnosticV1, SpawnSessionResult } from '@happier-dev/protocol';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -18,6 +21,7 @@ type ConnectedServiceCredentialRefreshSpawnError = Readonly<{
   profileId?: unknown;
   diagnostic?: unknown;
   reason?: unknown;
+  reconnectCause?: unknown;
 }>;
 
 type ConnectedServiceCredentialMissingSpawnError = Readonly<{
@@ -64,7 +68,7 @@ function readCredentialMissingSpawnError(error: unknown): ConnectedServiceCreden
   const record = readRecord(error);
   if (!record) return null;
   if (readString(record.name) !== 'ConnectedServiceCredentialResolutionError') return null;
-  if (readString(record.kind) !== 'missing_credential') return null;
+  if (readString(record.kind) !== 'present_but_unusable') return null;
   const serviceId = readString(record.serviceId);
   const profileId = readString(record.profileId);
   if (!serviceId || !profileId) return null;
@@ -90,6 +94,60 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
   agentId: CatalogAgentId;
   error: unknown;
 }>): Extract<SpawnSessionResult, { type: 'error' }> | null {
+  if (isPluginError(input.error)) {
+    const details = readRecord(input.error.details);
+    const failureCause = readSessionRuntimeFailureCause(input.error, 'client_start');
+    const requiredKinds = Array.isArray(details?.requiredCredentialKinds)
+      ? details.requiredCredentialKinds.flatMap(kind => kind === 'token' ? ['API key'] : kind === 'oauth' ? ['OAuth subscription'] : [])
+      : [];
+    const message = input.error.code === 'provider_incompatible_with_agent' && requiredKinds.length > 0
+      ? `${formatAgentLikeIdForDisplay(input.agentId)} needs a Connected Account with ${requiredKinds.join(' or ')} credentials. Select a compatible account.`
+      : readSessionStartupFailurePreview(failureCause?.code ?? input.error.code);
+    if (failureCause?.phase === 'authentication' && message) {
+      return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: input.error.code,
+        errorDetail: { kind: 'launch_error', code: input.error.code, message, failureCause } };
+    }
+  }
+  const authorityError = readRecord(input.error);
+  const authorityCode = readStringField(authorityError, 'code');
+  const authorityName = readStringField(authorityError, 'name');
+  let authorityMessage: string | undefined;
+  if (authorityName === 'ConnectedServiceSpawnModelUnavailableError') {
+    authorityMessage = 'No eligible member of the selected Connected Account group can serve the requested model.';
+  } else if (authorityName === 'ConnectedServiceSpawnAuthGroupAuthorityError') {
+    const kind = readStringField(authorityError, 'kind');
+    authorityMessage = kind === 'active_profile_missing'
+      ? 'The selected Connected Account profile is unavailable in your Account. Select a profile in your own Account and update the launch selection. For a Workflow, edit its Connected Account selection before starting a new Run.'
+      : kind === 'group_missing'
+        ? 'The selected Connected Account group is unavailable in your Account.'
+        : 'Happier could not verify the selected Connected Account group.';
+  }
+  if (authorityCode && authorityMessage) {
+    return {
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: authorityMessage,
+      errorDetail: { kind: 'launch_error', code: authorityCode, message: authorityMessage },
+    };
+  }
+  if (readStringField(authorityError, 'name') === 'ConnectedServiceCredentialResolutionError') {
+    const kind = readStringField(authorityError, 'kind');
+    if (kind === 'confirmed_missing' || kind === 'unknown') {
+      const code = kind === 'confirmed_missing'
+        ? 'connected_service_profile_missing'
+        : 'connected_service_credential_resolution_unavailable';
+      const message = kind === 'confirmed_missing'
+        ? 'The selected login is no longer available. Open Connected Accounts and select a profile in your own Account. For a Workflow, edit its Connected Account selection before starting a new Run.'
+        : 'Happier could not verify the selected login. Try again or choose a login in Connected Accounts.';
+      return {
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorMessage: message,
+        errorDetail: { kind: 'launch_error', code, message },
+      };
+    }
+  }
   const missingCredential = readCredentialMissingSpawnError(input.error);
   if (missingCredential) {
     const code = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
@@ -105,6 +163,7 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
         retryable: false,
         diagnostics: {
           reason: 'missing_credential',
+          reconnectCause: 'credential_missing',
         },
       }),
     });
@@ -131,6 +190,10 @@ export function buildConnectedServiceCredentialRefreshSpawnErrorResult(input: Re
   const refreshStatus = status || null;
   const refreshCategory = readStringField(diagnostic, 'category') || null;
   const retryable = readString(error.kind) === 'transient_refresh_failed';
+  const parsedReconnectCause = ConnectedServiceCredentialReconnectCauseV1Schema.safeParse(error.reconnectCause);
+  const reconnectCause = readString(error.kind) === 'profile_action_required' && status === 'needs_reauth'
+    ? 'listed_needs_reauth'
+    : parsedReconnectCause.success ? parsedReconnectCause.data : undefined;
   if (retryable && reason === 'project_requester_home_unavailable') {
     const message = 'Requester Home is temporarily unavailable. Retry when it is available.';
     return {
@@ -164,6 +227,7 @@ export function buildConnectedServiceCredentialRefreshSpawnErrorResult(input: Re
             reason,
             refreshStatus,
             refreshCategory,
+            ...(reconnectCause ? { reconnectCause } : {}),
           },
     }),
   });
@@ -188,6 +252,26 @@ export function boundConnectedServiceMaterializationDiagnosticValue(
     maxLength: MAX_MATERIALIZATION_DIAGNOSTIC_VALUE_LENGTH,
   }).trim();
   return sanitized || null;
+}
+
+/**
+ * The identifying fields of a connected-service spawn failure, for the daemon log. The result's
+ * message is only the generic code, so without these a refusal caused by one account among several
+ * cannot be traced to it. Ids and reasons only; never credential material.
+ */
+export function readConnectedServiceSpawnFailureLogFields(
+  result: Extract<SpawnSessionResult, { type: 'error' }>,
+): Readonly<Record<string, string | null>> {
+  if (!isConnectedServiceUxDiagnosticSpawnErrorDetail(result.errorDetail)) return {};
+  const diagnostic = result.errorDetail.uxDiagnostic;
+  const details = readRecord(diagnostic.diagnostics);
+  return {
+    serviceId: readString(diagnostic.serviceId) || null,
+    profileId: readString(diagnostic.profileId) || null,
+    reason: readStringField(details, 'reason') || null,
+    refreshStatus: readStringField(details, 'refreshStatus') || null,
+    refreshCategory: readStringField(details, 'refreshCategory') || null,
+  };
 }
 
 export function buildConnectedServiceMaterializationSpawnErrorResult(input: Readonly<{

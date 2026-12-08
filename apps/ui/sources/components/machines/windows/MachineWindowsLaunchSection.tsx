@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -6,6 +7,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     readMachineWindowsRemoteSessionLaunchMode,
     resolveEffectiveWindowsRemoteSessionLaunchMode,
@@ -50,13 +52,13 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
                 serverId: machineServerId, machineId, expectedVersion: machine.metadataVersion,
                 patch: { windowsRemoteSessionLaunchMode: mode },
             });
-            if (!execution.ok) throw new Error(execution.error);
+            if (!execution.ok) throw new Error(resolveActionExecutionErrorMessage(execution, t('machine.windows.remoteSessionConsoleUpdateFailed')));
         } catch (error) {
             Modal.alert(
                 t('common.error'),
                 error instanceof Error ? error.message : t('machine.windows.remoteSessionConsoleUpdateFailed'),
             );
-            await sync.refreshMachines();
+            await sync.refreshMachines({ serverId: machineServerId, machineId });
         } finally {
             setIsUpdatingWindowsConsoleMode(false);
         }
@@ -70,7 +72,7 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
         await updateMachineWindowsRemoteSessionLaunchMode(effectiveWindowsRemoteSessionLaunchMode ?? windowsRemoteSessionLaunchModeDefault);
     }, [effectiveWindowsRemoteSessionLaunchMode, updateMachineWindowsRemoteSessionLaunchMode, windowsRemoteSessionLaunchModeDefault]);
 
-    if (!isWindowsMachine) return null;
+    if (!isWindowsMachine || !canManageMachine(machine)) return null;
     return (
         <ItemGroup title={t('machine.windows.title')} description={t('machineDetailPage.windowsSectionDescription')}>
             <Item

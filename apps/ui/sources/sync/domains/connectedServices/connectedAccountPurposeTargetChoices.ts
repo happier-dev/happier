@@ -1,11 +1,16 @@
+import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type {
-  PluginConnectedAccountAuthenticationV2,
-  PluginContributionIdentityV1,
+  PluginConnectedAccountAuthenticationV2} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import type {
+  PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
   QualifiedConnectedAccountGroupV4,
-  QualifiedConnectedAccountProfileV4,
-  QualifiedConnectedAccountPurposeBindingTargetV1,
+  QualifiedConnectedAccountProfileV4} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type {
+  QualifiedConnectedAccountPurposeBindingTargetV1} from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type {
   AgentConnectedAccountPurposeTeamResourceDefault,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/settings/connected-services';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { t } from '@/text';
@@ -74,6 +79,21 @@ function sameTeamResource(
     && areTeamResourceConnectedServiceSelectionsEqual(left.selection, right.selection);
 }
 
+/**
+ * The accounts and groups of one service: everything a person can choose for a purpose that draws on
+ * it. Empty for a brand-new account, when there is nothing to choose.
+ */
+export function connectedAccountPurposeServiceTargets(
+  accounts: readonly QualifiedConnectedAccountProfileV4[],
+  groups: readonly QualifiedConnectedAccountGroupV4[],
+  service: PluginContributionIdentityV1,
+): Readonly<{ accounts: readonly QualifiedConnectedAccountProfileV4[]; groups: readonly QualifiedConnectedAccountGroupV4[] }> {
+  return {
+    accounts: accounts.filter((candidate) => sameService(candidate.ref.service, service)),
+    groups: groups.filter((candidate) => sameService(candidate.ref.service, service)),
+  };
+}
+
 export function connectedAccountPurposeTargetChoiceId(
   target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
   teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null = null,
@@ -124,7 +144,7 @@ export type ConnectedAccountPurposeTargetChoice = Readonly<{
  * It owns current/deleted/incompatible semantics; Provider only owns CAS and
  * stores the target it receives from this projection.
  */
-export function buildConnectedAccountPurposeTargetChoices(input: Readonly<{
+export type ConnectedAccountPurposeTargetChoicesInput = Readonly<{
   declaration: Readonly<{
     purpose: string;
     service: PluginContributionIdentityV1;
@@ -157,192 +177,116 @@ export function buildConnectedAccountPurposeTargetChoices(input: Readonly<{
    * no source Account or Pool is copied into the recipient's choices.
    */
   teamResources?: readonly TeamCredentialResourceCatalogEntryV1[];
+  teamResourceDisplayNames?: Readonly<Record<string, string | null>>;
   /** Exact Home catalog currentness; stale retained resources stay visible but cannot be selected. */
-  teamResourceCurrentKeys?: ReadonlySet<string>;
+  teamResourceStatusByKey?: TeamCredentialResourceStatusByKey;
   teamNameById?: Readonly<Record<string, string>>;
-}>): readonly ConnectedAccountPurposeTargetChoice[] {
+}>;
+
+export function holdsEntitledTeamResourceForService(
+  teamResources: readonly TeamCredentialResourceCatalogEntryV1[] | undefined,
+  service: PluginContributionIdentityV1,
+  teamResourceStatusByKey?: TeamCredentialResourceStatusByKey,
+): boolean {
+  if (!teamResources?.length) return false;
+  return teamResources.some(resource => {
+    if (resource.sourcePresentation?.kind !== 'connected_service'
+      || !sameService(resource.sourcePresentation.service, service)) {
+      return false;
+    }
+    if (teamResourceStatusByKey !== undefined
+      && teamResourceStatusByKey.get(`${resource.teamId}:${resource.id}`)?.kind !== 'current') {
+      return false;
+    }
+    return resource.connectedServiceSelections.some(selection => (
+      selection.deliveryMode !== 'direct' || sameService(selection.disclosedMember.service, service)
+    ));
+  });
+}
+
+export function buildConnectedAccountPurposeTargetChoices(input: ConnectedAccountPurposeTargetChoicesInput): readonly ConnectedAccountPurposeTargetChoice[] {
+  const declaredTargets = connectedAccountPurposeServiceTargets(input.accounts, input.groups, input.declaration.service);
   const candidates: ConnectedAccountPurposeTargetChoice[] = [];
-  const selectedTeamResource = input.selectedTeamResource ?? null;
-  if (!input.declaration.required) {
-    const noneLabel = input.noneLabel ?? t('connectedServices.purposeTargets.notSet');
-    candidates.push({
-      id: connectedAccountPurposeTargetChoiceId(null),
-      target: null,
-      teamResource: null,
-      presentation: {
-        primaryLabel: noneLabel,
-        accessibilityLabel: noneLabel,
-      },
-      kind: 'none',
-      eligibility: 'none',
-      selectable: true,
-      current: input.selectedTarget === null && selectedTeamResource === null,
-    });
+  const add = (target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
+    teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null = null) => {
+    const choice = resolvePurposeTargetChoice(input, target, teamResource);
+    if (choice) candidates.push(choice);
+  };
+  add(null);
+  const accounts = declaredTargets.accounts.map(account => resolvePurposeTargetChoice(input,
+    { kind: 'account', account: account.ref }, null)!);
+  const groups = declaredTargets.groups.map(group => resolvePurposeTargetChoice(input,
+    { kind: 'group', service: group.ref.service, groupId: group.ref.groupId }, null)!);
+  const teams = (input.teamResources ?? []).filter(resource => (
+    resource.sourcePresentation?.kind === 'connected_service'
+    && sameService(resource.sourcePresentation.service, input.declaration.service)
+  )).flatMap(resource => resource.connectedServiceSelections.flatMap(selection => {
+    if (selection.deliveryMode === 'direct' && !sameService(selection.disclosedMember.service, input.declaration.service)) return [];
+    return [resolvePurposeTargetChoice(input, null, { teamId: resource.teamId, selection })!];
+  }));
+  for (const choices of [accounts, groups, teams]) {
+    candidates.push(...choices.sort((left, right) => left.presentation.primaryLabel.localeCompare(right.presentation.primaryLabel)));
   }
-
-  const declaredServices = [input.declaration.service];
-  const accountCandidates = input.accounts
-    .filter((candidate) => sameService(candidate.ref.service, input.declaration.service))
-    .map((account) => {
-    const target: QualifiedConnectedAccountPurposeBindingTargetV1 = {
-      kind: 'account',
-      account: account.ref,
-    };
-    const result = describeConnectedAccountPurposeTargetEligibility({
-      target,
-      declaredServices,
-      accounts: input.accounts,
-      groups: input.groups,
-      resolveAuthentication: input.resolveAuthentication,
-    });
-    return {
-      id: connectedAccountPurposeTargetChoiceId(target),
-      target,
-      teamResource: null,
-      presentation: withEligibilityReason(presentQualifiedConnectedAccountTarget({
-        target,
-        accounts: input.accounts,
-        groups: input.groups,
-        labelsByKey: input.labelsByKey,
-        serviceTitle: input.serviceTitle,
-        presentIdentity: input.presentIdentity,
-      }), result, input.descriptorsLoading === true),
-      kind: 'account',
-      eligibility: result.eligibility,
-      selectable: result.eligibility === 'usable',
-      current: sameTarget(target, input.selectedTarget),
-    } satisfies ConnectedAccountPurposeTargetChoice;
-  })
-    .sort((left, right) => left.presentation.primaryLabel.localeCompare(right.presentation.primaryLabel));
-  candidates.push(...accountCandidates);
-
-  const groupCandidates = input.groups
-    .filter((candidate) => sameService(candidate.ref.service, input.declaration.service))
-    .map((group) => {
-    const target: QualifiedConnectedAccountPurposeBindingTargetV1 = {
-      kind: 'group',
-      service: group.ref.service,
-      groupId: group.ref.groupId,
-    };
-    const result = describeConnectedAccountPurposeTargetEligibility({
-      target,
-      declaredServices,
-      accounts: input.accounts,
-      groups: input.groups,
-      resolveAuthentication: input.resolveAuthentication,
-    });
-    return {
-      id: connectedAccountPurposeTargetChoiceId(target),
-      target,
-      teamResource: null,
-      presentation: withEligibilityReason(presentQualifiedConnectedAccountTarget({
-        target,
-        accounts: input.accounts,
-        groups: input.groups,
-        labelsByKey: input.labelsByKey,
-        serviceTitle: input.serviceTitle,
-        presentIdentity: input.presentIdentity,
-      }), result, input.descriptorsLoading === true),
-      kind: 'group',
-      eligibility: result.eligibility,
-      selectable: result.eligibility === 'usable',
-      current: sameTarget(target, input.selectedTarget),
-    } satisfies ConnectedAccountPurposeTargetChoice;
-  })
-    .sort((left, right) => left.presentation.primaryLabel.localeCompare(right.presentation.primaryLabel));
-  candidates.push(...groupCandidates);
-
-  const teamCandidates = (input.teamResources ?? [])
-    .filter((resource) => (
-      resource.sourcePresentation?.kind === 'connected_service'
-      && sameService(resource.sourcePresentation.service, input.declaration.service)
-    ))
-    .flatMap((resource) => resource.connectedServiceSelections.flatMap((selection) => {
-      const resourceCurrent = input.teamResourceCurrentKeys === undefined
-        || input.teamResourceCurrentKeys.has(`${resource.teamId}:${resource.id}`);
-      if (
-        selection.deliveryMode === 'direct'
-        && !sameService(selection.disclosedMember.service, input.declaration.service)
-      ) return [];
-      const teamResource: AgentConnectedAccountPurposeTeamResourceDefault = {
-        teamId: resource.teamId,
-        selection,
-      };
-      const eligibility = resourceCurrent
-        ? resolveConnectedAccountPurposeTeamResourceEligibility({
-        teamResource,
-        service: input.declaration.service,
-        teamResources: input.teamResources ?? [],
-      })
-        : 'unusable' as const;
-      return [{
-        id: connectedAccountPurposeTargetChoiceId(null, teamResource),
-        target: null,
-        teamResource,
-        presentation: presentConnectedAccountPurposeTeamResource({
-          teamResource,
-          teamResources: input.teamResources ?? [],
-          serviceTitle: input.serviceTitle,
-          ...(input.teamNameById ? { teamNameById: input.teamNameById } : {}),
-        }),
-        kind: resourceCurrent ? 'team_resource' : 'unavailable',
-        eligibility,
-        selectable: resourceCurrent && eligibility === 'usable',
-        current: sameTeamResource(teamResource, selectedTeamResource),
-      } satisfies ConnectedAccountPurposeTargetChoice];
-    }))
-    .sort((left, right) => left.presentation.primaryLabel.localeCompare(right.presentation.primaryLabel));
-  candidates.push(...teamCandidates);
-
-  if (selectedTeamResource && !candidates.some((candidate) => candidate.current)) {
-    // A withdrawn Team default stays the visible, unavailable current choice
-    // until the user replaces it; there is no personal fallback (child 02 §11.6).
-    candidates.push({
-      id: connectedAccountPurposeTargetChoiceId(null, selectedTeamResource),
-      target: null,
-      teamResource: selectedTeamResource,
-      presentation: presentConnectedAccountPurposeTeamResource({
-        teamResource: selectedTeamResource,
-        teamResources: input.teamResources ?? [],
-        serviceTitle: input.serviceTitle,
-        ...(input.teamNameById ? { teamNameById: input.teamNameById } : {}),
-      }),
-      kind: 'unavailable',
-      eligibility: 'unusable',
-      selectable: false,
-      current: true,
-    });
-  }
-  if (input.selectedTarget && !candidates.some((candidate) => candidate.current)) {
-    const presentation = presentQualifiedConnectedAccountTarget({
-      target: input.selectedTarget,
-      accounts: input.accounts,
-      groups: input.groups,
-      labelsByKey: input.labelsByKey,
-      serviceTitle: input.serviceTitle,
-      sourceNegotiation: input.sourceNegotiation,
-      presentIdentity: input.presentIdentity,
-    });
-    candidates.push({
-      id: connectedAccountPurposeTargetChoiceId(input.selectedTarget),
-      target: input.selectedTarget,
-      teamResource: null,
-      presentation: input.sourceNegotiation === 'indeterminate' || input.sourceNegotiation === 'legacy'
-        ? presentation : withEligibilityReason(presentation, describeConnectedAccountPurposeTargetEligibility({
-          target: input.selectedTarget, declaredServices, accounts: input.accounts, groups: input.groups,
-          resolveAuthentication: input.resolveAuthentication,
-        }), input.descriptorsLoading === true),
-      kind: input.sourceNegotiation === 'indeterminate'
-        ? 'hydrating'
-        : input.sourceNegotiation === 'legacy'
-          ? 'legacy'
-          : 'unavailable',
-      eligibility: 'unusable',
-      selectable: false,
-      current: true,
-    });
+  if ((input.selectedTarget || input.selectedTeamResource) && !candidates.some(candidate => candidate.current)) {
+    const selected = resolveSelectedConnectedAccountPurposeTargetChoice(input);
+    if (selected) candidates.push(selected);
   }
   return candidates;
+}
+
+/** The same exact-target projection serves the closed summary and each open choice. */
+export function resolveSelectedConnectedAccountPurposeTargetChoice(input: ConnectedAccountPurposeTargetChoicesInput): ConnectedAccountPurposeTargetChoice | null {
+  return resolvePurposeTargetChoice(input, input.selectedTarget, input.selectedTeamResource ?? null);
+}
+
+function resolvePurposeTargetChoice(input: ConnectedAccountPurposeTargetChoicesInput,
+  target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
+  teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null): ConnectedAccountPurposeTargetChoice | null {
+  const current = teamResource ? sameTeamResource(teamResource, input.selectedTeamResource ?? null)
+    : !input.selectedTeamResource && sameTarget(target, input.selectedTarget);
+  if (teamResource) {
+    const resource = (input.teamResources ?? []).find(resource => resource.id === teamResource.selection.resourceId && resource.teamId === teamResource.teamId);
+    const offered = resource?.sourcePresentation?.kind === 'connected_service'
+      && sameService(resource.sourcePresentation.service, input.declaration.service)
+      && resource.connectedServiceSelections.some(selection => areTeamResourceConnectedServiceSelectionsEqual(selection, teamResource.selection))
+      && (teamResource.selection.deliveryMode !== 'direct' || sameService(teamResource.selection.disclosedMember.service, input.declaration.service));
+    const resourceCurrent = offered && (input.teamResourceStatusByKey === undefined
+      || input.teamResourceStatusByKey.get(`${teamResource.teamId}:${resource!.id}`)?.kind === 'current');
+    const eligibility = resourceCurrent ? resolveConnectedAccountPurposeTeamResourceEligibility({
+      teamResource, service: input.declaration.service, teamResources: input.teamResources ?? [],
+    }) : 'unusable';
+    return {
+      id: connectedAccountPurposeTargetChoiceId(null, teamResource), target: null, teamResource,
+      presentation: presentConnectedAccountPurposeTeamResource({ teamResource, teamResources: input.teamResources ?? [],
+        teamResourceDisplayNames: input.teamResourceDisplayNames,
+        serviceTitle: input.serviceTitle, ...(input.teamNameById ? { teamNameById: input.teamNameById } : {}) }),
+      kind: resourceCurrent ? 'team_resource' : 'unavailable', eligibility,
+      selectable: Boolean(resourceCurrent) && eligibility === 'usable', current,
+    };
+  }
+  if (!target) {
+    if (input.declaration.required) return null;
+    const label = input.noneLabel ?? t('connectedServices.purposeTargets.notSet');
+    return { id: connectedAccountPurposeTargetChoiceId(null), target: null, teamResource: null,
+      presentation: { primaryLabel: label, accessibilityLabel: label }, kind: 'none', eligibility: 'none', selectable: true, current };
+  }
+  const service = target.kind === 'account' ? target.account.service : target.service;
+  const exists = sameService(service, input.declaration.service) && (target.kind === 'account'
+    ? input.accounts.some(account => sameTarget({ kind: 'account', account: account.ref }, target))
+    : input.groups.some(group => sameTarget({ kind: 'group', service: group.ref.service, groupId: group.ref.groupId }, target)));
+  const presentation = presentQualifiedConnectedAccountTarget({ target, accounts: input.accounts, groups: input.groups,
+    labelsByKey: input.labelsByKey, serviceTitle: input.serviceTitle, sourceNegotiation: exists ? undefined : input.sourceNegotiation,
+    presentIdentity: input.presentIdentity, serviceNamedBySurface: true });
+  const unresolved = !exists && (input.sourceNegotiation === 'indeterminate' || input.sourceNegotiation === 'legacy');
+  const result = describeConnectedAccountPurposeTargetEligibility({ target, declaredServices: [input.declaration.service],
+    accounts: input.accounts, groups: input.groups, resolveAuthentication: input.resolveAuthentication });
+  return {
+    id: connectedAccountPurposeTargetChoiceId(target), target, teamResource: null,
+    presentation: unresolved ? presentation : withEligibilityReason(presentation, result, input.descriptorsLoading === true),
+    kind: exists ? target.kind : input.sourceNegotiation === 'indeterminate' ? 'hydrating'
+      : input.sourceNegotiation === 'legacy' ? 'legacy' : 'unavailable',
+    eligibility: exists ? result.eligibility : 'unusable', selectable: exists && result.eligibility === 'usable', current,
+  };
 }
 
 /** Render a current target without exposing its serialized/raw identity. */

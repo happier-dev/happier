@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { PluginDeclarativeDocumentV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarative-document-authoring';
 import { PluginDeclarativeNodeV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
@@ -7,13 +7,11 @@ import type { PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { PluginContextualResourceState, PluginContextualResourceStoreProvider, type PluginContextualResourceBinding } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
+import { PluginContextualResourceState, PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { projectDeclarativeDataResourceSnapshot, resolveDeclarativeDataResourceBinding,
     type DeclarativeDataSourceProjection } from '@/components/plugins/surfaces/declarativeDataSource';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { readDeclarativeText, renderDeclarativeNode, type DeclarativeNodeRenderContext } from '@/components/plugins/shared/declarativeNodes';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
-import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
@@ -37,8 +35,8 @@ export type DeclarativeWidgetDocumentProps = Readonly<{
 }>;
 
 /** Exact declaration/realm admission; authored schemas never select transport authority. */
-export function resolveDeclarativeWidgetResourceBinding(props: DeclarativeWidgetDocumentProps, node: PluginDeclarativeDataNodeV1,
-    mountInstanceKey: string): PluginContextualResourceBinding | null {
+function resolveDeclarativeWidgetResourceBinding(props: DeclarativeWidgetDocumentProps, node: PluginDeclarativeDataNodeV1,
+    mountInstanceKey: string) {
     return resolveDeclarativeDataResourceBinding({ projection: props.runtime.pluginUiProjection, input: props.input,
         machineId: props.runtime.machineId, serverId: props.runtime.serverId, accountLifetime: props.accountLifetime,
         sessionId: props.sessionId, isCurrent: props.isCurrent }, node, mountInstanceKey);
@@ -135,8 +133,11 @@ function ProjectedResourceDataNode(props: Readonly<{
     lastGood.current = projected.node ? projected : null;
     if (projected.node) return <RetainedDataNode readIdentity={props.readIdentity} reportKey={props.reportKey} node={projected.node} projected={projected}
         refresh={props.refresh} context={props.context} />;
-    if (projected.pending === 'initial' && !projected.errorCode) return <ItemLoadStateRows testID={`${props.testID}-data-loading`}
-        state={{ kind: 'loading' }} rows={3} lines={2} shape="list" />;
+    // A first read draws the node's own loading shape from its authored fields (a metric's lines, rows, a chart's
+    // frame), so its data lands in place instead of replacing a generic list of rows.
+    if (projected.pending === 'initial' && !projected.errorCode) return <View testID={`${props.testID}-data-loading`}>
+        {renderDeclarativeNode(props.node, { ...props.context, renderDataNode: undefined, dataPending: true }, props.reportKey)}
+    </View>;
     return <UnavailableInstalledWidget testID={`${props.testID}-data`} unresolved={{ state: 'unavailable',
         reasonCode: projected.errorCode ?? 'widget_data_source_unavailable' }} />;
 }
@@ -144,12 +145,10 @@ function ProjectedResourceDataNode(props: Readonly<{
 function ResourceDataNode(props: DeclarativeWidgetDocumentProps & Readonly<{
     node: PluginDeclarativeDataNodeV1; context: DeclarativeNodeRenderContext; mountInstanceKey: string; reportKey: string;
 }>): React.ReactElement {
-    const binding = resolveDeclarativeWidgetResourceBinding(props, props.node, props.mountInstanceKey);
-    if (!binding || props.node.data.kind !== 'resource') return <UnavailableInstalledWidget
-        testID={`${props.testID}-data`} unresolved={{ state: 'unavailable', reasonCode: 'widget_data_source_unavailable' }} />;
-    const source = props.node.data.resource;
-    const declaration = Object.values(props.runtime.pluginUiProjection?.resourcesById ?? {})
-        .find(row => row.pluginId === source.pluginId && row.id === source.localId);
+    const admitted = resolveDeclarativeWidgetResourceBinding(props, props.node, props.mountInstanceKey);
+    if (!admitted.ok) return <UnavailableInstalledWidget
+        testID={`${props.testID}-data`} unresolved={{ state: 'unavailable', reasonCode: admitted.errorCode }} />;
+    const { binding, declaration, resource } = admitted;
     const origin = readPluginUiContributionOrigin(declaration);
     const readEnabled = origin ? origin.phase === 'current' && origin.interactionEnabled
         : props.runtime.phase === 'current' && props.runtime.interactionEnabled;
@@ -157,7 +156,7 @@ function ResourceDataNode(props: DeclarativeWidgetDocumentProps & Readonly<{
     // inputs and authored projection. A different read starts without its data.
     const dataIdentity = JSON.stringify([binding.accountLifetime.scope, binding.pluginId, binding.machineId,
         binding.serverId, binding.expectedCallerOccurrenceId, binding.context, props.node]);
-    return <PluginContextualResourceState binding={binding} resource={props.node.data.resource} isCurrent={props.isCurrent}
+    return <PluginContextualResourceState binding={binding} resource={resource} isCurrent={props.isCurrent}
         active={props.enabled !== false && readEnabled}>
         {(snapshot, controls) => <ProjectedResourceDataNode key={dataIdentity} readIdentity={dataIdentity} node={props.node} snapshot={snapshot}
             isCurrent={props.accountLifetime.isCurrent() && props.isCurrent()} refresh={controls.refresh}
@@ -194,7 +193,7 @@ export function DeclarativeWidgetDocument(props: DeclarativeWidgetDocumentProps)
     // Definition ingress already admitted the complete document, including data-field semantics.
     const document = props.document;
     const context: DeclarativeNodeRenderContext = { colors: theme.colors, presentationTheme, widgetPresentation,
-        minimumTouchTarget: resolveMinimumInteractiveTargetSize(Platform.OS), localize: readDeclarativeText,
+        minimumTouchTarget: 0, localize: readDeclarativeText,
         markdownProfile: 'widget', resolveAction: () => null, renderField: () => null, renderCollectionList: () => null };
     const [freshness] = React.useState(createDataFreshnessStore);
     // Post a snapshot reads exactly what this document shows, only when the person asks for it.

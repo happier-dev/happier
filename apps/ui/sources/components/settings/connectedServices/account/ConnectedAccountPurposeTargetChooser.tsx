@@ -1,31 +1,28 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { useShallow } from 'zustand/react/shallow';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { getConnectedMetadataCatalog, subscribeConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useUnistyles } from 'react-native-unistyles';
 
 import type {
-  AgentConnectedAccountPurposeTeamResourceDefault,
-  PluginContributionIdentityV1,
-  PluginLocalizedStringV2,
+  AgentConnectedAccountPurposeTeamResourceDefault} from '@happier-dev/protocol/account/settings/connected-services';
+import type {
+  PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
+  PluginLocalizedStringV2} from '@happier-dev/protocol/plugins/contributions/public-types';
+import type {
   QualifiedConnectedAccountPurposeBindingTargetV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 
-import {
-  SELECTION_LIST_MODAL_CARD_SCROLL,
-  SelectionList,
-  resolveSelectionListModalHeightBehavior,
-  type SelectionListStep,
-} from '@/components/ui/selectionList';
+import { findSoleEligibleOption } from '@/components/ui/selectionList/findSoleEligibleOption';
 import { Item } from '@/components/ui/lists/Item';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
-import { Icon } from '@/components/ui/icons/Icon';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import { Modal } from '@/modal';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import {
   useAppShellPluginUiProjection,
   useProjectedConnectedServicesRegistry,
@@ -35,7 +32,7 @@ import { getConnectedAccountAuthentication, type ConnectedServiceRegistrySnapsho
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
-import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { getPreferredLanguage, t } from '@/text';
@@ -43,93 +40,48 @@ import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccou
 
 import {
   buildConnectedAccountPurposeTargetChoices,
-  connectedAccountPurposeTargetChoiceId,
+  resolveSelectedConnectedAccountPurposeTargetChoice,
+  type ConnectedAccountPurposeTargetChoicesInput,
 } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 
-const PURPOSE_TARGET_PICKER_MAX_HEIGHT = 520;
+const SUMMARY_ACCOUNT_PROFILE_KEYS = ['connectedAccountsV4'] as const;
+const SUMMARY_GROUP_PROFILE_KEYS = ['connectedAccountsV4', 'connectedAccountGroupsV4'] as const;
+const SUMMARY_NO_PROFILE_KEYS = [] as const;
+
 const EMPTY_ACCOUNTS = Object.freeze([]);
 const EMPTY_GROUPS = Object.freeze([]);
 const EMPTY_TEAM_RESOURCES: HomeTeamCredentialModelCatalog['resources'] = Object.freeze([]);
 
-/**
- * Re-reading the targets is a recovery for "my account is not in this list", so it lives where that
- * list is read: one quiet line under the choices, never a row on the page.
- */
-type PurposeTargetPickerRefresh = Readonly<{
-  /** The owner's current status (for example the Provider's), said next to the action. */
-  status?: string;
-  refreshing: boolean;
-  onRefresh: () => void;
-}>;
+type PurposeTargetPickerAddAccount = Readonly<{ label: string; onPress: () => void }>;
 
-type ConnectedAccountPurposeTargetPickerModalContentProps = Readonly<{
-  rootStep: SelectionListStep;
-  selectedOptionId: string | null;
-  accessibilityLabel: string;
-  onSelect: (optionId: string) => void;
-  refresh: PurposeTargetPickerRefresh | null;
-  testID: string;
-  onClose: () => void;
-}>;
+const EMPTY_MENU_ITEMS: ReadonlyArray<DropdownMenuItem> = Object.freeze([]);
+const TARGETS_CATEGORY = 'targets';
+/** Menu operations; choice ids come from the choice owner and never take this prefix. */
+const RELOAD_ITEM_ID = 'action:reload';
+const ADD_ACCOUNT_ITEM_ID = 'action:add-account';
+const ACTIONS_CATEGORY = 'actions';
 
-function ConnectedAccountPurposeTargetPickerModalContent(
-  props: ConnectedAccountPurposeTargetPickerModalContentProps,
+function usePurposeTargetProfile(
+  transport: ConnectedAccountPurposeTargetChoicesInput['sourceNegotiation'] | undefined,
+  accountsOnly?: boolean,
+  teamResourcesOnly?: boolean,
 ) {
-  return (
-    <>
-      <SelectionList
-        testID="connected-account-purpose-target-picker"
-        rootStep={props.rootStep}
-        selectedOptionId={props.selectedOptionId}
-        listAccessibilityLabel={props.accessibilityLabel}
-        maxHeight={PURPOSE_TARGET_PICKER_MAX_HEIGHT}
-        heightBehavior={resolveSelectionListModalHeightBehavior()}
-        keyboardHintsEnabled
-        onRequestClose={props.onClose}
-        onSelect={(optionId) => {
-          props.onClose();
-          props.onSelect(optionId);
-        }}
-      />
-      {props.refresh ? (
-        <View style={styles.refresh}>
-          <Text style={styles.refreshStatus} numberOfLines={2}>{props.refresh.status ?? ''}</Text>
-          <RoundButton
-            testID={`${props.testID}:reload`}
-            size="small"
-            display="inverted"
-            title={t('common.refresh')}
-            loading={props.refresh.refreshing}
-            disabled={props.refresh.refreshing}
-            onPress={props.refresh.onRefresh}
-          />
-        </View>
-      ) : null}
-    </>
-  );
+  const profileKeys = transport !== 'advertised-v4' || teamResourcesOnly
+    ? SUMMARY_NO_PROFILE_KEYS : accountsOnly ? SUMMARY_ACCOUNT_PROFILE_KEYS : SUMMARY_GROUP_PROFILE_KEYS;
+  return useStorage(useShallow(state => ({
+    accounts: profileKeys.length > 0 ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
+    groups: profileKeys === SUMMARY_GROUP_PROFILE_KEYS ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
+  })), { profile: profileKeys });
 }
 
-const styles = StyleSheet.create((theme) => ({
-  refresh: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s12,
-    paddingHorizontal: theme.space.s16,
-    paddingVertical: theme.space.s8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.subtle,
-  },
-  refreshStatus: {
-    ...Typography.default(),
-    ...happierPageTextMetrics('rowDescription'),
-    flex: 1,
-    minWidth: 0,
-    color: theme.colors.text.secondary,
-  },
-}));
+const signsInAgain = (choice: Readonly<{ selectable: boolean; target: QualifiedConnectedAccountPurposeBindingTargetV1 | null;
+  presentation: Readonly<{ unavailableReasonCode?: string }> }>): boolean =>
+  !choice.selectable && choice.target?.kind === 'account' && choice.presentation.unavailableReasonCode === 'accountReconnect';
 
 export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   testID: string;
+  /** Injected by `ItemGroup` (or the section composing the rows) and drawn by the row. */
+  showDivider?: boolean;
   registry?: ConnectedServiceRegistrySnapshot;
   /** Plugin that authored the localized purpose title. */
   localizedTextPluginId: string;
@@ -150,20 +102,32 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
     teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null,
   ) => void;
+  /** Accept the sole eligible choice as the initial value after the inventory settles. */
+  onSelectSingleEligible?: (target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
+    teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null) => void;
   disabled?: boolean;
   disabledReason?: string;
+  /** The row's label when the surface names what the choice decides ("Sign in with") rather than the purpose. */
+  title?: string;
   /** The identity mark of what this purpose draws on (a service), in the row's leading column. */
   icon?: React.ReactNode;
   /** What the current choice means here, said when the row has no state of its own to report. */
   description?: string;
   /**
+   * What this purpose can serve here when it is restricted (a gateway family): `summary` ends the row's
+   * line 2 ("chat requests only"), `sentence` opens the picker. Words from the declaring owner, never parsed.
+   */
+  restriction?: Readonly<{ summary: string; sentence: string }>;
+  /**
    * What an optional purpose with no target means on this surface (an Agent's own sign-in, an
    * unused gateway slot). Defaults to "Not set"; never a dash.
    */
   noneLabel?: string;
-  /** Re-read the owner's targets, together with the followed descriptors. Offered once, inside the picker sheet, not as a page row. */
+  /** Re-read the owner's targets, together with the followed descriptors. Offered once, inside the menu, not as a page row. */
   onReload?: () => Promise<void> | void;
-  /** The owner's current status (for example the Provider's), shown next to Refresh in the sheet. */
+  /** Start a fresh connection ("Connect another account…"): offered under the choices in the menu. */
+  addAccount?: PurposeTargetPickerAddAccount;
+  /** The owner's current status (for example the Provider's), said under Refresh in the menu. */
   reloadSubtitle?: string;
   /**
    * The viewer's entitled Team catalog for the active Home. Supplied only by a
@@ -172,43 +136,44 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
    */
   teamCredentialCatalog?: Pick<
     HomeTeamCredentialModelCatalog,
-    'resources' | 'teamNameById' | 'currentResourceKeys'
+    'resources' | 'displayNames' | 'teamNameById' | 'resourceStatusByKey'
   >;
+  /** The consumer stores one exact account, never a pool: offer accounts only. */
+  accountsOnly?: boolean;
+  /**
+   * The choice is made for other people (a Team's defaults for its members), so the
+   * viewer's own accounts and pools are not offered: only Team resources, or none.
+   */
+  teamResourcesOnly?: boolean;
 }>) {
-  const profile = useProfile();
+  const profileId = useStorage(state => state.profile.id, { profile: ['id'] });
   const { present } = useConnectedAccountIdentityPrivacy();
   const locale = getPreferredLanguage();
-  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
-  const pathname = usePathname();
   const focusedRegistry = useProjectedConnectedServicesRegistry();
   const registry = props.registry ?? focusedRegistry;
   // Refresh also re-reads the descriptors of the registry this chooser follows; an explicit
   // registry is another scope's snapshot and is never reloaded as a substitute.
-  const { reloadConnectedAccountProjection } = useAppShellPluginUiProjection();
+  const reloadConnectedAccountProjection = useAppShellPluginUiProjection(value => value.reloadConnectedAccountProjection);
   const reloadDescriptors = props.registry ? undefined : reloadConnectedAccountProjection;
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const serverFeatures = useServerFeaturesRuntimeSnapshot({ enabled: true });
   const accountTransport = resolveConnectedAccountUiNegotiation(serverFeatures);
   const activeAccountScope = useActiveServerAccountScope();
+  const activeServer = useActiveServerSnapshot();
+  const metadataScope = useActiveServerAccountScope(activeServer.serverId);
   // A feature bit only proves the transport is understood. The profile owner
   // proves whether the qualified target arrays belong to the current Account;
   // its default empty profile must remain indeterminate until that owner has
   // hydrated (or a cached profile is demonstrably for the active Account).
-  const profileHydrated = typeof profile.id === 'string'
+  const profileHydrated = typeof profileId === 'string'
     && Boolean(activeAccountScope?.accountId)
-    && profile.id.trim() === activeAccountScope?.accountId;
+    && profileId.trim() === activeAccountScope?.accountId;
   const effectiveAccountTransport = accountTransport === 'advertised-v4' && !profileHydrated
     ? 'indeterminate'
     : accountTransport;
-  const pickerModalIdRef = React.useRef<string | null>(null);
+  const [open, setOpen] = React.useState(false);
   const [reloading, setReloading] = React.useState(false);
   const reloadingRef = React.useRef(false);
-  const accounts = effectiveAccountTransport === 'advertised-v4'
-    ? profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS
-    : EMPTY_ACCOUNTS;
-  const groups = effectiveAccountTransport === 'advertised-v4'
-    ? profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS
-    : EMPTY_GROUPS;
   const teamCatalog = props.teamCredentialCatalog;
   const teamResources = React.useMemo(() => (
     teamCatalog ? teamCatalog.resources : EMPTY_TEAM_RESOURCES
@@ -221,40 +186,67 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       localizePluginText,
     );
   }, [localizePluginText, locale, props.declaration.service, registry.entries]);
-  const choices = React.useMemo(() => buildConnectedAccountPurposeTargetChoices({
+  const choiceInput = React.useMemo(() => ({
     declaration: { ...props.declaration, required: props.declaration.required === true },
     selectedTarget: props.value,
     selectedTeamResource: props.teamResourceValue ?? null,
     ...(props.noneLabel ? { noneLabel: props.noneLabel } : {}),
-    accounts,
-    groups,
-    labelsByKey,
     serviceTitle,
     sourceNegotiation: effectiveAccountTransport,
     descriptorsLoading: registry.status === 'loading',
     presentIdentity: present,
-    resolveAuthentication: service => getConnectedAccountAuthentication(service, registry),
+    resolveAuthentication: (service: PluginContributionIdentityV1) => getConnectedAccountAuthentication(service, registry),
     teamResources,
-    teamResourceCurrentKeys: teamCatalog?.currentResourceKeys,
+    teamResourceStatusByKey: teamCatalog?.resourceStatusByKey,
+    teamResourceDisplayNames: teamCatalog?.displayNames,
     ...(teamCatalog ? { teamNameById: teamCatalog.teamNameById } : {}),
-  }), [
-    accounts,
-    groups,
-    teamResources,
-    teamCatalog,
-    effectiveAccountTransport,
-    present,
-    props.declaration,
-    props.value,
-    props.teamResourceValue,
-    props.noneLabel,
-    serviceTitle,
-    labelsByKey,
-    // The registry is the descriptor/currentness owner for authentication.
-    registry,
-  ]);
-  const selectedId = connectedAccountPurposeTargetChoiceId(props.value, props.teamResourceValue ?? null);
-  const selected = choices.find((choice) => choice.id === selectedId) ?? null;
+  }), [props.declaration, props.value, props.teamResourceValue, props.noneLabel, serviceTitle, locale,
+    effectiveAccountTransport, registry, present, teamResources, teamCatalog]);
+  const { onSelectSingleEligible } = props;
+  const selectionMade = React.useRef(false);
+  const hasSelection = props.value !== null || Boolean(props.teamResourceValue);
+  // The same exact-service eligibility drives both paths. An unrelated Machine's
+  // descriptor read can be incomplete while this Account's connection is usable.
+  const canPreselect = Boolean(onSelectSingleEligible) && !props.disabled && !hasSelection
+    && (props.teamResourcesOnly || effectiveAccountTransport !== 'indeterminate');
+  const preselectionProfile = usePurposeTargetProfile(canPreselect ? effectiveAccountTransport : undefined,
+    props.accountsOnly, props.teamResourcesOnly);
+  React.useEffect(() => {
+    if (hasSelection) selectionMade.current = true;
+    if (selectionMade.current || !canPreselect || !onSelectSingleEligible) return;
+    const choice = findSoleEligibleOption(buildConnectedAccountPurposeTargetChoices({
+      ...choiceInput, ...preselectionProfile, labelsByKey: {},
+    }), option => option.selectable && option.kind !== 'none');
+    if (!choice) return;
+    selectionMade.current = true;
+    onSelectSingleEligible(choice.target, choice.teamResource);
+  }, [canPreselect, choiceInput, hasSelection, onSelectSingleEligible, preselectionProfile]);
+  const selectedInventory = !props.teamResourceValue && effectiveAccountTransport === 'advertised-v4'
+    ? props.value?.kind ?? null : null;
+  const summaryProfileKeys = selectedInventory === 'group' ? SUMMARY_GROUP_PROFILE_KEYS
+    : selectedInventory === 'account' ? SUMMARY_ACCOUNT_PROFILE_KEYS : SUMMARY_NO_PROFILE_KEYS;
+  const subscribeSummary = React.useCallback((listener: () => void) => {
+    const unsubscribeProfile = summaryProfileKeys.length
+      ? storage.subscribe(listener, { profile: summaryProfileKeys }) : () => {};
+    const unsubscribeLabels = selectedInventory ? subscribeConnectedMetadataCatalog(listener) : () => {};
+    return () => { unsubscribeProfile(); unsubscribeLabels(); };
+  }, [selectedInventory, summaryProfileKeys]);
+  const selectSummary = useShallow((state: ReturnType<typeof storage.getState>) => {
+    const choice = resolveSelectedConnectedAccountPurposeTargetChoice({
+      ...choiceInput,
+      accounts: selectedInventory !== null && !props.teamResourcesOnly
+        ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
+      groups: selectedInventory === 'group' && !props.accountsOnly && !props.teamResourcesOnly
+        ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
+      labelsByKey: getConnectedMetadataCatalog(metadataScope).labelsByKey,
+    });
+    // Flat presentation values give the store owner a stable selected summary even
+    // when another account changes; no closed row retains the option inventory.
+    return choice ? { ...choice.presentation, id: choice.id, kind: choice.kind, selectable: choice.selectable } : null;
+  });
+  const readSummary = React.useCallback(() => selectSummary(storage.getState()), [selectSummary]);
+  const summary = React.useSyncExternalStore(subscribeSummary, readSummary, readSummary);
+  const selected = summary ? { id: summary.id, kind: summary.kind, selectable: summary.selectable, presentation: summary } : null;
   const declaredPurposeTitle = props.declaration.title
     ? localizePluginText(props.localizedTextPluginId, props.declaration.title)
     : '';
@@ -269,7 +261,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       ? t('connectedServices.purposeTargets.legacyUnavailable')
       : null;
   const requiredUnsetLabel = props.value === null && !props.teamResourceValue && props.declaration.required === true
-    ? t('connectedServices.purposeTargets.requiredPrompt')
+    ? (props.accountsOnly ? t('connectedServices.purposeTargets.requiredAccountPrompt') : t('connectedServices.purposeTargets.requiredPrompt'))
     : null;
   const triggerStatus = props.disabledReason
     ?? unresolvedSourceLabel
@@ -286,31 +278,6 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     selected?.presentation.unavailableReason ? null : triggerStatus,
   ].filter((label): label is string => label !== null).join(' · ');
 
-  const rootStep = React.useMemo<SelectionListStep>(() => ({
-    id: 'connected-account-purpose-targets',
-    // It chooses accounts and pools, not models.
-    inputPlaceholder: t('common.search'),
-    emptyStateLabel: t('common.unavailable'),
-    sections: [{
-      kind: 'static',
-      id: 'targets',
-      // SelectionList owns search and automatically virtualizes this section
-      // above its shared threshold; the chooser does not keep a second limit.
-      options: choices.map((choice) => ({
-        id: choice.id,
-        testID: `${props.testID}:choice:${choice.id}`,
-        label: choice.presentation.primaryLabel,
-        ...(choice.presentation.secondaryLabel ? { subtitle: choice.presentation.secondaryLabel } : {}),
-        accessibilityLabel: choice.presentation.accessibilityLabel,
-        disabled: !choice.selectable,
-      })),
-    }],
-  }), [choices, locale, props.testID]);
-  const closePicker = React.useCallback(() => {
-    if (!pickerModalIdRef.current) return;
-    Modal.hide(pickerModalIdRef.current);
-    pickerModalIdRef.current = null;
-  }, []);
   const onReload = props.onReload;
   // Refresh is offered when there is something to re-read: the owner's reload or the followed descriptors.
   const canReload = Boolean(onReload || reloadDescriptors);
@@ -326,60 +293,99 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       setReloading(false);
     }
   }, [canReload, onReload, reloadDescriptors]);
-  // Consumers pass inline handlers; the open sheet updates only when what it shows changes.
+  // Consumers pass inline handlers; the open menu updates only when what it shows changes.
   const onChangeRef = React.useRef(props.onChange);
   onChangeRef.current = props.onChange;
-  // The open sheet reads the same choices as the row: a reload (or any upstream change) refreshes it
-  // in place instead of leaving a stale list on screen.
-  const pickerProps = React.useMemo((): Omit<ConnectedAccountPurposeTargetPickerModalContentProps, 'onClose'> => ({
-    rootStep,
-    selectedOptionId: selected?.selectable ? selected.id : null,
-    accessibilityLabel: purposeTitle,
-    testID: props.testID,
-    refresh: canReload
-      ? {
-          ...(props.reloadSubtitle ? { status: props.reloadSubtitle } : {}),
-          refreshing: reloading,
-          onRefresh: () => void reload(),
-        }
-      : null,
-    onSelect: (id) => {
-      // The sheet closed itself before selecting; it no longer takes updates.
-      pickerModalIdRef.current = null;
-      const choice = choices.find((candidate) => candidate.id === id);
-      if (choice?.selectable) onChangeRef.current(choice.target, choice.teamResource);
-    },
-  }), [canReload, choices, props.reloadSubtitle, props.testID, purposeTitle, reload, reloading, rootStep, selected]);
-  React.useEffect(() => {
-    if (pickerModalIdRef.current) Modal.update(pickerModalIdRef.current, pickerProps);
-  }, [pickerProps]);
-  const openPicker = React.useCallback(() => {
-    if (props.disabled) return;
-    closePicker();
-    pickerModalIdRef.current = Modal.show({
-      component: ConnectedAccountPurposeTargetPickerModalContent,
-      props: pickerProps,
-      chrome: {
-        kind: 'card',
-        title: purposeTitle,
-        testID: `${props.testID}:modal`,
-        ...SELECTION_LIST_MODAL_CARD_SCROLL,
-      },
-      closeOnBackdrop: true,
-      onRequestClose: () => { pickerModalIdRef.current = null; },
-    });
-  }, [closePicker, pickerProps, props.disabled, props.testID, purposeTitle]);
-
-  // This screen can stay mounted behind another Settings route while its picker
-  // remains portaled. Route ownership and unmount both close it.
-  React.useEffect(() => {
-    closePicker();
-    return closePicker;
-  }, [closePicker, pathname]);
+  // Inventory and label demand exist only while the menu is open: a closed row reads its selected summary alone.
+  const profile = usePurposeTargetProfile(open ? choiceInput.sourceNegotiation : undefined, props.accountsOnly, props.teamResourcesOnly);
+  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, { enabled: open });
+  const choices = React.useMemo(() => open ? buildConnectedAccountPurposeTargetChoices({
+    ...choiceInput,
+    ...profile,
+    labelsByKey,
+  }) : null, [open, choiceInput, profile, labelsByKey]);
+  const { theme } = useUnistyles();
+  const addAccountLabel = props.addAccount?.label;
+  const addAccountRef = React.useRef(props.addAccount?.onPress);
+  addAccountRef.current = props.addAccount?.onPress;
+  const menuItems = React.useMemo((): ReadonlyArray<DropdownMenuItem> => {
+    if (!choices) return EMPTY_MENU_ITEMS;
+    const items: DropdownMenuItem[] = choices.map((choice): DropdownMenuItem => ({
+      id: choice.id,
+      testID: `${props.testID}:choice:${choice.id}`,
+      title: choice.presentation.primaryLabel,
+      ...(choice.presentation.secondaryLabel ? { subtitle: choice.presentation.secondaryLabel } : {}),
+      accessibilityLabel: choice.presentation.accessibilityLabel,
+      category: TARGETS_CATEGORY,
+      ...(choice.target?.kind === 'group'
+        ? { icon: <Icon name="stack" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }
+        : choice.target?.kind === 'account'
+          ? { icon: <Icon name="user-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }
+          : {}),
+      checked: choice.current && choice.selectable,
+      // A signed-out account is the way to sign it in again, not a disabled dead end (PAGE-ACCEPT-176 R8-D6).
+      disabled: !choice.selectable && !signsInAgain(choice),
+    }));
+    if (addAccountLabel) {
+      items.push({
+        id: ADD_ACCOUNT_ITEM_ID,
+        testID: `${props.testID}:add-account`,
+        title: addAccountLabel,
+        category: ACTIONS_CATEGORY,
+        icon: <Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      });
+    }
+    // Refresh is a repair, not a choice: it stands when the owner has a status to say beside it or nothing here can be
+    // chosen yet (a just-connected account not listed), never at rest under a working list (DESIGN-ACCEPT-WIZARD-1201 #10).
+    if (canReload && (props.reloadSubtitle || !choices.some(choice => choice.selectable))) {
+      items.push({
+        id: RELOAD_ITEM_ID,
+        testID: `${props.testID}:reload`,
+        title: t('common.refresh'),
+        ...(props.reloadSubtitle ? { subtitle: props.reloadSubtitle } : {}),
+        category: ACTIONS_CATEGORY,
+        icon: <Icon name="arrows-clockwise" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+        keepMenuOpen: true,
+        loading: reloading,
+      });
+    }
+    return items;
+  }, [addAccountLabel, canReload, choices, props.reloadSubtitle, props.testID, reloading, theme.colors.text.secondary]);
+  const currentChoiceId = choices?.find(choice => choice.current && choice.selectable)?.id ?? null;
+  const select = React.useCallback((target: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
+    teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null) => {
+    selectionMade.current = true;
+    onChangeRef.current(target, teamResource);
+  }, []);
+  const onSelectItem = React.useCallback((itemId: string) => {
+    if (itemId === RELOAD_ITEM_ID) {
+      void reload();
+      return;
+    }
+    if (itemId === ADD_ACCOUNT_ITEM_ID) {
+      addAccountRef.current?.();
+      return;
+    }
+    const choice = choices?.find(candidate => candidate.id === itemId);
+    if (!choice) return;
+    if (choice.selectable) {
+      select(choice.target, choice.teamResource);
+      return;
+    }
+    if (signsInAgain(choice) && choice.target?.kind === 'account') {
+      const target = choice.target;
+      // The connect sheet's own sign-in-again (Settings › Connected services uses it); the picker owns no second flow.
+      void import('../setup/ConnectedServiceSetupModal').then(({ presentConnectSheet }) => presentConnectSheet({
+        intent: 'reconnect', service: target.account.service, account: target.account,
+      })).then(result => { if (result.kind !== 'dismissed') select({ kind: 'account', account: result.account }, null); });
+    }
+  }, [choices, reload, select]);
+  const onOpenChange = React.useCallback((next: boolean) => {
+    setOpen(next && !props.disabled);
+  }, [props.disabled]);
 
   // On a configuration page a choice from a list is the shared bordered field select (the same one
   // DropdownMenu draws), holding the value and a pool's mark; grouped surfaces keep the value row.
-  const { theme } = useUnistyles();
   const pageField = useListPresentation() === 'page';
   // Only a saved target that no longer exists is a wrong value; a target the user can repair (add or
   // reconnect an account) keeps the ordinary field and says what fixes it in the warning line below.
@@ -387,35 +393,66 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     () => (pageField ? resolveFieldBoxColors(theme, selected?.presentation.unavailableReasonCode === 'targetMissing' ? 'invalid' : 'idle') : undefined),
     [pageField, selected?.presentation.unavailableReasonCode, theme],
   );
-  const subtitle = triggerStatus ?? selected?.presentation.summaryLabel ?? props.description;
+  const statusSubtitle = triggerStatus ?? selected?.presentation.summaryLabel ?? props.description;
+  // The value (a field or the row's detail) already says what the row's status says (the unset prompt, a disabled
+  // reason); the row does not repeat it under its title (DESIGN-ACCEPT-OWNED-1202 §3: "Choose an account or group" twice).
+  const baseSubtitle = statusSubtitle === triggerDetail ? props.description : statusSubtitle;
+  const subtitle = props.restriction
+    ? [baseSubtitle, props.restriction.summary].filter(Boolean).join(' · ')
+    : baseSubtitle;
   // What repairs a saved target that cannot serve (D14) reads as needing the user.
-  const subtitleNeedsYou = Boolean(selected?.presentation.unavailableReason) && subtitle === triggerStatus;
+  const subtitleNeedsYou = Boolean(selected?.presentation.unavailableReason) && baseSubtitle === triggerStatus;
+  // A page field's choices hang from the drawn field box at its width, as DropdownMenu's own field select does.
+  const fieldBoxRef = React.useRef<View>(null);
+  const targetsTitle = props.restriction?.sentence ?? serviceTitle;
+  const categoryTitles = React.useMemo(() => ({ [TARGETS_CATEGORY]: targetsTitle }), [targetsTitle]);
   return (
-    <Item
-      testID={props.testID}
-      icon={props.icon}
-      title={purposeTitle}
-      subtitle={subtitle}
-      subtitleLines={props.description || subtitleNeedsYou ? 0 : undefined}
-      subtitleStyle={subtitleNeedsYou ? { color: theme.colors.state.warning.foreground } : undefined}
-      detail={fieldColors ? undefined : triggerDetail}
-      rightElement={fieldColors ? renderDropdownItemTriggerRightElement({
-        detail: triggerDetail,
-        open: false,
-        detailColor: theme.colors.text.secondary,
-        chevronColor: theme.colors.text.secondary,
-        field: fieldColors,
-        fieldSpan: 'column',
-        leading: selected?.kind === 'group'
-          ? <Icon name="stack" size={14} color={theme.colors.text.secondary} />
-          : undefined,
-      }) : undefined}
-      accessoryLayout={fieldColors ? 'adaptive' : undefined}
-      fieldAccessory={fieldColors ? true : undefined}
-      accessibilityLabel={triggerAccessibilityLabel}
-      showChevron={!fieldColors}
-      disabled={props.disabled}
-      onPress={props.disabled ? undefined : openPicker}
+    <DropdownMenu
+      testID={`${props.testID}:menu`}
+      open={open && !props.disabled}
+      onOpenChange={onOpenChange}
+      items={menuItems}
+      selectedId={currentChoiceId}
+      onSelect={onSelectItem}
+      showCategoryTitles
+      categoryTitles={categoryTitles}
+      separateCategories
+      // A page field's choices hang from its drawn box at its width, below it on a phone too (DropdownMenu; R3 D2).
+      fieldAnchorRef={fieldColors ? fieldBoxRef : undefined}
+      popoverAccessibilityLabel={purposeTitle}
+      trigger={({ open: menuOpen, toggle }) => (
+        <Item
+          testID={props.testID}
+          showDivider={props.showDivider}
+          icon={props.icon}
+          title={props.title ?? purposeTitle}
+          subtitle={subtitle}
+          subtitleLines={props.description || subtitleNeedsYou ? 0 : undefined}
+          subtitleStyle={subtitleNeedsYou ? { color: theme.colors.state.warning.textForeground } : undefined}
+          detail={fieldColors ? undefined : triggerDetail}
+          rightElement={fieldColors ? renderDropdownItemTriggerRightElement({
+            detail: triggerDetail,
+            open: menuOpen,
+            detailColor: theme.colors.text.secondary,
+            chevronColor: theme.colors.text.secondary,
+            field: fieldColors,
+            fieldSpan: 'column',
+            boxRef: fieldBoxRef,
+            // A connected account carries no avatar: its value leads with the neutral account glyph (lab deploy-target dt12).
+            leading: selected?.kind === 'group'
+              ? <Icon name="stack" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+              : selected ? <Icon name="user-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : undefined,
+          }) : undefined}
+          accessoryLayout={fieldColors ? 'adaptive' : undefined}
+          fieldAccessory={fieldColors ? true : undefined}
+          rightElementPassive
+          accessibilityLabel={triggerAccessibilityLabel}
+          accessibilityExpanded={menuOpen}
+          showChevron={!fieldColors}
+          disabled={props.disabled}
+          onPress={props.disabled ? undefined : toggle}
+        />
+      )}
     />
   );
 }

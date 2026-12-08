@@ -1,6 +1,6 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, DaemonLocalServicePreviewOpenOrCreateResponseV1Schema, DaemonLocalServicePreviewRevokeRequestV1Schema, DaemonLocalServicePreviewRevokeResponseV1Schema, DaemonLocalServicePreviewSnapshotRequestV1Schema, DaemonLocalServicePreviewSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
-import type { DaemonLocalServicePreviewOpenOrCreateResponseV1, DaemonLocalServicePreviewRevokeResponseV1, DaemonLocalServicePreviewSnapshotResponseV1 } from '@happier-dev/protocol';
+import type { ActionExecuteFailure, DaemonLocalServicePreviewOpenOrCreateResponseV1, DaemonLocalServicePreviewRevokeResponseV1, DaemonLocalServicePreviewSnapshotResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
@@ -18,7 +18,8 @@ import { logger } from '@/ui/logger';
 // public-preview create/revoke handlers expose their owner over machine RPC.
 export type DaemonLocalServicePreviewSnapshotHandlerOptions = Readonly<{
     /** The current daemon owner; a forwarding resolver may dereference the live registry. */
-    projectManagedServices?: Pick<ReturnType<typeof createManagedServicesOwner>, 'resolveProjectService'> | null;
+    projectManagedServices?: (Pick<ReturnType<typeof createManagedServicesOwner>, 'resolveProjectService'>
+        & Partial<Pick<ReturnType<typeof createManagedServicesOwner>, 'restoreProjectServices'>>) | null;
     /** Exact Machine and Home bound to the authenticated registration connection. */
     machineId?: string;
     serverId?: string;
@@ -28,20 +29,10 @@ export type DaemonLocalServicePreviewSnapshotHandlerOptions = Readonly<{
         | null;
 }>;
 
-// A daemon lifecycle route refused the request (e.g. wrong machine, unknown inventory entry).
-// Surface the reason on the wire so the UI maps it to a stable `preview_<reason>` disabled code
-// instead of a generic transport failure.
-class DaemonLocalServicePreviewLifecycleError extends Error {
-    constructor(public readonly reasonCode: string) {
-        super(`local_service_preview_lifecycle_refused:${reasonCode}`);
-        this.name = 'DaemonLocalServicePreviewLifecycleError';
-    }
-}
-
-export function isDaemonLocalServicePreviewLifecycleError(
-    value: unknown,
-): value is DaemonLocalServicePreviewLifecycleError {
-    return value instanceof DaemonLocalServicePreviewLifecycleError;
+// Raw RPC readers retain the legacy error message; Action readers need the
+// canonical failure envelope so an honest refusal never enters a success parser.
+function previewLifecycleFailure(reasonCode: string): ActionExecuteFailure {
+    return { ok: false, errorCode: reasonCode, error: `local_service_preview_lifecycle_refused:${reasonCode}` };
 }
 
 export function registerDaemonLocalServicePreviewSnapshotHandler(
@@ -62,9 +53,11 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
             || !isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext(context?.authorization)
             || !context?.verifyMachineAdmissionCurrent || context.signal.aborted
             || admission.machineId !== options.machineId || request.target.machineId !== options.machineId) return reply(refused, 'machine_admission_unavailable');
+        await options.projectManagedServices.restoreProjectServices?.();
         const resolved = options.projectManagedServices.resolveProjectService(request.target);
         if (resolved.status !== 'found') return reply(refused, 'service_target_unresolved');
         const handle = resolved.handle;
+        if (handle.kind !== 'workspace') return reply(refused, 'workspace_service_required');
         const current = () => {
             const latest = options.projectManagedServices?.resolveProjectService(request.target);
             return !context.signal.aborted && !handle.retirementSignal.aborted && handle.isCurrent()
@@ -78,8 +71,7 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
             return Boolean(serverId && await isServerProfileHomeIdentity(serverId, handle.workspace.serverId)
                 && await isServerProfileHomeIdentity(serverId, handle.requester.serverId));
         };
-        if (!current() || !await homeCurrent()) return reply(refused, 'service_home_or_custody_changed');
-        if (!await context.verifyMachineAdmissionCurrent() || !await homeCurrent() || !current()) return reply(refused, 'service_admission_changed');
+        if (!current() || !await homeCurrent() || !current()) return reply(refused, 'service_home_or_custody_changed');
         if (request.kind === 'wait_retirement') {
             if (request.instanceId !== handle.instanceId) return reply(refused, 'service_instance_changed');
             await new Promise<void>((resolve) => {
@@ -92,7 +84,7 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
                 context.signal.addEventListener('abort', finish, { once: true });
                 if (handle.retirementSignal.aborted || context.signal.aborted) finish();
             });
-            if (context.signal.aborted || !await context.verifyMachineAdmissionCurrent() || !await homeCurrent()) return reply(refused, 'service_admission_changed');
+            if (context.signal.aborted || !await homeCurrent()) return reply(refused, 'service_admission_changed');
             return reply({ v: 1, kind: 'retired', instanceId: handle.instanceId });
         }
         const endpoint = readProjectManagedServicePreviewEndpoint(handle);
@@ -121,11 +113,11 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
         const openOrCreate = routes.openOrCreate;
         rpc.registerHandler(
             RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE,
-            async (raw: unknown, context): Promise<DaemonLocalServicePreviewOpenOrCreateResponseV1> => {
+            async (raw: unknown, context): Promise<DaemonLocalServicePreviewOpenOrCreateResponseV1 | ActionExecuteFailure> => {
                 const request = DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.parse(raw);
                 const result = await openOrCreate(request, context?.signal, context);
                 if (!result.ok) {
-                    throw new DaemonLocalServicePreviewLifecycleError(result.reasonCode);
+                    return previewLifecycleFailure(result.reasonCode);
                 }
                 return DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.parse(result.response);
             },
@@ -136,11 +128,11 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
         const revoke = routes.revoke;
         rpc.registerHandler(
             RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_REVOKE,
-            async (raw: unknown, context): Promise<DaemonLocalServicePreviewRevokeResponseV1> => {
+            async (raw: unknown, context): Promise<DaemonLocalServicePreviewRevokeResponseV1 | ActionExecuteFailure> => {
                 const request = DaemonLocalServicePreviewRevokeRequestV1Schema.parse(raw);
                 const result = await revoke(request, context);
                 if (!result.ok) {
-                    throw new DaemonLocalServicePreviewLifecycleError(result.reasonCode);
+                    return previewLifecycleFailure(result.reasonCode);
                 }
                 return DaemonLocalServicePreviewRevokeResponseV1Schema.parse(result.response);
             },

@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
-import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema, stringifyPluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema, stringifyPluginInstallationManifestCanonicalJsonV1, writePluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import tweetnacl from "tweetnacl";
 
 import { db } from "@/storage/db";
+import { matchesDecodedJsonCanonicalSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
 
 const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_MAX_AGE_MS = 5 * 60_000;
 const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_CLOCK_SKEW_MS = 60_000;
@@ -23,6 +27,14 @@ export class PluginInstallationPublisherProofError extends Error {
 export type VerifiedPluginInstallationPublisher = Readonly<{
     machineId: string;
     installationId: string;
+    readClaimManifestDigest?: (wireManifest: unknown, admittedManifest: unknown) => PluginUiArtifactDigestV1 | undefined;
+    requesterOperation?: Readonly<{ accountId: string; custodianAccountId: string; requestId: string }>;
+}>;
+
+export type VerifiedPluginInstallationPublisherMachine = Readonly<{
+    accountId: string;
+    kind: string;
+    encryptionMode: string | null;
 }>;
 
 /**
@@ -101,7 +113,12 @@ function assertPublisherProofFresh(proof: PluginInstallationManifestPublisherHea
 }
 
 export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: Readonly<{
-    accountId: string;
+    accountId: string | null;
+    machineReader?: Pick<typeof db, "machine">;
+    expectedMachineId?: string;
+    onResolvedMachineAccountId?: (accountId: string) => void;
+    onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
+    onVerifiedInstallationPublicKey?: (publicKey: Uint8Array) => void;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -127,12 +144,26 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof request binding is invalid",
         );
     }
-    const machine = await db.machine.findFirst({
-        where: {
-            accountId: params.accountId,
-            id: proof.machineId,
-        },
+    if (params.expectedMachineId !== undefined && proof.machineId !== params.expectedMachineId) {
+        throw new PluginInstallationPublisherProofError(
+            "invalid",
+            "Plugin installation publisher proof machine mismatch",
+        );
+    }
+    const resolveAccountId = params.accountId === null
+        || params.onResolvedMachineAccountId !== undefined
+        || params.onResolvedVerifiedMachine !== undefined;
+    const includeVerifiedMachine = params.onResolvedVerifiedMachine !== undefined;
+    const machine = await (params.machineReader ?? db).machine.findFirst({
+        where: params.accountId === null
+            ? { id: proof.machineId }
+            : {
+                accountId: params.accountId,
+                id: proof.machineId,
+            },
         select: {
+            ...(resolveAccountId ? { accountId: true } : {}),
+            ...(includeVerifiedMachine ? { kind: true, account: { select: { encryptionMode: true } } } : {}),
             installationId: true,
             installationPublicKey: true,
             replacedByMachineId: true,
@@ -185,6 +216,22 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof signature is invalid",
         );
     }
+    params.onVerifiedInstallationPublicKey?.(publicKey);
+    if (params.onResolvedMachineAccountId) {
+        params.onResolvedMachineAccountId((machine as Readonly<{ accountId: string }>).accountId);
+    }
+    if (params.onResolvedVerifiedMachine) {
+        const verifiedRow = machine as unknown as Readonly<{
+            accountId: string;
+            kind: string;
+            account?: Readonly<{ encryptionMode: string | null }> | null;
+        }>;
+        params.onResolvedVerifiedMachine({
+            accountId: verifiedRow.accountId,
+            kind: verifiedRow.kind,
+            encryptionMode: verifiedRow.account?.encryptionMode ?? null,
+        });
+    }
     return {
         publisher: {
             machineId: proof.machineId,
@@ -203,16 +250,55 @@ export function verifyPluginInstallationPublisherBodyBinding(params: Readonly<{
     proof: VerifiedPluginInstallationPublisherPreBody;
     body?: unknown;
 }>): VerifiedPluginInstallationPublisher {
-    if (
-        params.proof.expectedBodySha256Base64Url
-        !== createPublisherBodyHash(params.body ?? null)
-    ) {
+    return bindPublisherBodyDigest(params.proof, createPublisherBodyHash(params.body));
+}
+
+function bindPublisherBodyDigest(
+    proof: VerifiedPluginInstallationPublisherPreBody,
+    digest: string,
+): VerifiedPluginInstallationPublisher {
+    if (proof.expectedBodySha256Base64Url !== digest) {
         throw new PluginInstallationPublisherProofError(
             "invalid",
             "Plugin installation publisher proof body binding is invalid",
         );
     }
-    return params.proof.publisher;
+    return proof.publisher;
+}
+
+async function bindPublisherBodyCooperatively(
+    proof: VerifiedPluginInstallationPublisherPreBody,
+    body: unknown,
+    collectClaimManifestDigests: boolean,
+): Promise<VerifiedPluginInstallationPublisher> {
+    const hash = createHash("sha256");
+    const bindings = collectClaimManifestDigests
+        ? new WeakMap<object, { normalizedManifest: unknown; digest: PluginUiArtifactDigestV1 }>()
+        : undefined;
+    await writePluginInstallationManifestCanonicalJsonV1(body, chunk => { hash.update(chunk); }, yieldToEventLoop,
+        bindings ? manifest => {
+            const manifestHash = createHash("sha256");
+            return {
+                write(chunk) { manifestHash.update(chunk); },
+                finish(normalizedManifest) {
+                    bindings.set(manifest, { normalizedManifest, digest: `sha256:${manifestHash.digest("hex")}` });
+                },
+            };
+        } : undefined);
+    const publisher = bindPublisherBodyDigest(proof, hash.digest("base64url"));
+    if (!bindings) return publisher;
+    return {
+        ...publisher,
+        readClaimManifestDigest(wireManifest, admittedManifest) {
+            if (wireManifest === null || typeof wireManifest !== "object") return undefined;
+            const binding = bindings.get(wireManifest);
+            bindings.delete(wireManifest);
+            // Compare against the bytes' independent snapshot even if a parser
+            // normalized an input member in place.
+            return binding && matchesDecodedJsonCanonicalSigningInput(binding.normalizedManifest, admittedManifest)
+                ? binding.digest : undefined;
+        },
+    };
 }
 
 /**
@@ -220,7 +306,15 @@ export function verifyPluginInstallationPublisherBodyBinding(params: Readonly<{
  * proof phases to the one canonical owner.
  */
 export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
-    accountId: string;
+    accountId: string | null;
+    machineReader?: Pick<typeof db, "machine">;
+    expectedMachineId?: string;
+    onResolvedMachineAccountId?: (accountId: string) => void;
+    onResolvedVerifiedMachine?: (machine: VerifiedPluginInstallationPublisherMachine) => void;
+    onVerifiedInstallationPublicKey?: (publicKey: Uint8Array) => void;
+    requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
+    allowsRequesterAdmittedAction?: (actionId: string) => boolean;
+    settlement?: PluginInstallationPublisherSettlementCaller;
     request: Readonly<{
         method?: string;
         headers?: Record<string, string | string[] | undefined>;
@@ -228,11 +322,84 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     }>;
     path: string;
     required?: boolean;
+    cooperativeBodyBinding?: true | 'decoded-collection-claims';
 }>): Promise<VerifiedPluginInstallationPublisher | null> {
-    const preBodyProof = await verifyPluginInstallationPublisherHeaderBeforeBody(params);
-    if (!preBodyProof) return null;
-    return verifyPluginInstallationPublisherBodyBinding({
-        proof: preBodyProof,
-        body: params.request.body,
+    let resolvedMachineAccountId: string | undefined;
+    const trackResolvedMachineAccountId = params.accountId === null || params.onResolvedMachineAccountId !== undefined;
+    const preBodyProof = await verifyPluginInstallationPublisherHeaderBeforeBody({
+        ...params,
+        ...(trackResolvedMachineAccountId
+            ? {
+                onResolvedMachineAccountId: (accountId: string) => {
+                    resolvedMachineAccountId = accountId;
+                    params.onResolvedMachineAccountId?.(accountId);
+                },
+            }
+            : {}),
     });
+    if (!preBodyProof) return null;
+    const publisher = params.cooperativeBodyBinding
+        ? await bindPublisherBodyCooperatively(preBodyProof, params.request.body, params.cooperativeBodyBinding === 'decoded-collection-claims')
+        : verifyPluginInstallationPublisherBodyBinding({ proof: preBodyProof, body: params.request.body });
+    const effectiveAccountId = params.accountId ?? resolvedMachineAccountId;
+    if (!effectiveAccountId) {
+        if (params.requesterOperation) {
+            throw new PluginInstallationPublisherProofError(
+                "invalid",
+                "Plugin installation publisher account is required",
+            );
+        }
+        return publisher;
+    }
+    return await verifyPluginInstallationPublisherRequesterOperation({
+        publisher, accountId: effectiveAccountId, requesterOperation: params.requesterOperation,
+        ...(params.allowsRequesterAdmittedAction ? { allowsAdmittedAction: params.allowsRequesterAdmittedAction } : {}),
+        ...(params.settlement ? { settlement: params.settlement } : {}),
+    });
+}
+
+/** The Event-host caller whose settlement of the admitted operation a route publishes. */
+export type PluginInstallationPublisherSettlementCaller = Readonly<{
+    pluginId: string;
+    materializationId: string;
+    /** An Event admission settles only through the exact Event it publishes. */
+    eventRef?: Readonly<{ pluginId: string; localId: string }>;
+}>;
+
+/** The installation proves the physical writer; Home's existing root selects
+ * its requester. Settlement through an Event that completes the admitted root
+ * is not re-evaluated after admission (AM3); every other use needs the current role. */
+export async function verifyPluginInstallationPublisherRequesterOperation(params: Readonly<{
+    publisher: VerifiedPluginInstallationPublisher;
+    accountId: string;
+    requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
+    allowsAdmittedAction?: (actionId: string) => boolean;
+    settlement?: PluginInstallationPublisherSettlementCaller;
+}>): Promise<VerifiedPluginInstallationPublisher> {
+    if (!params.requesterOperation) return params.publisher;
+    const { verifyExternalActionMachinePublicationRequester } = await import('@/app/auth/externalActionExecutionAuthorization');
+    // An Event admission names its own plugin's Event; a foreign Event never settles here.
+    const settlement = params.settlement && (!params.settlement.eventRef
+        || params.settlement.eventRef.pluginId === params.settlement.pluginId) ? params.settlement : undefined;
+    const accountId = await verifyExternalActionMachinePublicationRequester({
+        authorizationToken: params.requesterOperation.authorizationToken,
+        requestId: params.requesterOperation.requestId,
+        custodianAccountId: params.accountId,
+        machineId: params.publisher.machineId,
+        installationId: params.publisher.installationId,
+        ...(params.allowsAdmittedAction ? { allowsAdmittedAction: params.allowsAdmittedAction } : {}),
+        ...(settlement ? { completesAdmittedAction: async (actionId: string) => {
+            const [{ doesCurrentAutomationEventCallerCompleteActionTx }, { getOrCreateServerIdentityId }] = await Promise.all([
+                import('@/app/automations/automationEventCurrentness'), import('@/app/serverIdentity/serverIdentity')]);
+            return await doesCurrentAutomationEventCallerCompleteActionTx({ tx: db,
+                serverIdentityId: await getOrCreateServerIdentityId(process.env), actionId,
+                ...(settlement.eventRef ? { eventLocalId: settlement.eventRef.localId } : {}),
+                caller: { pluginId: settlement.pluginId, materializationId: settlement.materializationId,
+                    machineId: params.publisher.machineId, machineInstallationId: params.publisher.installationId,
+                    materializationAccountId: params.accountId } });
+        } } : {}),
+    });
+    if (!accountId) throw new PluginInstallationPublisherProofError('invalid', 'Invalid admitted requester publication');
+    return { ...params.publisher, requesterOperation: { accountId, custodianAccountId: params.accountId,
+        requestId: params.requesterOperation.requestId } };
 }

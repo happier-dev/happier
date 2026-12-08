@@ -1,4 +1,4 @@
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
+import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { createHappierCollectionVisitMemory, resolveHappierCollectionInitialKey } from '@happier-dev/plugin-ui/presentation';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -17,7 +17,7 @@ export function isEmbedToken(token: Pick<AccountApiTokenSummaryV1, 'embedConfig'
     return token.embedConfig !== null && token.parentTokenId === null;
 }
 
-export function embedDetailPath(tokenId: string): string {
+export function embedDetailPath(tokenId: string): `${typeof EMBEDS_COLLECTION_ROOT}/${string}` {
     return `${EMBEDS_COLLECTION_ROOT}/${encodeURIComponent(tokenId)}`;
 }
 

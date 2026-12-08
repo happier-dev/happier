@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../../account/encryptionMode.js';
 
 import {
@@ -15,7 +15,12 @@ import {
 import {
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BASE64_LENGTH,
   ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
+  ENCRYPTED_DATA_KEY_LEGACY_TAG,
+  ENCRYPTED_DATA_KEY_OTHER_TAG,
+  readEncryptedDataKeyEnvelopeV1Base64Tag,
+  type EncryptedDataKeyEnvelopeTag,
 } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 
 /**
@@ -33,10 +38,10 @@ import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
  * needs the sizes, not the primitives that produce them.
  */
 
-/** Exactly the fixed data-key envelope the canonical codec produces. */
+/** Released v0 envelope size. */
 export const SESSION_DATA_KEY_ENVELOPE_BYTES_V1 = ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES;
 
-/** Canonical padded Base64 length of one envelope; no envelope is any other size. */
+/** Canonical padded Base64 length of a released v0 envelope. */
 export const SESSION_DATA_KEY_ENVELOPE_BASE64_LENGTH_V1 = ENCRYPTED_DATA_KEY_ENVELOPE_V1_BASE64_LENGTH;
 
 /**
@@ -91,14 +96,16 @@ function canonicalBase64BytesSchema(exactBytes: number): z.ZodMiniString<string>
   }, { message: `Expected canonical Base64 of exactly ${exactBytes} bytes` }));
 }
 
-/**
- * Structural admission only. The exact version/format parse and the Account
- * binding verification stay with the Session envelope service and the Protocol
- * codec; a well-formed request is not a usable envelope.
- */
-export const SessionDataKeyEnvelopeBytesV1Schema = canonicalBase64BytesSchema(
-  SESSION_DATA_KEY_ENVELOPE_BYTES_V1,
-);
+function fixedDataKeyEnvelopeSchema(expectedTag?: EncryptedDataKeyEnvelopeTag) {
+  return z.string().check(z.refine((value) => {
+    const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(value);
+    return expectedTag === undefined ? tag !== null : tag === expectedTag;
+  }, { message: 'Expected a canonical Base64 data-key envelope with a supported tag and length' }));
+}
+
+/** Structural admission for stored envelopes. The operation still authorizes the recipient and suite. */
+export const SessionDataKeyEnvelopeBytesV1Schema = fixedDataKeyEnvelopeSchema();
+const SessionLegacyDataKeyEnvelopeBytesV1Schema = fixedDataKeyEnvelopeSchema(ENCRYPTED_DATA_KEY_LEGACY_TAG);
 
 const AccountSigningPublicKeyHexV1Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^[0-9a-fA-F]{${ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 * 2}}$`, 'u'))));
 
@@ -133,15 +140,23 @@ const SessionDataKeyEnvelopeCursorV1Schema = lazyZodSchema(() => z.string().chec
 /**
  * `action_required` is the working page: exceptions only, so a healthy Team
  * never forces the manager to load every member. `all` is the same manager's
- * diagnostic view of the same Session-scoped audience.
+ * diagnostic view of the same resource-scoped audience.
  */
-export const SessionDataKeyEnvelopePageStateV1Schema = lazyZodSchema(() => z.enum(['action_required', 'all']));
+const DataKeyEnvelopePageStateV1Schema = lazyZodSchema(() => z.enum(['action_required', 'all']));
+export const SessionDataKeyEnvelopePageStateV1Schema = lazyZodSchema(() => z.union([
+  DataKeyEnvelopePageStateV1Schema, z.literal('owed'),
+]));
 export type SessionDataKeyEnvelopePageStateV1 = z.infer<typeof SessionDataKeyEnvelopePageStateV1Schema>;
 
-export const SessionDataKeyEnvelopePageQueryV1Schema = lazyZodSchema(() => z.strictObject({
-  state: z._default(SessionDataKeyEnvelopePageStateV1Schema, 'action_required'),
+export const DataKeyEnvelopePageQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  state: z._default(DataKeyEnvelopePageStateV1Schema, 'action_required'),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1)), SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1),
   cursor: z.optional(SessionDataKeyEnvelopeCursorV1Schema),
+}));
+/** The Session-only `owed` selector returns work that is actionable now. */
+export const SessionDataKeyEnvelopePageQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  ...DataKeyEnvelopePageQueryV1Schema.shape,
+  state: z._default(SessionDataKeyEnvelopePageStateV1Schema, 'action_required'),
 }));
 export type SessionDataKeyEnvelopePageQueryV1 = Readonly<
   z.infer<typeof SessionDataKeyEnvelopePageQueryV1Schema>
@@ -232,9 +247,14 @@ export function classifySessionDataKeyEnvelopeItemV1(
   }
 }
 
+const SessionOtherRecipientEnvelopeFieldsV1Schema = lazyZodSchema(() => z.strictObject({
+  encryptedDataKey: fixedDataKeyEnvelopeSchema(ENCRYPTED_DATA_KEY_OTHER_TAG),
+  recipientContentPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
+}));
+
 export const PatchSessionDataKeyEnvelopeEntryV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
-  encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
+  encryptedDataKey: SessionLegacyDataKeyEnvelopeBytesV1Schema,
 }));
 export type PatchSessionDataKeyEnvelopeEntryV1 = Readonly<
   z.infer<typeof PatchSessionDataKeyEnvelopeEntryV1Schema>
@@ -265,10 +285,10 @@ export type PatchSessionDataKeyEnvelopesResultV1 = Readonly<
  * Structural admission only: the sealed envelope still has to open against the
  * recipient's current binding, which stays with the Session envelope service.
  */
-export const SessionRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
-}));
+export const SessionRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ v: z.literal(1), encryptedDataKey: SessionLegacyDataKeyEnvelopeBytesV1Schema }),
+  z.strictObject({ v: z.literal(1), ...SessionOtherRecipientEnvelopeFieldsV1Schema.shape }),
+]));
 export type SessionRecipientEnvelopeInputV1 = Readonly<
   z.infer<typeof SessionRecipientEnvelopeInputV1Schema>
 >;

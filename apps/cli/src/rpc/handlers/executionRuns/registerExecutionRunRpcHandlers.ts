@@ -1,13 +1,19 @@
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunUserTranscriptCommitRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { SessionExecutionRunBrokerAuthorityRequestV1Schema, SessionExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { ExecutionRunPublicState, SessionTranscriptObservationProvenanceV1, ActionExecutorDeps, ReviewCommentPrincipalHeaderV1, ActionId } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunFollowFrontierRequestSchema, ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import type { ExecutionRunSessionStateTarget } from '@/agent/runtime/bridges/executionRun/sessionStateDelivery';
 import type {
@@ -26,30 +32,30 @@ import type { BrowserRecordingRoutes } from '@/daemon/browser/recording/routes';
 import type {
   BrowserRecordingComposerAttachInput,
   BrowserRecordingComposerAttachResult,
-} from '@/daemon/browser/recording/attachToComposer';
+} from '../../../daemon/recording/attachToComposer';
 import type { LocalServicesRuntimeActionRoutes } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import type { DaemonPeerMediationObservabilityRuntimeActionContext } from '@/daemon/peer/mediation/observability/runtimeActionExecutor';
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
+import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { configuration } from '@/configuration';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import type { EphemeralSendResult } from '@/api/session/client/transcript/ephemeralSendOutcome';
-import { EXECUTION_RUN_RPC_SCOPES } from '../actionSpecRpcRegistration';
-import { registerActionSpecRpcHandlers } from '../registerActionSpecRpcHandlers';
-import {
-  admitExecutionRunCallerTurn,
-  createExecutionRunRpcActionExecutor,
-  type ExecutionRunRpcApprovalDeps,
-  type GrantAttachedRunTeamVisibility,
+import { invalidExecutionRunRpcParams as invalidParams, registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
+import type {
+  ExecutionRunRpcApprovalDeps,
+  GrantAttachedRunTeamVisibility,
 } from './dispatchExecutionRunRpcAction';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
   createReviewCommentHostActionMaterializer,
 } from '@/agent/executionRuns/profiles/review/hostActionMaterializer';
 import { readCurrentReviewHostPluginAuthority } from '@/agent/executionRuns/profiles/review/pluginAuthority';
 import { resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { admitDaemonExecutionRunStart, checkExecutionRunConnectedServicesGenerationCurrent } from '@/daemon/controlClient';
 import type { NativeAgentSessionInteractionHostBinding, ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -60,23 +66,34 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
+import { registerSessionAgentStartSelectionRpc } from '../../../session/actions/agentStartSelectionRpc';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 
 export type ExecutionRunRpcHandlerContext = Readonly<{
   attachActionOperationOwner?: import('@/daemon/actionOperations/createHostActionOperationRuntime').HostActionOperationRuntime['attachOwner'];
   /** Fixed handler scope: a concrete Session or the daemon-owned detached scope. */
   sessionId: string | null;
+  /** Same SESSION_DELETE registration delegates ordinary Sessions to their native lifecycle owner. */
+  sessionDelete?: RpcHandler;
   cwd: string;
   machineId?: string;
   /** Stable qualified Home identity; never the transport URL. */
   serverId?: string;
+  readHomeServerIdentityId?: () => string | null | undefined;
   /** Authenticated runtime Account identity for strict V2 execution origins. */
   runtimeAccountId?: string;
   /** Accepted Session custody observation, never metadata or public request input. */
   readRequesterWorkAttributionV1?: () => Promise<import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null>;
   /** Session-owned Run listing dependency, injected by the runtime principal owner. */
   sessionList?: ActionExecutorDeps['sessionList'];
-  resolveAgentStartContext?: ActionExecutorDeps['resolveAgentStartContext'];
+  resolveAgentStartContext?: (context: RpcActionExecutorContext,
+    options?: Parameters<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>[1],
+    startInput?: Readonly<Record<string, unknown>>) => ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>;
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
+  /** The daemon borrows the admitted Workflow requester for native catalog admission. */
+  readRequesterNativeOfferedModel?: (bootstrap: AdmittedRequesterSessionBootstrap,
+    ...args: Parameters<ExecutionRunNativeOfferedModelReader>) => ReturnType<ExecutionRunNativeOfferedModelReader>;
   /** Host-private Account read; callers cannot inject this policy in a Run request. */
   resolveRunReportPolicy?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowPolicyV1>;
   grantAttachedRunTeamVisibility?: GrantAttachedRunTeamVisibility;
@@ -106,7 +123,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
     sendAgentMessageEphemeralDelta?: (
       provider: ACPProvider,
       body: ACPMessageData,
-      opts: { localId: string; tick: number; baseLength: number; meta?: Record<string, unknown>; createdAt: number; updatedAt?: number },
+      opts: { localId: string; tick: number; baseLength: number; meta?: Record<string, unknown>; createdAt: number; updatedAt?: number; snapshotBody?: ACPMessageData },
     ) => EphemeralSendResult;
     getEphemeralStreamConnectionEpoch?: () => number;
     enqueueAgentMessageCommitted?: (
@@ -132,7 +149,6 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   }>;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   policy?: Readonly<{
-    maxConcurrentRuns?: number | null;
     boundedTimeoutMs?: number | null;
     reviewBoundedTimeoutMs?: number | null;
     maxTurns?: number | null;
@@ -148,6 +164,9 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */
   resolveAccountSettingsSnapshot?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveAccountSettingsSnapshot'];
   resolveManagedPurposeBindingIntent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveManagedPurposeBindingIntent'];
+  resolveManagedPurposeBindingIntentSelection?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveManagedPurposeBindingIntentSelection'];
+  managedProviderAccountAuthority?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['managedProviderAccountAuthority'];
+  connectedAccountProviderLaunch?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['connectedAccountProviderLaunch'];
   readModelProjection?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['readModelProjection'];
   prepareManagedEndpoint?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['prepareManagedEndpoint'];
   /** Same invocation holder initialized by the Session owner's Settings admission. */
@@ -164,42 +183,6 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   onManagerCreated?: (manager: ExecutionRunHostBridge) => void;
 }>;
 
-function invalidParams(): Readonly<{ ok: false; error: string; errorCode: string }> {
-  return { ok: false, error: 'Invalid params', errorCode: 'execution_run_invalid_action_input' };
-}
-
-function createExecutionRunRpcRegistrarExecutor(params: Readonly<{
-  executor: RpcActionExecutor;
-  defaultSessionId: string | null;
-  machineId?: string;
-  serverId?: string;
-  runtimeAccountId?: string;
-}>): RpcActionExecutor {
-  return {
-    execute: async (actionId, input, context) => {
-      const defaultSessionId = context?.defaultSessionId ?? params.defaultSessionId;
-      const result = await params.executor.execute(actionId, input, {
-        ...context,
-        ...(defaultSessionId ? { defaultSessionId } : {}),
-        ...(params.machineId ? { defaultSessionMachineId: params.machineId } : {}),
-        ...(params.serverId ? { serverId: params.serverId } : {}),
-        ...(params.runtimeAccountId ? { runtimeAccountId: params.runtimeAccountId } : {}),
-        sessionListAccess: defaultSessionId && params.runtimeAccountId
-          ? 'current_session'
-          : 'unavailable',
-      });
-
-      if (!result.ok && result.errorCode === 'invalid_parameters') {
-        // Retain the canonical refusal for the shared RPC projector, including
-        // its safe field issues and start certainty, while keeping the RPC code.
-        return { ...result, ...invalidParams() };
-      }
-
-      return result;
-    },
-  };
-}
-
 export type ExecutionRunRpcHandlerRegistration = Readonly<{
   /** Release this registration's Action Operations attachment. */
   dispose(): void;
@@ -209,16 +192,8 @@ export function registerExecutionRunRpcHandlers(
   rpc: RpcHandlerRegistrar,
   ctx: ExecutionRunRpcHandlerContext,
 ): ExecutionRunRpcHandlerRegistration {
+  const disposeAgentStartSelection = registerSessionAgentStartSelectionRpc(rpc, ctx.sessionId, ctx.sessionInteractionHost);
   const policy = resolveExecutionRunPolicy({
-    defaults: {
-      // Centralized configuration is the only source of truth for execution-run defaults.
-      // Keep the fallback here wired to configuration so uncapped/no-timeout defaults cannot
-      // silently drift from the policy that sessionClient passes in normal production wiring.
-      maxConcurrentRuns: configuration.executionRunsMaxConcurrentPerSession,
-      boundedTimeoutMs: configuration.executionRunsBoundedTimeoutMs,
-      reviewBoundedTimeoutMs: configuration.executionRunsReviewBoundedTimeoutMs,
-      maxTurns: configuration.executionRunsMaxTurns,
-    },
     override: ctx.policy,
   });
 
@@ -241,18 +216,25 @@ export function registerExecutionRunRpcHandlers(
     ? createReviewRunCommentService({
         cwd: ctx.cwd, scope: { workspace: { machineId: ctx.machineId, path: ctx.cwd } },
         resolveTriageActor: ctx.resolveReviewCommentActor,
-        execute: async (actionId, input, options) => await reviewCommentAction({
+        ...(ctx.actionApprovalDeps?.reviewRecords ? { reviewRecords: ctx.actionApprovalDeps.reviewRecords({}) } : {}),
+        execute: Object.assign(async (...[actionId, input, options]: Parameters<ReviewCommentActionExecutor>) => await reviewCommentAction({
           actionId, input, ...(options?.principal ? { reviewCommentPrincipal: options.principal } : {}),
           ...(options?.signal ? { signal: options.signal } : {}), ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-        }),
+        }), { createBatch: reviewCommentAction.createBatch && ((...[items, options]: Parameters<NonNullable<ReviewCommentActionExecutor['createBatch']>>) => reviewCommentAction.createBatch!(items, {
+          ...options, ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
+        })) }),
       })
     : undefined;
   const requestCurrentIntent = ctx.actionApprovalDeps?.executionRunHostActionCurrentIntent;
   const materializeReviewHostAction = requestCurrentIntent
-    ? async (readCurrentCandidate: Parameters<typeof createReviewCommentHostActionMaterializer>[0]['readCurrentCandidate']) => {
+    ? async (readCurrentCandidate: Parameters<typeof createReviewCommentHostActionMaterializer>[0]['readCurrentCandidate'], isRunActive: () => boolean) => {
+      if (!reviewCommentAction?.createBatch) {
+        return { ok: false as const, errorCode: 'execution_run_host_action_unavailable', error: 'Review comment batch executor is unavailable' };
+      }
       const materialize = createReviewCommentHostActionMaterializer({
         cwd: ctx.cwd,
         readCurrentCandidate,
+        isRunActive,
         readCurrentPluginAuthority: async pluginId => {
           const current = await (ctx.actionApprovalDeps?.resolveReviewHostPluginAuthority ?? readCurrentReviewHostPluginAuthority)(pluginId);
           return current ? { sourceCustody: current.sourceCustody } : null;
@@ -264,9 +246,12 @@ export function registerExecutionRunRpcHandlers(
           if (!serverId || !serverUrl || !machineId || !ctx.readPromptCredentials) return null;
           const credentials = await ctx.readPromptCredentials();
           if (!credentials) return null;
-          const rows = await runWithServerHttpBaseUrl(serverUrl, () => readProjectAccountRows({ credentials, serverId }));
+          const homeServerId = await resolveServerProfileHomeIdentityId(serverId) ?? serverId;
+          const rows = await runWithServerHttpBaseUrl(serverUrl, () => readProjectAccountRows({
+            credentials, serverId, selection: { kinds: ['workspace-ref'], serverId: homeServerId },
+          }));
           const workspace = resolveWorkspaceRefForMachineRoot(rows.workspaceRefs, {
-            serverId,
+            serverId: homeServerId,
             machineId,
             rootPath: ctx.cwd,
           });
@@ -275,22 +260,14 @@ export function registerExecutionRunRpcHandlers(
             : null;
         },
         requestCurrentIntent,
-        ...(ctx.actionApprovalDeps?.pluginPermissionGrantRequest
-          ? { requestDirectWriteGrant: ctx.actionApprovalDeps.pluginPermissionGrantRequest }
-          : {}),
-        executeHostAction: async (actionId, input, context) => {
-          if (!canonicalActionExecutor) {
-            return { ok: false, errorCode: 'execution_run_host_action_unavailable', error: 'Canonical action executor is unavailable' };
-          }
-          return await canonicalActionExecutor.execute(actionId, input, context);
-        },
+        createBatch: items => reviewCommentAction.createBatch!(items, { ...(ctx.serverId ? { serverId: ctx.serverId } : {}) }),
       });
       return await materialize();
     }
     : undefined;
 
-  const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry(policy.maxConcurrentRuns);
-  const manager = new ExecutionRunHostBridge({
+  const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
+  const host = new ExecutionRunHostBridge({
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {
       const credentials = await ctx.readPromptCredentials?.();
       return await resolveCliVoicePromptPreparation({ credentials, sessionId, signal,
@@ -298,6 +275,7 @@ export function registerExecutionRunRpcHandlers(
         directory: workingDirectory ?? ctx.cwd });
     },
     admitStart: admitDaemonExecutionRunStart,
+    ...(ctx.runtimeAccountId ? { runtimeAccountId: ctx.runtimeAccountId } : {}),
     parentProvider: ctx.parentProvider,
     cwd: ctx.cwd,
     sendAcp: ctx.sendAcp,
@@ -322,6 +300,9 @@ export function registerExecutionRunRpcHandlers(
       ? { resolveAccountSettingsSnapshot: ctx.resolveAccountSettingsSnapshot }
       : {}),
     ...(ctx.resolveManagedPurposeBindingIntent ? { resolveManagedPurposeBindingIntent: ctx.resolveManagedPurposeBindingIntent } : {}),
+    ...(ctx.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: ctx.resolveManagedPurposeBindingIntentSelection } : {}),
+    managedProviderAccountAuthority: ctx.managedProviderAccountAuthority,
+    connectedAccountProviderLaunch: ctx.connectedAccountProviderLaunch,
     ...(ctx.readModelProjection ? { readModelProjection: ctx.readModelProjection } : {}),
     ...(ctx.prepareManagedEndpoint ? { prepareManagedEndpoint: ctx.prepareManagedEndpoint } : {}),
     ...(ctx.machineId ? { machineId: ctx.machineId } : {}),
@@ -329,7 +310,6 @@ export function registerExecutionRunRpcHandlers(
       const serverSnapshot = ctx.getServerFeaturesSnapshot?.();
       return resolveCliFeatureDecision({
         featureId: 'providers',
-        env: process.env,
         ...(serverSnapshot ? { serverSnapshot } : {}),
       }).state === 'enabled';
     },
@@ -345,23 +325,40 @@ export function registerExecutionRunRpcHandlers(
     },
     ...profileCatalogOptions,
   });
-  ctx.onManagerCreated?.(manager);
+  ctx.onManagerCreated?.(host);
+  const manager: ExecutionRunRequestBridgeContract<ExecutionRunHostBridge> = host;
 
   function isExecutionRunsEnabled(): boolean {
-    return resolveCliFeatureDecision({ featureId: 'execution.runs', env: process.env }).state === 'enabled';
+    return resolveCliFeatureDecision({ featureId: 'execution.runs' }).state === 'enabled';
   }
 
-  const actionExecutor = ctx.actionExecutor ?? createExecutionRunRpcActionExecutor({
-    manager,
-    context: { ...ctx, budgetRegistry },
-    policy,
-    isExecutionRunsEnabled,
-    ...(ctx.actionsSettingsProvider
-      ? { actionsSettingsProvider: ctx.actionsSettingsProvider }
-      : {}),
-    approvalDeps: ctx.actionApprovalDeps,
-  });
-  canonicalActionExecutor = actionExecutor;
+  const registrationEnvironment = sessionProcessEnvironment();
+  let loadedActionExecutor: RpcActionExecutor | undefined;
+  const actionExecutor: RpcActionExecutor = ctx.actionExecutor ?? {
+    execute: async (actionId, input, context) => {
+      const { createExecutionRunRpcActionExecutor } = await import('./dispatchExecutionRunRpcAction');
+      loadedActionExecutor ??= createExecutionRunRpcActionExecutor({
+        manager,
+        context: { ...ctx, budgetRegistry },
+        policy,
+        isExecutionRunsEnabled,
+        registrationEnvironment,
+        ...(ctx.actionsSettingsProvider ? { actionsSettingsProvider: ctx.actionsSettingsProvider } : {}),
+        approvalDeps: ctx.actionApprovalDeps,
+      });
+      return await loadedActionExecutor.execute(actionId, input, context);
+    },
+  };
+
+  if (ctx.sessionId === null) rpc.registerHandler(SESSION_RPC_METHODS.SESSION_DELETE,
+    async (request: unknown, rpcContext) => {
+      const parsed = getActionSpec('session.delete').inputSchema.safeParse(request);
+      if (parsed.success && 'runId' in parsed.data) {
+        return manager.deleteForRequest(parsed.data.runId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId));
+      }
+      if (ctx.sessionDelete) return ctx.sessionDelete(request, rpcContext);
+      return { ok: false, errorCode: 'invalid_parameters', error: 'Invalid params' };
+    });
 
   // This content-free source read belongs to the daemon's retained owner, not
   // the live Session handler or detached Run GET. The Home checks source grants
@@ -373,10 +370,24 @@ export function registerExecutionRunRpcHandlers(
       if (!parsed.success) return invalidParams();
       const retained = await readRetainedExecutionRunRecord(parsed.data.runId);
       const run = retained?.state;
-      if (!run || run.sessionId !== parsed.data.sessionId || run.status !== 'running' && !run.terminalOccurrenceId)
+      if (!run || ('sessionId' in parsed.data ? run.sessionId !== parsed.data.sessionId
+        : ctx.machineId !== parsed.data.machineId || run.sessionId !== null)
+        || run.status !== 'running' && !run.terminalOccurrenceId)
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
-      return ExecutionRunFollowFrontierResponseSchema.parse({ sessionId: parsed.data.sessionId, runId: run.runId,
+      const output = parsed.data.outputRefs?.length ? createStoredReadSchema(ScmDiffSummaryGenerateOutputSchema).safeParse(
+        run.structuredMeta?.kind === EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary ? run.structuredMeta.payload : run.latestToolResult) : null;
+      const outputs = parsed.data.outputRefs?.flatMap(outputRef => {
+        if (!output?.success || output.data.comparison?.id !== outputRef.comparisonId || output.data.resultId !== outputRef.resultId
+          || output.data.revision === undefined) return [];
+        const progress = output.data.outputs?.[outputRef.kind === 'scm_diff_summary' ? outputRef.output : 'walkthrough'];
+        return progress ? [{ outputRef, revision: output.data.revision, state: progress.state }] : [];
+      });
+      return ExecutionRunFollowFrontierResponseSchema.parse({ ...('sessionId' in parsed.data ? { sessionId: parsed.data.sessionId }
+        : { machineId: parsed.data.machineId, sessionId: null }), runId: run.runId,
         status: run.status, terminalEventId: run.status === 'running' ? null : run.terminalOccurrenceId,
+        ...((run.status === 'failed' || run.status === 'timeout') && run.error?.runtimeIssueV1
+          ? { runtimeIssueV1: run.error.runtimeIssueV1 } : {}),
+        ...(outputs ? { outputs } : {}),
         ...(run.status === 'running' && run.attention ? { attention: run.attention } : {}) });
     });
 
@@ -391,16 +402,12 @@ export function registerExecutionRunRpcHandlers(
     },
   );
 
-  registerActionSpecRpcHandlers({
-    rpcHandlerManager: rpc,
-    actionExecutor: createExecutionRunRpcRegistrarExecutor({
+  registerExecutionRunActionRpcHandlers(rpc, {
       executor: actionExecutor,
       defaultSessionId: ctx.sessionId,
       ...(ctx.machineId ? { machineId: ctx.machineId } : {}),
       ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
       ...(ctx.runtimeAccountId ? { runtimeAccountId: ctx.runtimeAccountId } : {}),
-    }),
-    scopes: EXECUTION_RUN_RPC_SCOPES,
   });
 
   rpc.registerHandler(
@@ -411,11 +418,12 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunTurnStreamStartV2RequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      await manager.recoverRetainedRuns();
-      const run = manager.get(parsed.data.runId);
-      if (!run || run.sessionId !== ctx.sessionId) {
+      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
+        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
+      if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
+      const { admitExecutionRunCallerTurn } = await import('./dispatchExecutionRunRpcAction');
       const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority);
       if (refusal) return refusal;
       const started = await manager.startTurnStream(parsed.data.runId, {
@@ -441,11 +449,12 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunUserTranscriptCommitRequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      await manager.recoverRetainedRuns();
-      const run = manager.get(parsed.data.runId);
-      if (!run || run.sessionId !== ctx.sessionId) {
+      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
+        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
+      if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
+      const { admitExecutionRunCallerTurn } = await import('./dispatchExecutionRunRpcAction');
       const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority);
       if (refusal) return refusal;
       if (!manager.commitUserTranscript) {
@@ -462,5 +471,5 @@ export function registerExecutionRunRpcHandlers(
   );
 
   const detachActionOperationOwner = ctx.attachActionOperationOwner?.(manager.projectSetupOperations);
-  return { dispose() { detachActionOperationOwner?.(); } };
+  return { dispose() { disposeAgentStartSelection(); detachActionOperationOwner?.(); } };
 }

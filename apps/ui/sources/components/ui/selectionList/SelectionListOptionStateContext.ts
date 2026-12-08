@@ -12,3 +12,25 @@ export type SelectionListOptionState = Readonly<{
 
 export const SelectionListOptionStateContext =
   React.createContext<SelectionListOptionState | null>(null);
+
+/**
+ * Whether the keyboard (or a moving pointer) has moved onto a row. Until it has, no row paints the cursor: the row
+ * the list merely starts on would read as a second selection beside the chosen one.
+ */
+export const SelectionListExplicitRowFocusContext = React.createContext(false);
+
+/**
+ * Whether the person has reached a row, so its quiet controls show: a pointer by moving onto it, a keyboard by moving
+ * its cursor there. The row the list merely opens on is not reached while a pointer can hover, as its cursor does not
+ * paint; a finger reaches a row through its focus (the list opens on the selected row). Outside a row, always.
+ */
+export function isSelectionListRowReached(state: SelectionListOptionState | null, explicitRowFocus: boolean,
+  hoverPointer: boolean): boolean {
+  return state === null || state.hovered || (state.focused && (explicitRowFocus || !hoverPointer));
+}
+
+/**
+ * Active query used to highlight matching characters in mounted row labels when a list enables
+ * query-derived highlights, avoiding per-keystroke option descriptor rebuilds.
+ */
+export const SelectionListLabelHighlightQueryContext = React.createContext<string | undefined>(undefined);

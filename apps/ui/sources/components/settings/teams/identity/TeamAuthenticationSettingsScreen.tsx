@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { AuthEntryProjectionV1 } from '@happier-dev/protocol';
+import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import type {
   IdentityConnectionV1,
+  TeamDirectorySourceSummaryV1,
   TeamIdentityEligibleProviderV1,
 } from '@happier-dev/protocol/teams';
 import { useUnistyles } from 'react-native-unistyles';
@@ -20,25 +21,22 @@ import {
   signInConnectionStatusTone,
 } from '@/components/settings/identity/signInConnectionStatus';
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
-import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import {
   SettingAnchor,
   SettingSection,
 } from '@/components/settings/shell/SettingRow';
 import { TEAM_AUTHENTICATION_SETTINGS } from './teamAuthenticationSettings';
-import {
-  identityAdministrationFailure,
-  identityAdministrationFailureMessage,
-} from '@/components/settings/identity/identityAdministrationFailure';
+import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
-import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
+import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryFetchResult } from '@/auth/entry/authEntryClient';
+import { describeHomeAuthEntryRefusal } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import {
   isHomeAdministrationAccountChange,
   subscribeHomeAccountChange,
 } from '@/sync/runtime/orchestration/homeAccountChange';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
@@ -67,6 +65,7 @@ import {
   identityProviderKindMark,
   identityProviderKindLabel,
   teamIdentityConnectionStatus,
+  useIdentityConnectionReadFailure,
 } from './identityAdministrationPresentation';
 import { useIdentityAdministration } from './useIdentityAdministration';
 import {
@@ -82,6 +81,8 @@ import {
 } from '../collection/teamsCreateGuidanceText';
 import { createIdentityAdministrationClient } from './identityAdministrationClient';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ReservedShape } from '@/components/ui/lists/ReservedShape';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 
 /** Consume the catalog's exact Team-owned GitHub creation decision. */
 function githubAppCreationAvailable(
@@ -104,18 +105,23 @@ const AuthorizedAuthenticationContent = React.memo(
     }>,
   ) {
     const router = useRouter();
+    // The page is mounted once from the reserve (a held context, which asks no approval) through the live Team:
+    // its reads start with the reserve and the Team's answer does not start them again.
+    const requestApproval = useEventCallback(props.context.requestApproval);
     const { state, refresh } = useIdentityAdministration(
       props.scope,
       props.address.teamId,
-      props.context.requestApproval,
+      requestApproval,
     );
+    const presentReadFailure = useIdentityConnectionReadFailure(props.address, refresh, 'team-authentication');
+    const connectionFailure = state.kind !== 'loading' && state.failure ? presentReadFailure(state.failure) : null;
     const client = React.useMemo(
       () =>
         createIdentityAdministrationClient(props.scope, {
-          onApprovalPending: props.context.requestApproval,
+          onApprovalPending: requestApproval,
         }),
       [
-        props.context.requestApproval,
+        requestApproval,
         props.scope.accountId,
         props.scope.serverId,
       ],
@@ -136,6 +142,7 @@ const AuthorizedAuthenticationContent = React.memo(
       scopeKey: string;
       status: 'loading' | 'ready' | 'unavailable';
       projection: Extract<AuthEntryProjectionV1, { state: 'ready' }> | null;
+      result: HomeAuthEntryFetchResult;
     }> | null>(null);
     const [homeEntryRefresh, setHomeEntryRefresh] = React.useState(0);
     const refreshHomeEntry = React.useCallback(() => {
@@ -166,6 +173,7 @@ const AuthorizedAuthenticationContent = React.memo(
         setHomeEntry((current) => ({
           scopeKey: homeScopeKey,
           status: projection ? 'ready' : 'unavailable',
+          result,
           projection:
             projection ??
             (result.kind === 'unavailable' && current?.scopeKey === homeScopeKey
@@ -188,7 +196,7 @@ const AuthorizedAuthenticationContent = React.memo(
             isHomeAdministrationAccountChange(event)
           )
             refreshHomeEntry();
-        }),
+        }, { reconnect: 'refresh' }),
       [props.scope.serverId, refreshHomeEntry],
     );
     const currentHomeEntry =
@@ -211,6 +219,9 @@ const AuthorizedAuthenticationContent = React.memo(
     );
     // The Home's own sign-in methods feed "How members sign in"; when they cannot be read the
     // section says so on one line, beside the policy it affects (DR-13).
+    const homeEntryResult = currentHomeEntry?.result;
+    const homeEntryRefusal = homeEntryResult && readHomeAuthEntryRefusal(homeEntryResult);
+    const homeEntryNotice = homeEntryRefusal ? describeHomeAuthEntryRefusal(homeEntryRefusal) : null;
     const homeMethodsNotice =
       currentHomeEntry?.status === 'unavailable' ? (
         <ItemGroup>
@@ -218,12 +229,13 @@ const AuthorizedAuthenticationContent = React.memo(
             testID="team-authentication-home-methods-unavailable"
             kind="error"
             size="line"
-            title={t('teams.authentication.homeMethodsUnavailable')}
-            action={{
+            title={homeEntryNotice?.title ?? t('teams.authentication.homeMethodsUnavailable')}
+            reason={homeEntryNotice?.reason}
+            action={homeEntryResult?.kind === 'unavailable' && homeEntryResult.retryable ? {
               label: t('common.retry'),
               onPress: refreshHomeEntry,
               testID: 'team-authentication-home-methods-retry',
-            }}
+            } : undefined}
             accessibilitySemantics="alert"
           />
         </ItemGroup>
@@ -237,6 +249,9 @@ const AuthorizedAuthenticationContent = React.memo(
       announceAccessibilityMessage(message);
     }, []);
 
+    const openConnection = useEventCallback((connectionId: string) => {
+      router.push(teamIdentityConnectionPath(props.address, connectionId));
+    });
     const finishConnectionCreation = React.useCallback(
       (connectionId: string) => {
         refresh();
@@ -252,58 +267,39 @@ const AuthorizedAuthenticationContent = React.memo(
     // while admission edits wait for the server-owned applicability projection. Only the
     // connections section's body changes while the identity projection loads or fails.
     if (state.kind === 'loading' || state.kind === 'unavailable') {
-      const recovery =
-        state.kind === 'unavailable'
-          ? identityAdministrationFailure(state.failure.code).recovery
-          : null;
       return (
         <>
+          {null}
           {homeMethodsNotice}
           <TeamAuthenticationPolicySections
             context={props.context}
-            connections={[]}
+            connections={NO_CONNECTIONS}
             connectionsCurrent={false}
             admissionModeApplicability={null}
             homeMethods={homeMethods}
             homeMethodsCurrent={currentHomeEntry?.status === 'ready'}
           />
-          <ItemGroup
+          <SettingAnchor setting={TEAM_AUTHENTICATION_SETTINGS.settings.connections}><ItemGroup
             title={t('teams.authentication.connectionsSection')}
             description={t('teams.authentication.connectionsDescription')}
+            action={state.kind === 'loading' ? <HeldSectionAction kind="connection" /> : undefined}
           >
             {state.kind === 'loading' ? (
-              <ItemLoadStateRows
-                testID="team-authentication-loading"
-                state={{ kind: 'loading' }}
-                rows={2}
-                accessibilityLabel={t('common.loading')}
-              />
-            ) : (
+              <TeamConnectionsReserve team={props.context.team} />
+            ) : connectionFailure ? (
               <SurfaceStateCard
                 testID="team-authentication-unavailable"
-                kind={recovery === 'team_authentication' ? 'warning' : 'error'}
+                kind={state.failure.code === 'team_authentication_required' ? 'warning' : 'error'}
                 size="line"
-                title={identityAdministrationFailureMessage(state.failure.code)}
-                action={
-                  recovery === 'team_authentication'
-                    ? {
-                        label: t('teams.entry.signInToTeam'),
-                        onPress: () =>
-                          router.push(
-                            teamSignInReturnPath({
-                              teamId: props.address.teamId,
-                              serverId: props.address.serverId,
-                            }),
-                          ),
-                      }
-                    : state.failure.retryable
-                      ? { label: t('common.retry'), onPress: refresh }
-                      : undefined
-                }
+                title={connectionFailure.title}
+                action={connectionFailure.action}
                 accessibilitySemantics="alert"
               />
-            )}
-          </ItemGroup>
+            ) : null}
+          </ItemGroup></SettingAnchor>
+          {/* The directory is read on its own: it never waits on, or fails with, the connections. */}
+          <DirectorySection scope={props.scope} address={props.address}
+            knownEmpty={props.context.team.directoryMembership === null} />
         </>
       );
     }
@@ -378,13 +374,13 @@ const AuthorizedAuthenticationContent = React.memo(
 
     return (
       <>
-        {state.stale ? (
+        {connectionFailure ? (
           <AttentionBanner
             testID="team-authentication-stale"
-            title={t('teams.unavailable.offline')}
-            description={t('teams.stale.label')}
+            title={connectionFailure.title}
+            description={connectionFailure.unreachable ? t('teams.stale.label') : undefined}
             accessibilityLiveRegion="polite"
-            action={{ label: t('common.retry'), onPress: refresh }}
+            action={connectionFailure.action}
           />
         ) : null}
         {/* Admission and accepted sign-in are Team policy, written through the
@@ -426,22 +422,13 @@ const AuthorizedAuthenticationContent = React.memo(
             }
           >
             {state.items.length === 0 ? (
-              <SurfaceStateCard
-                testID="team-authentication-empty"
-                kind="empty"
-                size="line"
-                title={t('teams.authentication.empty')}
-              />
+              <ConnectionsEmptyLine />
             ) : (
               state.items.map((connection) => (
                 <ConnectionRow
                   key={connection.id}
                   connection={connection}
-                  onPress={() =>
-                    router.push(
-                      teamIdentityConnectionPath(props.address, connection.id),
-                    )
-                  }
+                  onOpen={openConnection}
                 />
               ))
             )}
@@ -456,7 +443,8 @@ const AuthorizedAuthenticationContent = React.memo(
             ) : null}
           </ItemGroup>
         </SettingAnchor>
-        <DirectorySection scope={props.scope} address={props.address} />
+        <DirectorySection scope={props.scope} address={props.address}
+          knownEmpty={props.context.team.directoryMembership === null} />
         {/* The page members are sent to. It carries no bearer, so it is
             shown to any administrator who can read this screen. */}
         <TeamMemberSignInLinkSection
@@ -482,9 +470,10 @@ const AuthorizedAuthenticationContent = React.memo(
 const ConnectionRow = React.memo(function ConnectionRow(
   props: Readonly<{
     connection: IdentityConnectionV1;
-    onPress: () => void;
+    onOpen: (connectionId: string) => void;
   }>,
 ) {
+  usePreferredLanguage();
   const { theme } = useUnistyles();
   const { connection } = props;
   const status = teamIdentityConnectionStatus(connection.state);
@@ -518,7 +507,33 @@ const ConnectionRow = React.memo(function ConnectionRow(
           />
         )
       }
-      onPress={props.onPress}
+      onPress={() => props.onOpen(connection.id)}
+    />
+  );
+});
+
+const DirectorySourceRow = React.memo(function DirectorySourceRow(
+  props: Readonly<{
+    source: TeamDirectorySourceSummaryV1;
+    onOpen: (sourceId: string) => void;
+  }>,
+) {
+  usePreferredLanguage();
+  const { source } = props;
+  return (
+    <Item
+      testID={`team-authentication-directory-source:${source.id}`}
+      icon={identityProviderKindMark(
+        source.kind === 'workos_directory' ? 'workos_sso' : 'github_app_identity',
+      )}
+      title={source.displayName}
+      subtitle={[
+        source.kind === 'workos_directory'
+          ? t('teams.authentication.directory.kind.workos')
+          : t('teams.authentication.directory.kind.github'),
+        directorySourceStateLabel(directorySourcePresentationState(source)),
+      ].join(' · ')}
+      onPress={() => props.onOpen(source.id)}
     />
   );
 });
@@ -533,6 +548,8 @@ const DirectorySection = React.memo(function DirectorySection(
   props: Readonly<{
     scope: Parameters<typeof useDirectoryAdministration>[0];
     address: Parameters<typeof teamDirectoryPath>[0];
+    /** The Team summary says the Team has no directory: its line stands while the sources are read. */
+    knownEmpty: boolean;
   }>,
 ) {
   const router = useRouter();
@@ -542,6 +559,9 @@ const DirectorySection = React.memo(function DirectorySection(
     true,
   );
   const openDirectory = () => router.push(teamDirectoryPath(props.address));
+  const openSource = useEventCallback((sourceId: string) => {
+    router.push(teamDirectorySourcePath(props.address, sourceId));
+  });
   return (
     <ItemGroup
       title={t('teams.authentication.directory.section')}
@@ -555,10 +575,12 @@ const DirectorySection = React.memo(function DirectorySection(
           title={t('teams.authentication.directory.setup.add')}
           onPress={openDirectory}
         />
-      ) : undefined}
+      ) : state.kind === 'loading' ? <HeldSectionAction kind="directory" /> : undefined}
     >
       <SettingAnchor setting={TEAM_AUTHENTICATION_SETTINGS.settings.directory}>
-        {state.kind === 'loading' ? (
+        {state.kind === 'loading' && props.knownEmpty ? (
+          <DirectoryEmptyLine />
+        ) : state.kind === 'loading' ? (
           <ItemLoadStateRows
             testID="team-authentication-directory-loading"
             state={{ kind: 'loading' }}
@@ -575,35 +597,13 @@ const DirectorySection = React.memo(function DirectorySection(
           />
         ) : state.items.length === 0 ? (
           // The section description already says what a directory does; the quiet line names the
-          // state, as it does for sign-in connections above, and "+ Add source" is the way in.
-          <SurfaceStateCard
-            testID="team-authentication-directory"
-            kind="empty"
-            size="line"
-            title={t('teams.authentication.directory.empty')}
-          />
+          // state and what adding one lets the Team do, as it does for sign-in connections above,
+          // and "+ Add source" is the way in.
+          <DirectoryEmptyLine />
         ) : (
           <>
             {state.items.map((source) => (
-              <Item
-                key={source.id}
-                testID={`team-authentication-directory-source:${source.id}`}
-                icon={identityProviderKindMark(
-                  source.kind === 'workos_directory' ? 'workos_sso' : 'github_app_identity',
-                )}
-                title={source.displayName}
-                subtitle={[
-                  source.kind === 'workos_directory'
-                    ? t('teams.authentication.directory.kind.workos')
-                    : t('teams.authentication.directory.kind.github'),
-                  directorySourceStateLabel(
-                    directorySourcePresentationState(source),
-                  ),
-                ].join(' · ')}
-                onPress={() =>
-                  router.push(teamDirectorySourcePath(props.address, source.id))
-                }
-              />
+              <DirectorySourceRow key={source.id} source={source} onOpen={openSource} />
             ))}
           </>
         )}
@@ -752,7 +752,7 @@ const AuthenticationFacts = React.memo(function AuthenticationFacts(
         testID="team-authentication-forbidden"
         tone="neutral"
         icon={<Icon name="lock" />}
-        title={t('teams.denied.authentication', { team: context.team.name })}
+        title={t('teams.denied.authentication')}
         description={askTeamManagersText(names)}
       />
       <ItemGroup
@@ -811,26 +811,143 @@ const AuthenticationFacts = React.memo(function AuthenticationFacts(
   );
 });
 
-/** The page's sections, titled at once and holding their rows while the Team is read (lab `tsAuth-L`). */
-function AuthenticationLoading() {
-  const section = (title: string, rows: number) => (
-    <ItemGroup title={title}>
-      <ItemLoadStateRows
-        state={{ kind: 'loading' }}
-        rows={rows}
-        accessibilityLabel={t('teams.loading')}
-      />
-    </ItemGroup>
-  );
-  return (
-    <>
-      {section(t('teams.authentication.policy.admissionSection'), 1)}
-      {section(t('teams.authentication.policy.acceptedSection'), 1)}
-      {section(t('teams.authentication.connectionsSection'), 2)}
-      {section(t('teams.authentication.directory.section'), 1)}
-    </>
+/**
+ * The connections the Team summary proves exist: an "Only these" policy names each accepted Team connection, and
+ * each holds a connection row's place. Otherwise the count is unknown and one quiet line waits over the empty
+ * line's own box (that line drawn unseen), so an empty list replaces it without a move.
+ */
+function TeamConnectionsReserve(props: Readonly<{ team: TeamSectionContext['team'] }>) {
+  const policy = props.team.policy.authenticationPolicy;
+  const known = policy?.mode === 'restricted'
+    ? policy.accepted.filter((reference) => reference.kind === 'team_connection').length
+    : 0;
+  return known > 0 ? (
+    <ItemLoadStateRows
+      testID="team-authentication-loading"
+      state={{ kind: 'loading' }}
+      rows={known}
+      lines={2}
+      accessibilityLabel={t('common.loading')}
+    />
+  ) : (
+    <ReservedShape shape={<ConnectionsEmptyLine />}>
+      <QuietLoadingLine testID="team-authentication-loading" />
+    </ReservedShape>
   );
 }
+
+/** A Team without sign-in connections: one quiet line naming the state and what adding one does. */
+function ConnectionsEmptyLine() {
+  return (
+    <SurfaceStateCard
+      testID="team-authentication-empty"
+      kind="empty"
+      size="line"
+      title={t('teams.authentication.empty')}
+      reason={t('teams.authentication.policy.admissionNeeds.connection')}
+    />
+  );
+}
+
+const NO_OP = () => {};
+
+/**
+ * A manager's section "+" while what it adds to is read: it stands where it lands, disabled, so the section's
+ * description does not rewrap when it arrives.
+ */
+function HeldSectionAction(props: Readonly<{ kind: 'connection' | 'directory' }>) {
+  return (
+    <SectionActionButton
+      testID={props.kind === 'connection' ? 'team-authentication-add-connection' : 'team-authentication-directory-add'}
+      icon="plus"
+      title={props.kind === 'connection' ? t('teams.authentication.add.action') : t('teams.authentication.directory.setup.add')}
+      disabled
+      onPress={NO_OP}
+    />
+  );
+}
+
+type AuthenticationLoadingKnown = Parameters<
+  NonNullable<React.ComponentProps<typeof TeamSection>['renderLoading']>
+>[0];
+
+/**
+ * The page's sections while the Team is read (lab `tsAuth-L`), each with its title and description from the first
+ * frame. When the Teams directory already holds this Team's row, the sections that row decides are drawn from it as
+ * they will stand (read-only until the Team answers): who can join and how members sign in, or a member's facts.
+ * What the row does not say is reserved: one row per section, or the connections the policy names. Without the row
+ * the viewer's role is unknown, so no section is drawn yet.
+ */
+function AuthenticationLoading(known: AuthenticationLoadingKnown) {
+  const team = known.row;
+  const held: TeamSectionContext | null =
+    team && known.scope && known.address && known.homeName !== undefined
+      ? {
+          scope: known.scope,
+          address: known.address,
+          homeName: known.homeName,
+          team,
+          mutationsAvailable: false,
+          archived: team.archivedAt !== null,
+          canMutate: false,
+          approvalPending: false,
+          refresh: NO_OP,
+          requestApproval: NO_OP,
+          settleLeave: NO_OP,
+        }
+      : null;
+  // The same element the live page renders, so the page stays mounted when the Team answers.
+  if (held) return <TeamAuthenticationBody context={held} />;
+  // The role is not known yet, and each role's page is shaped differently (a manager's Sign-in connections, a
+  // member's read-only notice): the Team page's one quiet loading line waits until the role draws its page once.
+  return null;
+}
+
+/** One quiet line in the empty line's own shape (the same line component), so what lands replaces it in place. */
+function QuietLoadingLine(props: Readonly<{ testID: string }>) {
+  return (
+    <SurfaceStateCard
+      testID={props.testID}
+      kind="loading"
+      size="line"
+      title={t('common.loading')}
+      accessibilitySemantics="status"
+    />
+  );
+}
+
+/** A Team without a directory: one quiet line naming the state and what adding one does, beside "+ Add source". */
+function DirectoryEmptyLine() {
+  return (
+    <SurfaceStateCard
+      testID="team-authentication-directory"
+      kind="empty"
+      size="line"
+      title={t('teams.authentication.directory.empty')}
+      reason={t('teams.authentication.policy.admissionNeeds.directory')}
+    />
+  );
+}
+
+/**
+ * The page under its header, for the held Team (the reserve) and the live one alike: one element type in one place,
+ * so its rows, controls and reads stay mounted across the handover.
+ */
+const TeamAuthenticationBody = React.memo(function TeamAuthenticationBody(props: Readonly<{ context: TeamSectionContext }>) {
+  const { context } = props;
+  return context.team.capabilities.manageAuthentication ? (
+    <AuthorizedAuthenticationContent context={context} scope={context.scope} address={context.address} />
+  ) : (
+    <SettingSection
+      section={TEAM_AUTHENTICATION_SETTINGS.sectionRefs.accepted}
+      answersFor={Object.values(TEAM_AUTHENTICATION_SETTINGS.sectionRefs)}
+    >
+      <AuthenticationFacts context={context} />
+    </SettingSection>
+  );
+});
+
+const NO_CONNECTIONS: readonly never[] = [];
 
 export const TeamAuthenticationSettingsScreen = React.memo(
   function TeamAuthenticationSettingsScreen(
@@ -847,24 +964,7 @@ export const TeamAuthenticationSettingsScreen = React.memo(
         description={t('teams.pages.authentication')}
         renderLoading={AuthenticationLoading}
       >
-        {(context) =>
-          context.team.capabilities.manageAuthentication ? (
-            <AuthorizedAuthenticationContent
-              context={context}
-              scope={context.scope}
-              address={context.address}
-            />
-          ) : (
-            <SettingSection
-              section={TEAM_AUTHENTICATION_SETTINGS.sectionRefs.accepted}
-              answersFor={Object.values(
-                TEAM_AUTHENTICATION_SETTINGS.sectionRefs,
-              )}
-            >
-              <AuthenticationFacts context={context} />
-            </SettingSection>
-          )
-        }
+        {(context) => <TeamAuthenticationBody context={context} />}
       </TeamSection>
     );
   },

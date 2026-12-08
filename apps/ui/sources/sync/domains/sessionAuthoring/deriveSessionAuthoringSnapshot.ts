@@ -3,7 +3,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 
-import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
+import { readSessionModelAuthoringChoice } from '@/sync/domains/models/modelOverride';
 import { getPermissionModeOverrideForSpawn } from '@/sync/domains/permissions/permissionModeOverride';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -18,12 +18,11 @@ import {
 } from './sessionAuthoringNormalization';
 import type { SessionAuthoringSnapshot } from './sessionAuthoringSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readSessionModelSelectionIntentFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 
 export function deriveSessionAuthoringSnapshot(params: Readonly<{
     session: Pick<
         Session,
-        'id' | 'encryptionMode' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelMode' | 'modelModeUpdatedAt'
+        'id' | 'encryptionMode' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'composerOptionsInput' | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelMode' | 'modelModeUpdatedAt'
     >;
     sessionDekBase64?: string | null;
 }>): SessionAuthoringSnapshot {
@@ -40,15 +39,13 @@ export function deriveSessionAuthoringSnapshot(params: Readonly<{
             ? buildBackendTargetKeyV2(backendTarget)
             : null;
     const permissionOverride = getPermissionModeOverrideForSpawn(params.session as Session);
-    const metadataPermission = resolvePermissionIntentFromSessionMetadata(metadata);
+    const metadataPermission = resolvePermissionIntentFromSessionMetadata(
+        params.session.composerOptionsInput === undefined ? metadata : params.session.composerOptionsInput,
+    );
     const metadataPermissionMode = metadataPermission?.intent ?? null;
     const metadataPermissionModeUpdatedAt = metadataPermission?.updatedAt ?? null;
-    const metadataModelIntent = agentTargetKey
-        ? readSessionModelSelectionIntentFromMetadata(metadata, agentTargetKey)
-        : null;
-    const modelSelection = agentTargetKey
-        ? getModelOverrideForSpawn(params.session as Session, agentTargetKey)?.modelSelection ?? null
-        : null;
+    const modelChoice = agentTargetKey ? readSessionModelAuthoringChoice(params.session as Session, agentTargetKey) : undefined;
+    const modelSelection = modelChoice?.modelSelection ?? null;
     const capabilitySelection = readSessionCapabilitySelectionFromMetadataV1(metadata);
 
     return {
@@ -62,11 +59,12 @@ export function deriveSessionAuthoringSnapshot(params: Readonly<{
         backendTarget,
         transcriptStorage: normalizeTranscriptStorage((metadata as Record<string, unknown> | null)?.transcriptStorage),
         profileId: normalizeOptionalString(metadata?.profileId),
+        approvalProfileId: metadata?.approvalProfileId,
         permissionMode: permissionOverride?.permissionMode ?? metadataPermissionMode,
         permissionModeUpdatedAt: permissionOverride?.permissionModeUpdatedAt ?? metadataPermissionModeUpdatedAt,
         modelSelection,
         modelId: modelSelection?.ref.modelId ?? null,
-        modelUpdatedAt: modelSelection?.updatedAt ?? metadataModelIntent?.updatedAt ?? null,
+        modelUpdatedAt: modelChoice?.updatedAt ?? null,
         capabilitySelection,
         connectedServices: normalizeSessionAuthoringConnectedServices(
             metadata && Object.prototype.hasOwnProperty.call(metadata, 'connectedServices')

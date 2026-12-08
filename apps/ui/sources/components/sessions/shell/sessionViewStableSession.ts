@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -27,15 +27,6 @@ type ShellVisibleAgentStateRequestSignature = ReadonlyArray<readonly [
     },
 ]>;
 
-type ShellVisibleLatestUsageSignature = Readonly<{
-    inputTokens: number | null;
-    outputTokens: number | null;
-    cacheCreation: number | null;
-    cacheRead: number | null;
-    contextSize: number | null;
-    contextWindowTokens: number | null;
-}>;
-
 function buildShellVisibleMetadataSignatureValue(metadata: Session['metadata']): unknown {
     return buildSessionMetadataStabilitySignatureValue(metadata);
 }
@@ -49,24 +40,6 @@ function normalizeServerId(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
-}
-
-function buildShellVisibleLatestUsageSignatureValue(
-    latestUsage: Session['latestUsage'],
-): ShellVisibleLatestUsageSignature | null {
-    if (!latestUsage || typeof latestUsage !== 'object') return null;
-    const usageWithContextWindowTokens = latestUsage as (typeof latestUsage & { contextWindowTokens?: number });
-
-    return {
-        inputTokens: typeof latestUsage.inputTokens === 'number' ? latestUsage.inputTokens : null,
-        outputTokens: typeof latestUsage.outputTokens === 'number' ? latestUsage.outputTokens : null,
-        cacheCreation: typeof latestUsage.cacheCreation === 'number' ? latestUsage.cacheCreation : null,
-        cacheRead: typeof latestUsage.cacheRead === 'number' ? latestUsage.cacheRead : null,
-        contextSize: typeof latestUsage.contextSize === 'number' ? latestUsage.contextSize : null,
-        contextWindowTokens: typeof usageWithContextWindowTokens.contextWindowTokens === 'number'
-            ? usageWithContextWindowTokens.contextWindowTokens
-            : null,
-    };
 }
 
 function buildShellVisibleAgentStateRequestSignatureValue(
@@ -103,8 +76,27 @@ function buildShellVisibleAgentStateRequestSignatureValue(
     return signature.length > 0 ? signature : null;
 }
 
+// Turn starts, agent state and metadata grow with the Session and keep their identity across the
+// per-message Session updates of a streamed turn, while this signature is rebuilt on each of them:
+// each part is serialized once per retained value.
+function createShellSignaturePartSerializer<T>(project: (value: T) => unknown): (value: T) => string {
+    const serializedByValue = new WeakMap<object, string>();
+    return (value) => {
+        if (value === null || typeof value !== 'object') return JSON.stringify(project(value)) ?? 'null';
+        const cached = serializedByValue.get(value);
+        if (cached !== undefined) return cached;
+        const serialized = JSON.stringify(project(value)) ?? 'null';
+        serializedByValue.set(value, serialized);
+        return serialized;
+    };
+}
+
+const serializeShellSequenceSetPart = createShellSignaturePartSerializer(buildShellVisibleSequenceSetSignatureValue);
+const serializeShellAgentStateRequestsPart = createShellSignaturePartSerializer(buildShellVisibleAgentStateRequestSignatureValue);
+const serializeShellMetadataPart = createShellSignaturePartSerializer(buildShellVisibleMetadataSignatureValue);
+
 export function buildSessionViewShellSessionSignature(session: Session): string {
-    return JSON.stringify({
+    return [JSON.stringify({
         id: session.id,
         serverId: normalizeServerId((session as { serverId?: unknown }).serverId),
         hasTranscriptHistory: (session.seq ?? 0) > 0,
@@ -114,18 +106,19 @@ export function buildSessionViewShellSessionSignature(session: Session): string 
         agentStateVersion: session.agentStateVersion ?? null,
         encryptionMode: session.encryptionMode ?? null,
         encryptedContentAvailability: session.encryptedContentAvailability ?? null,
+        historicalContentReadOnly: session.historicalContentReadOnly === true,
         currentStorageState: session.currentStorageState ?? null,
         acceptedThroughServerSeq: session.acceptedThroughServerSeq ?? null,
         publishedThroughServerSeq: session.publishedThroughServerSeq ?? null,
         materializedThroughSourceAt: session.materializedThroughSourceAt ?? null,
         transcriptShareable: session.transcriptShareable ?? null,
         presence: session.presence ?? null,
-        thinking: session.thinking === true,
-        optimisticThinkingAt: session.thinking ? null : session.optimisticThinkingAt ?? null,
-        thinkingGraceUntil: session.thinking ? null : session.thinkingGraceUntil ?? null,
-        latestTurnStatus: session.latestTurnStatus ?? null,
+        // thinking, optimisticThinkingAt and latestTurnStatus move several times per turn. Their readers take them
+        // from the live runtime source (useSessionRuntimeStatusSource, useSessionStatus, a store selector), so a
+        // turn's status writes draw only the indicators that show them, not every Session view consumer.
         latestReadyEventAt: session.latestReadyEventAt ?? null,
-        meaningfulActivityAt: session.meaningfulActivityAt ?? null,
+        // meaningfulActivityAt moves with every arriving message; its readers take it from the live runtime source
+        // (useSessionRuntimeStatusSource), so it is not a shell fact and must not re-render the whole Session view.
         lastRuntimeIssue: session.lastRuntimeIssue ?? null,
         owner: session.owner ?? null,
         access: session.access ?? null,
@@ -134,14 +127,15 @@ export function buildSessionViewShellSessionSignature(session: Session): string 
         pendingUserActionRequestCount: session.pendingUserActionRequestCount ?? null,
         pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
-        rollbackEligibleTurnStarts: buildShellVisibleSequenceSetSignatureValue(
-            session.rollbackEligibleTurnStarts,
-        ),
-        latestUsage: buildShellVisibleLatestUsageSignatureValue(session.latestUsage),
-        agentStateRequests: buildShellVisibleAgentStateRequestSignatureValue(session.agentState),
-        sharedMetadata: buildShellVisibleMetadataSignatureValue(session.metadata),
-        ownerMetadata: buildShellVisibleMetadataSignatureValue(readSessionOwnerMetadataView(session)),
-    });
+        pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
+        // latestUsage moves with each usage report of a turn; its readers subscribe to the usage owner
+        // (useSessionUsage), so it is not a shell fact either.
+    }),
+    serializeShellSequenceSetPart(session.rollbackEligibleTurnStarts),
+    serializeShellAgentStateRequestsPart(session.agentState),
+    serializeShellMetadataPart(session.metadata),
+    serializeShellMetadataPart(readSessionOwnerMetadataView(session)),
+    ].join('\u0000');
 }
 
 export function selectSessionViewShellSessionForRouteState(
@@ -204,9 +198,14 @@ export function useSessionViewShellSession(sessionId: string, expectedServerId?:
             return previousSession;
         };
     }, [sessionId, expectedServerId]);
-    return storage(selectShellSession);
+    return useStorage(selectShellSession);
 }
 
 export function useSessionViewShellSessionSeq(sessionId: string): number {
-    return storage((state) => state.sessions[sessionId]?.seq ?? 0);
+    return useStorage((state) => state.sessions[sessionId]?.seq ?? 0, { sessions: [sessionId] });
+}
+
+/** The Session's turn status, for the leaf that reads it; the shell Session does not carry it live. */
+export function useSessionViewLatestTurnStatus(sessionId: string): Session['latestTurnStatus'] | null {
+    return useStorage((state) => state.sessions[sessionId]?.latestTurnStatus ?? null, { sessions: [sessionId] });
 }

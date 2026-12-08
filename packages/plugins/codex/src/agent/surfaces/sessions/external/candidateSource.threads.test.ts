@@ -1,9 +1,16 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+
+const appServerMockState = vi.hoisted((): {
+  requestHandler: ((method: string, params?: unknown) => Promise<unknown>) | null;
+} => ({
+  requestHandler: null,
+}));
 
 // The Codex native app-server is a spawned provider process reached over JSON-RPC:
 // a genuine system boundary. Its default `thread/list` returns interactive
@@ -15,7 +22,11 @@ vi.mock('../../../runtime/appServer/client.js', async (importOriginal) => {
     ...actual,
     createCodexNativeAppServerClient: async () => ({
       launchFeatures: { realtimeConversationAdvertised: false },
-      request: async () => ({ data: [], nextCursor: null }),
+      request: async (method: string, params?: unknown) => (
+        appServerMockState.requestHandler
+          ? await appServerMockState.requestHandler(method, params)
+          : { data: [], nextCursor: null }
+      ),
       notify: async () => {},
       registerRequestHandler: () => () => {},
       registerNotificationHandler: () => () => {},
@@ -135,6 +146,27 @@ afterEach(() => {
 });
 
 describe('Codex internal-thread classification', () => {
+  it('browses a compressed-only rollout and reads its native title', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-external-compressed-'));
+    try {
+      const codexHome = join(root, 'codex-home');
+      const dir = join(codexHome, 'sessions', '2026', '09', '26');
+      await mkdir(dir, { recursive: true });
+      const id = TOP_LEVEL_IDS[0]!;
+      const timestamp = '2026-09-26T10:00:00.000Z';
+      await writeFile(join(dir, `rollout-2026-09-26T10-00-00-${id}.jsonl.zst`), zstdCompressSync(Buffer.from(
+        jsonl({ type: 'session_meta', timestamp, payload: { id, timestamp, cwd: '/repo', source: 'cli' } })
+        + jsonl({ type: 'response_item', payload: { type: 'message', role: 'user',
+          content: [{ type: 'input_text', text: 'Compressed history title' }] } }),
+      )));
+      expect(await drain({ root, codexHome })).toEqual([
+        expect.objectContaining({ remoteSessionId: id, details: expect.objectContaining({ cwd: '/repo' }), title: 'Compressed history title' }),
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('classifies approval reviewers and spawned sub-agents from session_meta, top-level otherwise', () => {
     expect(classifyCodexSessionThread(META_BY_ID[REVIEWER_ID])).toEqual({
       kind: 'reviewer',
@@ -186,6 +218,73 @@ describe('Codex candidate listing internal threads', () => {
         parentRemoteSessionId: PARENT_ID,
       });
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('dispatches thread/loaded/list concurrently with thread/list active and archived RPCs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-loaded-parallel-'));
+    try {
+      const codexHome = await writeCorpus(root);
+      let loadedResolved = false;
+      let releaseLoaded!: () => void;
+      const loadedGate = new Promise<void>((resolve) => { releaseLoaded = resolve; });
+      let threadListCallsBeforeLoadedResolved = 0;
+      const releaseThreadLists: Array<() => void> = [];
+
+      const appServerOnlyId = '66666666-6666-6666-6666-666666666666';
+      appServerMockState.requestHandler = async (method: string, params?: unknown) => {
+        if (method === 'thread/loaded/list') {
+          await loadedGate;
+          loadedResolved = true;
+          return { data: [appServerOnlyId] };
+        }
+        if (method === 'thread/list') {
+          if (!loadedResolved) threadListCallsBeforeLoadedResolved += 1;
+          await new Promise<void>((resolve) => { releaseThreadLists.push(resolve); });
+          const archived = (params as { archived?: boolean } | undefined)?.archived === true;
+          return {
+            data: archived
+              ? []
+              : [{
+                  id: appServerOnlyId,
+                  cwd: '/repo',
+                  createdAt: 1_758_880_800,
+                  updatedAt: 1_758_888_000,
+                  preview: 'active loaded thread',
+                }],
+            nextCursor: null,
+          };
+        }
+        return { data: [], nextCursor: null };
+      };
+
+      const listPromise = listCodexSessionCandidates({
+        source: { kind: 'codexHome', home: 'user' },
+        activeServerDir: join(root, 'active-server'),
+        env: { CODEX_HOME: codexHome } as NodeJS.ProcessEnv,
+        exec: {
+          systemTools: { resolve: async () => ({ executable: { kind: 'path', path: '/usr/bin/codex' } }) },
+        } as unknown as ExecService,
+        searchTerm: '/repo',
+        limit: 10,
+      });
+
+      // Wait briefly for the app-server client to dispatch its initial RPC wave.
+      for (let i = 0; i < 20 && releaseThreadLists.length < 2; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(threadListCallsBeforeLoadedResolved).toBe(2);
+      releaseLoaded();
+      for (const release of releaseThreadLists) release();
+
+      const result = await listPromise;
+      const matched = result.candidates.find((c) => c.remoteSessionId === appServerOnlyId);
+      expect(matched).toBeDefined();
+      expect(JSON.stringify(matched?.details)).toContain('daemonProxy');
+    } finally {
+      appServerMockState.requestHandler = null;
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);

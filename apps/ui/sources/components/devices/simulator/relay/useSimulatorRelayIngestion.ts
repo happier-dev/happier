@@ -5,10 +5,11 @@ import { MACHINE_LIVE_STREAM_SOCKET_EVENT, MachineLiveStreamDecodedEnvelopeV1Sch
 import type { MachineLiveStreamCodecIdV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { MachineLiveStreamReceiptV1Schema, type MachineLiveStreamReceiptV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
 
-import { openMachineLiveStreamRelayClient, renewMachineLiveStreamRelayClient, type MachineLiveStreamRelayClientInput } from '@/sync/domains/machines/peer/mediation/stream/relayClient';
+import { createMachineLiveStreamGrantRenewal, openMachineLiveStreamRelayClient, type MachineLiveStreamRelayClientInput } from '@/sync/domains/machines/peer/mediation/stream/relayClient';
 import { resolveLiveStreamViewerCapabilities, type LiveStreamViewerCapabilities } from '@/sync/domains/machines/peer/mediation/stream/capabilities';
 import { resolveMachineLiveStreamCodecPreference } from '@/sync/domains/machines/peer/mediation/stream/codecs';
 import { resolveBrowserLiveStreamWebCodecsSupport } from '@/sync/domains/machines/peer/mediation/stream/webCodecs';
+import { createLiveStreamPlayerDiagnostic, type LiveStreamPlayerDiagnostic } from '@/sync/domains/machines/peer/mediation/stream/diagnostics';
 import type { SimulatorPreviewStreamState } from '@/sync/domains/devices/simulator/types';
 import {
     createSimulatorRelayStreamState,
@@ -40,6 +41,7 @@ export type UseSimulatorRelayIngestionInput = Readonly<{
     enabled?: boolean;
     transport: SimulatorRelayTransport | null;
     serverId?: string | null;
+    sessionId?: string;
     sourceMachineId: string;
     targetMachineId: string;
     /**
@@ -61,6 +63,8 @@ export type UseSimulatorRelayIngestionInput = Readonly<{
     preferredCodec?: MachineLiveStreamCodecIdV1;
     startProduction?: StartProductionMachineLiveStream;
     startDaemonRelay?: StartDaemonRelay;
+    /** Transport acquisition boundary; local demo carriers need no server relay credentials. */
+    openRelay?: typeof openMachineLiveStreamRelayClient;
     timeoutMs?: number;
     /** Source-owned metadata shares this one scoped subscriber, but never enters the image decoder. */
     onMetadataFrame?: (frame: MachineLiveStreamFrameV1) => void;
@@ -70,6 +74,8 @@ export type UseSimulatorRelayIngestionInput = Readonly<{
 
 export type UseSimulatorRelayIngestionResult = Readonly<{
     playerStatesBySimulatorId: Readonly<Record<string, SimulatorPreviewStreamState | undefined>>;
+    /** The admitted source/server frame budget; consumers never invent a competing ceiling. */
+    negotiatedCaps: MachineLiveStreamCapsV1 | null;
     retry: () => void;
 }>;
 
@@ -77,6 +83,7 @@ const EMPTY_PLAYER_STATES: Readonly<Record<string, SimulatorPreviewStreamState |
 
 function createStreamIdentityKey(input: Readonly<{
     serverId?: string | null;
+    sessionId?: string;
     simulatorId: string;
     sourceMachineId: string;
     targetMachineId: string;
@@ -87,6 +94,7 @@ function createStreamIdentityKey(input: Readonly<{
 }>): string {
     return [
         input.serverId ?? '',
+        input.sessionId ?? '',
         input.simulatorId,
         input.streamId,
         input.sourceMachineId,
@@ -102,14 +110,13 @@ function isWebPlatform(): boolean {
 }
 
 function resolveDefaultViewerCapabilities(): LiveStreamViewerCapabilities {
-    // Advertise the same platform support that the actual decoder requires.
-    // A browser SDK polyfill does not make the native surface a WebCodecs renderer.
+    // Native renders through the bundled web decoder inside react-native-webview.
     const web = isWebPlatform();
     return resolveLiveStreamViewerCapabilities({
         platform: web ? 'web' : 'native',
         renderers: {
             mjpeg: true,
-            webcodecs: web && resolveBrowserLiveStreamWebCodecsSupport().ok,
+            webcodecs: !web || resolveBrowserLiveStreamWebCodecsSupport().ok,
             mse: false,
             wasm: false,
             nativeVideo: false,
@@ -123,6 +130,7 @@ export function useSimulatorRelayIngestion(
     const presented = useLayoutPresentationActive();
     const enabled = (input.enabled ?? true) && input.transport !== null && presented;
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [authorization, setAuthorization] = React.useState<Readonly<{ identityKey: string; caps: MachineLiveStreamCapsV1 }> | null>(null);
     const [state, dispatch] = React.useReducer(
         reduceSimulatorRelayStreamState,
         input.streamId,
@@ -150,6 +158,7 @@ export function useSimulatorRelayIngestion(
     const {
         transport,
         serverId,
+        sessionId,
         simulatorId,
         sourceMachineId,
         targetMachineId,
@@ -158,8 +167,8 @@ export function useSimulatorRelayIngestion(
         sourceId,
         sourceOccurrenceId,
     } = input;
-    const streamIdentityKey = createStreamIdentityKey({ serverId, simulatorId, sourceMachineId, targetMachineId, streamId, streamFamily, sourceId, sourceOccurrenceId });
-    const sourceIdentityKey = createStreamIdentityKey({ serverId, simulatorId, sourceMachineId, targetMachineId, streamId: '', streamFamily, sourceId, sourceOccurrenceId });
+    const streamIdentityKey = createStreamIdentityKey({ serverId, sessionId, simulatorId, sourceMachineId, targetMachineId, streamId, streamFamily, sourceId, sourceOccurrenceId });
+    const sourceIdentityKey = createStreamIdentityKey({ serverId, sessionId, simulatorId, sourceMachineId, targetMachineId, streamId: '', streamFamily, sourceId, sourceOccurrenceId });
     const viewerSocketId = input.viewerSocketId ?? '';
     const openedStream = openedStreamRef.current;
     // A physical reconnect replaces the socket-bound admission id, not the picture's
@@ -179,12 +188,6 @@ export function useSimulatorRelayIngestion(
         const requestController = new AbortController();
         let ended = false;
         let openSettled = false;
-        let renewalTimer: ReturnType<typeof setTimeout> | undefined;
-        const clearRenewal = () => {
-            if (renewalTimer !== undefined) clearTimeout(renewalTimer);
-            renewalTimer = undefined;
-        };
-
         const openEvent: SimulatorRelayIngestionEvent = {
             type: 'open',
             sourceCodecs: latestRef.current.sourceCodecs,
@@ -220,6 +223,7 @@ export function useSimulatorRelayIngestion(
         }));
         const clientInput: MachineLiveStreamRelayClientInput = {
             serverId, sourceMachineId, targetMachineId, streamId, streamFamily,
+            ...(sessionId ? { sessionId } : {}),
             signal: requestController.signal,
             ...(sourceId ? { sourceId } : {}),
             ...(sourceOccurrenceId ? { sourceOccurrenceId } : {}),
@@ -231,35 +235,21 @@ export function useSimulatorRelayIngestion(
             ...(latestRef.current.startDaemonRelay ? { startDaemonRelay: latestRef.current.startDaemonRelay } : {}),
             ...(typeof latestRef.current.timeoutMs === 'number' ? { timeoutMs: latestRef.current.timeoutMs } : {}),
         };
-        const failRenewal = (reasonCode: string) => {
+        const failRenewal = (reasonCode: string, failureCause?: LiveStreamPlayerDiagnostic['failureCause'],
+            effectAttempted?: LiveStreamPlayerDiagnostic['effectAttempted']) => {
             if (disposed || ended) return;
             ended = true;
-            clearRenewal();
-            dispatch({ type: 'error', reasonCode });
+            renewal.close();
+            dispatch({ type: 'error', reasonCode, failureCause, effectAttempted });
             stop();
         };
-        const scheduleRenewal = (expiresAtMs: number) => {
-            clearRenewal();
-            if (disposed || ended) return;
-            const remainingMs = expiresAtMs - Date.now();
-            if (remainingMs <= 0) { failRenewal('grant_expired'); return; }
-            // Renew within the signed lifetime, through the existing grant owner.
-            // A fresh grant is not a second capture start. Its exact expiry is
-            // acknowledged by grant_expiring and schedules the next renewal.
-            renewalTimer = setTimeout(() => {
-                renewalTimer = undefined;
-                void renewMachineLiveStreamRelayClient(clientInput).then((result) => {
-                    if (disposed || ended) return;
-                    if (!result.ok) { failRenewal(result.reasonCode); return; }
-                    if (result.routeKind !== 'server_relay') { failRenewal('unexpected_route_kind'); return; }
-                    transport.send(MACHINE_LIVE_STREAM_SOCKET_EVENT, {
-                        v: 1, sourceMachineId, targetMachineId,
-                        ...(viewerSocketId ? { viewerSocketId } : {}),
-                        message: { kind: 'renew', startRequest: result.startRequest },
-                    });
-                }).catch(() => failRenewal('grant_refresh_failed'));
-            }, remainingMs / 2);
-        };
+        const renewal = createMachineLiveStreamGrantRenewal(clientInput, startRequest => {
+            transport.send(MACHINE_LIVE_STREAM_SOCKET_EVENT, {
+                v: 1, sourceMachineId, targetMachineId,
+                ...(viewerSocketId ? { viewerSocketId } : {}),
+                message: { kind: 'renew', startRequest },
+            });
+        }, failRenewal);
 
         let unsubscribe = () => {};
         const subscribe = () => transport.onEnvelope((raw) => {
@@ -269,7 +259,7 @@ export function useSimulatorRelayIngestion(
             if (parsed.data.sourceMachineId !== sourceMachineId || parsed.data.targetMachineId !== targetMachineId) return;
             if (parsed.data.message.kind === 'control' && parsed.data.message.control.streamId === streamId
                 && parsed.data.message.control.kind === 'grant_expiring') {
-                scheduleRenewal(parsed.data.message.control.expiresAtMs);
+                renewal.schedule(parsed.data.message.control.expiresAtMs);
             }
             // Viewer-side ack (SIM-P0-2): every delivered frame replenishes the server's bounded
             // in-flight window. The ack is the backpressure signal — without it the relay stops
@@ -300,19 +290,22 @@ export function useSimulatorRelayIngestion(
             if (parsed.data.message.kind === 'frame' && parsed.data.message.frame.streamId === streamId
                 && parsed.data.message.frame.payloadKind === 'metadata') {
                 latestRef.current.onMetadataFrame?.(parsed.data.message.frame);
+                if (event?.type === 'sideband') dispatch(event);
                 return;
             }
             if (event) {
-                if (event.type === 'error' || event.type === 'stopped') { ended = true; clearRenewal(); }
+                if (event.type === 'error' || event.type === 'stopped') { ended = true; renewal.close(); }
                 dispatch(event);
             }
         });
 
         const previousOpen = previousOpenRef.current;
-        const open = () => openMachineLiveStreamRelayClient({
+        const open = () => (latestRef.current.openRelay ?? openMachineLiveStreamRelayClient)({
             ...clientInput,
             onAuthorized: (request) => {
-                if (request.authorization) scheduleRenewal(request.authorization.payload.exp);
+                if (disposed || ended) return;
+                setAuthorization({ identityKey: streamIdentityKey, caps: request });
+                if (request.authorization) renewal.schedule(request.authorization.payload.exp);
             },
         });
         const completion = (async () => {
@@ -328,11 +321,11 @@ export function useSimulatorRelayIngestion(
                 if (disposed) { if (result.ok) stop(); return; }
                 if (result.ok) return;
                 ended = true;
-                clearRenewal();
-                dispatch({ type: 'error', reasonCode: result.reasonCode });
+                renewal.close();
+                dispatch({ type: 'error', ...createLiveStreamPlayerDiagnostic(result) });
             })
             .catch(() => {
-                if (!disposed) { ended = true; clearRenewal(); dispatch({ type: 'error', reasonCode: 'relay_open_failed' }); }
+                if (!disposed) { ended = true; renewal.close(); dispatch({ type: 'error', reasonCode: 'relay_open_failed' }); }
             })
             .finally(() => {
                 openSettled = true;
@@ -343,22 +336,26 @@ export function useSimulatorRelayIngestion(
         return () => {
             disposed = true;
             requestController.abort();
-            clearRenewal();
+            renewal.close();
             stop();
             // A late accepted capture needs its own final Stop before the carrier retires.
             if (openSettled) unsubscribe();
         };
-    }, [attempt, enabled, transport, serverId, simulatorId, sourceMachineId, targetMachineId, streamId, streamFamily, sourceId, sourceOccurrenceId]);
+    }, [attempt, enabled, transport, serverId, sessionId, simulatorId, sourceMachineId, targetMachineId, streamId, streamFamily, sourceId, sourceOccurrenceId]);
 
     const onFrameDecoded = React.useCallback(() => dispatch({ type: 'frame_decoded', streamId }), [streamId]);
+    const onDecoderFailure = React.useCallback((diagnostic: LiveStreamPlayerDiagnostic) => {
+        dispatch({ type: 'error', reasonCode: diagnostic.reasonCode });
+    }, []);
     const playerStatesBySimulatorId = React.useMemo<UseSimulatorRelayIngestionResult['playerStatesBySimulatorId']>(() => {
         // A suspended subscriber retains its exact stream's last frame. Never
         // project that frame under a different source while the surface is hidden.
         if (!retainPicture) return EMPTY_PLAYER_STATES;
-        return { [simulatorId]: { ...toSimulatorPreviewStreamState(state), onFrameDecoded } };
-    }, [retainPicture, streamIdentityKey, simulatorId, state, onFrameDecoded]);
+        return { [simulatorId]: { ...toSimulatorPreviewStreamState(state), onFrameDecoded, onDecoderRecoveryRequired: retry, onDecoderFailure } };
+    }, [retainPicture, streamIdentityKey, simulatorId, state, onFrameDecoded, retry, onDecoderFailure]);
 
-    return React.useMemo(() => ({ playerStatesBySimulatorId, retry }), [playerStatesBySimulatorId, retry]);
+    const negotiatedCaps = enabled && authorization?.identityKey === streamIdentityKey ? authorization.caps : null;
+    return React.useMemo(() => ({ playerStatesBySimulatorId, retry, negotiatedCaps }), [playerStatesBySimulatorId, retry, negotiatedCaps]);
 }
 
 export type { SimulatorRelayStreamState };

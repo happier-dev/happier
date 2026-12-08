@@ -1,3 +1,4 @@
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest, LightMyRequestResponse } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -60,10 +61,28 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         } finally { sink.mockRestore(); }
     }
 
+    it('keeps the pglite Home capture in one PostgreSQL statement', async () => {
+        const previous = process.env.HAPPIER_DB_PROVIDER;
+        process.env.HAPPIER_DB_PROVIDER = 'pglite';
+        const reads: string[] = [];
+        const stop = observePrismaRequests(db, { before: request => {
+            if (request.model === undefined && request.action.toLowerCase().includes('queryraw')
+                && JSON.stringify(request.args).includes('HomeSettings')) reads.push(request.action);
+        } });
+        try {
+            expect((await readHomeConfigSnapshot({})).record).toEqual({ revision: 0, values: {}, sealedSecrets: {} });
+            expect(reads).toHaveLength(1);
+        } finally {
+            stop();
+            if (previous === undefined) delete process.env.HAPPIER_DB_PROVIDER;
+            else process.env.HAPPIER_DB_PROVIDER = previous;
+        }
+    });
+
     it('uses one Home data read per real authenticated request, retaining fresh capture and epoch revocation', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         accounts.push(account.id);
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         apps.push(app);
         // Inject uses Fastify's own async resources, just like a real HTTP request.
@@ -85,6 +104,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         };
         const homeOps = measured.orm.filter(belongsToHome);
         const homeData = homeOps.filter(span => !['db.raw.$executeRaw', 'db.raw.$executeRawUnsafe', 'db.raw.$queryRaw'].includes(span.phase));
+        console.info('HOME_REQUEST_COST', JSON.stringify({ homeOps: homeOps.map(span => span.phase), totalOrm: measured.orm.length }));
         // This distinguishes a single joined read from the previous two model reads.
         expect(homeData.map(span => span.phase)).toHaveLength(1);
         expect(homeOps.length).toBeLessThanOrEqual(4);
@@ -119,13 +139,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
     it('reads the same overlay inside an existing transaction without opening another one', async () => {
         const measured = await measure(() => inReadSnapshot(tx => readHomeConfigEnvInTx(tx, {})));
         expect(measured.spans.filter(span => span.phase === 'db.transaction.attempt')).toHaveLength(1);
+        console.info('HOME_EXISTING_TX_COST', JSON.stringify(measured.orm.map(span => span.phase)));
         expect(measured.orm.length).toBeLessThanOrEqual(4);
     });
 
     it('keeps credential revocation fresher than the earlier Home capture', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         accounts.push(account.id);
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await inReadSnapshot(async tx => {
             await readHomeConfigEnvInTx(tx, {});
             await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });

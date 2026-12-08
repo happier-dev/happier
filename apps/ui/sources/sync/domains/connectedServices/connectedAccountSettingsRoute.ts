@@ -1,11 +1,12 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
-import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { QualifiedConnectedAccountIdSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { ConnectedAccountServiceIdentityV1Schema, QualifiedConnectedAccountIdSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginUiOpenConnectedAccountsRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { buildConnectedAccountPurposeSetupRoute, type ConnectedAccountPurposeSetupRequest } from './connectedAccountPurposeSetup';
 
 import {
+    getConnectedServiceRegistryIdentityFallback,
     getGeneratedLegacyConnectedServiceRegistryFallback,
     type ConnectedServiceRegistryEntry,
 } from './connectedServiceRegistry';
@@ -57,7 +58,7 @@ function findExactEntry(
     const qualifiedKey = buildQualifiedPluginContributionKey(service);
     return entries.find((entry) => {
         if (!entry.service) return false;
-        const parsed = PluginContributionIdentityV1Schema.safeParse(entry.service);
+        const parsed = ConnectedAccountServiceIdentityV1Schema.safeParse(entry.service);
         return parsed.success
             && buildQualifiedPluginContributionKey(parsed.data) === qualifiedKey;
     }) ?? null;
@@ -66,10 +67,18 @@ function findExactEntry(
 function resolvePublishedServiceEntry(
     entries: readonly ConnectedServiceRegistryEntry[],
     service: PluginContributionIdentityV1,
+    focus: ConnectedAccountSettingsRouteFocus | null,
+    intent?: 'nativeSetup',
 ): ConnectedServiceRegistryEntry | null {
     const projectedEntry = findExactEntry(entries, service);
     if (projectedEntry) {
         return projectedEntry;
+    }
+    // A native setup describes this exact qualified identity on its selected
+    // Machine. Passive UI renderer coverage is not admission for that read;
+    // identity metadata does not admit native execution or supply its form.
+    if (focus?.kind === 'account' || focus?.kind === 'group' || intent === 'nativeSetup' && focus === null) {
+        return getConnectedServiceRegistryIdentityFallback(service);
     }
     return getGeneratedLegacyConnectedServiceRegistryFallback(service);
 }
@@ -128,6 +137,11 @@ function resolveRouteFocus(params: Readonly<{
 
 /** Released ingress flag translated to the collection's setup request. */
 const CONNECTED_ACCOUNT_ADD_PARAM = 'add';
+const CONNECTED_ACCOUNT_CONFIGURE_PARAM = 'configure';
+
+export function readConnectedAccountConfigureRequest(params: Readonly<Record<string, unknown>>): boolean {
+    return readSingleRouteParam(params[CONNECTED_ACCOUNT_CONFIGURE_PARAM]) === '1';
+}
 
 /** Whether a service page was opened to add an account (`?add=1`). */
 export function readConnectedAccountAddRequest(params: Readonly<Record<string, unknown>>): boolean {
@@ -145,37 +159,33 @@ export function buildNewConnectedAccountPoolRoute(service: PluginContributionIde
     return buildConnectedAccountSettingsRoute(service, { kind: 'newPool' });
 }
 
+/** Invalid navigation input has no route; valid host and plugin identities share this owner. */
 export function buildConnectedAccountSettingsRoute(
     service: PluginContributionIdentityV1,
     focus: ConnectedAccountSettingsRouteFocus | null = null,
-    options: Readonly<{ add?: boolean }> = {},
+    options: Readonly<{ add?: boolean; configure?: boolean }> = {},
 ) {
-    const parsed = PluginContributionIdentityV1Schema.parse(service);
+    const parsed = ConnectedAccountServiceIdentityV1Schema.safeParse(service);
+    if (!parsed.success) return null;
     if (focus === null) {
-        if (options.add) return buildConnectedServiceSetupRoute({ kind: 'service', serviceKey: buildQualifiedPluginContributionKey(parsed) });
+        if (options.add) return buildConnectedServiceSetupRoute({ kind: 'service', serviceKey: buildQualifiedPluginContributionKey(parsed.data) });
         return {
             pathname: CONNECTED_ACCOUNTS_SETTINGS_ROUTE,
             params: {},
         } as const;
     }
-    const parsedFocus = focus.kind === 'account'
-            ? {
-                kind: 'account' as const,
-                accountId: QualifiedConnectedAccountIdSchema.parse(focus.accountId),
-            }
-            : focus.kind === 'group'
-                ? {
-                    kind: 'group' as const,
-                    groupId: ConnectedServiceAuthGroupIdSchema.parse(focus.groupId),
-                }
-                : { kind: 'newPool' as const };
+    const resolvedFocus = focus.kind === 'account' ? resolveRouteFocus({ accountId: focus.accountId })
+        : focus.kind === 'group' ? resolveRouteFocus({ groupId: focus.groupId })
+            : focus.kind === 'newPool' ? resolveRouteFocus({ newPool: '1' }) : null;
+    if (!resolvedFocus?.valid || !resolvedFocus.focus) return null;
+    const parsedFocus = resolvedFocus.focus;
     return {
         pathname: CONNECTED_ACCOUNT_SETTINGS_ROUTE,
         params: {
-            pluginId: parsed.pluginId,
-            localId: parsed.localId,
+            pluginId: parsed.data.pluginId,
+            localId: parsed.data.localId,
             ...(parsedFocus.kind === 'account'
-                ? { accountId: parsedFocus.accountId }
+                ? { accountId: parsedFocus.accountId, ...(options.configure ? { [CONNECTED_ACCOUNT_CONFIGURE_PARAM]: '1' } : {}) }
                 : {}),
             ...(parsedFocus.kind === 'group'
                 ? { groupId: parsedFocus.groupId }
@@ -224,6 +234,7 @@ export function resolveQualifiedConnectedAccountSettingsRoute(
         machineId?: unknown;
     }>,
     entries: readonly ConnectedServiceRegistryEntry[],
+    intent?: 'nativeSetup',
 ): ConnectedAccountSettingsRouteResolution | null {
     const pluginId = readSingleRouteParam(params.pluginId);
     const localId = readSingleRouteParam(params.localId);
@@ -243,12 +254,12 @@ export function resolveQualifiedConnectedAccountSettingsRoute(
     ) {
         return null;
     }
-    const parsed = PluginContributionIdentityV1Schema.safeParse({
+    const parsed = ConnectedAccountServiceIdentityV1Schema.safeParse({
         pluginId,
         localId,
     });
     if (!parsed.success) return null;
-    const entry = resolvePublishedServiceEntry(entries, parsed.data);
+    const entry = resolvePublishedServiceEntry(entries, parsed.data, focus.focus, intent);
     if (!entry) return null;
     return {
         service: parsed.data,
@@ -321,11 +332,11 @@ export function resolveConnectedAccountSettingsRoute(
         BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
             legacyServiceId.data
         ];
-    const service = PluginContributionIdentityV1Schema.safeParse(
+    const service = ConnectedAccountServiceIdentityV1Schema.safeParse(
         compatibility.service,
     );
     if (!service.success) return null;
-    const entry = resolvePublishedServiceEntry(entries, service.data);
+    const entry = resolvePublishedServiceEntry(entries, service.data, focus.focus);
     if (
         !entry
         || entry.legacyServiceId !== legacyServiceId.data

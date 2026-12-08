@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 
@@ -22,16 +23,123 @@ function parseJsonLines(raw: string): any[] {
 }
 
 describe('fake Claude CLI fixture', () => {
+  it('answers the legacy Claude launch-control probes without opening a conversation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-probes-'));
+    try {
+      const fixture = await createIsolatedFakeClaudeControlShim({ testDir: dir,
+        captureEnvironmentKeys: [], logFullStdin: false });
+      const probe = (args: string[]) => spawnSync(process.execPath, [fixture.executablePath, ...args], {
+        cwd: dir, env: process.env, input: '', encoding: 'utf8', timeout: 3_000,
+      });
+
+      const instructions = probe(['--append-system-prompt-file']);
+      expect(instructions.status, instructions.stderr).toBe(1);
+      expect(instructions.stderr).toContain("unknown option '--append-system-prompt-file'");
+      expect(instructions.stdout).toBe('');
+
+      const snapshot = probe(['--system-prompt-snapshot', 'happier-probe', '--version']);
+      expect(snapshot.status, snapshot.stderr).toBe(0);
+      expect(snapshot.stdout.trim()).toMatch(/^2\.\d+\.\d+ \(Claude Code\)$/);
+      await expect(readFile(fixture.logPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('emits the current native Review model contract from the review scenario', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-review-'));
+    try {
+      const fixture = await createIsolatedFakeClaudeControlShim({ testDir: dir,
+        captureEnvironmentKeys: [], logFullStdin: false, scenario: 'review-json' });
+      const input = JSON.stringify({ type: 'message', message: { role: 'user',
+        content: [{ type: 'text', text: 'Review this fixture.' }] } });
+      const result = spawnSync(process.execPath, [fixture.executablePath,
+        '--output-format', 'stream-json', '--input-format', 'stream-json'], {
+        cwd: dir, env: process.env, input: `${input}\n`, encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const assistant = parseJsonLines(result.stdout).find(event => event.type === 'assistant');
+      const review = ReviewModelOutputV1Schema.parse(JSON.parse(assistant?.message?.content[0]?.text));
+      expect(review).toMatchObject({ reviewOutcome: 'complete', questions: [], assumptions: [],
+        findings: [expect.objectContaining({ filePath: 'README.md' })] });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps runtime-continuity controls inside the child shim and gives each launch its own identity', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-continuity-shim-'));
+    try {
+      const releaseFile = join(dir, 'release');
+      await writeFile(releaseFile, 'release');
+      const fixture = await createIsolatedFakeClaudeControlShim({ testDir: dir,
+        captureEnvironmentKeys: [], logFullStdin: true, scenario: 'daemon-runtime-continuity',
+        runtimeContinuityReleaseFile: releaseFile });
+      const env = { ...process.env };
+      for (const key of Object.keys(env)) {
+        if (key.startsWith('HAPPIER_E2E_FAKE_CLAUDE_') || key.startsWith('HAPPY_E2E_FAKE_CLAUDE_')) delete env[key];
+      }
+      for (const marker of ['DAEMON_RUNTIME_CONTINUITY_HOLD_FIRST', 'DAEMON_RUNTIME_CONTINUITY_HOLD_SECOND']) {
+        const input = JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: marker }] } });
+        const result = spawnSync(process.execPath, [fixture.executablePath,
+          '--output-format', 'stream-json', '--input-format', 'stream-json'], {
+          cwd: dir, env, input: `${input}\n`, encoding: 'utf8',
+        });
+        expect(result.status, result.stderr).toBe(0);
+      }
+      const events = parseJsonLines(await readFile(fixture.logPath, 'utf8'));
+      const entered = events.filter(event => event.type === 'runtime_continuity_provider_effect_entered');
+      expect(entered).toHaveLength(2);
+      expect(new Set(entered.map(event => event.invocationId)).size).toBe(2);
+      expect(entered.map(event => event.userTextPreview)).toEqual([
+        'DAEMON_RUNTIME_CONTINUITY_HOLD_FIRST', 'DAEMON_RUNTIME_CONTINUITY_HOLD_SECOND',
+      ]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('publishes the causing assistant model and tool use before executing a Session MCP Action', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-mcp-order-'));
+    try {
+      const fixture = await createIsolatedFakeClaudeControlShim({ testDir: dir,
+        invocationId: 'mcp-event-order', captureEnvironmentKeys: [], logFullStdin: false });
+      const request = { requestId: 'mcp-order-request', actionId: 'actions.policy.get', input: { profiles: true } };
+      const input = JSON.stringify({ type: 'message', message: { role: 'user', content: [
+        { type: 'text', text: `SESSION_MCP_ACTION_JSON:${JSON.stringify(request)}` },
+      ] } });
+      const env = { ...process.env };
+      // Installed vendor processes can start without the test runner's preload.
+      delete env.NODE_OPTIONS;
+      delete env.HAPPIER_SESSION_MCP_CONTEXT_FILE;
+      const result = spawnSync(process.execPath, [fixture.executablePath,
+        '--output-format', 'stream-json', '--input-format', 'stream-json'], {
+        cwd: dir, env, input: `${input}\n`, encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const events = parseJsonLines(await readFile(fixture.logPath, 'utf8'));
+      const invocation = events.findIndex(event => event.type === 'session_mcp_action_result'
+        && event.requestId === request.requestId);
+      expect(invocation).toBeGreaterThanOrEqual(0);
+      expect(events[invocation]?.result).toMatchObject({ ok: false, errorCode: 'action_transport_unavailable' });
+      expect(events.slice(0, invocation)).toContainEqual(expect.objectContaining({
+        type: 'sdk_stdout', messageType: 'assistant',
+      }));
+      expect(parseJsonLines(result.stdout).find(event => event.type === 'assistant')).toMatchObject({
+        message: { model: 'fake-claude', content: [{ type: 'tool_use',
+          name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }] },
+      });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('uses scenario-owned controls when the parent fake-control environment is filtered', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-shim-'));
     try {
       const ambientHome = join(dir, 'ambient-home');
       await mkdir(ambientHome, { recursive: true });
+      const startupInstructionsPath = join(dir, 'startup-instructions.txt');
+      const startupInstructions = 'SCENARIO_OWNED_STARTUP_INSTRUCTIONS';
+      await writeFile(startupInstructionsPath, startupInstructions);
       const fixture = await createIsolatedFakeClaudeControlShim({
         testDir: dir,
         invocationId: 'isolated-invocation',
         captureEnvironmentKeys: ['ANTHROPIC_API_KEY'],
         logFullStdin: true,
+        captureStartupInstructions: true,
       });
       const marker = 'ISOLATED_FAKE_CLAUDE_STDIN';
       const input = JSON.stringify({
@@ -51,7 +159,8 @@ describe('fake Claude CLI fixture', () => {
 
       const res = spawnSync(
         process.execPath,
-        [fixture.executablePath, '--output-format', 'stream-json', '--input-format', 'stream-json'],
+        [fixture.executablePath, '--output-format', 'stream-json', '--input-format', 'stream-json',
+          '--append-system-prompt-file', startupInstructionsPath],
         {
           cwd: dir,
           env: filteredParentEnv,
@@ -61,8 +170,10 @@ describe('fake Claude CLI fixture', () => {
       );
 
       expect(res.status).toBe(0);
+      await rm(startupInstructionsPath);
       const events = parseJsonLines(await readFile(fixture.logPath, 'utf8'));
       expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'startup_instructions', invocationId: 'isolated-invocation', text: startupInstructions }),
         expect.objectContaining({
           type: 'invocation',
           invocationId: 'isolated-invocation',
@@ -457,6 +568,113 @@ describe('fake Claude CLI fixture', () => {
       expect(providerPrompts.some((prompt) => prompt.includes('current-ui:issue-a:open-b'))).toBe(true);
       expect(providerPrompts.some((prompt) => prompt.includes('"errorCode":"stale_surface"'))).toBe(true);
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('acknowledges each submitted prompt the way the real CLI does with --replay-user-messages', async () => {
+    // Real Claude Code 2.1.319 stream-json (.project/tmp/P03-SESSION-BACKLOG/l6-real-claude-*.jsonl):
+    // command_lifecycle started + the replayed user row carry the submitted uuid, and the result names it.
+    // The Claude runtime admits a send only on one of these receipts.
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-replay-'));
+    try {
+      const fixturePath = resolve(process.cwd(), 'src/fixtures/fake-claude-code-cli.cjs');
+      const uuid = '11111111-2222-4333-8444-555555555555';
+      const input = JSON.stringify({ type: 'user', uuid, session_id: '', parent_tool_use_id: null,
+        message: { role: 'user', content: 'hello' } });
+      const res = spawnSync(process.execPath, [fixturePath, '--output-format', 'stream-json', '--input-format', 'stream-json',
+        '--replay-user-messages'], {
+        cwd: dir,
+        env: { ...process.env, HAPPIER_E2E_FAKE_CLAUDE_LOG: join(dir, 'fake-claude.jsonl') },
+        input: `${input}\n`,
+        encoding: 'utf8',
+      });
+      expect(res.status).toBe(0);
+      const rows = parseJsonLines(res.stdout);
+      expect(rows.filter((row) => row?.type === 'command_lifecycle' && row.state === 'started' && row.command_uuid === uuid)).toHaveLength(1);
+      expect(rows.filter((row) => row?.type === 'user' && row.uuid === uuid && row.isReplay === true)).toHaveLength(1);
+      expect(rows.filter((row) => row?.type === 'result')).toEqual([expect.objectContaining({ user_message_uuids: [uuid], user_message_uuid: uuid })]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('acknowledges prompt custody before awaiting UserPromptSubmit and generates only after its reply', async () => {
+    // Real Claude Code 2.1.319 (.project/tmp/P03-CLAUDE-RESUME/run1.json): after initialize registers a
+    // UserPromptSubmit callback, each prompt produces control_request hook_callback (exact prompt, session id,
+    // transcript path) before system:init, and the transcript gains exactly one user row with that text.
+    // Happier publishes the provider session id (and so resumes) only on this proof.
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-hook-callback-'));
+    const configDir = join(dir, 'claude-config');
+    const fixturePath = resolve(process.cwd(), 'src/fixtures/fake-claude-code-cli.cjs');
+    const prompt = 'remember HOOK_CALLBACK_PROMPT';
+    const uuid = '11111111-2222-4333-8444-555555555555';
+    const child = spawn(process.execPath, [fixturePath, '--output-format', 'stream-json', '--input-format', 'stream-json',
+      '--replay-user-messages'], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        CLAUDE_CONFIG_DIR: configDir,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG: join(dir, 'fake-claude.jsonl'),
+        HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: 'hook-session-1',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const rows: any[] = [];
+    let buffered = '';
+    const waiters: Array<() => void> = [];
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      buffered += chunk;
+      const lines = buffered.split('\n');
+      buffered = lines.pop() ?? '';
+      rows.push(...parseJsonLines(lines.join('\n')));
+      for (const wake of waiters.splice(0)) wake();
+    });
+    const exited = new Promise<number | null>((resolveExit) => child.once('exit', (code) => resolveExit(code)));
+    const waitForRow = async (predicate: (row: any) => boolean): Promise<any> => {
+      for (;;) {
+        const found = rows.find(predicate);
+        if (found) return found;
+        await new Promise<void>((wake) => waiters.push(wake));
+      }
+    };
+    try {
+      child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'init-1', request: {
+        subtype: 'initialize', hooks: { UserPromptSubmit: [{ hookCallbackIds: ['happier-session-hook'] }] } } })}\n`);
+      child.stdin.write(`${JSON.stringify({ type: 'user', uuid, session_id: '', parent_tool_use_id: null,
+        message: { role: 'user', content: [{ type: 'text', text: prompt }] } })}\n`);
+
+      const hookRequest = await waitForRow((row) => row?.type === 'control_request' && row.request?.subtype === 'hook_callback');
+      // The host can publish the accepted Turn while this callback is held.
+      // Waiting for the callback before acknowledging custody deadlocks that publication.
+      expect(rows).toContainEqual(expect.objectContaining({ type: 'command_lifecycle', state: 'started', command_uuid: uuid }));
+      expect(hookRequest.request).toEqual(expect.objectContaining({
+        callback_id: 'happier-session-hook',
+        input: expect.objectContaining({
+          hook_event_name: 'UserPromptSubmit',
+          prompt,
+          session_id: 'hook-session-1',
+          transcript_path: expect.stringContaining('hook-session-1.jsonl'),
+        }),
+      }));
+      // Generation waits for the host's reply, as the real CLI does.
+      await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+      expect(rows.some((row) => row?.type === 'assistant' || row?.type === 'result')).toBe(false);
+
+      child.stdin.write(`${JSON.stringify({ type: 'control_response', response: {
+        subtype: 'success', request_id: hookRequest.request_id, response: {} } })}\n`);
+      await waitForRow((row) => row?.type === 'result');
+      child.stdin.end();
+      expect(await exited).toBe(0);
+      expect(rows.filter((row) => row?.type === 'command_lifecycle' && row.command_uuid === uuid)).toHaveLength(1);
+
+      const transcript = parseJsonLines(await readFile(hookRequest.request.input.transcript_path, 'utf8'));
+      const userRows = transcript.filter((row) => row?.type === 'user'
+        && JSON.stringify(row.message?.content).includes('HOOK_CALLBACK_PROMPT'));
+      expect(userRows).toHaveLength(1);
+    } finally {
+      if (child.exitCode === null) child.kill();
       await rm(dir, { recursive: true, force: true });
     }
   });

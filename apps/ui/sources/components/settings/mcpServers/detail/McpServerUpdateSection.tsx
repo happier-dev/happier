@@ -12,7 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -50,7 +50,7 @@ export const McpServerUpdateSection = React.memo(
     props: Readonly<{
       testID: string;
       update: Update;
-      secrets: SavedSecret[];
+      secrets: readonly SavedSecretName[];
       scope: AccountSettingsScope | null;
     }>,
   ) {
@@ -144,7 +144,7 @@ function UpdateReview(
     testID: string;
     review: Ready;
     update: Update;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope: AccountSettingsScope | null;
     applyFailed: boolean;
     applying: boolean;

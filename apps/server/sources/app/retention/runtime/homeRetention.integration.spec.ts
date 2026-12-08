@@ -164,7 +164,7 @@ describe("Home retention", () => {
             await new Promise((resolve) => setTimeout(resolve, 150));
             expect(await db.homeAdministrationEvent.count()).toBe(2);
 
-            await storeRules(owner, { [ENABLED]: true, [EVENTS_MODE]: "delete_older_than", [EVENTS_DAYS]: 30 });
+            await storeRules(owner, { [ENABLED]: true, HAPPIER_SERVER_RETENTION__DRY_RUN: false, [EVENTS_MODE]: "delete_older_than", [EVENTS_DAYS]: 30 });
             await waitFor(async () => (await db.homeAdministrationEvent.count({ where: { action: "home.claim" } })) === 0);
             // The audit rows of the write itself are recent and stay.
             expect(await db.homeAdministrationEvent.count()).toBeGreaterThan(0);

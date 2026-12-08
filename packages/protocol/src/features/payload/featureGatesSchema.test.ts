@@ -1,10 +1,54 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_BUG_REPORTS_CAPABILITIES } from './capabilities/bugReportsCapabilities.js';
+import { VoiceCapabilitiesSchema } from './capabilities/voiceCapabilities.js';
 import { readServerEnabledBit } from '../serverEnabledBit.js';
 import { FeaturesResponseSchema } from './featuresResponseSchema.js';
 
 describe('FeatureGatesSchema', () => {
+  it('keeps Cloud feature gates independent and defaults older Home responses to off', () => {
+    const olderHome = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+    expect(readServerEnabledBit(olderHome, 'happierCloud.hostLinks')).toBe(false);
+
+    const mixed = FeaturesResponseSchema.parse({
+      features: { happierCloud: { hostLinks: { enabled: 'true' }, publishToCommunity: { enabled: true } } },
+      capabilities: {},
+    });
+    expect(readServerEnabledBit(mixed, 'happierCloud.hostLinks')).toBe(false);
+    expect(readServerEnabledBit(mixed, 'happierCloud.publishToCommunity')).toBe(true);
+  });
+
+  it('negotiates compact Usage delivery only on an explicit valid Home bit', () => {
+    const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
+    expect(readServerEnabledBit(parse({ usage: { compactBatch: { enabled: true } } }), 'usage.compactBatch')).toBe(true);
+    for (const features of [{}, { usage: { compactBatch: { enabled: false } } },
+      { usage: { compactBatch: { enabled: 'yes' } } }, { usage: false }]) {
+      expect(readServerEnabledBit(parse(features), 'usage.compactBatch')).toBe(false);
+    }
+  });
+
+  it('reads paid plans only on an explicit valid Home bit, apart from plans itself', () => {
+    const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
+    const selling = parse({ plans: { enabled: true, paid: { enabled: true } } });
+    expect(readServerEnabledBit(selling, 'plans')).toBe(true);
+    expect(readServerEnabledBit(selling, 'plans.paid')).toBe(true);
+    // A Home with limits to show and nothing to sell, an older Home, and a malformed child bit.
+    for (const features of [{ plans: { enabled: true } }, { plans: { enabled: true, paid: { enabled: false } } },
+      { plans: { enabled: true, paid: { enabled: 'yes' } } }]) {
+      expect(readServerEnabledBit(parse(features), 'plans')).toBe(true);
+      expect(readServerEnabledBit(parse(features), 'plans.paid')).toBe(false);
+    }
+    expect(readServerEnabledBit(parse({}), 'plans.paid')).toBe(false);
+  });
+
+  it('negotiates Code Mode only on an explicit valid support bit', () => {
+    const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
+    expect(readServerEnabledBit(parse({ sessions: { enabled: true, codeMode: { enabled: true } } }), 'sessions.codeMode')).toBe(true);
+    for (const features of [{}, { sessions: { enabled: true } }, { sessions: { enabled: true, codeMode: { enabled: 'true' } } }]) {
+      expect(readServerEnabledBit(parse(features), 'sessions.codeMode')).toBe(false);
+    }
+  });
+
   it('negotiates Artifact query hints only on an explicit valid support bit', () => {
     const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
     expect(readServerEnabledBit(parse({ artifacts: { queryHints: { enabled: true } } }), 'artifacts.queryHints')).toBe(true);
@@ -401,6 +445,27 @@ describe('FeatureGatesSchema', () => {
 
     expect(readServerEnabledBit(parsed, 'sharing.pendingQueueV2')).toBe(true);
     expect(readServerEnabledBit(parsed, 'sharing.pendingDeliveryState')).toBe(false);
+  });
+
+  const voiceProviderCases = [
+    ['hosted_realtime_bridge', 'hosted_realtime_bridge'],
+    ['elevenlabs', 'elevenlabs'],
+    ['future_voice_provider', null],
+    [42, null],
+  ] as const;
+
+  it.each(voiceProviderCases)('decodes Voice capability provider %s', (provider, expected) => {
+    expect(VoiceCapabilitiesSchema.parse({ configured: true, provider }).provider).toBe(expected);
+  });
+
+  it.each(voiceProviderCases)('decodes Voice provider %s in the /v1/features response', (provider, expected) => {
+    const parsed = FeaturesResponseSchema.parse({
+      features: { voice: { enabled: true, happierVoice: { enabled: true } } },
+      capabilities: { voice: { configured: true, requested: true, provider } },
+    });
+
+    expect(parsed.capabilities.voice).toMatchObject({ configured: true, requested: true, provider: expected });
+    expect(readServerEnabledBit(parsed, 'voice.happierVoice')).toBe(true);
   });
 
   it('treats missing voice enabled bits as disabled (and does not crash parsing)', () => {

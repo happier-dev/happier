@@ -1,0 +1,229 @@
+import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { parseParenIdentifier } from '@happier-dev/session-core/tools';
+
+import { getPermissionFooterCopy } from '@/agents/catalog/permissionUiCopy';
+import { t } from '@/text';
+import { resolveSessionPermissionAnswerPolicy, resolveSessionPermissionAnswers, supportsSessionPermissionPersistence,
+    type resolveSessionPermissionBehavior } from './sessionPermissionAnswers';
+
+export type SessionPermissionChoice = Readonly<{
+    id: string;
+    label: string;
+    decision?: NativePermissionChoicesV1['choices'][number]['decision'];
+    scope?: NativePermissionChoicesV1['choices'][number]['scope'];
+    rulePreview?: string;
+    allowsFeedback?: boolean;
+    availability?: NativePermissionChoiceAvailabilityV1;
+    followUp?: NonNullable<NativePermissionChoicesV1['choices'][number]['followUp']>;
+    response: Omit<SessionPermissionRespondRpcParamsV1, 'id' | 'turnId' | 'answers'>;
+    catalog?: Readonly<{ identity: ResolvedMcpToolIdentityV1; source?: string }>;
+}>;
+
+/** Project retained boolean answers into the Action's decision or native choice. */
+export function buildSessionPermissionChoiceActionAnswer({ response, allowsFeedback }: SessionPermissionChoice, feedback?: string) {
+    const { approved, ...answer } = response;
+    if (answer.nativeChoice && allowsFeedback === true && feedback !== undefined) {
+        return { ...answer, nativeChoice: { ...answer.nativeChoice, feedback } };
+    }
+    if (answer.nativeChoice || answer.decision !== undefined || approved === undefined) return answer;
+    return { ...answer, decision: approved ? 'allow' as const : 'deny' as const };
+}
+
+/** The same option kind drives permission presentation and automatic plain decisions. */
+export function getSessionPermissionChoiceKind(choice: Pick<SessionPermissionChoice, 'decision' | 'scope' | 'response'>):
+    'approve' | 'approve_for_session' | 'deny' | 'stop' {
+    const decision = choice.decision ?? choice.response.decision;
+    if (decision === 'denied') return 'deny';
+    if (decision === 'abort') return 'stop';
+    return choice.scope === 'once' ? 'approve' : 'approve_for_session';
+}
+
+export function isRefusingPermissionChoice(choice: Pick<SessionPermissionChoice, 'decision' | 'scope' | 'response'>): boolean {
+    const kind = getSessionPermissionChoiceKind(choice);
+    return kind === 'deny' || kind === 'stop';
+}
+
+const SCOPE_BREADTH: Readonly<Record<NonNullable<SessionPermissionChoice['scope']>, number>> = { once: 0, session: 1, localPersistent: 2 };
+
+/**
+ * The one primary: the narrowest-scope allow the viewer can choose (once before session before always).
+ * Ties keep the agent's order. A refusal is never primary, and a choice with no scope is never chosen over one.
+ */
+export function selectPrimaryPermissionChoice(choices: readonly SessionPermissionChoice[]): string | null {
+    let primary: SessionPermissionChoice | null = null;
+    for (const choice of choices) {
+        if (choice.scope === undefined || isRefusingPermissionChoice(choice) || choice.availability?.allowed === false) continue;
+        if (primary?.scope === undefined || SCOPE_BREADTH[choice.scope] < SCOPE_BREADTH[primary.scope]) primary = choice;
+    }
+    return primary?.id ?? null;
+}
+
+/**
+ * The choices' names on a compact surface (the notch's pills): a grant is named by the scope it grants, never
+ * by the producer's rule text, which a pill would cut mid-scope. Two lasting grants are told apart by what each
+ * saves: the tool catalog's (every session) or the producer's own (here). Names that would still repeat keep
+ * the producer's words. Callers keep `choice.label` as the accessible name so the full consequence is read.
+ */
+export function resolveSessionPermissionChoiceShortLabels(choices: readonly SessionPermissionChoice[]): ReadonlyMap<string, string> {
+    const lasting = choices.filter(choice => choice.scope === 'localPersistent' && !isRefusingPermissionChoice(choice));
+    const short = (choice: SessionPermissionChoice): string => {
+        if (isRefusingPermissionChoice(choice)) return choice.label;
+        if (choice.scope === 'session') return t('capabilities.session.ask.allowSession');
+        if (choice.scope !== 'localPersistent') return choice.label;
+        if (lasting.length === 1) return t('settingsDesktop.overlay.notchAlwaysAllow');
+        return t(choice.catalog ? 'settingsDesktop.overlay.notchAlwaysAllowEverywhere' : 'settingsDesktop.overlay.notchAlwaysAllowHere');
+    };
+    const labels = choices.map(choice => [choice.id, short(choice)] as const);
+    const counts = new Map<string, number>();
+    for (const [, label] of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return new Map(labels.map(([id, label], index) => [id, (counts.get(label) ?? 0) > 1 ? choices[index]!.label : label]));
+}
+
+/** Yes grants this occurrence; No prefers Deny, otherwise the offered Stop. */
+export function selectSessionPermissionChoiceForDecision(
+    choices: readonly SessionPermissionChoice[],
+    decision: 'approved' | 'denied',
+): SessionPermissionChoice | undefined {
+    let stop: SessionPermissionChoice | undefined;
+    for (const choice of choices) {
+        if (choice.availability?.allowed === false) continue;
+        const kind = getSessionPermissionChoiceKind(choice);
+        if (decision === 'approved') {
+            if (choice.decision === 'approved' && choice.scope === 'once') return choice;
+        } else {
+            if (kind === 'deny') return choice;
+            if (kind === 'stop') stop ??= choice;
+        }
+    }
+    return stop;
+}
+
+/** Catalog consent is available only for the existing external, persistent request scope. */
+export function canPersistSessionMcpPermission(input: Readonly<{
+    identity?: ResolvedMcpToolIdentityV1 | null; source?: string; canWriteCatalog: boolean;
+}>): boolean {
+    return input.canWriteCatalog && Boolean(input.identity && input.identity.server !== 'happier')
+        && supportsSessionPermissionPersistence(input.source);
+}
+
+/** The Session's choices, shared by its transcript and every permission presenter. */
+type SessionPermissionChoicesInput = Readonly<{
+    toolName: string;
+    toolInput?: unknown;
+    source?: string;
+    suggestions?: unknown;
+    mcpTool?: ResolvedMcpToolIdentityV1;
+    canWriteCatalog?: boolean;
+    permissionBehavior?: ReturnType<typeof resolveSessionPermissionBehavior>;
+    /** Retained transcript content is decoded at this presentation boundary. */
+    nativeChoices?: unknown;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
+}>;
+
+/** The producer's words, in the sentence case every Happier label uses (an ACP agent may name its options in lowercase). */
+function toSentenceCase(label: string): string {
+    const first = label.charAt(0);
+    return first === first.toLocaleLowerCase() && first !== first.toLocaleUpperCase()
+        ? first.toLocaleUpperCase() + label.slice(1) : label;
+}
+
+export function resolveSessionPermissionChoices(input: SessionPermissionChoicesInput): readonly SessionPermissionChoice[] {
+    if (input.nativeChoices !== undefined) {
+        const native = NativePermissionChoicesV1Schema.safeParse(input.nativeChoices);
+        if (!native.success) return [];
+        const { requirementId, choices } = native.data;
+        const availability = new Map(input.nativeChoiceAvailability?.map(value => [value.choiceId, value]));
+        const hasCatalogOffer = input.mcpTool && choices.some(choice => choice.followUp && choice.scope === 'localPersistent');
+        const grants: SessionPermissionChoice[] = [];
+        const refusals: SessionPermissionChoice[] = [];
+        for (const choice of choices) {
+            const sessionToolOffer = hasCatalogOffer && choice.scope === 'session'
+                && (choice.decision === 'approved_for_session'
+                    || (choice.response.allowedTools?.length === 1 && choice.response.allowedTools[0] === input.toolName));
+            const label = sessionToolOffer ? t('capabilities.session.ask.allowSession') : toSentenceCase(choice.label);
+            const projected: SessionPermissionChoice = {
+                id: choice.id, label, decision: choice.decision, scope: choice.scope,
+                ...(choice.rulePreview !== undefined ? { rulePreview: choice.rulePreview } : {}),
+                ...(choice.allowsFeedback !== undefined ? { allowsFeedback: choice.allowsFeedback } : {}),
+                ...(choice.followUp !== undefined ? { followUp: choice.followUp } : {}),
+                ...(choice.followUp && input.mcpTool ? { catalog: { identity: input.mcpTool, source: input.source } } : {}),
+                ...(availability.has(choice.id) ? { availability: availability.get(choice.id)! } : {}),
+                response: { nativeChoice: { requirementId, choiceId: choice.id } },
+            };
+            const group = isRefusingPermissionChoice(projected) ? refusals : grants;
+            group.push(projected);
+        }
+        return grants.concat(refusals);
+    }
+    return resolveStoredSessionPermissionChoices(input);
+}
+
+/** C6 frozen reader for stored occurrences predating producer-owned choices. */
+function resolveStoredSessionPermissionChoices(input: SessionPermissionChoicesInput): readonly SessionPermissionChoice[] {
+    const { toolName, permissionBehavior } = input;
+    const policy = resolveSessionPermissionAnswerPolicy({ permissionBehavior, suggestions: input.suggestions });
+    const answers = resolveSessionPermissionAnswers({ toolName, protocol: policy.protocol, source: input.source });
+    const deny: SessionPermissionChoice = { id: 'deny', label: t('common.no'), response: { approved: false, decision: 'denied' } };
+    if (!answers.includes('allowOnce')) return [deny];
+    const copy = getPermissionFooterCopy(permissionBehavior?.promptProtocol);
+    if (copy.protocol === 'unavailable') return [deny];
+    const choices: SessionPermissionChoice[] = [{ id: 'allow', label: t('settingsDesktop.overlay.notchAllowOnce'), scope: 'once',
+        response: { approved: true, ...(copy.protocol === 'codexDecision' ? { decision: 'approved' as const } : {}) } }];
+    const persistent = supportsSessionPermissionPersistence(input.source);
+    if (copy.protocol === 'codexDecision') {
+        const raw = input.toolInput && typeof input.toolInput === 'object' ? input.toolInput as Record<string, unknown> : {};
+        const amendment = raw.proposedExecpolicyAmendment ?? raw.proposed_execpolicy_amendment;
+        const command = Array.isArray(amendment) ? amendment.filter((part): part is string => typeof part === 'string' && part.length > 0) : [];
+        if (persistent && permissionBehavior?.footer?.supportsExecPolicyAmendment === true && command.length > 0) {
+            choices.push({ id: 'allow_execpolicy', label: t(copy.yesAlwaysAllowCommandKey),
+                response: { approved: true, decision: 'approved_execpolicy_amendment', execPolicyAmendment: { command } } });
+        }
+        if (answers.includes('allowForSession')) choices.push({ id: 'always_allow', label: t(copy.yesForSessionKey),
+            response: { approved: true, decision: 'approved_for_session' } });
+    } else {
+        if (persistent && ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(toolName)) {
+            choices.push({ id: 'allow_all_edits', label: t(copy.yesAllowAllEditsKey), response: {
+                approved: true, mode: 'acceptEdits',
+                ...(policy.usePermissionUpdates ? { updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] } : {}),
+            } });
+        }
+        const toolRule = (id: SessionPermissionChoice['id'], label: string, identifier: string) => {
+            const parsed = parseParenIdentifier(identifier);
+            choices.push({ id, label, response: { approved: true, allowedTools: [identifier],
+                ...(policy.usePermissionUpdates ? { updatedPermissions: [{ type: 'addRules',
+                    rules: [parsed ? { toolName: parsed.name, ...(parsed.spec ? { ruleContent: parsed.spec } : {}) } : { toolName: identifier }],
+                    behavior: 'allow', destination: 'session' }] } : {}),
+            } });
+        };
+        if (answers.includes('allowForSession')) {
+            toolRule('always_allow', `${t(copy.yesForToolKey)} ${toolName}`, toolName);
+            const command = extractShellCommand(input.toolInput);
+            if (['bash', 'execute', 'shell'].includes(toolName.toLowerCase()) && command && isBroadShellGrantEligible(command)) {
+                const [cmd, sub] = command.trim().split(/\s+/).filter(Boolean);
+                if (cmd && sub && !sub.startsWith('-') && ['git', 'npm', 'yarn', 'pnpm', 'cargo', 'docker', 'kubectl', 'gh', 'brew'].includes(cmd)) {
+                    toolRule('allow_subcommand', `${t('claude.permissions.yesForSubcommand')} (${cmd} ${sub})`, `${toolName}(${cmd} ${sub}:*)`);
+                }
+                if (cmd) toolRule('allow_command', `${t('claude.permissions.yesForCommandName')} (${cmd})`, `${toolName}(${cmd}:*)`);
+            }
+        }
+    }
+    const sessionGrant = choices.find(choice => choice.id === 'always_allow');
+    if (sessionGrant && input.mcpTool && canPersistSessionMcpPermission({ identity: input.mcpTool,
+        source: input.source, canWriteCatalog: input.canWriteCatalog === true })) {
+        choices.push({ id: 'mcp_always_allow', label: t('capabilities.session.toolAsk.alwaysAllow'),
+            response: sessionGrant.response, catalog: { identity: input.mcpTool, source: input.source } });
+    }
+    choices.push(deny, { id: 'stop', label: t(copy.stopKey), response: { approved: false,
+        decision: permissionBehavior?.footer?.stopHandling === 'denyOnly' ? 'denied' : 'abort' } });
+    return choices;
+}
+
+/** Existing Session rule eligibility, also used to recognize its selected grants. */
+export function isBroadShellGrantEligible(command: string): boolean {
+    const trimmed = command.trim();
+    return trimmed.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed) && !/^unset(?:\s|$)/.test(trimmed)
+        && !/[;&|<>`\r\n]/.test(trimmed) && !trimmed.includes('$(');
+}

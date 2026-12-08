@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { MULTI_PANE_MAIN_COLUMN_TEST_ID } from './multiPaneTestIds';
 import { Animated, Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ResolvedPaneLayout } from './paneBreakpoints';
@@ -10,36 +12,59 @@ import {
     useModalPanePresentation,
 } from './ModalPaneBoundary';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useOptionalRetainedPresentationSlotsStore } from '@/components/ui/presentation/retainedPresentationSlots';
 import type { FocusReturnMutableRef } from '@/keyboard/focusReturn';
 import { ESCAPE_LAYER_PRIORITIES } from '@/keyboard/escape';
 import { t } from '@/text';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { resolvePaneSurfaceMaterial } from './paneSurfaceMaterial';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { RetainedPanelSurface } from './RetainedPanelSurface';
 import { DEFAULT_DETAILS_MIN_PX, DEFAULT_RIGHT_MIN_PX, DEFAULT_SESSION_MIN_PX, DEFAULT_SESSION_WIDTH_PX } from './paneBreakpoints';
 import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
-import { PaneMainBodyPresentationContext, PaneMainComposerReporterContext } from './paneMainComposerAnchor';
+import { PaneMainBodyPresentationContext, PaneMainComposerReporterContext, PaneMainTopReporterContext } from './paneMainComposerAnchor';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
-import { appShellColumnPlaneColor } from '@/components/navigation/shell/appRail/appShellColumnSurface';
+import { APP_SHELL_SHEET_INSET_PX, APP_SHELL_SHEET_RADIUS_PX, AppShellMaterialPlane, AppShellSheetCorners, useAppShellCanvasCoat } from '@/components/navigation/shell/appShellMaterialPlane';
+import type { AppShellPanelDivider } from '@/components/navigation/shell/appShellTail';
+import { LinearGradient } from 'expo-linear-gradient';
+import { parseThemeColor } from '@/theme/parseThemeColor';
+import type { RightPaneSurface } from '@/components/appShell/panes/rightPanePlacement';
 
 // A pane floating over the main content (overlay presentation) rounds the one edge that shows.
 const PANE_OVERLAY_CORNER_RADIUS_PX = 16;
-// The soft scrim (Details over the transcript while the side column stays, lab FB1) is the theme's soft
-// scrim at a share of its strength: the page reads as behind, not shut.
+// The soft scrim (Details over the transcript while the side column stays, labs FB1 and browser Q) is the
+// theme's canvas veil at a share of its strength: the covered transcript fades toward the canvas, so the
+// strip left showing reads as behind, not shut, and never as crisp text cut mid-word.
 const SOFT_SCRIM_SHARE = 0.6;
 // The pre-boundary Escape owner closes Details before Right when both docked
 // columns are present. Keep that user-visible precedence inside the one pane
 // layer rather than relying on hook registration order.
 const DOCKED_DETAILS_ESCAPE_PRIORITY = ESCAPE_LAYER_PRIORITIES.pane + 1;
 const NOOP = () => {};
+const CLAIM_PAGE_PRESS = () => true;
+
+/**
+ * Web: moves a pane column on the compositor (transform, opacity, clip), never through its layout, so the
+ * page beside it is laid out once per open or close instead of on every frame. A new motion replaces the
+ * running one; callers pass where it is now as the first keyframe to retarget from there.
+ */
+function animateWebPaneColumn(element: HTMLElement, keyframes: Keyframe[], durationMs: number): Animation {
+    for (const running of element.getAnimations()) running.cancel();
+    return element.animate(keyframes, { duration: durationMs, easing: motionTokens.easingCss.standard, fill: 'forwards' });
+}
 
 export type MultiPaneHostProps = Readonly<{
     main: React.ReactNode;
     hideMain?: boolean;
+    /**
+     * The main column's page owns what Details shows (a list whose entry is open beside it). While Details is
+     * docked, that page stays presented even when its list column is hidden: its detail is on screen.
+     */
+    mainOwnsDetails?: boolean;
     mirrored?: boolean;
     detailsClosable?: boolean;
     mainDrawerOpen?: boolean;
@@ -54,6 +79,9 @@ export type MultiPaneHostProps = Readonly<{
     onResetRightDockWidthPx?: () => void;
     onResetDetailsDockWidthPx?: () => void;
     rightPane: React.ReactNode | null;
+    /** Each retained body keeps its key and parent as its column changes. */
+    rightSurfaces?: readonly RightPaneSurface[];
+    onCloseMainSurface?: () => void;
     /** The right pane presents inside the main column, above its composer (lab AR1 EFv). */
     rightInMain?: boolean;
     detailsPane: React.ReactNode | null;
@@ -77,12 +105,22 @@ export type MultiPaneHostProps = Readonly<{
      * the context, so main is only quieted, not shaded (details lab 2, Q1).
      */
     detailsScrim?: 'standard' | 'soft';
+    /** The details overlay floats over a page that stays live: no scrim, and the page keeps focus and presses. */
+    detailsOverPage?: boolean;
+    /**
+     * An overlay pane fills its whole region (a phone): nothing of the page shows beside it, so it is the page, not a
+     * sheet floating over one (an open pane retained across a resize to phone width reads as the pushed page).
+     */
+    overlayFillsRegion?: boolean;
     /**
      * Set when the shell stands this page's right panel on the canvas (calm-shell R4-2): while docked
      * the right column renders in `host`, beside the page sheet, and `hidden` while this page is not on
      * screen. The column keeps one mounted instance whichever place it stands in.
      */
-    rightTail?: Readonly<{ host: HTMLElement | null; hidden: boolean }>;
+    /** The canvas tail the docked right column stands in, drawn while `focus` says its page is focused. */
+    rightTail?: Readonly<{ host: HTMLElement | null; focus: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }> }>;
+    /** How the docked right panel, joined to the page, is divided from it (R11-3); a hairline by default. */
+    rightDivider?: AppShellPanelDivider;
 }>;
 
 export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
@@ -103,8 +141,10 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const mirrored = props.mirrored === true;
     const mainModalActive = layout.main === 'overlay' && props.mainDrawerOpen === true && hideMain !== true;
     const mainLabel = props.mainAccessibilityLabel ?? t('ui.modalPane.right');
+    // A pane's open motion settling places the retained bodies (Browser, Computer) drawn over it.
+    const onPaneOpened = useOptionalRetainedPresentationSlotsStore()?.refreshPortalGeometry;
     const mainPresence = useModalPanePresentation({ targetOpen: mainModalActive, node: main, overlay: true,
-        onClose: props.onCloseMain ?? NOOP });
+        onClose: props.onCloseMain ?? NOOP, onOpened: onPaneOpened });
     const mainModalBoundary = useModalPaneBoundary({ active: mainModalActive, label: mainLabel,
         focusReturnRef: props.mainOverlayFocusReturnRef,
         discardPendingFocusReturn: hideMain !== true && layout.main !== 'overlay',
@@ -119,16 +159,25 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
         node: detailsPane,
         overlay: layout.details === 'overlay',
         onClose: onCloseDetails,
+        onOpened: onPaneOpened,
     });
     const rightPresence = useModalPanePresentation({
         targetOpen: Boolean(rightPane),
         node: rightPane,
         overlay: layout.right === 'overlay',
         onClose: onCloseRight,
+        onOpened: onPaneOpened,
     });
     const rightInMain = props.rightInMain === true;
+    const hasMainSurface = props.rightSurfaces?.some(surface => surface.placement === 'main') === true;
+    const sharedMainModal = mainModalActive && hasMainSurface;
+    const settledMainProgress = React.useRef(new Animated.Value(1)).current;
     const rightModalActive = !rightInMain && layout.right === 'overlay' && rightPresence.present && !mainModalActive;
-    const detailsModalActive = layout.details === 'overlay' && detailsPresence.present && !rightModalActive && !mainModalActive;
+    const detailsOverlayActive = layout.details === 'overlay' && detailsPresence.present && !rightModalActive && !mainModalActive;
+    const detailsModalActive = detailsOverlayActive && props.detailsOverPage !== true;
+    // Over a live page there is no scrim: a press on the page itself closes the detail, and a control in the
+    // page answers its own press first, because the responder system offers a press to the deepest claimant.
+    const pagePressClosesDetails = detailsOverlayActive && props.detailsOverPage === true && !detailsPresence.closing;
     const rightModalLabel = t('ui.modalPane.right');
     const detailsModalLabel = t('ui.modalPane.details');
     const detailsModalBoundary = useModalPaneBoundary({
@@ -137,20 +186,21 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
         onRequestClose: detailsPresence.requestClose,
         focusReturnRef: props.detailsOverlayFocusReturnRef,
         discardPendingFocusReturn: Boolean(detailsPane) && layout.details !== 'overlay',
-        escapeEnabled: props.detailsClosable !== false && (detailsModalActive || (layout.details === 'docked' && detailsPresence.present)),
-        escapePriority: detailsModalActive
+        escapeEnabled: props.detailsClosable !== false && (detailsOverlayActive || (layout.details === 'docked' && detailsPresence.present)),
+        escapePriority: detailsOverlayActive
             ? ESCAPE_LAYER_PRIORITIES.overlay
             : DOCKED_DETAILS_ESCAPE_PRIORITY,
-        allowEditableEscape: detailsModalActive,
+        allowEditableEscape: detailsOverlayActive,
     });
     const rightModalBoundary = useModalPaneBoundary({
         active: rightModalActive,
         label: rightModalLabel,
-        onRequestClose: rightPresence.requestClose,
+        onRequestClose: rightPresence.present ? rightPresence.requestClose : props.onCloseMainSurface ?? onCloseRight,
         focusReturnRef: props.rightOverlayFocusReturnRef,
         discardPendingFocusReturn: Boolean(rightPane) && (rightInMain || layout.right !== 'overlay'),
         // Escape leaves a pane presented in the session column for the transcript, as Back does.
-        escapeEnabled: rightModalActive || ((rightInMain || layout.right === 'docked') && rightPresence.present),
+        escapeEnabled: rightModalActive || ((rightInMain || layout.right === 'docked') && rightPresence.present)
+            || (hasMainSurface && hideMain !== true),
         escapePriority: rightModalActive
             ? ESCAPE_LAYER_PRIORITIES.overlay
             : ESCAPE_LAYER_PRIORITIES.pane,
@@ -182,8 +232,9 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     // Presented is not focusable: a docked column under another pane's overlay is still on screen.
     const mainPresented = hideMain !== true && (layout.main !== 'overlay' || mainModalActive);
     const mainRegionVisible = mainFocusEligible && mainPresented;
-    const mainRegionFocus = usePaneRegionFocusBoundary('main', mainRegionVisible);
-    const detailsOverlayFocusEligible = detailsModalActive && !detailsPresence.closing;
+    const mainColumnNodeRef = React.useRef<View | null>(null);
+    const mainRegionFocus = usePaneRegionFocusBoundary('main', mainRegionVisible, mainColumnNodeRef);
+    const detailsOverlayFocusEligible = detailsOverlayActive && !detailsPresence.closing;
     const rightOverlayFocusEligible = rightModalActive && !rightPresence.closing;
 
     const detailsDocked = layout.details === 'docked' && detailsPresence.present;
@@ -195,6 +246,8 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     const rightOnCanvas = props.rightTail !== undefined && rightDocked && !rightInMain && !mirrored;
     const rightUnderDetailsOverlay = detailsModalActive && !rightBesideDetailsOverlay;
     const shouldHideDockedMainRegion = hideMain === true;
+    const mainOwnedDetailShown = props.mainOwnsDetails === true && detailsDocked;
+    const mainPagePresented = mainPresented || mainOwnedDetailShown;
     const mainWidthPx = props.mainDockWidthPx ?? DEFAULT_SESSION_WIDTH_PX;
     // Hide/show (lab H1): the column slides toward its own edge and back (`overlay.panel`, a fade alone
     // under reduced motion) while its neighbours take or give back its width on the same frame. It
@@ -226,9 +279,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
             const away = { transform: reducedMotion ? 'none' : `translateX(${mirrored ? slideWidthPx : -slideWidthPx}px)`, opacity: 0 };
             const settled = { transform: 'none', opacity: 1 };
             const from = { transform: current.transform === 'none' ? 'none' : current.transform, opacity: Number(current.opacity) };
-            for (const running of element.getAnimations()) running.cancel();
-            const animation = element.animate([hidden ? from : (from.opacity < 1 ? from : away), hidden ? away : settled],
-                { duration, easing: motionTokens.easingCss.standard, fill: 'forwards' });
+            const animation = animateWebPaneColumn(element, [hidden ? from : (from.opacity < 1 ? from : away), hidden ? away : settled], duration);
             animation.onfinish = () => { park(); if (!hidden) animation.cancel(); };
             return;
         }
@@ -244,7 +295,6 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
     };
     // A pane presented in the main column covers it down to the composer's top edge. The composer
     // reports itself (`PaneMainComposerAnchor`); the inset is measured against this column.
-    const mainColumnNodeRef = React.useRef<View | null>(null);
     const mainComposerNodeRef = React.useRef<View | null>(null);
     const [mainComposerInsetPx, setMainComposerInsetPx] = React.useState(0);
     const measureMainComposerInset = React.useCallback(() => {
@@ -267,33 +317,71 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
         mainComposerNodeRef.current = node;
         measureMainComposerInset();
     }, [measureMainComposerInset]);
-    const rightInMainVisible = rightInMain && !shouldHideDockedMainRegion && (layout.main !== 'overlay' || mainModalActive);
+    // The same for the column's top chrome (`PaneMainTopAnchor`): a page in the column starts under it.
+    const mainTopNodeRef = React.useRef<View | null>(null);
+    const [mainTopInsetPx, setMainTopInsetPx] = React.useState(0);
+    const measureMainTopInset = React.useCallback(() => {
+        const column = mainColumnNodeRef.current;
+        const top = mainTopNodeRef.current;
+        if (!column || !top || typeof column.measureInWindow !== 'function' || typeof top.measureInWindow !== 'function') {
+            setMainTopInsetPx(0);
+            return;
+        }
+        column.measureInWindow((_x, columnY, _width, columnHeight) => {
+            top.measureInWindow((_tx, topY, _tw, topHeight) => {
+                if (!(columnHeight > 0)) return;
+                const next = topHeight > 0 ? Math.max(0, Math.round(topY + topHeight - columnY)) : 0;
+                setMainTopInsetPx((current) => (Math.abs(current - next) > 1 ? next : current));
+            });
+        });
+    }, []);
+    const reportMainTop = React.useCallback((node: View | null) => {
+        mainTopNodeRef.current = node;
+        measureMainTopInset();
+    }, [measureMainTopInset]);
+    const measureMainInsets = React.useCallback(() => {
+        measureMainComposerInset();
+        measureMainTopInset();
+    }, [measureMainComposerInset, measureMainTopInset]);
     const mainFocusRef = React.useCallback((node: unknown) => {
         mainColumnNodeRef.current = node as View | null;
-        mainRegionFocus.ref(node);
-        if (mainModalActive) mainModalBoundary.setOverlayFocusRef(node as HTMLElement | null);
-    }, [mainModalActive, mainModalBoundary.setOverlayFocusRef, mainRegionFocus.ref]);
+        if (!hasMainSurface) mainRegionFocus.ref(node);
+        if (mainModalActive && !hasMainSurface) mainModalBoundary.setOverlayFocusRef(node as HTMLElement | null);
+    }, [hasMainSurface, mainModalActive, mainModalBoundary.setOverlayFocusRef, mainRegionFocus.ref]);
 
     return (
-        <View style={{ flex: 1, flexDirection: mirrored ? 'row-reverse' : 'row', position: 'relative' }}>
-                <View key="main" ref={mainFocusRef} testID="multi-pane-main-column"
-                    onFocus={mainRegionFocus.onFocus} onLayout={measureMainComposerInset} role={Platform.OS === 'web' ? 'region' : undefined}
+        <ModalPaneBoundaryView
+            ref={sharedMainModal ? mainModalBoundary.setOverlayFocusRef : undefined}
+            {...(sharedMainModal ? mainModalBoundary.overlayProps : {})}
+            style={{ flex: 1, flexDirection: mirrored ? 'row-reverse' : 'row', position: 'relative' }}>
+                <View key="main" ref={mainFocusRef} testID={MULTI_PANE_MAIN_COLUMN_TEST_ID}
+                    {...{ dataSet: themeSurfaceDataSet('main-pane', 'root', 'default') }}
+                    onFocus={mainRegionFocus.onFocus} onLayout={measureMainInsets} role={Platform.OS === 'web' ? 'region' : undefined}
+                    onStartShouldSetResponder={pagePressClosesDetails ? CLAIM_PAGE_PRESS : undefined}
+                    onResponderRelease={pagePressClosesDetails ? detailsPresence.requestClose : undefined}
                     tabIndex={Platform.OS === 'web' && mainRegionVisible ? -1 : undefined}
                     focusable={mainRegionVisible}
                     accessibilityLabel={mainLabel}
                     pointerEvents={shouldHideDockedMainRegion ? 'none' : undefined}
                     {...(Platform.OS === 'web' && shouldHideDockedMainRegion ? { inert: true, 'aria-hidden': true } : {})}
-                    style={mainLeaving ? { position: 'absolute', top: 0, bottom: 0, ...(mirrored ? { right: 0 } : { left: 0 }), width: slideWidthPx, overflow: 'hidden', zIndex: 1, backgroundColor: theme.colors.surface.base }
+                    style={mainLeaving ? { position: 'absolute', top: 0, bottom: 0, ...(mirrored ? { right: 0 } : { left: 0 }), width: slideWidthPx, overflow: 'hidden', zIndex: 1 }
                         : shouldHideDockedMainRegion ? { position: 'absolute', width: 0, height: '100%', overflow: 'hidden', opacity: 0, zIndex: -1 }
                         // The main column as a drawer is a layer like the other pane overlays: its leading corners
                         // round and it carries their elevation, so it reads as lifted over the editor (lab F10).
-                        : layout.main === 'overlay' ? { position: 'absolute', top: 0, right: 0, bottom: 0, width: mainWidthPx, zIndex: overlayZIndexBase + 5, backgroundColor: theme.colors.surface.base,
+                        : layout.main === 'overlay' ? { position: 'absolute', top: 0, right: 0, bottom: 0, width: mainWidthPx, zIndex: overlayZIndexBase + 5,
                             borderTopLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX, borderBottomLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX,
                             overflow: 'hidden', ...shadowLevelStyle(theme.colors.shadowLevels[6]) }
                             : { flex: mirrored ? undefined : 1, width: mirrored ? mainWidthPx : undefined, minWidth: 0, minHeight: 0, position: 'relative' }}>
                     <Animated.View ref={mainSlideNodeRef} style={mainSlideStyle}>
-                    <RetainedPanelSurface isActive={!shouldHideDockedMainRegion || mainLeaving} mode="flow" testID="multi-pane-main-retained">
+                    <GlassSurface surfaceGroup="content" noCoat={layout.main !== 'overlay' && !mainLeaving}
+                        solidColor={theme.colors.edge.floatingFill} finishRole={layout.main === 'overlay' || mainLeaving ? 'floating' : null}
+                        style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+                    <RetainedPanelSurface isActive={!shouldHideDockedMainRegion || mainLeaving} presentationActive={!shouldHideDockedMainRegion || mainLeaving || mainOwnedDetailShown} mode="flow" testID="multi-pane-main-retained">
                     <ResizableDockedPane widthPx={mainLeaving ? slideWidthPx : mainWidthPx}
+                        // Beside the side panes the Session column takes the room they leave (flex), so it
+                        // follows its host on the frame a window resizes; only a mirrored, overlaid or
+                        // leaving column has a width of its own.
+                        fill={!mirrored && !mainLeaving && layout.main !== 'overlay'}
                         minWidthPx={mainLeaving ? slideWidthPx : mirrored && layout.main !== 'overlay' ? DEFAULT_SESSION_MIN_PX : mainWidthPx}
                         maxWidthPx={mainLeaving ? slideWidthPx : mirrored && layout.main !== 'overlay' ? props.mainDockMaxWidthPx ?? mainWidthPx : mainWidthPx}
                         resizeEdge="left" onCommitWidthPx={props.onCommitMainDockWidthPx ?? NOOP}
@@ -302,13 +390,15 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                         ref={setMainUnderlayFocusRef}
                         testID="multi-pane-main-underlay"
                         style={{ flex: 1, minWidth: 0, minHeight: 0 }}
-                        {...(mainModalActive ? mainModalBoundary.overlayProps : activeMainBoundary?.underlayProps ?? {})}
+                        {...(mainModalActive && !sharedMainModal ? mainModalBoundary.overlayProps : activeMainBoundary?.underlayProps ?? {})}
                     >
-                        <PluginSurfaceFocusEligibilityProvider active={mainFocusEligible} presentationActive={mainPresented}>
+                        <PluginSurfaceFocusEligibilityProvider active={mainFocusEligible} presentationActive={mainPagePresented} currentUiContextActive={mainPagePresented}>
                             <PaneMainComposerReporterContext.Provider value={reportMainComposer}>
-                                <PaneMainBodyPresentationContext.Provider value={mainPresented && !(rightInMain && rightPresence.present)}>
+                            <PaneMainTopReporterContext.Provider value={reportMainTop}>
+                                <PaneMainBodyPresentationContext.Provider value={mainPresented && !(rightInMain && rightPresence.present) && !hasMainSurface}>
                                 {main}
                                 </PaneMainBodyPresentationContext.Provider>
+                            </PaneMainTopReporterContext.Provider>
                             </PaneMainComposerReporterContext.Provider>
                         </PluginSurfaceFocusEligibilityProvider>
                     </ModalPaneBoundaryView>
@@ -321,7 +411,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                             animatedStyle={{
                                 position: 'absolute', top: 0, right: 0, bottom: 0, left: 0,
                                 zIndex: overlayZIndexBase,
-                                backgroundColor: theme.colors.overlay.scrimSoft,
+                                backgroundColor: props.detailsScrim === 'soft' ? theme.colors.overlay.scrimWizard : theme.colors.overlay.scrimSoft,
                                 opacity: detailsPresence.progress.interpolate({ inputRange: [0, 1], outputRange: [0, props.detailsScrim === 'soft' ? SOFT_SCRIM_SHARE : 1] }),
                             }}
                         />
@@ -342,6 +432,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     ) : null}
                     </ResizableDockedPane>
                     </RetainedPanelSurface>
+                    </GlassSurface>
                     </Animated.View>
                 </View>
             {detailsPresence.present ? (
@@ -351,8 +442,11 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     mirrored={mirrored}
                     flexible={mirrored}
                     presentation={layout.details}
+                    fillsRegion={props.overlayFillsRegion === true}
                     modalActive={detailsModalActive}
                     progress={detailsPresence.progress}
+                    open={Boolean(detailsPane)}
+                    motionDurationMs={detailsPresence.durationMs}
                     widthPx={detailsDockWidthPx}
                     minWidthPx={props.detailsDockMinWidthPx ?? DEFAULT_DETAILS_MIN_PX}
                     maxWidthPx={props.detailsDockMaxWidthPx ?? Number.POSITIVE_INFINITY}
@@ -380,17 +474,35 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                             backgroundColor: mainModalActive ? theme.colors.overlay.scrimSoft : 'transparent' }} /> : null}
                 </PaneColumn>
             ) : null}
-            {rightPresence.present ? (
-                <MaybeTailSlot key="right" tail={props.rightTail} host={rightOnCanvas ? props.rightTail?.host ?? null : null}>
+            {rightPresence.present && rightDocked && !rightOnCanvas && !mirrored && props.rightDivider === 'shadow' ? (
+                <JoinedPanelShade key="right-shade" progress={rightPresence.progress} />
+            ) : null}
+            {[
+                ...(props.rightSurfaces ?? []).map(surface => ({ ...surface, key: `surface:${surface.id}` })),
+                // A direct plugin rightPane has no sidebar descriptor and keeps its existing owner.
+                ...(rightPresence.present && (props.rightSurfaces === undefined
+                    || (rightPane != null && !props.rightSurfaces.some(surface => surface.placement === 'side')))
+                    ? [{ key: 'right', id: 'right', content: rightPresence.node, placement: rightInMain ? 'main' as const : 'side' as const }]
+                    : []),
+            ].map(surface => {
+                const inMain = surface.placement === 'main';
+                const side = surface.placement === 'side';
+                const mainVisible = !shouldHideDockedMainRegion && (layout.main !== 'overlay' || mainModalActive);
+                return (
+                <MaybeTailSlot key={surface.key} tail={side ? props.rightTail : undefined} host={side && rightOnCanvas ? props.rightTail?.host ?? null : null}>
                 <PaneColumn
                     name="right"
                     mirrored={mirrored}
-                    onCanvas={rightOnCanvas}
-                    presentation={rightInMain ? (rightInMainVisible ? 'main' : 'hidden') : layout.right}
-                    modalActive={rightModalActive}
-                    progress={rightPresence.progress}
+                    onCanvas={side && rightOnCanvas}
+                    divider={props.rightDivider ?? 'line'}
+                    presentation={inMain ? (mainVisible ? 'main' : 'hidden') : side ? layout.right : 'hidden'}
+                    fillsRegion={props.overlayFillsRegion === true}
+                    modalActive={side && rightModalActive}
+                    progress={inMain && props.rightSurfaces !== undefined ? settledMainProgress : rightPresence.progress}
+                    open={Boolean(rightPane)}
+                    motionDurationMs={rightPresence.durationMs}
                     // Over the session column the pane takes the column's width, and its edge resizes the column.
-                    {...(rightInMain ? {
+                    {...(inMain ? {
                         widthPx: mainWidthPx,
                         minWidthPx: mirrored && layout.main !== 'overlay' ? DEFAULT_SESSION_MIN_PX : mainWidthPx,
                         maxWidthPx: mirrored && layout.main !== 'overlay' ? props.mainDockMaxWidthPx ?? mainWidthPx : mainWidthPx,
@@ -398,6 +510,7 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                         onDragWidthPx: props.onDragMainDockWidthPx,
                         onResetWidthPx: props.onResetMainDockWidthPx,
                         mainBottomInsetPx: mainComposerInsetPx,
+                        mainTopInsetPx,
                         mainZIndex: overlayZIndexBase + 6,
                     } : {
                         widthPx: rightDockWidthPx,
@@ -411,17 +524,20 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                     overlayZIndex={overlayZIndexBase + 3}
                     overlayFocusRef={rightModalBoundary.setOverlayFocusRef}
                     overlayProps={rightModalOverlayProps}
-                    underlayProps={mainModalActive ? mainModalBoundary.underlayProps : rightUnderDetailsOverlay ? detailsModalBoundary.underlayProps : undefined}
-                    nativeAccessibilityFocusAnchor={rightNativeAccessibilityFocusAnchor}
-                    nativeBackLayer={rightNativeBackLayer}
-                    focusEligible={rightInMain ? rightInMainVisible && mainFocusEligible
-                        : layout.right === 'docked' ? !rightUnderDetailsOverlay && !mainModalActive : rightOverlayFocusEligible}
+                    underlayProps={!inMain && mainModalActive ? mainModalBoundary.underlayProps : inMain && rightModalActive ? rightModalBoundary.underlayProps
+                        : (inMain && detailsModalActive) || rightUnderDetailsOverlay ? detailsModalBoundary.underlayProps : undefined}
+                    nativeAccessibilityFocusAnchor={side ? rightNativeAccessibilityFocusAnchor : undefined}
+                    nativeBackLayer={side ? rightNativeBackLayer : undefined}
+                    focusEligible={inMain ? mainVisible && mainFocusEligible
+                        : side && (layout.right === 'docked' ? !rightUnderDetailsOverlay && !mainModalActive : rightOverlayFocusEligible)}
+                    regionFocus={inMain ? mainRegionFocus : undefined}
                 >
-                    {rightPresence.node}
+                    {surface.content}
                 </PaneColumn>
                 </MaybeTailSlot>
-            ) : null}
-        </View>
+                );
+            })}
+        </ModalPaneBoundaryView>
     );
 });
 
@@ -434,22 +550,83 @@ function MaybeTailSlot(props: Readonly<{
     host: HTMLElement | null;
     children: React.ReactElement;
 }>): React.ReactNode {
-    if (!props.tail) return props.children;
-    return <AppShellTailSlot host={props.host} hidden={props.tail.hidden}>{props.children}</AppShellTailSlot>;
+    // The slot reads its page's focus itself, so a focus change renders this slot, not the pane host.
+    const focus = props.tail?.focus;
+    const focused = React.useSyncExternalStore(focus?.subscribe ?? subscribeToNothing,
+        () => focus?.get() ?? null, () => focus?.get() ?? null);
+    return <AppShellTailSlot host={props.host} hidden={focused === null ? undefined : !focused}>{props.children}</AppShellTailSlot>;
 }
+
+const subscribeToNothing = () => () => {};
+
+/** The header's shade depth (`PaneHeaderShade`), turned on its side: the joined panel casts its own softer shade this far. */
+const JOINED_PANEL_SHADE_PX = 14;
+
+/**
+ * The Shadow divider (R11-3): the joined panel lifts off the page the way a pane header does, with the
+ * header's own soft shade falling from the panel's leading edge onto the page. It stands at the panel's
+ * edge in the row (zero width), so it follows the panel through open, close and resize.
+ */
+const JoinedPanelShade = React.memo(function JoinedPanelShade(props: Readonly<{ progress: Animated.Value }>) {
+    const { theme } = useUnistyles();
+    const start = theme.colors.shadowJoinedPanelShade;
+    const end = React.useMemo(() => parseThemeColor(start)?.alpha(0).rgb().string() ?? 'transparent', [start]);
+    return <View pointerEvents="none" testID="multi-pane-right-joined-shade" aria-hidden
+        style={{ width: 0, alignSelf: 'stretch', position: 'relative', zIndex: 2 }}>
+        <Animated.View style={{ position: 'absolute', top: 0, bottom: 0, right: 0, width: JOINED_PANEL_SHADE_PX, opacity: props.progress }}>
+            <LinearGradient colors={[end, start]} start={{ x: 0, y: 0.5 }} end={{ x: 1, y: 0.5 }} style={{ flex: 1 }} />
+        </Animated.View>
+    </View>;
+});
+
+/** The panel's sheet on the canvas: the window's inset beneath it and the page's corners (the gap stands before it). */
+const CANVAS_PANEL_SHEET_STYLE = {
+    marginBottom: APP_SHELL_SHEET_INSET_PX,
+    borderRadius: APP_SHELL_SHEET_RADIUS_PX,
+} as const;
+
+/**
+ * The canvas around a panel sheet, inside the column's own width (so the gap moves with the panel's
+ * width as it opens, closes and resizes): the gap strip, the inset strip and the cutouts outside the
+ * sheet's corners, each coated once with the navigation plane and never behind the sheet itself.
+ */
+const CanvasPanelBacking = React.memo(function CanvasPanelBacking() {
+    const coat = useAppShellCanvasCoat();
+    return <>
+        <AppShellMaterialPlane pointerEvents="none" testID="multi-pane-canvas-gap" group={coat.group} color={coat.color} translucentColor={coat.translucentColor}
+            style={{ position: 'absolute', left: -APP_SHELL_SHEET_INSET_PX, top: 0, bottom: 0, width: APP_SHELL_SHEET_INSET_PX }} />
+        <AppShellMaterialPlane pointerEvents="none" testID="multi-pane-canvas-inset" group={coat.group} color={coat.color} translucentColor={coat.translucentColor}
+            style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: APP_SHELL_SHEET_INSET_PX }} />
+        <AppShellSheetCorners testIDPrefix="multi-pane-canvas-corner" leading={coat} trailing={coat}
+            inset={{ bottom: APP_SHELL_SHEET_INSET_PX }} />
+    </>;
+});
 
 function PaneColumn(props: Readonly<{
     name: 'right' | 'details';
     mirrored?: boolean;
-    /** Docked on the shell's canvas beside the page: the navigation plane's paint, no edge of its own. */
+    /**
+     * Docked on the shell's canvas beside the page: a sheet of its own, a canvas gap from the page, its own
+     * rounded corners and no hairline (owner F3).
+     */
     onCanvas?: boolean;
+    /** Joined to the page (not on the canvas): its edge against the page is a hairline, or the shade beside it draws it. */
+    divider?: AppShellPanelDivider;
     flexible?: boolean;
     /** `main`: laid over the main column down to its composer (lab AR1 EFv). */
     presentation: ResolvedPaneLayout['details'] | 'main';
+    /** An overlay that fills its whole region is the page: page material, square edges, no rim (`overlayFillsRegion`). */
+    fillsRegion?: boolean;
     mainBottomInsetPx?: number;
+    /** `main`: starts under the column's top chrome (its header and page tabs). */
+    mainTopInsetPx?: number;
     mainZIndex?: number;
     modalActive: boolean;
     progress: Animated.Value;
+    /** The pane's open/close intent (its presence target); a docked web column moves on its change. */
+    open: boolean;
+    /** The presence motion's duration (instant under reduced motion). */
+    motionDurationMs: number;
     widthPx: number;
     minWidthPx: number;
     maxWidthPx: number;
@@ -465,22 +642,57 @@ function PaneColumn(props: Readonly<{
     nativeAccessibilityFocusAnchor: ReturnType<typeof useModalPaneBoundary>['overlayProps']['nativeAccessibilityFocusAnchor'];
     nativeBackLayer: ReturnType<typeof useModalPaneBoundary>['overlayProps']['nativeBackLayer'];
     focusEligible: boolean;
+    regionFocus?: ReturnType<typeof usePaneRegionFocusBoundary>;
     children: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const docked = props.presentation === 'docked';
     const overlay = props.presentation === 'overlay';
+    // Over the page it floats; filling the region there is no page beside it to float over.
+    const floating = overlay && props.fillsRegion !== true;
     const hidden = props.presentation === 'hidden';
     const inMain = props.presentation === 'main';
-    const regionFocus = usePaneRegionFocusBoundary(props.name, !hidden && props.focusEligible);
+    const ownRegionFocus = usePaneRegionFocusBoundary(props.name, !hidden && props.focusEligible && props.regionFocus === undefined);
+    const regionFocus = props.regionFocus ?? ownRegionFocus;
     const setFocusRef = React.useCallback((node: unknown) => {
         regionFocus.ref(node);
         props.underlayFocusRef?.(node as HTMLElement | null);
         if (props.modalActive) props.overlayFocusRef(node as HTMLElement | null);
     }, [props.modalActive, props.overlayFocusRef, props.underlayFocusRef, regionFocus.ref]);
     const boundaryProps = props.modalActive ? props.overlayProps : (props.underlayProps ?? {});
+    // Docked on the web the column holds its width from the first frame to the last and moves on the
+    // compositor: the same fade and slide (and, on the canvas, its growth out of the rail tab as a
+    // reveal) over the presence motion. Native keeps the Animated width.
+    const webDocked = Platform.OS === 'web' && docked;
+    const onCanvas = props.onCanvas === true;
+    const columnNodeRef = React.useRef<View | null>(null);
+    const movedOpenRef = React.useRef<boolean | null>(null);
+    React.useLayoutEffect(() => {
+        const element = columnNodeRef.current as unknown as HTMLElement | null;
+        const previous = movedOpenRef.current;
+        movedOpenRef.current = props.open;
+        if (!webDocked) {
+            if (element && typeof element.getAnimations === 'function') for (const running of element.getAnimations()) running.cancel();
+            return;
+        }
+        if (previous === props.open || props.motionDurationMs <= 0) return;
+        if (!element || typeof element.animate !== 'function') return;
+        const away = { opacity: 0, transform: onCanvas ? 'none' : 'translateX(12px)', clipPath: onCanvas ? 'inset(0 0 0 100%)' : 'inset(0)' };
+        const shown = { opacity: 1, transform: 'none', clipPath: 'inset(0)' };
+        // A second press retargets from where the column is now.
+        const moving = element.getAnimations().length > 0 && typeof getComputedStyle === 'function';
+        const current = moving ? getComputedStyle(element) : null;
+        const from = current
+            ? { opacity: Number(current.opacity), transform: current.transform, clipPath: current.clipPath === 'none' ? 'inset(0)' : current.clipPath }
+            : props.open ? away : shown;
+        const animation = animateWebPaneColumn(element, [from, props.open ? shown : away], props.motionDurationMs);
+        // Open, it settles on its plain style; closing, it stays away until presence unmounts it.
+        if (props.open) animation.onfinish = () => animation.cancel();
+    }, [onCanvas, props.motionDurationMs, props.open, webDocked]);
     return (
         <Animated.View
+            ref={columnNodeRef}
+            {...{ dataSet: themeSurfaceDataSet(props.name === 'details' ? 'detail-pane' : 'side-pane', 'root', 'default') }}
             role={Platform.OS === 'web' ? 'region' : undefined}
             accessibilityLabel={props.name === 'right' ? t('ui.modalPane.right') : t('ui.modalPane.details')}
             aria-hidden={Platform.OS === 'web' && hidden ? true : undefined}
@@ -489,12 +701,13 @@ function PaneColumn(props: Readonly<{
             style={inMain ? {
                 // The session column's own sub-page: its place and width, above the composer, no edge of its own.
                 position: 'absolute',
-                top: 0,
+                top: props.mainTopInsetPx ?? 0,
                 ...(props.mirrored ? { right: 0 } : { left: 0 }),
                 bottom: props.mainBottomInsetPx ?? 0,
                 width: props.widthPx,
                 zIndex: props.mainZIndex,
-                overflow: 'hidden',
+                // The sheet clips the content; on the web the column leaves its resize seam open (as below).
+                overflow: Platform.OS === 'web' ? 'visible' : 'hidden',
                 opacity: props.progress.interpolate({ inputRange: [0, 1], outputRange: [0, 1] }),
                 transform: [{ translateX: props.progress.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }],
             } : docked ? {
@@ -504,13 +717,23 @@ function PaneColumn(props: Readonly<{
                 flexGrow: props.flexible ? 1 : 0,
                 flexBasis: props.flexible ? 0 : 'auto',
                 minWidth: 0,
-                width: props.progress.interpolate({ inputRange: [0, 1], outputRange: [0, props.widthPx] }),
-                overflow: 'hidden',
+                // On the canvas the column also holds the gap to the page, so the panel sheet keeps its width.
+                width: webDocked ? props.widthPx + (onCanvas ? APP_SHELL_SHEET_INSET_PX : 0)
+                    : props.progress.interpolate({ inputRange: [0, 1], outputRange: [0, props.widthPx + (props.onCanvas ? APP_SHELL_SHEET_INSET_PX : 0)] }),
+                // Natively the column grows from zero width and clips while it does. On the web its width is
+                // fixed (it enters by a clip-path) and the sheet clips its own content, so the column leaves
+                // the seam open: the resize handle's target reaches past the pane edge, over the page beside it.
+                overflow: webDocked ? 'visible' : 'hidden',
                 flexShrink: 0,
                 alignSelf: 'stretch',
                 height: '100%',
-                opacity: props.progress.interpolate({ inputRange: [0, 1], outputRange: [0, 1] }),
-                transform: [{ translateX: props.progress.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }],
+                // On the canvas the panel's sheet stands above the page's seam, which casts only onto the canvas.
+                ...(props.onCanvas ? { zIndex: 3 } : null),
+                ...(webDocked ? null : {
+                    opacity: props.progress.interpolate({ inputRange: [0, 1], outputRange: [0, 1] }),
+                    // On the canvas it grows out of its rail tab instead: a slide would carry it over the rail.
+                    transform: [{ translateX: props.progress.interpolate({ inputRange: [0, 1], outputRange: [props.onCanvas ? 0 : 12, 0] }) }],
+                }),
             } : {
                 position: 'absolute',
                 top: 0,
@@ -519,10 +742,12 @@ function PaneColumn(props: Readonly<{
                 zIndex: overlay ? props.overlayZIndex : -1,
                 backgroundColor: 'transparent',
                 opacity: overlay ? props.progress.interpolate({ inputRange: [0, 1], outputRange: [0, 1] }) : 0,
-                ...(overlay ? {
+                ...(floating ? {
                     ...(props.mirrored ? { borderTopRightRadius: PANE_OVERLAY_CORNER_RADIUS_PX, borderBottomRightRadius: PANE_OVERLAY_CORNER_RADIUS_PX }
                         : { borderTopLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX, borderBottomLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX }),
-                    overflow: 'hidden',
+                    // The rounded sheet inside clips the content; on the web the column itself stays open so the resize
+                    // handle's target reaches past the pane edge, over the page it floats above.
+                    overflow: Platform.OS === 'web' ? 'visible' : 'hidden',
                     ...shadowLevelStyle(theme.colors.shadowLevels[6]),
                 } : {}),
                 transform: [{ translateX: overlay
@@ -545,7 +770,8 @@ function PaneColumn(props: Readonly<{
                         ? { inert: true, 'aria-hidden': true as const }
                         : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const }),
                 } : {})}
-                style={{ flex: 1, minHeight: 0, minWidth: 0, zIndex: overlay ? props.overlayZIndex : undefined }}
+                style={{ flex: 1, minHeight: 0, minWidth: 0, zIndex: overlay ? props.overlayZIndex : undefined,
+                    ...(props.onCanvas ? { marginLeft: APP_SHELL_SHEET_INSET_PX } : null) }}
             >
                 <ResizableDockedPane
                     testID={`multi-pane-${props.name}-${inMain ? 'main' : docked ? 'docked' : 'overlay'}`}
@@ -564,13 +790,20 @@ function PaneColumn(props: Readonly<{
                         style={{ flex: 1, minHeight: 0, minWidth: 0 }}
                     >
                         {/* Docked and in the column the pane is page; over the page it is a sheet that floats (DESIGN.md →
-                            "Flat edge in flow; the rim only for what floats"): the floating paint, finish and rim. It keeps the
-                            content material, so a transcript read in it stays as legible as in the column (lab FB1). */}
-                        <GlassSurface surfaceGroup={props.onCanvas ? 'sidebar' : 'content'}
-                            solidColor={overlay ? theme.colors.edge.floatingFill : props.onCanvas ? appShellColumnPlaneColor(theme.colors) : theme.colors.surface.base}
-                            finishRole={overlay ? 'floating' : null} nested={docked || inMain} style={{
+                            "Flat edge in flow; the rim only for what floats"): the floating paint, finish and rim, in the
+                            floating panel material dialogs and large anchored panels use, whose heavy coat keeps a
+                            transcript in it legible over the page (owner 2026-11-11 desktop #12: the overlay was opaque). */}
+                        {props.onCanvas ? <CanvasPanelBacking /> : null}
+                        {/* A canvas panel stands beside the page coat; a joined panel inherits it. Both use the
+                            existing content material, including the user's chosen opacity and blur. */}
+                        <GlassSurface {...resolvePaneSurfaceMaterial(floating, theme.colors)}
+                            finishRole={floating ? 'floating' : null} nested={inMain || (docked && !props.onCanvas)} style={{
                             flex: 1, minHeight: 0, minWidth: 0,
-                            borderLeftWidth: docked && !props.mirrored && !props.onCanvas ? StyleSheet.hairlineWidth : 0,
+                            ...(props.onCanvas ? CANVAS_PANEL_SHEET_STYLE : null),
+                            ...(floating ? (props.mirrored
+                                ? { borderTopRightRadius: PANE_OVERLAY_CORNER_RADIUS_PX, borderBottomRightRadius: PANE_OVERLAY_CORNER_RADIUS_PX }
+                                : { borderTopLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX, borderBottomLeftRadius: PANE_OVERLAY_CORNER_RADIUS_PX }) : null),
+                            borderLeftWidth: docked && !props.mirrored && !props.onCanvas && props.divider !== 'shadow' ? StyleSheet.hairlineWidth : 0,
                             borderRightWidth: docked && props.mirrored ? StyleSheet.hairlineWidth : 0,
                             borderLeftColor: theme.colors.border.subtle, borderRightColor: theme.colors.border.subtle,
                             overflow: 'hidden',
@@ -579,11 +812,15 @@ function PaneColumn(props: Readonly<{
                                 {/* A side pane's scrollers never drive the main column's header shade. */}
                                 <PaneHeaderScrollIsolation>{props.children}</PaneHeaderScrollIsolation>
                             </PluginSurfaceFocusEligibilityProvider>
-                            {overlay ? (
+                            {floating ? (
                                 // The rim runs past the anchored edge, so only the edge that shows (and its corners) is drawn.
-                                <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0,
-                                    ...(props.mirrored ? { right: 0, left: -2 * PANE_OVERLAY_CORNER_RADIUS_PX } : { left: 0, right: -2 * PANE_OVERLAY_CORNER_RADIUS_PX }) }}>
-                                    <SurfaceRim role="floating" radius={PANE_OVERLAY_CORNER_RADIUS_PX} border="modal" />
+                                // Its own clip keeps that overhang out of the pane's scrollable overflow: on the web a focused
+                                // field inside (a review comment) otherwise scrolled the whole pane sideways by the overhang.
+                                <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}>
+                                    <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0,
+                                        ...(props.mirrored ? { right: 0, left: -2 * PANE_OVERLAY_CORNER_RADIUS_PX } : { left: 0, right: -2 * PANE_OVERLAY_CORNER_RADIUS_PX }) }}>
+                                        <SurfaceRim role="floating" radius={PANE_OVERLAY_CORNER_RADIUS_PX} border="modal" />
+                                    </View>
                                 </View>
                             ) : null}
                         </GlassSurface>

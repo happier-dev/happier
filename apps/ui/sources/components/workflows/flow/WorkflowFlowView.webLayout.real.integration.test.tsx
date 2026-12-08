@@ -130,7 +130,7 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             expect(row.right, node.label).toBeLessThanOrEqual(pane.right - 12);
             const text = layout.textRects(node.label);
             expect(text, node.label).toHaveLength(1);
-            expect(text[0].clipped, node.label).toBe(false);
+            expect(text[0].clipped, `${node.label}: ${JSON.stringify(text[0])}`).toBe(false);
         }
         for (let level = 2; level <= 20; level++) {
             const rail = layout.rect(`flow-rail-loop-${level}`);
@@ -158,6 +158,20 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             expect(texts.length, label).toBeGreaterThan(0);
             for (const text of texts) expect(text.clipped, label).toBe(false);
         }
+        // Nested condition rails remain distinct after the ordinary indent budget runs out (FF-CLOSE1).
+        const branches = projection.nodes.filter(node => node.kind === 'thenBranch' || node.kind === 'otherwiseBranch');
+        const railsWithAncestors = branches.flatMap(branch => {
+            let ancestor = branch.parentNodeId === null ? undefined : projection.nodesById.get(branch.parentNodeId);
+            while (ancestor && ancestor.kind !== 'thenBranch' && ancestor.kind !== 'otherwiseBranch') {
+                ancestor = ancestor.parentNodeId === null ? undefined : projection.nodesById.get(ancestor.parentNodeId);
+            }
+            return ancestor ? [{ branch, ancestor }] : [];
+        });
+        expect(railsWithAncestors.length).toBeGreaterThan(1);
+        for (const { branch, ancestor } of railsWithAncestors) {
+            expect(layout.rect(`flow-rail-${branch.nodeId}`).left, `${ancestor.nodeId} → ${branch.nodeId}`)
+                .toBeGreaterThan(layout.rect(`flow-rail-${ancestor.nodeId}`).left);
+        }
     });
     it.each([1440, 390])('keeps Review & converge readable at the default Flow width at %spx', async width => {
         const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:review-and-converge');
@@ -173,20 +187,6 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             const texts = layout.textRects(label);
             expect(texts.length, label).toBeGreaterThan(0);
             for (const text of texts) expect(text.clipped, label).toBe(false);
-        }
-        // Each Then/Otherwise rail still identifies its owning condition once the
-        // side pane runs out of the ordinary indent budget (FF-CLOSE1).
-        const branches = projection.nodes.filter(node => (node.kind === 'thenBranch'
-            || node.kind === 'otherwiseBranch') && node.depth >= 3 && node.depth <= 6);
-        expect(branches.length).toBeGreaterThan(1);
-        for (const branch of branches) {
-            const rail = layout.rect(`flow-rail-${branch.nodeId}`);
-            let ancestor = branch.parentNodeId === null ? undefined : projection.nodesById.get(branch.parentNodeId);
-            while (ancestor && ancestor.kind !== 'thenBranch' && ancestor.kind !== 'otherwiseBranch') {
-                ancestor = ancestor.parentNodeId === null ? undefined : projection.nodesById.get(ancestor.parentNodeId);
-            }
-            if (ancestor) expect(rail.left, `${ancestor.nodeId} → ${branch.nodeId}`)
-                .toBeGreaterThan(layout.rect(`flow-rail-${ancestor.nodeId}`).left);
         }
     });
 
@@ -222,5 +222,85 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         for (const label of ['Review the changelog draft', 'Check the fix', 'Confirm the test run']) {
             for (const text of layout.textRects(label)) expect(text.clipped, label).toBe(false);
         }
+    });
+
+    it('stacks a Run step\'s state under its name when the state beside it would leave the name a sliver (QA-LAYOUT V1)', async () => {
+        // A phone at 200% text: beside the ordinal the name still had the lane floor, but the trailing
+        // "10 min ✓" took most of it and "Validate workflow" was cut to fragments.
+        const name = 'Validate workflow';
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'validate', name,
+            document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+        const projection = projectWorkflowFlow(definition);
+        const runStates = new Map([['validate', [{ nodeId: 'validate', invocationId: 'validate-1', lifecycle: 'completed' as const,
+            timing: { startedAt: '2026-11-15T01:31:00.000Z', finishedAt: '2026-11-15T01:43:00.000Z' } }]]]);
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<View testID="flow-pane" style={{ width: 236 }}>
+            <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow" runStates={runStates as never} />
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 600 },
+            texts: [name], settle: replay => act(replay) });
+        const card = layout.rect('flow-node-validate');
+        const texts = layout.textRects(name);
+        expect(texts).toHaveLength(1);
+        expect(texts[0].clipped, JSON.stringify(texts[0])).toBe(false);
+        expect(texts[0].width + 1, JSON.stringify({ text: texts[0], card })).toBeGreaterThanOrEqual(Math.min(HAPPIER_WORK_MAP_LANE_MIN_WIDTH, card.width - 24));
+    });
+
+    it('keeps a narrow lane card\'s name beside its ordinal and mark, wrapping there (lab map-M1, QA-DESIGN-R2 M1)', async () => {
+        // Three lanes in a Run map beside an open details pane: each lane is about 190 px. Beside an ordinal and
+        // its mark the name has well over the narrowest lane's name width, so it wraps there instead of dropping
+        // under the mark and leaving "2 ⚡" alone on the card's first line.
+        const step = (id: string, name: string): WorkflowBlock => ({ kind: 'step', id, name,
+            document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [
+                { id: 'one', blocks: [step('wait', 'Wait for you')] },
+                { id: 'two', blocks: [step('validate', 'Validate workflow')] },
+                { id: 'three', blocks: [step('again', 'Validate workflow again')] },
+            ] }] };
+        const projection = projectWorkflowFlow(definition);
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<View testID="flow-pane" style={{ width: 600 }}>
+            <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow" />
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 800 },
+            texts: ['Validate workflow', 'Validate workflow again'], settle: replay => act(replay) });
+        for (const [nodeId, name] of [['validate', 'Validate workflow'], ['again', 'Validate workflow again']] as const) {
+            const card = layout.rect(`flow-node-${nodeId}`);
+            expect(card.width, nodeId).toBeLessThan(220);
+            const [text] = layout.textRects(name);
+            expect(text?.clipped, name).toBe(false);
+            // Beside the mark: the name starts right of the ordinal and mark, on the card's first line.
+            expect(text!.left - card.left, JSON.stringify({ text, card })).toBeGreaterThan(40);
+            expect(text!.top - card.top, JSON.stringify({ text, card })).toBeLessThan(24);
+        }
+    });
+
+    it.each([200, 240])('drops a numbered step\'s name under its ordinal and mark rather than clip a word (%spx map, large text)', async mapWidth => {
+        // A phone at 200% text gives the Run map about this width. Beside the step's ordinal and Agent mark
+        // the name would have less than its readable width, so it takes the card's full width under them.
+        const name = 'Internationalization';
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'i18n', name,
+            document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+        const projection = projectWorkflowFlow(definition);
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<View testID="flow-pane" style={{ width: mapWidth }}>
+            <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow" />
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 600 },
+            texts: [name], settle: replay => act(replay) });
+        const card = layout.rect('flow-node-i18n');
+        expect(card.right).toBeLessThanOrEqual(layout.rect('flow-pane').right);
+        const texts = layout.textRects(name);
+        expect(texts).toHaveLength(1);
+        expect(texts[0].clipped, JSON.stringify(texts[0])).toBe(false);
+        // The name keeps the readable width the map promises a lane, never a sliver beside the mark.
+        expect(texts[0].width + 1, JSON.stringify(texts[0])).toBeGreaterThanOrEqual(Math.min(HAPPIER_WORK_MAP_LANE_MIN_WIDTH, card.width - 24));
     });
 });

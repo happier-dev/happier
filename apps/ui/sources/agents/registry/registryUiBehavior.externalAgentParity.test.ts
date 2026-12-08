@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { PluginAgentUiBehaviorContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentUiBehaviorContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 
 import { BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS } from './generatedBundledPluginEntries.uiBehaviorOverrides';
 
@@ -396,7 +396,7 @@ describe('public Agent UI grammar conformance with the descriptor interpreter', 
         const declaration = PluginAgentUiBehaviorContributionV2Schema.parse({
             behavior: {
                 descriptorId: 'acme.uiBehavior.v1',
-                permissions: { footer: { usePermissionUpdates: true, stopHandling: 'denyAndAbortRun' } },
+                guidance: { includeInSessionGettingStartedCliExamples: true },
                 pendingDelivery: { interruptAndRun: true },
                 newSession: {
                     transcriptStorageModes: ['persisted', 'direct'],

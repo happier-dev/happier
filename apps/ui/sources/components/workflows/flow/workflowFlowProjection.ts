@@ -1,14 +1,14 @@
-import type {
-  WorkflowBlock,
-  WorkflowResultContract,
-  WorkflowDefinitionV1,
-  WorkflowMaxIterationsV1,
-  WorkflowRepetition,
-} from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { SessionWorkflowAgentStatusV1, SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol';
-import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { SessionWorkflowAgentStatusV1, SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import {
+  projectWorkMapV1,
+  type WorkMapProjectionEditTarget,
+  type WorkMapProjectionLabelsV1,
+  type WorkMapProjectionNodeV1,
+} from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { t } from '@/text';
+import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
 
@@ -26,71 +26,16 @@ import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } f
  * children) comes from the map contract.
  */
 
-export type WorkflowFlowNodeKind =
-  | 'step'
-  | 'action'
-  | 'workflow'
-  | 'wait'
-  | 'parallel'
-  | 'branch'
-  | 'loop'
-  | 'if'
-  | 'thenBranch'
-  | 'otherwiseBranch'
-  | 'evaluator'
-  | 'observedPhase'
-  | 'observedAgent';
+export { resolveWorkflowFlowScopedNodeId } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 
-export type WorkflowFlowRepetitionSummary = Readonly<{
-  kind: WorkflowRepetition['kind'];
-  /** Present only when the author set it; omission means no workflow limit. */
-  maxConcurrent?: number;
-  itemExecution?: 'sequential' | 'parallel';
-  failurePolicy?: 'fail_stop' | 'collect_outcomes';
-  maxIterations?: WorkflowMaxIterationsV1;
-}>;
+export type WorkflowFlowEditTarget = WorkMapProjectionEditTarget;
 
-/**
- * What Flow's Edit action reveals for a node.
- *
- * `blockId` is always a real authored `WorkflowBlock` the editor can find and
- * select. A step or evaluator is a `prompt`: its composer takes focus. A
- * container is a `block`: it is revealed and selected, and so is a branch or
- * conditional frame, which is not a block of its own and therefore resolves to
- * the group that owns it. Observed activity has no edit target at all.
- */
-export type WorkflowFlowEditTarget = Readonly<{
-  kind: 'prompt' | 'block';
-  blockId: string;
-}>;
-
-export type WorkflowFlowNodeDeclaration = Readonly<{
-  /** Stable join key across Steps, Flow, Activity and the inspector. */
-  nodeId: string;
-  /** The authored block or branch this node presents; branches carry their own id. */
-  blockId: string;
-  kind: WorkflowFlowNodeKind;
+type WorkflowFlowNodeDeclaration = Omit<WorkMapProjectionNodeV1, 'kind' | 'editTarget'> & Readonly<{
+  kind: WorkMapProjectionNodeV1['kind'] | 'observedPhase' | 'observedAgent';
   editTarget: WorkflowFlowEditTarget | null;
-  label: string;
-  /** The quiet fact after the name, in the regular face (a fork's "2 lanes"). */
-  labelDetail?: string;
-  parentNodeId: string | null;
-  /** Opening a Flow node selects it in the workflow surface that shows it. */
   open: Readonly<{ kind: 'workflow-step'; nodeId: string }>;
-  /** Authored container policy shown compactly on collapsed groups. */
-  failurePolicy?: 'fail_stop' | 'collect_outcomes';
-  maxConcurrent?: number;
-  repetition?: WorkflowFlowRepetitionSummary;
-  /** True when the node came from an observed snapshot rather than a definition. */
   observed: boolean;
-  /** Authoritative observed state; distinct from managed invocation lifecycle. */
   observedStatus?: SessionWorkflowAgentStatusV1;
-  /** The named results this step declares, in authored order (its title, else its name). */
-  returns?: readonly string[];
-  /** This block produces the workflow's final output. */
-  finalOutput?: boolean;
-  /** A leaf's visible number in its own definition (`workflowBlockOrdinalV1`); containers have none. */
-  stepOrdinal?: string;
 }>;
 
 /** A Flow node placed on the Work map: `depth`, 1-based rail `ordinal`, `childNodeIds`. */
@@ -112,224 +57,32 @@ function declareFlowNode(node: WorkflowFlowNodeInput): WorkflowFlowNodeDeclarati
   return { ...node, open: { kind: 'workflow-step', nodeId: node.nodeId } };
 }
 
-/** Child definitions may reuse ids; the call path, not the invocation occurrence, identifies a node. */
-export function resolveWorkflowFlowScopedNodeId(blockId: string, workflowPath: readonly string[] = []): string {
-  return workflowPath.length === 0 ? blockId : JSON.stringify([...workflowPath, blockId]);
-}
-
-/** A declared result's named fields, as the person reads them. Text and decision results name none. */
-export function listWorkflowDeclaredResultFields(result: WorkflowResultContract | undefined): readonly string[] | undefined {
-  if (result?.kind !== 'json' || result.schema.type !== 'object' || !result.schema.properties) return undefined;
-  const fields = Object.entries(result.schema.properties).map(([name, field]) => field?.title ?? name);
-  return fields.length > 0 ? fields : undefined;
-}
-
-function summarizeRepetition(repetition: WorkflowRepetition): WorkflowFlowRepetitionSummary {
-  switch (repetition.kind) {
-    case 'count':
-      return { kind: 'count' };
-    case 'items':
-      return {
-        kind: 'items',
-        itemExecution: repetition.execution,
-        failurePolicy: repetition.failurePolicy,
-        ...(repetition.maxConcurrent === undefined ? {} : { maxConcurrent: repetition.maxConcurrent }),
-      };
-    case 'until':
-      return { kind: 'until', maxIterations: repetition.maxIterations };
-    case 'evaluate':
-      return { kind: 'evaluate', maxIterations: repetition.maxIterations };
-  }
-}
-
-/**
- * Projects a definition's real structure: ordered steps, parallel branches,
- * conditional branches, loop body and continuation. Nothing is added that the
- * author did not write.
- */
+/** Binds the portable authored map to the app's labels and edit targets. */
 export function projectWorkflowFlow(
   definition: WorkflowDefinitionV1,
   frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> = {},
-  /** Catalog-authored presentation; never inferred from prompt text or persisted in the definition. */
   blockLabels: Readonly<Record<string, string>> = {},
+  options: Readonly<{ presentation?: 'authoring' | 'run' }> = {},
 ): WorkflowFlowProjection {
-  const declarations: WorkflowFlowNodeDeclaration[] = [];
-  const pushNode = (node: WorkflowFlowNodeInput): void => {
-    declarations.push(declareFlowNode(node));
+  const labels: WorkMapProjectionLabelsV1 = {
+    block: workflowBlockReferenceLabel,
+    condition: (block, context) => {
+      const runHeadline = options.presentation === 'run' ? resolveWorkflowConditionHeadline(context, block.when, 'run') : null;
+      const named = Boolean(block.name?.trim());
+      // A Run with a named condition keeps the expression in Steps. Authoring carries it on the map.
+      if (named && runHeadline !== null) return undefined;
+      const condition = runHeadline?.sentence ?? formatWorkflowConditionSentence(context, block.when);
+      return named ? t('workflows.page.inspector.ifSentence', { condition }) : condition;
+    },
+    laneCount: (count) => t('workflows.page.inspector.laneCount', { count }),
+    lane: (position) => t('workflows.page.inspector.lane', { position }),
+    yes: t('workflows.map.yes'),
+    otherwise: t('workflows.editor.otherwise'),
+    evaluator: t('workflows.editor.evaluator'),
   };
-  const finalOutputBlockId = definition.finalOutput?.producer.blockId ?? null;
-  const rootOrdinals = listWorkflowBlockOrdinalsV1(definition.blocks);
-  const resultFacts = (block: WorkflowBlock, workflowPath: readonly string[], ordinals: ReadonlyMap<string, string>) => {
-    const stepOrdinal = ordinals.get(block.id);
-    const returns = block.kind === 'step' || block.kind === 'wait' ? listWorkflowDeclaredResultFields(block.result) : undefined;
-    return {
-      ...(stepOrdinal === undefined ? {} : { stepOrdinal }),
-      ...(returns === undefined ? {} : { returns }),
-      // Only the root definition's own producer is this Run's final output.
-      ...(workflowPath.length === 0 && block.id === finalOutputBlockId ? { finalOutput: true } : {}),
-    };
-  };
-
-  const visitList = (
-    list: readonly WorkflowBlock[],
-    parentNodeId: string | null,
-    workflowPath: readonly string[] = [],
-    childEditTarget: WorkflowFlowEditTarget | null = null,
-    refs: readonly string[] = [],
-    // The visible ordinals of the definition this list belongs to (a nested workflow numbers its own).
-    ordinals: ReadonlyMap<string, string> = rootOrdinals,
-  ): void => {
-    list.forEach((block) => {
-      const nodeId = resolveWorkflowFlowScopedNodeId(block.id, workflowPath);
-      const editTarget = childEditTarget ?? { kind: 'block' as const, blockId: block.id };
-      switch (block.kind) {
-        case 'action':
-        case 'wait':
-        case 'workflow': {
-          pushNode({
-            nodeId,
-            blockId: block.id,
-            kind: block.kind,
-            editTarget,
-            label: workflowBlockReferenceLabel(block, blockLabels[nodeId]),
-            parentNodeId,
-            observed: false,
-            ...resultFacts(block, workflowPath, ordinals),
-          });
-          if (block.kind === 'workflow') {
-            const child = frozenChildren[block.workflowRef];
-            // Drafts may contain cycles; accepted definitions are admission-validated.
-            if (child !== undefined && !refs.includes(block.workflowRef)) {
-              visitList(child.blocks, nodeId, [...workflowPath, block.id], editTarget, [...refs, block.workflowRef],
-                listWorkflowBlockOrdinalsV1(child.blocks));
-            }
-          }
-          break;
-        }
-        case 'step':
-          pushNode({
-            nodeId,
-            blockId: block.id,
-            kind: 'step',
-            editTarget: childEditTarget ?? { kind: 'prompt', blockId: block.id },
-            label: workflowBlockReferenceLabel(block, blockLabels[nodeId]),
-            parentNodeId,
-            observed: false,
-            ...resultFacts(block, workflowPath, ordinals),
-          });
-          break;
-        case 'parallel': {
-          pushNode({
-            nodeId,
-            blockId: block.id,
-            kind: 'parallel',
-            editTarget,
-            // 07 S14 / 05 §4.4: the fork reads as its sentence, not a structural name: its authored name
-            // (else "Side by side"), then its lane count as the quiet detail ("Side by side · 2 lanes",
-            // lab nav-N3 `.wm-forkhd`: the name bold, the count regular).
-            label: block.name?.trim() ? workflowBlockReferenceLabel(block) : t('workflows.editor.addParallel'),
-            labelDetail: t('workflows.page.inspector.laneCount', { count: block.branches.length }),
-            parentNodeId,
-            failurePolicy: block.failurePolicy,
-            ...(block.maxConcurrent === undefined ? {} : { maxConcurrent: block.maxConcurrent }),
-            observed: false,
-          });
-          block.branches.forEach((branch, branchIndex) => {
-            const branchNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#${branch.id}`, workflowPath);
-            pushNode({
-              nodeId: branchNodeId,
-              blockId: branch.id,
-              kind: 'branch',
-              // A branch is a frame inside its group, not a block: the group is
-              // the editor that can be revealed for it.
-              editTarget,
-              // A lane carries its authored name, else "Lane {n}" (07).
-              label: branch.name ?? t('workflows.page.inspector.lane', { position: branchIndex + 1 }),
-              parentNodeId: nodeId,
-              observed: false,
-            });
-            visitList(branch.blocks, branchNodeId, workflowPath, childEditTarget, refs, ordinals);
-          });
-          break;
-        }
-        case 'loop': {
-          pushNode({
-            nodeId,
-            blockId: block.id,
-            kind: 'loop',
-            editTarget,
-            label: workflowBlockReferenceLabel(block),
-            parentNodeId,
-            repetition: summarizeRepetition(block.repetition),
-            ...(block.repetition.kind === 'items'
-              ? {
-                failurePolicy: block.repetition.failurePolicy,
-                ...(block.repetition.maxConcurrent === undefined
-                  ? {}
-                  : { maxConcurrent: block.repetition.maxConcurrent }),
-              }
-              : {}),
-            observed: false,
-          });
-          visitList(block.body, nodeId, workflowPath, childEditTarget, refs, ordinals);
-          if (block.repetition.kind === 'evaluate') {
-            const evaluator = block.repetition.evaluator;
-            pushNode({
-              nodeId: resolveWorkflowFlowScopedNodeId(evaluator.id, workflowPath),
-              blockId: evaluator.id,
-              kind: 'evaluator',
-              editTarget: childEditTarget ?? { kind: evaluator.kind === 'step' ? 'prompt' : 'block', blockId: evaluator.id },
-              label: workflowBlockReferenceLabel(evaluator, t('workflows.editor.evaluator')),
-              parentNodeId: nodeId,
-              observed: false,
-              ...(ordinals.get(evaluator.id) === undefined ? {} : { stepOrdinal: ordinals.get(evaluator.id)! }),
-            });
-          }
-          break;
-        }
-        case 'if': {
-          pushNode({
-            nodeId,
-            blockId: block.id,
-            kind: 'if',
-            editTarget,
-            label: workflowBlockReferenceLabel(block),
-            parentNodeId,
-            observed: false,
-          });
-          const thenNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#then`, workflowPath);
-          pushNode({
-            nodeId: thenNodeId,
-            blockId: block.id,
-            kind: 'thenBranch',
-            editTarget,
-            label: t('workflows.editor.ifTrue'),
-            parentNodeId: nodeId,
-            observed: false,
-          });
-          visitList(block.then, thenNodeId, workflowPath, childEditTarget, refs, ordinals);
-          if (block.otherwise.length > 0) {
-            const otherwiseNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#otherwise`, workflowPath);
-            pushNode({
-              nodeId: otherwiseNodeId,
-              blockId: block.id,
-              kind: 'otherwiseBranch',
-              editTarget,
-              label: t('workflows.editor.otherwise'),
-              parentNodeId: nodeId,
-              observed: false,
-            });
-            visitList(block.otherwise, otherwiseNodeId, workflowPath, childEditTarget, refs, ordinals);
-          }
-          break;
-        }
-      }
-    });
-  };
-
-  visitList(definition.blocks, null);
-
-  return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes: declarations }) };
+  const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
+    .map(node => declareFlowNode({ ...node, observed: false }));
+  return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes }) };
 }
 
 /**
@@ -399,6 +152,9 @@ export function projectObservedWorkflowFlow(
   return { source: 'observed', ...buildHappierWorkMap({ relationships: 'unknown', nodes: declarations }) };
 }
 
+/** One loop an occurrence sits in: which item it ran for, and that item's name. */
+export type WorkflowFlowRunStateRepetition = Readonly<{ loopNodeId: string; index: number; label: string }>;
+
 /**
  * Run state supplied by the canonical invocation owner. Flow renders exactly
  * what it is handed; it never derives a lifecycle from structure or timing.
@@ -408,8 +164,11 @@ export type WorkflowFlowNodeRunState = Readonly<{
   /** Exact physical invocation row selected by Run detail. */
   invocationId: string;
   lifecycle: WorkflowInvocationLifecycleV1;
+  statusPresentation?: Pick<import('../presentation/workflowLifecyclePresentation').WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'>;
   /** Scoped occurrence identity, e.g. the current item or iteration. */
   occurrenceLabel?: string;
+  /** The loops this occurrence sits in, outermost first: the coordinates the item selector groups by. */
+  repetitions?: readonly WorkflowFlowRunStateRepetition[];
   attempt?: string;
   /** Worker-recorded timing of this exact physical attempt, absent for unopened/older rows. */
   timing?: WorkflowProgressEnvelopeV1['timing'];
@@ -430,22 +189,60 @@ export function indexWorkflowFlowRunStates(
 }
 
 /**
- * A node's accessible ancestry, used for the "group / iteration" context a
- * screen-reader user needs and for the linear reading order in wide layouts.
+ * The If alternatives a Run did not take, with everything inside them (07 S14 "Not taken").
+ *
+ * Only what the Run recorded decides it: an alternative is not taken when its sibling ran something
+ * and it ran nothing, or when the If itself was skipped because its condition was false and it had
+ * no Otherwise. An If that has not been decided yet takes nothing away.
  */
-export function resolveWorkflowFlowAncestry(
+export function listWorkflowFlowNotTakenNodeIds(
   projection: WorkflowFlowProjection,
-  nodeId: string,
-): readonly WorkflowFlowNode[] {
-  const ancestry: WorkflowFlowNode[] = [];
-  let current = projection.nodesById.get(nodeId) ?? null;
-  while (current?.parentNodeId != null) {
-    const parent = projection.nodesById.get(current.parentNodeId) ?? null;
-    if (parent === null) break;
-    ancestry.unshift(parent);
-    current = parent;
+  runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> | undefined,
+  /** The Run succeeded: a failure-only block it never ran was a path it did not take. */
+  options: Readonly<{ runSucceeded?: boolean }> = {},
+): ReadonlySet<string> {
+  const notTaken = new Set<string>();
+  if (runStates === undefined || runStates.size === 0) return notTaken;
+  const ran = (nodeId: string): boolean => {
+    if (runStates.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true) return true;
+    return projection.nodesById.get(nodeId)?.childNodeIds.some(ran) === true;
+  };
+  const markAll = (nodeId: string): void => {
+    notTaken.add(nodeId);
+    projection.nodesById.get(nodeId)?.childNodeIds.forEach(markAll);
+  };
+  for (const node of projection.nodes) {
+    if (node.kind !== 'if') continue;
+    const branches = node.childNodeIds.filter((childNodeId) => {
+      const kind = projection.nodesById.get(childNodeId)?.kind;
+      return kind === 'thenBranch' || kind === 'otherwiseBranch';
+    });
+    const taken = branches.filter(ran);
+    if (taken.length > 0) {
+      branches.filter((branch) => !taken.includes(branch)).forEach(markAll);
+    } else if (runStates.get(node.nodeId)?.some((state) => state.lifecycle === 'skipped') === true) {
+      branches.forEach(markAll);
+    }
   }
-  return ancestry;
+  if (options.runSucceeded === true) {
+    for (const node of projection.nodes) {
+      if (node.failureOnly === true && !ran(node.nodeId)) markAll(node.nodeId);
+    }
+  }
+  return notTaken;
+}
+
+/**
+ * A Run's map without the work it did not take: an alternative keeps its caption ("Otherwise · Not taken") and folds
+ * its steps, and a failure-only block a successful Run never needed is not drawn. The Run's Steps view keeps them all.
+ */
+export function foldWorkflowFlowNotTaken(projection: WorkflowFlowProjection, notTaken: ReadonlySet<string>): WorkflowFlowProjection {
+  if (notTaken.size === 0) return projection;
+  const kept = projection.nodes.filter((node) => !notTaken.has(node.nodeId)
+    || ((node.kind === 'thenBranch' || node.kind === 'otherwiseBranch')
+      && (node.parentNodeId === null || !notTaken.has(node.parentNodeId))));
+  if (kept.length === projection.nodes.length) return projection;
+  return { source: projection.source, ...buildHappierWorkMap({ relationships: projection.relationships, nodes: kept }) };
 }
 
 /**

@@ -57,46 +57,23 @@ pub(crate) fn build_pet_overlay_window_spec(always_on_top: bool) -> DesktopPetOv
     }
 }
 
-pub(crate) fn build_pet_overlay_window_navigation_url(
-    current_url: &tauri::Url,
-) -> Result<tauri::Url, String> {
-    let preserved_query_pairs: Vec<(String, String)> = current_url
-        .query_pairs()
-        .filter(|(key, _)| key != "desktopPetOverlayWindow")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    let mut next = current_url.clone();
-    next.set_path("/desktop/pet-overlay");
-    next.set_query(None);
-    {
-        let mut query = next.query_pairs_mut();
-        query.append_pair("desktopPetOverlayWindow", "1");
-        for (key, value) in preserved_query_pairs {
-            query.append_pair(&key, &value);
-        }
-    }
-    Ok(next)
-}
-
 pub(crate) fn resolve_pet_overlay_ignore_cursor_events(input_locked: bool) -> bool {
     input_locked
 }
 
-pub(crate) fn monitor_to_logical_rect(
-    monitor: &tauri::Monitor,
-    fallback_scale_factor: f64,
-) -> Rect {
+fn monitor_logical_geometry(monitor: &tauri::Monitor, fallback_scale_factor: f64) -> (Rect, f64) {
     let scale_factor = if monitor.scale_factor().is_finite() && monitor.scale_factor() > 0.000_1 {
         monitor.scale_factor()
     } else {
         fallback_scale_factor.max(0.000_1)
     };
-    Rect {
+    let rect = Rect {
         x: monitor.position().x as f64 / scale_factor,
         y: monitor.position().y as f64 / scale_factor,
         width: monitor.size().width as f64 / scale_factor,
         height: monitor.size().height as f64 / scale_factor,
-    }
+    };
+    (rect, scale_factor)
 }
 
 fn resolve_pet_overlay_monitor_id(monitor: &tauri::Monitor) -> String {
@@ -120,9 +97,11 @@ fn monitor_to_overlay_monitor_rect(
     monitor: &tauri::Monitor,
     fallback_scale_factor: f64,
 ) -> DesktopPetOverlayMonitorRect {
+    let (rect, scale) = monitor_logical_geometry(monitor, fallback_scale_factor);
     DesktopPetOverlayMonitorRect {
         id: resolve_pet_overlay_monitor_id(monitor),
-        rect: monitor_to_logical_rect(monitor, fallback_scale_factor),
+        rect,
+        scale,
     }
 }
 
@@ -157,27 +136,29 @@ pub(crate) fn resolve_pet_overlay_monitor_rect_with_id<R: Runtime>(
         }
     }
 
+    let (rect, scale) = resolve_pet_overlay_monitor_geometry(app, overlay_window);
     DesktopPetOverlayMonitorRect {
         id: "current".to_string(),
-        rect: resolve_pet_overlay_monitor_rect(app, overlay_window),
+        rect,
+        scale,
     }
 }
 
-pub(crate) fn resolve_pet_overlay_monitor_rect<R: Runtime>(
+fn resolve_pet_overlay_monitor_geometry<R: Runtime>(
     app: &AppHandle<R>,
     overlay_window: &WebviewWindow<R>,
-) -> Rect {
+) -> (Rect, f64) {
     let overlay_scale_factor = overlay_window.scale_factor().unwrap_or(1.0).max(0.000_1);
     let from_overlay_current = overlay_window
         .current_monitor()
         .ok()
         .flatten()
-        .map(|monitor| monitor_to_logical_rect(&monitor, overlay_scale_factor));
+        .map(|monitor| monitor_logical_geometry(&monitor, overlay_scale_factor));
     let from_overlay_primary = overlay_window
         .primary_monitor()
         .ok()
         .flatten()
-        .map(|monitor| monitor_to_logical_rect(&monitor, overlay_scale_factor));
+        .map(|monitor| monitor_logical_geometry(&monitor, overlay_scale_factor));
 
     let from_main = app.get_webview_window("main").and_then(|main| {
         let main_scale_factor = main
@@ -187,7 +168,7 @@ pub(crate) fn resolve_pet_overlay_monitor_rect<R: Runtime>(
         main.current_monitor()
             .ok()
             .flatten()
-            .map(|monitor| monitor_to_logical_rect(&monitor, main_scale_factor))
+            .map(|monitor| monitor_logical_geometry(&monitor, main_scale_factor))
     });
     let from_main_primary = app.get_webview_window("main").and_then(|main| {
         let main_scale_factor = main
@@ -197,19 +178,19 @@ pub(crate) fn resolve_pet_overlay_monitor_rect<R: Runtime>(
         main.primary_monitor()
             .ok()
             .flatten()
-            .map(|monitor| monitor_to_logical_rect(&monitor, main_scale_factor))
+            .map(|monitor| monitor_logical_geometry(&monitor, main_scale_factor))
     });
 
     from_overlay_current
         .or(from_main)
         .or(from_overlay_primary)
         .or(from_main_primary)
-        .unwrap_or(Rect {
+        .unwrap_or((Rect {
             x: 0.0,
             y: 0.0,
             width: 0.0,
             height: 0.0,
-        })
+        }, overlay_scale_factor))
 }
 
 pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
@@ -220,7 +201,8 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
         let _ = window.set_always_on_top(always_on_top);
         let _ = window.set_visible_on_all_workspaces(true);
         apply_pet_overlay_macos_mouse_settings(&window)?;
-        navigate_pet_overlay_window_to_route(&window)?;
+        // The route is supplied during creation. Avoid reading WKWebView.URL()
+        // while the hidden webview may still be loading its initial document.
         return Ok(window);
     }
 
@@ -248,7 +230,6 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
         .set_background_color(spec.background_color)
         .map_err(|error| error.to_string())?;
     apply_pet_overlay_macos_mouse_settings(&window)?;
-    navigate_pet_overlay_window_to_route(&window)?;
     Ok(window)
 }
 
@@ -276,18 +257,24 @@ pub(crate) fn park_pet_overlay_window_offscreen<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
 ) -> Result<(), String> {
-    let parking =
-        resolve_pet_overlay_parking_position(resolve_pet_overlay_monitor_rect(app, window));
-    set_pet_overlay_window_frame(
-        window,
-        DesktopPetOverlayPosition {
-            x: parking.x,
-            y: parking.y,
-        },
-        1.0,
-        1.0,
-    )?;
-    window.show().map_err(|error| error.to_string())
+    let (monitor, scale) = resolve_pet_overlay_monitor_geometry(app, window);
+    let parking = resolve_pet_overlay_parking_position(monitor);
+    set_pet_overlay_window_frame(window, parking, 1.0, 1.0, scale)?;
+    show_pet_overlay_window_if_hidden(window)
+}
+
+pub(crate) fn show_pet_overlay_window_if_hidden<R: Runtime>(
+    window: &WebviewWindow<R>,
+) -> Result<(), String> {
+    let is_visible = window.is_visible().map_err(|error| error.to_string())?;
+    if should_show_pet_overlay_window(is_visible) {
+        crate::desktop_panel::show_without_activation(window)?;
+    }
+    Ok(())
+}
+
+fn should_show_pet_overlay_window(is_visible: bool) -> bool {
+    !is_visible
 }
 
 pub(crate) fn set_pet_overlay_window_frame<R: Runtime>(
@@ -295,27 +282,27 @@ pub(crate) fn set_pet_overlay_window_frame<R: Runtime>(
     position: DesktopPetOverlayPosition,
     width: f64,
     height: f64,
+    monitor_scale: f64,
 ) -> Result<(), String> {
-    window
-        .set_size(LogicalSize::new(width.max(1.0), height.max(1.0)))
-        .map_err(|error| error.to_string())?;
-    window
-        .set_position(LogicalPosition::new(position.x, position.y))
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) fn navigate_pet_overlay_window_to_route<R: Runtime>(
-    window: &WebviewWindow<R>,
-) -> Result<(), String> {
-    let current_url = window.url().map_err(|error| error.to_string())?;
-    let target_url = build_pet_overlay_window_navigation_url(&current_url)?;
-    if current_url.as_str() == target_url.as_str() {
-        return Ok(());
+    let position = LogicalPosition::new(position.x, position.y);
+    let size = LogicalSize::new(width.max(1.0), height.max(1.0));
+    // The retained Windows host may still have the previous monitor's DPI.
+    #[cfg(target_os = "windows")]
+    let (position, size) = (
+        position.to_physical::<i32>(monitor_scale),
+        size.to_physical::<u32>(monitor_scale),
+    );
+    #[cfg(target_os = "windows")]
+    {
+        window.set_position(position).map_err(|error| error.to_string())?;
+        window.set_size(size).map_err(|error| error.to_string())
     }
-
-    window
-        .navigate(target_url)
-        .map_err(|error| error.to_string())
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = monitor_scale;
+        window.set_size(size).map_err(|error| error.to_string())?;
+        window.set_position(position).map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -363,21 +350,6 @@ mod tests {
         assert!(
             production_source.contains("set_visible_on_all_workspaces(true)"),
             "reused pet overlay windows should re-assert all-Spaces visibility",
-        );
-    }
-
-    #[test]
-    fn pet_overlay_navigation_url_preserves_existing_query_and_targets_overlay_route() {
-        let current_url =
-            tauri::Url::parse("http://localhost:8081/sessions?serverId=srv-1").expect("valid URL");
-
-        let target_url = build_pet_overlay_window_navigation_url(&current_url)
-            .expect("navigation URL should build");
-
-        assert_eq!(target_url.path(), "/desktop/pet-overlay");
-        assert_eq!(
-            target_url.query(),
-            Some("desktopPetOverlayWindow=1&serverId=srv-1"),
         );
     }
 

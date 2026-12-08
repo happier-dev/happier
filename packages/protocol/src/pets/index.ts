@@ -12,6 +12,9 @@ export {
   PET_ANIMATION_ROWS_V1,
   PET_ANIMATION_STATES_V1,
   PET_ATLAS_V1,
+  PET_ATLAS_V2,
+  PET_LOOK_TRACK_V2,
+  getPetAtlasForDimensionsV1,
   BUILT_IN_PET_IDS_V1,
   PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1,
   PET_DISCOVERY_LIMITS_V1,
@@ -22,6 +25,8 @@ export {
 } from './constants.js';
 export {
   inspectPetAtlasRgbaPixelsV1,
+  PetCellBoundsV1Schema,
+  type PetCellBoundsV1,
   type PetAtlasRgbaPixelInspectionV1,
 } from './atlasPixelInspection.js';
 export {

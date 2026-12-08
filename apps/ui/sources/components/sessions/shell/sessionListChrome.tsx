@@ -1,13 +1,16 @@
 import React from 'react';
-import { View, Pressable, Platform, Image as ReactNativeImage, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
+import { View, Platform, Image as ReactNativeImage } from 'react-native';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { BotFacesLayoutSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
 import { useUnistyles } from 'react-native-unistyles';
 import { RecoveryKeyReminderBanner } from '@/components/account/RecoveryKeyReminderBanner';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { SessionRowLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import {
     resolveDurableWorkspaceRefForSessionListHeader,
@@ -25,11 +28,19 @@ import { cancelSessionListLayoutFlight, captureSessionListLayoutFlight } from '.
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 
 import { SESSION_LIST_COLUMN_METRICS, sessionListStyles } from './sessionListStyles';
+import { SESSION_LIST_HEADER_CONTROL } from './sessionListColumnMetrics';
 import { resolveProjectGroupHeaderMenuItems } from './resolveProjectGroupHeaderMenuItems';
+import { useCustomSessionAppearanceColors } from '@/hooks/session/useSessionAppearance';
+import { resolveSessionAppearanceColor, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import {
+    buildSessionAppearanceColorMenuItem,
+    resolveSessionAppearanceColorMenuChoice,
+} from '@/components/sessions/organization/sessionAppearanceColorMenu';
+
+const PROJECT_COLOR_MENU_ID = 'workspace-color';
 import { resolveNewSessionGroupTarget } from './resolveSessionListHeaderActionHandlers';
 import {
     resolveSessionListDensityItems,
-    resolveSessionListIdentityItems,
     resolveSessionListViewOptionsPresentation,
     type SessionListViewOptionDescriptor,
 } from './sessionListViewOptionsPresentation';
@@ -40,16 +51,33 @@ import { useWorkspaceFavicon } from './useWorkspaceFavicon';
 import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { useSessionListViewOptionWriter } from './useSessionListViewOptionWriter';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import type { CollectionGroupRollup } from '@happier-dev/plugin-ui/components';
 import { WorkStatusRollup } from '@/components/work/status/WorkStatusRollup';
-import { SESSION_SECTION_ICON_CHOICES, resolveSessionSectionIcon } from '@/components/sessions/organization/sessionSectionIcons';
+import { resolveSessionSectionIcon } from '@/components/sessions/organization/sessionSectionIcons';
+import { useSessionSectionMenu } from '@/components/sessions/organization/useSessionSectionMenu';
 import { useSessionSectionDraftController } from '@/components/sessions/organization/useSessionSectionDraft';
 import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
-import { isHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
+import type { SessionListProjectHeaderMachineDetail } from './sessionListProjectHeaderViewModels';
 
+
+/**
+ * A group header's actions are small glyph buttons (`groupHeaderActionButton`) a gap apart, each its own
+ * target (siblings, never nested in the label). Their hit areas reach the 24 floor (a finger's target
+ * under a touch pointer). The menu is the row's first action: it takes the free space before it and
+ * leaves the gap to the "+" with it; the "+" ends at the column edge, where the pane's resize handle
+ * takes over, so it reaches no further right.
+ */
+const GROUP_ACTION_HIT_TARGET = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
+function groupActionHitReach(gapPx: number): Readonly<{ menu: { left: number; right: number }; create: { left: number; right: number } }> {
+    return { menu: { left: GROUP_ACTION_HIT_TARGET, right: 0 }, create: { left: gapPx, right: 0 } };
+}
 
 export function stopPressEventPropagation(event: unknown): void {
     if (!event || typeof event !== 'object' || !('stopPropagation' in event)) {
@@ -133,6 +161,7 @@ const SESSION_LIST_SETTINGS_MENU_ITEM_ID = 'settings';
 const VIEW_MENU_OVERLAY_STYLE = { minWidth: 300 } as const;
 
 export const SessionListViewOptionsButton = React.memo(function SessionListViewOptionsButton(props: Readonly<{
+    rowLayout: SessionRowLayout;
     placement?: 'top' | 'bottom' | 'left' | 'right';
     onMenuOpenChange?: (open: boolean) => void;
     serverId?: string | null;
@@ -141,13 +170,11 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
 }>) {
     const styles = sessionListStyles;
     const router = useRouter();
-    const [sessionListIdentityDisplay] = useSettingMutable('sessionListIdentityDisplay');
-    const [sessionListDensity] = useSettingMutable('sessionListDensity');
-    const [sessionListRowContextV1] = useSettingMutable('sessionListRowContextV1');
-    const [sessionListStatusWords] = useSettingMutable('sessionListStatusWords');
+    const { rowLayout } = props;
+    const botFacesLayout = useSetting('botFacesLayout');
     const { theme } = useUnistyles();
     const [sessionListAttentionPlacementV1] = useSettingMutable('sessionListAttentionPlacementV1');
-    const applyViewOption = useSessionListViewOptionWriter();
+    const applyViewOption = useSessionListViewOptionWriter(rowLayout.custom);
     const [menuOpen, setMenuOpen] = React.useState(false);
     const organize = useSessionListOrganizeMode();
     const sectionDraft = useSessionSectionDraftController();
@@ -166,56 +193,34 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
     ): ReadonlyArray<DropdownMenuItem> => items.map((item) => ({
         ...item,
         category,
+        // The menu draws the check of a checked row.
         checked: item.id === selectedId,
-        rightElement: item.id === selectedId
-            ? <Icon name="check" size={16} color={actionIconColor} />
-            : undefined,
-    })), [actionIconColor]);
+    })), []);
     // Lab `clfilter:view`: what the list shows (Projects or Recent), where Needs you and Working sit, what
     // each row shows; then Filter… and the settings page. Every item is the Settings → Sessions setting.
-    const identityItems = React.useMemo(() => resolveSessionListIdentityItems(), []);
-    const densityItems = React.useMemo(() => resolveSessionListDensityItems(), []);
+    const densityItems = resolveSessionListDensityItems(rowLayout.custom !== undefined);
     const rowsCategory = t('settingsSession.sessionList.rowsTitle');
     const menuItems = React.useMemo<ReadonlyArray<DropdownMenuItem>>(() => {
-        const selectedIdentity = identityItems.find((item) => item.id === `identity:${sessionListIdentityDisplay}`) ?? identityItems[0]!;
-        const selectedDensity = densityItems.find((item) => item.id === `density:${sessionListDensity}`) ?? densityItems[densityItems.length - 1]!;
         return [
             ...withSelection(presentation.layoutItems, `layout:${presentation.selectedLayout}`,
                 t('settingsSession.sessionList.viewTitle')),
             ...withSelection(presentation.attentionItems, `attention:${presentation.selectedAttentionPlacement}`,
                 t('settingsSession.sessionList.attentionPlacementTitle')),
             {
-                id: 'menu:identity',
-                testID: 'session-list-view-identity',
-                title: t('settingsSession.sessionList.leadingMarkTitle'),
+                id: 'menu:lines',
+                testID: 'session-list-view-lines',
+                title: t('sessionRowLayout.preset'),
                 category: rowsCategory,
-                rightElement: <View style={styles.viewMenuValue}><Text style={styles.viewMenuValueText}>{selectedIdentity.title}</Text><Icon name="caret-right" size={14} color={actionIconColor} /></View>,
-                submenu: { items: withSelection(identityItems, selectedIdentity.id, ''), placement: 'right' },
+                segments: {
+                    options: densityItems.map(item => ({ id: item.id, label: item.title })),
+                    selectedId: `preset:${rowLayout.preset}`,
+                },
             },
-            {
-                id: `rowContext:${sessionListRowContextV1 === false ? 'true' : 'false'}`,
-                testID: 'session-list-view-row-context',
-                title: t('settingsSession.sessionList.rowContextTitle'),
-                category: rowsCategory,
-                checked: sessionListRowContextV1 !== false,
-                rightElement: sessionListRowContextV1 !== false ? <Icon name="check" size={16} color={actionIconColor} /> : undefined,
-            },
-            {
-                id: `statusWords:${sessionListStatusWords === true ? 'false' : 'true'}`,
-                testID: 'session-list-view-status-words',
-                title: t('settingsSession.sessionList.statusWordsTitle'),
-                category: rowsCategory,
-                checked: sessionListStatusWords === true,
-                rightElement: sessionListStatusWords === true ? <Icon name="check" size={16} color={actionIconColor} /> : undefined,
-            },
-            {
-                id: 'menu:density',
-                testID: 'session-list-view-density',
-                title: t('settingsSession.sessionList.densityMenuTitle'),
-                category: rowsCategory,
-                rightElement: <View style={styles.viewMenuValue}><Text style={styles.viewMenuValueText}>{selectedDensity.title}</Text><Icon name="caret-right" size={14} color={actionIconColor} /></View>,
-                submenu: { items: withSelection(densityItems, selectedDensity.id, ''), placement: 'right' },
-            },
+            { id: 'customize-rows', title: t('sessionRowLayout.title'), category: rowsCategory },
+            ...withSelection(BotFacesLayoutSchema.options.map(layout => ({
+                id: `botsRail:${layout}`,
+                title: t(`settingsAppearance.botFacesLayoutOptions.${layout}`),
+            })), `botsRail:${botFacesLayout}`, t('bots.title')),
             // A new section is named in place, where it lands (lab `clsections:custom`).
             ...(openNewSection ? [{
                 id: SESSION_LIST_NEW_SECTION_MENU_ITEM_ID,
@@ -244,8 +249,8 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
                 icon: <Icon name="gear" size={16} color={actionIconColor} />,
             },
         ];
-    }, [actionIconColor, densityItems, identityItems, openNewSection, organize.available, presentation, props.onOpenFilter, rowsCategory,
-        sessionListDensity, sessionListIdentityDisplay, sessionListRowContextV1, sessionListStatusWords, styles.viewMenuValue, styles.viewMenuValueText, withSelection]);
+    }, [actionIconColor, botFacesLayout, densityItems, openNewSection, organize.available, presentation, props.onOpenFilter, rowsCategory,
+        rowLayout.preset, withSelection]);
 
     const handleMenuSelect = React.useCallback(async (itemId: string) => {
         if (itemId === SESSION_LIST_ORGANIZE_MENU_ITEM_ID) {
@@ -269,12 +274,21 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
             return;
         }
         if (itemId.startsWith('menu:')) return;
+        if (itemId === 'customize-rows') {
+            setMenuOpen(false);
+            const { showSessionRowLayoutEditor } = await import('./row/SessionRowLayoutEditor');
+            showSessionRowLayoutEditor();
+            return;
+        }
         if (!await applyViewOption(itemId)) return;
+        // A Lines segment keeps the menu open, so the change shows behind it.
+        if (itemId.startsWith('preset:')) return;
         // An explicit layout choice retires the host's opening intent, so the
         // choice applies here and now instead of only after leaving the route.
         if (itemId.startsWith('layout:')) yieldLayoutIntent();
         setMenuOpen(false);
     }, [applyViewOption, openNewSection, organize, props, router, yieldLayoutIntent]);
+    const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
 
     return (
         <DropdownMenu
@@ -302,8 +316,8 @@ export const SessionListViewOptionsButton = React.memo(function SessionListViewO
                     tooltip={t('sessionsList.viewOptions')}
                     tooltipHidden={menuOpen}
                     variant="plain"
-                    size={SESSION_LIST_COLUMN_METRICS.iconButtonSizePx}
-                    iconSize={ICON_SIZE.sm}
+                    size={headerControl.sizePx}
+                    iconSize={headerControl.glyphPx}
                     interactiveTargetGapPx={SESSION_LIST_COLUMN_METRICS.iconButtonGapPx}
                     expanded={menuOpen}
                     hasPopup="menu"
@@ -331,6 +345,11 @@ export const SessionListLayoutSegment = React.memo(function SessionListLayoutSeg
     const applyViewOption = useSessionListViewOptionWriter();
     const iconColor = theme.colors.text.secondary;
     const reducedMotion = useReducedMotionPreference();
+    // One control size with the header's Search and ⋯ (owner 11-10): on a finger the full-height track and their glyph.
+    const headerControl = useHeaderControlMetrics(SESSION_LIST_HEADER_CONTROL);
+    const touchControl = headerControl !== SESSION_LIST_HEADER_CONTROL;
+    // A step under the header's 16 px button glyphs, in the compact 24 px track (owner, 2026-12-01: the toggle read big).
+    const glyphPx = touchControl ? headerControl.glyphPx : ICON_SIZE.xs;
     const handleSelect = React.useCallback((next: SessionListLayoutChoice) => {
         if (next === effectiveLayout) return;
         // The rows glide to where the chosen layout puts them (P5 §6); reduced motion switches in place.
@@ -346,11 +365,12 @@ export const SessionListLayoutSegment = React.memo(function SessionListLayoutSeg
                 testIDPrefix="session-list-layout"
                 accessibilityLabel={t('settingsSession.sessionList.layoutTitle')}
                 role="radiogroup"
-                compact
+                compact={!touchControl}
+                iconGlyphPx={glyphPx}
                 segmentSizing="content"
                 tabs={[
-                    { id: 'projects', label: t('settingsSession.sessionList.layoutProjectsTitle'), icon: <Icon name="list-bullets" size={15} color={iconColor} /> },
-                    { id: 'recent_activity', label: t('settingsSession.sessionList.layoutRecentActivityTitle'), icon: <Icon name="clock" size={15} color={iconColor} /> },
+                    { id: 'projects', label: t('settingsSession.sessionList.layoutProjectsTitle'), icon: <Icon name="list-bullets" size={glyphPx} color={iconColor} /> },
+                    { id: 'recent_activity', label: t('settingsSession.sessionList.layoutRecentActivityTitle'), icon: <Icon name="clock" size={glyphPx} color={iconColor} /> },
                 ]}
                 activeTabId={effectiveLayout === 'recent_activity' ? 'recent_activity' : 'projects'}
                 onSelectTab={handleSelect}
@@ -362,28 +382,27 @@ export const SessionListLayoutSegment = React.memo(function SessionListLayoutSeg
 export const SessionsListHeader = React.memo(function SessionsListHeader() {
     const styles = sessionListStyles;
     // Wide layouts show the home hub beside this list, and its "Get set up" section owns the
-    // recovery-key step; a second card here would repeat it. Phones have no hub, so it stays here.
-    // The phone reaches the Bots roster through the launcher's one Bots entry above My work.
+    // recovery-key step; a second card here would repeat it. A phone's Home is a pushed page, so a
+    // person who stays on Sessions would never see it: it stays here, one line above the list.
     const wideLayout = useIsTablet();
     if (wideLayout) return null;
 
     return (
         <View style={styles.listHeaderSection}>
-            <RecoveryKeyReminderBanner />
+            <RecoveryKeyReminderBanner header="none" style={styles.listHeaderCard} />
         </View>
     );
 });
 
 
+
 export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: Readonly<{
     item: Extract<SessionListIndexItem, { type: 'header' }>;
-    machineSubtitle?: string;
-    hasMultipleMachines: boolean;
+    machineDetail?: SessionListProjectHeaderMachineDetail;
     displayTitle: string;
     hasCustomLabel: boolean;
     canOpenProject: boolean;
     workspaceFaviconsEnabled?: boolean;
-    workspaceMachineSubtitlesEnabled?: boolean;
     newSessionEnabled?: boolean;
     onOpenProject: () => void;
     onCreateSession: () => void;
@@ -404,11 +423,15 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     faviconSource?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
     /** The held baseline Machine's canonical reachability; false keeps the folder mark. */
     faviconSourceReachable?: boolean;
+    /** The project's own colour (sessions inherit it); drawn as a dot on the mark. */
+    appearanceColor?: SessionAppearanceColor | null;
+    appearanceServerId?: string | null;
+    /** The canonical writer for this project's colour; absent hides Set color. */
+    onSetColor?: (color: SessionAppearanceColor | null) => void;
 }>) {
     const styles = sessionListStyles;
     const { theme } = useUnistyles();
-    const machineSubtitle = props.machineSubtitle ?? props.item.subtitle;
-    const { item, hasMultipleMachines, displayTitle, hasCustomLabel, canOpenProject, workspaceFaviconsEnabled = false, workspaceMachineSubtitlesEnabled = true, newSessionEnabled = true, onOpenProject, onCreateSession, onAddFolder, onRename, onReset, collapsed, onToggleCollapse } = props;
+    const { item, displayTitle, hasCustomLabel, canOpenProject, workspaceFaviconsEnabled = false, newSessionEnabled = true, onOpenProject, onCreateSession, onAddFolder, onRename, onReset, collapsed, onToggleCollapse } = props;
     const [menuOpen, setMenuOpen] = React.useState(false);
     const newSessionTarget = resolveNewSessionGroupTarget(item);
     const projectServerId = newSessionTarget?.serverId ?? item.serverId ?? null;
@@ -417,6 +440,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
         : { scopeKind: 'main_selection' });
     const actionIconColor = theme.colors.text.secondary;
     const canCreateSession = newSessionEnabled && newSessionTarget !== null;
+    const actionReach = groupActionHitReach(theme.space.s4);
     const faviconSource = props.faviconSource !== undefined ? props.faviconSource : item.workspaceScopeHint ?? null;
     const favicon = useWorkspaceFavicon({
         enabled: workspaceFaviconsEnabled,
@@ -442,7 +466,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
         onRegister: props.onRegisterDropTarget,
     });
 
-    const menuItems = resolveProjectGroupHeaderMenuItems({
+    const staticMenuItems = resolveProjectGroupHeaderMenuItems({
         canOpenProject,
         canAddFolder: sessionFoldersFeatureEnabled && workspace !== null,
         canRename: Boolean(item.projectKey) && item.workspace?.t !== 'managedSessions',
@@ -451,7 +475,28 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
         canMoveDown: typeof props.onMoveDown === 'function',
         actionIconColor,
     });
+    const projectColor = props.appearanceColor ?? null;
+    const canSetColor = typeof props.onSetColor === 'function';
+    // Colours in use are detail data: read only while this header's menu is open.
+    const customColors = useCustomSessionAppearanceColors(props.appearanceServerId ?? null, { enabled: menuOpen && canSetColor });
+    const [customColorPickerLoading, setCustomColorPickerLoading] = React.useState(false);
+    const menuItems = React.useMemo((): ReadonlyArray<DropdownMenuItem> => {
+        if (!canSetColor) return staticMenuItems;
+        const colorItem = buildSessionAppearanceColorMenuItem({
+            menuId: PROJECT_COLOR_MENU_ID,
+            iconColor: actionIconColor,
+            current: projectColor,
+            customColors,
+            theme,
+            customPickerLoading: customColorPickerLoading,
+        });
+        // Beside Rename: both are the project's identity.
+        const renameIndex = staticMenuItems.findIndex((entry) => entry.id === 'rename');
+        const at = renameIndex >= 0 ? renameIndex + 1 : staticMenuItems.length;
+        return [...staticMenuItems.slice(0, at), colorItem, ...staticMenuItems.slice(at)];
+    }, [actionIconColor, canSetColor, customColorPickerLoading, customColors, projectColor, staticMenuItems, theme]);
     const menuEnabled = menuItems.length > 0;
+    const colorDotPaint = resolveSessionAppearanceColor(projectColor, theme);
 
     const mark = favicon ? (
         <View testID="session-list-workspace-favicon" style={styles.groupHeaderFaviconFrame}>
@@ -462,7 +507,18 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                 accessibilityIgnoresInvertColors
             />
         </View>
-    ) : <Icon name="folder" size={13} color={theme.colors.text.tertiary} />;
+    ) : <Icon name="folder" size={HAPPIER_COLLECTION_LIST_METRICS.groupLabelMarkGlyph} color={theme.colors.text.tertiary} />;
+    const markWithColor = colorDotPaint ? (
+        <View style={styles.groupHeaderMarkFrame}>
+            {mark}
+            <View
+                testID={`session-workspace-color:${item.groupKey ?? item.title}`}
+                accessible={false}
+                importantForAccessibility="no-hide-descendants"
+                style={[styles.groupHeaderColorDot, { backgroundColor: colorDotPaint }]}
+            />
+        </View>
+    ) : mark;
     // The group's own operations ride with the pointer (lab `.ls-h .act`): ⋯ then New session here.
     const actions = (
         <>
@@ -472,7 +528,20 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                     onOpenChange={setMenuOpen}
                     items={menuItems}
                     onSelect={(itemId) => {
-                        if (itemId === 'moveUp') {
+                        if (canSetColor && itemId.startsWith(`${PROJECT_COLOR_MENU_ID}:`)) {
+                            void resolveSessionAppearanceColorMenuChoice({
+                                menuId: PROJECT_COLOR_MENU_ID,
+                                itemId,
+                                current: projectColor,
+                                serverId: props.appearanceServerId ?? null,
+                                onPickerLoading: setCustomColorPickerLoading,
+                                closeMenus: () => setMenuOpen(false),
+                            }).then((color) => {
+                                if (color !== undefined) props.onSetColor?.(color);
+                            }, () => {
+                                Modal.alert(t('common.error'), t('errors.unknownError'));
+                            });
+                        } else if (itemId === 'moveUp') {
                             props.onMoveUp?.();
                         } else if (itemId === 'moveDown') {
                             props.onMoveDown?.();
@@ -494,24 +563,27 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                     showCategoryTitles={false}
                     popoverPortalWebTarget="body"
                     trigger={({ toggle }) => (
-                        <Pressable
+                        <HappierPressable
                             style={styles.groupHeaderActionButton}
+                            hitTarget={GROUP_ACTION_HIT_TARGET}
+                            hitReach={actionReach.menu}
                             onPress={(event) => {
                                 stopPressEventPropagation(event);
                                 toggle();
                             }}
                             accessibilityRole="button"
                             accessibilityLabel={t('common.moreActions')}
-                            hitSlop={8}
                         >
                             <Icon name="dots-three" size={14} color={actionIconColor} />
-                        </Pressable>
+                        </HappierPressable>
                     )}
                 />
             ) : null}
             {canCreateSession ? (
-                <Pressable
+                <HappierPressable
                     style={styles.groupHeaderActionButton}
+                    hitTarget={GROUP_ACTION_HIT_TARGET}
+                    hitReach={actionReach.create}
                     onPress={(event) => {
                         stopPressEventPropagation(event);
                         onCreateSession();
@@ -520,10 +592,9 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                     accessibilityLabel={newSessionTarget && 'kind' in newSessionTarget && newSessionTarget.kind === 'managed'
                         ? t('newSession.title')
                         : t('machine.launchNewSessionInDirectory')}
-                    hitSlop={8}
                 >
                     <Icon name="plus" size={14} color={actionIconColor} />
-                </Pressable>
+                </HappierPressable>
             ) : null}
         </>
     );
@@ -532,11 +603,12 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
-                // The machine sits on the label's line, quiet like a count, only when groups span machines.
-                detail={workspaceMachineSubtitlesEnabled && hasMultipleMachines && machineSubtitle ? machineSubtitle : undefined}
+                level="subgroup"
+                {...(props.machineDetail?.name ? { detail: props.machineDetail.name } : {})}
+                {...(props.machineDetail?.end ? { detailEnd: props.machineDetail.end } : {})}
                 first={props.first}
                 rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
-                mark={mark}
+                mark={markWithColor}
                 disclosure={{ expanded: !collapsed, onToggle: onToggleCollapse }}
                 actions={actions}
                 actionsHeld={menuOpen}
@@ -546,18 +618,11 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
 });
 
 /** The glyph a column's own groups lead with (lab `clgroups`): amber only where the person is needed. */
-const SECTION_HEADER_MARKS: Partial<Record<NonNullable<SessionListHeaderItemKind>, Readonly<{ icon: IconName; attention?: boolean }>>> = {
-    attention: { icon: 'tray', attention: true },
-    working: { icon: 'pulse' },
-    pinned: { icon: 'push-pin' },
-};
-
-type SessionListHeaderItemKind = Extract<SessionListIndexItem, { type: 'header' }>['headerKind'];
-
 /**
  * A column group's label that folds its rows (Needs you, Working, Pinned, a date or Home): the shared list
- * label on the plane — glyph, sentence-case title, quiet count and the chevron after them — 24 apart from
- * the group above it and tight to its own first row.
+ * label on the plane — sentence-case title on the content edge, quiet count and the chevron after it, as
+ * Scheduled and Drafts read; no kind glyph leads any group (owner 2026-11-11) — 24 apart from the group above
+ * it and tight to its own first row.
  */
 export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHeader(props: Readonly<{
     /** Admitted facts from the membership owner before local disclosure hides rows. */
@@ -567,31 +632,20 @@ export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHe
     onPress: () => void;
     /** Opens what the group stands for (Needs you → Inbox); the chevron then folds it on its own. */
     onOpen?: () => void;
-    headerKind?: SessionListHeaderItemKind;
     /** How many the group holds now; omitted while unknown. */
     count?: number;
+    /** A quiet fact after the title (Needs you "from everywhere"). */
+    detail?: string;
     /** The column's first group sits closer to the header. */
     first?: boolean;
     testID?: string;
-    rootMeasurement?: Readonly<{
-        active: boolean;
-        ref: React.Ref<View>;
-        onLayout: NonNullable<ViewProps['onLayout']>;
-        style?: StyleProp<ViewStyle>;
-    }>;
 }>) {
-    const { theme } = useUnistyles();
-    const markSpec = props.headerKind ? SECTION_HEADER_MARKS[props.headerKind] : undefined;
-    const mark = markSpec ? (
-        <Icon name={markSpec.icon} size={13}
-            color={markSpec.attention ? theme.colors.state.warning.foreground : theme.colors.text.tertiary} />
-    ) : undefined;
-    const label = (
+    return (
         <CollectionListGroupLabel
             title={props.title}
             count={props.count}
             first={props.first}
-            mark={mark}
+            {...(props.detail ? { detail: props.detail } : {})}
             testID={props.testID}
             rollup={props.testID ? <WorkStatusRollup rollup={props.rollup} testID={`${props.testID}:rollup`} /> : undefined}
             disclosure={{
@@ -604,17 +658,6 @@ export const CollapsibleSectionHeader = React.memo(function CollapsibleSectionHe
                 } : {}),
             }}
         />
-    );
-    if (!props.rootMeasurement) return label;
-    return (
-        <View
-            ref={props.rootMeasurement.ref}
-            collapsable={props.rootMeasurement.active ? false : undefined}
-            style={props.rootMeasurement.style}
-            onLayout={props.rootMeasurement.onLayout}
-        >
-            {label}
-        </View>
     );
 });
 
@@ -656,10 +699,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     const displayTitle = props.item.displayState?.status === 'locked'
         ? resolveSessionSectionDisplayTitle(props.item.displayState) : props.title;
     const actionsDisabled = props.disabled || displayLocked;
-    const iconColor = actionsDisabled ? theme.colors.text.tertiary : theme.colors.text.secondary;
-    // Archive all works by the section's id, so a locked name does not stop it; a proven-empty section has nothing to archive.
-    const archiveDisabled = props.disabled === true || props.memberCount === 0;
-    const archiveIconColor = archiveDisabled ? theme.colors.text.tertiary : theme.colors.text.secondary;
+    const actionReach = groupActionHitReach(theme.space.s4);
     const sectionIcon = resolveSessionSectionIcon(props.icon);
     const dropTarget = React.useMemo(() => {
         if (!props.item.workspace || !props.item.folderId) return null;
@@ -677,72 +717,12 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
         target: dropTarget,
         onRegister: props.onRegisterDropTarget,
     });
-    const menuItems = React.useMemo((): DropdownMenuItem[] => [
-        {
-            id: 'rename',
-            title: t('common.rename'),
-            icon: <Icon name="pencil-simple" size={16} color={iconColor} />,
-            disabled: actionsDisabled,
-            category: 'edit',
-        },
-        {
-            id: 'icon',
-            title: t('sessionsList.sectionChangeIcon'),
-            icon: <Icon name={sectionIcon} size={16} color={iconColor} />,
-            disabled: actionsDisabled,
-            category: 'edit',
-            submenu: {
-                title: t('sessionsList.sectionChangeIcon'),
-                maxWidthCap: 200,
-                items: SESSION_SECTION_ICON_CHOICES.map((choice) => ({
-                    id: `icon:${choice}`,
-                    title: t(`sessionsList.sectionIcons.${choice}` as never),
-                    icon: <Icon name={choice} size={16} color={theme.colors.text.secondary} />,
-                    checked: choice === sectionIcon,
-                })),
-            },
-        },
-        ...(props.onNewSession ? [{
-            id: 'new-session',
-            title: t('sessionsList.sectionNewSessionHere'),
-            icon: <Icon name="plus" size={16} color={iconColor} />,
-            disabled: actionsDisabled,
-            category: 'edit',
-        }] : []),
-        ...(props.onArchiveAll ? [{
-            id: 'archive-all',
-            title: t('sessionsList.sectionArchiveAll'),
-            icon: <Icon name="archive" size={16} color={archiveIconColor} />,
-            disabled: archiveDisabled,
-            category: 'remove',
-        }] : []),
-        {
-            id: 'remove',
-            title: t('sessionsList.removeSection'),
-            subtitle: t('sessionsList.removeSectionDetail'),
-            icon: <Icon name="minus-circle" size={16} color={theme.colors.text.secondary} />,
-            category: 'remove',
-        },
-    ], [actionsDisabled, archiveDisabled, archiveIconColor, iconColor, props.onArchiveAll, props.onNewSession, sectionIcon, theme.colors.text.secondary]);
-    const handleMenuSelect = React.useCallback(async (itemId: string) => {
-        if (itemId === 'remove') {
-            await props.onRemove();
-            return;
-        }
-        if (itemId === 'archive-all') {
-            if (!archiveDisabled) await props.onArchiveAll?.();
-            return;
-        }
-        if (actionsDisabled) return;
-        if (itemId === 'new-session') {
-            props.onNewSession?.();
-        } else if (itemId === 'rename') {
-            await props.onRename();
-        } else if (itemId.startsWith('icon:')) {
-            const choice = SESSION_SECTION_ICON_CHOICES.find((candidate) => `icon:${candidate}` === itemId);
-            if (choice) await props.onChangeIcon(choice);
-        }
-    }, [actionsDisabled, props]);
+    const { items: menuItems, onSelect: handleMenuSelect } = useSessionSectionMenu({
+        icon: props.icon, displayLocked, disabled: props.disabled, memberCount: props.memberCount,
+        onRename: props.onRename, onChangeIcon: props.onChangeIcon, onRemove: props.onRemove,
+        onNewSession: props.onNewSession, onArchiveAll: props.onArchiveAll,
+        onMoveUp: props.onMoveUp, onMoveDown: props.onMoveDown,
+    });
     const sectionAccessibilityActions = React.useMemo(() => {
         const actions: Array<{ name: string; label: string }> = [];
         if (typeof props.onMoveUp === 'function') {
@@ -768,16 +748,21 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     }, [actionsDisabled, props]);
     const sectionKey = props.item.folderId ?? props.title;
     const headerTestId = `session-folder-header-${sectionKey}`;
-    const touchPrimary = isHappierTouchPrimaryPointer(Platform.OS);
+    const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
+    // A Project's folder stands one tree step in per level; a person's section stays on the column's text edge.
+    const treeIndentPx = resolveSessionListTreeLevel(props.item) * resolveHappierCollectionTreeChildIndentPx();
     return (
-        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}>
+        <View ref={dropRegistration.ref} onLayout={dropRegistration.onLayout} collapsable={false}
+            style={treeIndentPx > 0 ? { paddingLeft: treeIndentPx } : undefined}>
             <CollectionListGroupLabel
                 testID={headerTestId}
                 title={displayTitle}
                 count={props.memberCount}
+                // A folder is one block with its rows; a person's section heads its rows like every section label.
+                {...(treeIndentPx > 0 ? { level: 'subgroup' as const } : {})}
                 first={props.first}
                 rollup={<WorkStatusRollup rollup={props.item.rollup} testID={`${headerTestId}:rollup`} />}
-                mark={<Icon name={sectionIcon} size={13} color={theme.colors.text.tertiary} />}
+                mark={<Icon name={sectionIcon} size={HAPPIER_COLLECTION_LIST_METRICS.groupLabelMarkGlyph} color={theme.colors.text.tertiary} />}
                 disclosure={{
                     expanded: !props.collapsed,
                     onToggle: props.onToggleCollapse,
@@ -803,35 +788,37 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                             separateCategories
                             popoverPortalWebTarget="body"
                             trigger={({ toggle }) => (
-                                <Pressable
+                                <HappierPressable
                                     testID={`session-folder-menu-trigger-${sectionKey}`}
                                     style={styles.groupHeaderActionButton}
+                                    hitTarget={GROUP_ACTION_HIT_TARGET}
+                                    hitReach={actionReach.menu}
                                     onPress={(event) => {
                                         stopPressEventPropagation(event);
                                         toggle();
                                     }}
                                     accessibilityRole="button"
                                     accessibilityLabel={t('common.moreActions')}
-                                    hitSlop={8}
                                 >
                                     <Icon name="dots-three" size={14} color={theme.colors.text.secondary} />
-                                </Pressable>
+                                </HappierPressable>
                             )}
                         />
                         {props.onNewSession && !actionsDisabled ? (
-                            <Pressable
+                            <HappierPressable
                                 testID={`session-folder-new-session-${sectionKey}`}
                                 style={styles.groupHeaderActionButton}
+                                hitTarget={GROUP_ACTION_HIT_TARGET}
+                                hitReach={actionReach.create}
                                 onPress={(event) => {
                                     stopPressEventPropagation(event);
                                     props.onNewSession?.();
                                 }}
                                 accessibilityRole="button"
                                 accessibilityLabel={t('sessionsList.sectionNewSessionHere')}
-                                hitSlop={8}
                             >
                                 <Icon name="plus" size={14} color={theme.colors.text.secondary} />
-                            </Pressable>
+                            </HappierPressable>
                         ) : null}
                     </>
                 )}
@@ -839,7 +826,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
             {props.memberCount === 0 && !props.collapsed && !displayLocked ? (
                 // Under a finger the place is a destination you move to (Organize, the move sheet); the hint
                 // is a note, not a control, so it keeps the list row's own height.
-                <View style={styles.sectionDropHint}
+                <View style={styles.sectionQuietHint}
                     testID={`${headerTestId}:drop-hint`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
                         {touchPrimary ? t('sessionsList.sectionDropHintTouch') : t('sessionsList.sectionDropHint')}
@@ -847,7 +834,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 </View>
             ) : null}
             {(props.memberCount ?? 0) > 0 && props.hasRowsInView === false && !props.collapsed && !displayLocked ? (
-                <View style={styles.sectionOutsideHint} testID={`${headerTestId}:outside-view`}>
+                <View style={styles.sectionQuietHint} testID={`${headerTestId}:outside-view`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
                         {t('sessionsList.sectionMembersOutsideView', { count: props.memberCount ?? 0 })}
                     </Text>

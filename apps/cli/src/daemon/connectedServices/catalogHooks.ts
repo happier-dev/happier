@@ -1,4 +1,7 @@
 import type { ConnectedAccountServiceKey, ConnectedServiceId } from '@happier-dev/protocol';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import { logger } from '@/utils/logger';
 import { resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey, resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveConnectedServiceNativeHomeTargetRoot } from './materialize/resolveConnectedServiceNativeHomeTarget';
@@ -9,6 +12,7 @@ import type {
 import { AGENTS } from '@/agent/catalog/registry';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type {
   CatalogAgentId,
   AgentCatalogEntry,
@@ -25,9 +29,12 @@ import type {
   VerifyResumeReachableResult,
 } from './verifyResumeReachableTypes';
 import { REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON } from './verifyResumeReachableTypes';
-import { verifyDeclaredResumeFileReachability } from './stateSharing/verifyDeclaredResumeFileReachability';
+import { verifyDeclaredResumeReachability } from './stateSharing/verifyDeclaredResumeFileReachability';
 import type { ConnectedServiceRuntimeTarget } from './runtimeRegistry/target';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from './runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import {
+  readConnectedServiceRuntimeFailureFromDiagnostic,
+  sanitizeConnectedServiceRuntimeFailureClassification,
+} from './runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 
 export async function getConnectedServiceMaterializedHomeFreshness(
   agentId: CatalogAgentId,
@@ -36,18 +43,22 @@ export async function getConnectedServiceMaterializedHomeFreshness(
     entry.getConnectedServiceMaterializedHomeFreshness?.() ?? Promise.resolve(null));
 }
 
-/** Pure layout projection from the caller's acquired executable catalog facts. */
-export function resolveConnectedServiceMaterializedHomeRoot(
+/** Resolves layout from the caller's exact catalog, acquiring lazy facts for the selected service. */
+export async function resolveConnectedServiceMaterializedHomeRoot(
   agentId: CatalogAgentId,
   params: Omit<ConnectedServiceMaterializedHomeRootParams, 'agentId'>,
   catalogEntry: AgentCatalogEntry | null,
-): string | null {
+): Promise<string | null> {
   const entry = catalogEntry;
   if (entry?.id !== agentId) return null;
-  const nativeHome = entry?.connectedAccountNativeHome;
   const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(params.serviceId);
-  if (!nativeHome || !service
-    || !entry.connectedAccountServiceIds?.includes(buildQualifiedPluginContributionKey(service))) return null;
+  if (!service || !entry.connectedAccountServiceIds?.includes(buildQualifiedPluginContributionKey(service))) return null;
+  let nativeHome = entry.connectedAccountNativeHome;
+  if (!nativeHome) {
+    const descriptor = await entry.getConnectedServiceStateSharingDescriptor?.();
+    if (descriptor?.providerSupportStatus === 'supported') nativeHome = descriptor.nativeHome;
+  }
+  if (!nativeHome) return null;
   const selection = params.selection;
   return resolveConnectedServiceNativeHomeTargetRoot({
     agentId, activeServerDir: params.activeServerDir, nativeHome,
@@ -65,13 +76,8 @@ export function shouldRestartConnectedServiceOnCredentialUpdate(
   return AGENTS[agentId]?.shouldRestartConnectedServiceOnCredentialUpdate?.(serviceId) === true;
 }
 
-export function listConnectedServiceRetainedMaterializedHomeSanitizers(): ReadonlyArray<(homeRootDir: string) => Promise<void> | void> {
-  const sanitizers: Array<(homeRootDir: string) => Promise<void> | void> = [];
-  for (const entry of Object.values(AGENTS)) {
-    const sanitize = entry?.sanitizeRetainedConnectedServiceMaterializedHome;
-    if (sanitize) sanitizers.push(sanitize);
-  }
-  return sanitizers;
+export async function sanitizeConnectedServiceRetainedMaterializedHome(agentId: CatalogAgentId, homeRoot: string): Promise<void> {
+  await readCurrentCatalogHook(agentId, (entry) => entry.sanitizeRetainedConnectedServiceMaterializedHome?.(homeRoot));
 }
 
 export async function getConnectedServiceRuntimeAuthAdapter(
@@ -84,6 +90,8 @@ export async function getConnectedServiceRuntimeAuthAdapter(
 export async function classifyConnectedServiceRuntimeFailureForTarget(input: Readonly<{
   target: ConnectedServiceRuntimeTarget; diagnostic: unknown;
 }>) {
+  const declaredFailure = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
+  if (declaredFailure?.pendingQuotaScope) return declaredFailure;
   const agentId = resolveCatalogAgentId(input.target.agentId);
   if (!agentId) return null;
   const adapter = await getConnectedServiceRuntimeAuthAdapter(agentId);
@@ -105,12 +113,12 @@ export async function getConnectedServiceStateSharingDescriptor(
     entry.getConnectedServiceStateSharingDescriptor?.() ?? Promise.resolve(null));
 }
 
-export function resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevisionThroughCatalog(
+export async function resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevisionThroughCatalog(
   agentId: CatalogAgentId,
   input: LegacyConnectedServiceRuntimeAuthFailureSourceInput,
-): string | null {
-  return AGENTS[agentId]?.resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevision?.(input)
-    ?? null;
+): Promise<string | null> {
+  return await readCurrentCatalogHook(agentId, (entry) =>
+    entry.resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevision?.(input) ?? null);
 }
 
 export type ConnectedServiceGenerationApplicationScopeResolution =
@@ -130,51 +138,41 @@ export async function resolveConnectedServiceGenerationApplicationScope(
   const declaresService = (candidate: AgentCatalogEntry | null | undefined) =>
     candidate?.connectedAccountServiceIds?.includes(serviceId) === true
     || (legacyServiceId !== null && candidate?.connectedServiceIds?.includes(legacyServiceId) === true);
-  let entry: AgentCatalogEntry | null;
-  let ownerId: string;
-  try {
-    if (agentId) {
-      entry = await readCurrentCatalogHook(agentId, (current) => current);
-      ownerId = String(agentId);
-    } else {
-      const matches = Object.values(AGENTS).filter(declaresService);
-      if (matches.length === 0) {
-        return { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' };
-      }
-      if (matches.length !== 1) {
-        return { status: 'unavailable', errorCode: 'generation_application_scope_ambiguous' };
-      }
-      const owner = matches[0]!;
-      ownerId = String(owner.id);
-      entry = await readCurrentCatalogHook(
-        owner.id as CatalogAgentId,
-        (current) => current,
-      );
+  const unsupported = { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' } as const;
+  let ownerId = agentId;
+  if (!ownerId) {
+    const matches = Object.values(readAgentCatalogSnapshot().catalogEntriesById).filter(declaresService);
+    if (matches.length === 0) return unsupported;
+    if (matches.length !== 1) {
+      return { status: 'unavailable', errorCode: 'generation_application_scope_ambiguous' };
     }
+    ownerId = matches[0]!.id;
+  }
+  try {
+    return await readCurrentCatalogHook<ConnectedServiceGenerationApplicationScopeResolution>(ownerId, async (entry) => {
+      if (!declaresService(entry)) return unsupported;
+      if (entry.connectedAccountGenerationApplicationScope) {
+        return { status: 'supported', scope: entry.connectedAccountGenerationApplicationScope, ownerId };
+      }
+      if (entry.connectedAccountRequestAuthUses?.length) {
+        return {
+          status: 'supported',
+          scope: 'request_time_auth',
+          ownerId,
+        };
+      }
+      if (await entry.getConnectedServiceRuntimeAuthAdapter?.()) {
+        return {
+          status: 'supported',
+          scope: 'per_session_runtime',
+          ownerId,
+        };
+      }
+      return unsupported;
+    }) ?? unsupported;
   } catch {
     return { status: 'unavailable', errorCode: 'generation_application_scope_unavailable' };
   }
-  if (!entry || !declaresService(entry)) {
-    return { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' };
-  }
-  if (entry.connectedAccountGenerationApplicationScope) {
-    return { status: 'supported', scope: entry.connectedAccountGenerationApplicationScope, ownerId };
-  }
-  if (entry.connectedAccountRequestAuthUses?.length) {
-    return {
-      status: 'supported',
-      scope: 'request_time_auth',
-      ownerId,
-    };
-  }
-  if (await entry.getConnectedServiceRuntimeAuthAdapter?.()) {
-    return {
-      status: 'supported',
-      scope: 'per_session_runtime',
-      ownerId,
-    };
-  }
-  return { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' };
 }
 
 /** Projects the provider's predictive application capability through its current runtime. */
@@ -256,18 +254,36 @@ export async function verifyResumeReachableThroughCatalog(
   const catalogId = resolveCatalogAgentId(agentId);
   if (!catalogId) return null;
   return await readCurrentCatalogHook(catalogId, async (entry) => {
-    if (!entry.verifyResumeReachable) return null;
+    const verifyResumeReachable = entry.verifyResumeReachable;
+    if (!verifyResumeReachable) return null;
     const stateSharingDescriptor = await entry.getConnectedServiceStateSharingDescriptor?.();
-    if (!stateSharingDescriptor) {
+    if (!stateSharingDescriptor && !input.nativeInspection) {
       return { ok: false, reason: REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON };
     }
-    return await verifyDeclaredResumeFileReachability({
+    const verify = (nativeInspection?: Parameters<typeof verifyDeclaredResumeReachability>[0]['nativeInspection']) => verifyDeclaredResumeReachability({
       targetMaterializedRoot: input.targetMaterializedRoot,
       candidatePersistedSessionFile: input.candidatePersistedSessionFile,
-      stateSharingDescriptor,
+      stateSharingDescriptor: stateSharingDescriptor ?? undefined,
       vendorResumeId: input.vendorResumeId,
       ...(input.runtimeDescriptorV1 ? { runtimeDescriptorV1: input.runtimeDescriptorV1 } : {}),
-      verifyResumeReachable: entry.verifyResumeReachable,
+      verifyResumeReachable,
+      ...(nativeInspection ? { nativeInspection } : {}),
     });
+    const adapter = input.nativeInspection ? await entry.getPreflightSessionControlsProbeAdapter?.() : undefined;
+    if (!input.nativeInspection || !adapter?.withNativeInspection) return await verify();
+    try {
+      return await adapter.withNativeInspection({ cwd: input.nativeInspection.cwd,
+        env: input.nativeInspection.environment, signal: input.nativeInspection.signal,
+        ...(input.runtimeDescriptorV1 ? { runtimeDescriptorV1: input.runtimeDescriptorV1 } : {}),
+      }, verify);
+    } catch (error) {
+      const rejection = readJsonRpcApplicationRejection(error);
+      logger.warnLocalFile('[agent-preflight] Native resume inspection failed', {
+        agentId: catalogId,
+        code: isPluginError(error) ? error.code : rejection?.messageClass ?? 'action_failed',
+        ...(rejection ? { method: rejection.method, providerErrorCode: rejection.providerErrorCode } : {}),
+      });
+      return { ok: false, reason: 'resume_reachability_check_failed' };
+    }
   });
 }

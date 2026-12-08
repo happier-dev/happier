@@ -11,13 +11,49 @@ export const browserShortcutConflicts: readonly Readonly<{
     binding: string;
     platforms: readonly KeyboardPlatform[];
     reason: 'browser-reserved';
+    hostPlatforms?: readonly KeyboardPlatform[];
+    userAgentPattern?: RegExp;
+    excludedUserAgentPattern?: RegExp;
 }>[] = [
+    // GNOME window cycling / legacy workspace switching and KDE numbered desktops.
+    // Advisory only: window-manager bindings are configurable and may intercept the event.
+    ...['Alt+F6', 'Alt+Shift+F6', 'Ctrl+Alt+ArrowLeft', 'Ctrl+Alt+ArrowRight',
+        'Ctrl+Alt+ArrowUp', 'Ctrl+Alt+ArrowDown', 'Ctrl+F1', 'Ctrl+F2', 'Ctrl+F3', 'Ctrl+F4']
+        .map(binding => ({ binding, platforms: ['web'] as const, hostPlatforms: ['linux'] as const, reason: 'browser-reserved' as const })),
     { binding: 'Mod+N', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+Shift+N', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+S', platforms: ['web'], reason: 'browser-reserved' },
-    { binding: 'Mod+K', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+T', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+W', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+T', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+W', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+D', platforms: ['web'], reason: 'browser-reserved' },
+    // Firefox Linux uses Alt+digits instead of Ctrl+digits for browser tabs.
+    ...Array.from({ length: 9 }, (_, i) => ({ binding: `Mod+${i + 1}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['macos', 'windows'] as const })),
+    ...Array.from({ length: 9 }, (_, i) => ({ binding: `Mod+${i + 1}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, excludedUserAgentPattern: /Firefox\//, hostPlatforms: ['linux'] as const })),
+    ...Array.from({ length: 9 }, (_, i) => ({ binding: `Alt+${i + 1}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, userAgentPattern: /Firefox\//, hostPlatforms: ['linux'] as const })),
+    // Developer tools and bookmarks have browser/platform-specific chords.
+    ...['I', 'J', 'C'].map(key => ({ binding: `Mod+Shift+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['windows', 'linux'] as const, userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// })),
+    ...['K', 'E', 'M'].map(key => ({ binding: `Mod+Shift+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['windows', 'linux'] as const, userAgentPattern: /Firefox\// })),
+    ...['K', 'E', 'M'].map(key => ({ binding: `Mod+Alt+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['macos'] as const, userAgentPattern: /Firefox\// })),
+    ...['I', 'J', 'C'].map(key => ({ binding: `Mod+Alt+${key}`, platforms: ['web'] as const,
+        reason: 'browser-reserved' as const, hostPlatforms: ['macos'] as const,
+        ...(key === 'J' ? { userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// } : {}) })),
+    { binding: 'Mod+Shift+O', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['windows', 'linux'], userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// },
+    { binding: 'Mod+Shift+O', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Firefox\// },
+    { binding: 'Mod+Alt+B', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Chrome\/|Chromium\/|Edg\// },
+    { binding: 'Mod+Alt+N', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Chrome\/|Chromium\/|Edg\// },
+    { binding: 'Mod+Shift+B', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+D', platforms: ['web'], reason: 'browser-reserved' },
+    { binding: 'Mod+Shift+L', platforms: ['web'], reason: 'browser-reserved', hostPlatforms: ['macos'], userAgentPattern: /Safari\//, excludedUserAgentPattern: /Chrome\/|Chromium\/|Edg\// },
+    { binding: 'F12', platforms: ['web'], reason: 'browser-reserved', userAgentPattern: /Chrome\/|Chromium\/|Firefox\/|Edg\// },
+    { binding: 'Mod+Shift+M', platforms: ['web'], reason: 'browser-reserved', userAgentPattern: /Chrome\/|Chromium\/|Edg\// },
     // Downloads (Ctrl+J) / jump to selection (Safari ⌘J): Jump to a terminal binds Alt+J there.
     { binding: 'Mod+J', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Ctrl+Tab', platforms: ['web'], reason: 'browser-reserved' },
@@ -67,7 +103,7 @@ const labelByCode: Readonly<Record<string, string>> = {
     Period: '.',
     BracketLeft: '[',
     BracketRight: ']',
-    Slash: 'Slash',
+    Slash: '/',
     Backquote: '`',
     Backslash: '\\',
 };
@@ -102,22 +138,37 @@ function platformMatches(
         || (options.surface === 'web' && rule.platforms.includes('web'));
 }
 
+export type KeybindingMatchFailure = 'key' | 'modifiers' | 'platform' | 'composing' | 'repeat' | 'editable';
+
+/** Chord identity is evaluated first so diagnostics can include unavailable matching rules. */
+export function getKeybindingMatchFailure(
+    rule: ParsedKeybindingRule,
+    event: NormalizedKeyboardEvent,
+    options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext; allowRepeat?: boolean }>,
+): KeybindingMatchFailure | null {
+    // AltGr text entry can expose Ctrl+Alt; it is not an application chord.
+    if (event.altGraphKey === true || !modifierMatches(rule, event, options.platform)) return 'modifiers';
+    if (rule.code) {
+        const matches = event.code === rule.code || (semanticKeyFallbacks.has(rule.code)
+            && event.code.length === 0
+            && event.key.toLowerCase() === String(rule.key ?? rule.code).toLowerCase());
+        if (!matches) return 'key';
+    } else if (event.key.toLowerCase() !== String(rule.key ?? '').toLowerCase()) {
+        return 'key';
+    }
+    if (!platformMatches(rule, options)) return 'platform';
+    if (options.context.isComposing || event.isComposing) return 'composing';
+    if (event.repeat && options.allowRepeat !== true) return 'repeat';
+    if (options.context.isEditableTarget && rule.allowInEditable !== true) return 'editable';
+    return null;
+}
+
 export function matchKeybindingRule(
     rule: ParsedKeybindingRule,
     event: NormalizedKeyboardEvent,
     options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext }>,
 ): boolean {
-    if (!platformMatches(rule, options)) return false;
-    if (options.context.isComposing || event.isComposing || event.repeat) return false;
-    if (options.context.isEditableTarget && rule.allowInEditable !== true) return false;
-    if (!modifierMatches(rule, event, options.platform)) return false;
-    if (rule.code) {
-        if (event.code === rule.code) return true;
-        return semanticKeyFallbacks.has(rule.code)
-            && event.code.length === 0
-            && event.key.toLowerCase() === String(rule.key ?? rule.code).toLowerCase();
-    }
-    return event.key.toLowerCase() === String(rule.key ?? '').toLowerCase();
+    return getKeybindingMatchFailure(rule, event, options) === null;
 }
 
 function displayKey(rule: ParsedKeybindingRule): string {
@@ -149,6 +200,7 @@ type KeybindingCaptureNativeEvent = Readonly<{
     metaKey?: boolean;
     shiftKey?: boolean;
     isComposing?: boolean;
+    repeat?: boolean;
 }>;
 
 export type KeybindingCaptureEvent = KeybindingCaptureNativeEvent & Readonly<{
@@ -189,7 +241,7 @@ export function formatKeybindingCaptureEvent(
     event: KeybindingCaptureEvent,
     platform: KeyboardPlatform,
 ): string | null {
-    if (readCaptureEventValue(event, 'isComposing') === true) return null;
+    if (readCaptureEventValue(event, 'isComposing') === true || readCaptureEventValue(event, 'repeat') === true) return null;
 
     const keyToken = keyTokenFromCaptureEvent(event);
     if (!keyToken) return null;

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { runInNewContext } from 'node:vm';
+import { evaluatePortableCommonJs } from '../../test-support/evaluatePortableCommonJs.js';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -46,11 +46,16 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
                 './happier-plugin-ui/collection-migrations': './src/collectionMigrations.ts',
             },
         }), 'utf8');
+        const unrelatedActionSchema = 'unrelated Schema property '.repeat(10_000);
         const capturedManifest = {
+            schemaVersion: 2,
+            displayName: 'Fixture Collections',
+            engines: { happier: '>=0.3.0' },
+            runtime: { apiVersion: 1 },
             id: 'fixture.collections',
             version: '2.0.0',
             contributes: {
-                actions: [{ execution: { target: 'client', client: {
+                actions: [{ inputSchema: { description: unrelatedActionSchema }, execution: { target: 'client', client: {
                     artifactId: 'collection-migrations', exportName: 'default',
                 } } }],
                 accountCollections: [{
@@ -88,22 +93,29 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         expect(result.manifest.entries).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 artifactId: 'collection-migrations',
-                executable: { exports: ['collectionMigrations', 'default'] },
+                executable: { exports: ['collectionMigrations', 'default'], hostModules: [] },
             }),
             expect.objectContaining({
                 artifactId: 'panel',
-                executable: { exports: ['renderSurface'] },
+                executable: expect.objectContaining({ exports: ['renderSurface'] }),
             }),
         ]));
         const artifact = result.manifest.entries.find((entry) => entry.artifactId === 'collection-migrations')!;
         const module = { exports: {} as Record<string, unknown> };
-        runInNewContext(await readFile(join(result.artifactsRoot, artifact.entry), 'utf8'), {
-            module, exports: module.exports,
-        });
+        evaluatePortableCommonJs(await readFile(join(result.artifactsRoot, artifact.entry), 'utf8'), module);
         const factory = module.exports.collectionMigrations;
         if (typeof factory !== 'function') throw new Error('Missing migration factory');
         const payload = factory();
-        expect(payload.manifest).toEqual(capturedManifest);
+        expect(artifact.files[0]!.byteSize).toBeLessThan(unrelatedActionSchema.length);
+        expect(payload.manifest).toEqual({
+            schemaVersion: capturedManifest.schemaVersion,
+            id: capturedManifest.id,
+            version: capturedManifest.version,
+            displayName: capturedManifest.displayName,
+            engines: capturedManifest.engines,
+            runtime: capturedManifest.runtime,
+            contributes: { accountCollections: capturedManifest.contributes.accountCollections },
+        });
         expect(payload.collectionMigrations.tasks[0].migrate({ retained: 'value' }, { currentRevision: 14 })).toEqual({
             retained: 'value', migrated: true,
         });
@@ -213,6 +225,45 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         await expect(readFile(join(result.artifactsRoot, 'hosted-web/panel/entry.ts'), 'utf8')).rejects.toMatchObject({
             code: 'ENOENT',
         });
+    });
+
+    it('builds a hosted page from an exact source export when only the manifest lives outside src', async () => {
+        const root = await hostedFixture();
+        await rm(join(root, '.happier-plugin/ui'), { recursive: true });
+        await mkdir(join(root, 'src/hosted-web/panel'), { recursive: true });
+        await writeFile(join(root, 'package.json'), JSON.stringify({
+            name: 'fixture',
+            exports: { './happier-plugin-ui/hosted-web/panel/index.html': './src/hosted-web/panel/index.html' },
+        }));
+        await writeFile(join(root, 'src/hosted-web/panel/index.html'), '<script src="./assets/app.js"></script>');
+        await writeFile(join(root, 'src/hosted-web/panel/entry.ts'), 'globalThis.document.title = "Design";');
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        expect(result.manifest.entries[0]).toMatchObject({ artifactId: 'panel', entry: 'hosted-web/panel/index.html' });
+        await expect(readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8')).resolves.toContain('"Design"');
+    });
+
+    it('emits a stylesheet imported by the conventional hosted source entry beside its script', async () => {
+        const root = await hostedFixture();
+        await mkdir(join(root, 'vendor'), { recursive: true });
+        await writeFile(join(root, 'vendor/player.css'), '.player-frame { color: rgb(1, 2, 3); }', 'utf8');
+        await writeFile(
+            join(root, '.happier-plugin/ui/hosted-web/panel/entry.ts'),
+            'import "../../../../vendor/player.css"; globalThis.document?.documentElement.setAttribute("data-status", "ready");',
+            'utf8',
+        );
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+
+        expect(result.manifest.entries[0]?.files.map((file) => file.relativePath)).toEqual([
+            'hosted-web/panel/assets/app.css',
+            'hosted-web/panel/assets/app.js',
+            'hosted-web/panel/index.html',
+        ]);
+        await expect(readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.css'), 'utf8'))
+            .resolves.toContain('.player-frame');
+        await expect(readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8'))
+            .resolves.not.toContain('.player-frame');
     });
 
     it('rejects symlinks anywhere in a hosted static artifact', async () => {

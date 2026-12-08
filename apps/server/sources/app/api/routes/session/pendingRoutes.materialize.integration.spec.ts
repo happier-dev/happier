@@ -8,7 +8,7 @@ const buildMessageUpdatedUpdate = vi.fn(() => ({ type: "message-updated" }));
 const buildPendingChangedUpdate = vi.fn(() => ({ type: "pending-changed" }));
 const buildUpdateSessionUpdate = vi.fn(() => ({ type: "update-session" }));
 const markAccountChanged = vi.fn(async () => 10);
-const refreshTrackedSessionAccountBadgePushes = vi.fn(async () => {});
+const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
 const sessionFindUnique = vi.fn();
 
 const HOSTED_RECIPIENT_PROJECTION = {
@@ -44,12 +44,12 @@ vi.mock("@/app/events/eventRouter", () => ({
 
 vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked: () => "k" }));
 vi.mock("@/app/changes/markAccountChanged", () => ({ markAccountChanged }));
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ refreshTrackedSessionAccountBadgePushes }));
+vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ scheduleTrackedSessionBadgeRefresh }));
 vi.mock("@/storage/inTx", () => ({
     inTx: vi.fn(async (fn: (tx: unknown) => unknown) => await fn({})),
 }));
 vi.mock("@/storage/db", () => ({
-    db: { session: { findUnique: sessionFindUnique } },
+    db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
 }));
 
 vi.mock("@/app/session/pending/pendingMessageService", async (importOriginal) => {
@@ -76,7 +76,7 @@ describe("sessionPendingRoutes (materialize-next)", () => {
         buildUpdateSessionUpdate.mockClear();
         markAccountChanged.mockReset();
         markAccountChanged.mockResolvedValue(10);
-        refreshTrackedSessionAccountBadgePushes.mockReset();
+        scheduleTrackedSessionBadgeRefresh.mockReset();
         sessionFindUnique.mockReset();
         sessionFindUnique.mockResolvedValue(HOSTED_RECIPIENT_PROJECTION);
         materializeNextPendingMessage.mockReset();
@@ -414,7 +414,7 @@ describe("sessionPendingRoutes (materialize-next)", () => {
         });
         expect(buildPendingChangedUpdate).not.toHaveBeenCalled();
         expect(emitUpdate).not.toHaveBeenCalled();
-        expect(refreshTrackedSessionAccountBadgePushes).not.toHaveBeenCalled();
+        expect(scheduleTrackedSessionBadgeRefresh).not.toHaveBeenCalled();
     });
 
     it("emits pending-changed when handled provider delivery blocks on transcript conflict", async () => {
@@ -455,7 +455,7 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             "k",
         );
         expect(emitUpdate).toHaveBeenCalledTimes(1);
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledWith({
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
             badgeAttentionChanged: true,
             sessionId: "s1",
         });

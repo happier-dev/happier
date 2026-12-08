@@ -1,5 +1,6 @@
 import { deriveSettingsSecretsKeySetV1, decryptSecretValueWithKeysV1 } from '../../crypto/settingsSecretStringsV1.js';
 import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { resolveCatalogRowInitializationV1 } from './catalogRowInitialization.js';
 import { deriveSavedSecretImportResourceIdV1 } from './savedSecretMutationOwner.js';
 import { formatSharedSavedSecretRefV1 } from './savedSecretReferenceV1.js';
 import { SavedSecretResourceContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
@@ -23,7 +24,11 @@ export function prepareLegacyNotificationChannelCatalogV1(input: Readonly<{
   accountId: string; raw: Readonly<Record<string, unknown>>;
   settingsSecretsReadKeys: readonly (Uint8Array | null | undefined)[];
 }>): NotificationChannelSourcePreparationV1 {
-  const source = readLegacyNotificationChannelInventoryV1(input.raw);
+  return prepareNotificationChannelInventory(readLegacyNotificationChannelInventoryV1(input.raw), input);
+}
+
+function prepareNotificationChannelInventory(source: ReturnType<typeof readLegacyNotificationChannelInventoryV1>,
+  input: Readonly<{ accountId: string; settingsSecretsReadKeys: readonly (Uint8Array | null | undefined)[] }>): NotificationChannelSourcePreparationV1 {
   if (source.status === 'unavailable') return source;
   const diagnostics: NotificationChannelCatalogDiagnosticV1[] = source.status === 'partial' ? [...source.diagnostics] : [];
   const signingSecrets: NotificationChannelSigningSecretPreparationV1[] = [];
@@ -37,8 +42,8 @@ export function prepareLegacyNotificationChannelCatalogV1(input: Readonly<{
     const content = value === null ? null : SavedSecretResourceContentV1Schema.safeParse({
       v: 1, name: 'Webhook signing secret', kind: 'other', value,
     });
-    if (!content?.success) diagnostics.push({ channelId: channel.id, reason: 'secret-unavailable' });
-    else signingSecrets.push({ resourceId, value: content.data.value, displayName: content.data.name, kind: 'other' });
+    if (value === null || !content?.success) diagnostics.push({ channelId: channel.id, reason: 'secret-unavailable' });
+    else signingSecrets.push({ resourceId, value, displayName: content.data.name, kind: 'other' });
     return { ...record, signingSecretRef: formatSharedSavedSecretRefV1(resourceId) };
   });
   const record = { v: 1 as const, channels };
@@ -72,6 +77,11 @@ type LoadInput = Readonly<{
   transfer?: NotificationChannelSourceTransferV1;
   onReadyBeforeCleanup?: (catalog: Extract<NotificationChannelCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
+  /** Observing hosts may publish a read-only retained projection before admitting activation. */
+  beforeMaintenance?: (projection?: NotificationChannelCatalogSnapshotV1) => Promise<boolean>;
+  /** A channel reader (delivery): a catalog already active is returned as read; source cleanup and history
+   * normalization run only when this pass makes the catalog active (owner ruling 2026-11-15). */
+  cleanupActiveSource?: false;
 }>;
 type ReadCatalog = NotificationChannelCatalogSnapshotV1 | Readonly<{ status: 'absent' }>;
 function readFailureReason(error: unknown, signal?: AbortSignal): NotificationChannelCatalogUnavailableReasonV1 {
@@ -110,31 +120,49 @@ export async function loadNotificationChannelCatalogV1(input: LoadInput): Promis
     }
     if (catalog.status === 'ready') {
       await input.onReadyBeforeCleanup?.(catalog);
-      if (input.hasPendingCleanup?.()) return catalog;
+      if (input.hasPendingCleanup?.() || input.cleanupActiveSource === false) return catalog;
+      if (input.beforeMaintenance && !await input.beforeMaintenance()) return catalog;
+      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     }
     let source: Awaited<ReturnType<NotificationChannelSourceTransferV1['readSourceSnapshot']>>;
     try { source = await transfer.readSourceSnapshot(); }
     catch { return catalog.status === 'ready' ? { ...catalog, cleanup: { status: 'cleanup-pending' } }
       : { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' }; }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    const prepared = prepareLegacyNotificationChannelCatalogV1({ accountId: transfer.accountId, raw: source.raw,
+    const retained = readLegacyNotificationChannelInventoryV1(source.raw);
+    if (catalog.status === 'absent' && input.beforeMaintenance && retained.status !== 'unavailable') {
+      const channels = retained.channels.map(channel => {
+        if (channel.kind === 'expo_push') return channel;
+        const { signingSecret: _secret, ...presentation } = channel;
+        return { ...presentation, signingSecretRef: null };
+      });
+      const projection = { status: 'partial' as const, revision: 'absent' as const, channels,
+        diagnostics: retained.status === 'partial' ? retained.diagnostics : [] };
+      if (!await input.beforeMaintenance(projection)) return projection;
+      if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
+    }
+    const prepared = prepareNotificationChannelInventory(retained, { accountId: transfer.accountId,
       settingsSecretsReadKeys: input.settingsSecretsReadKeys ?? (input.material ? deriveSettingsSecretsKeySetV1(input.material).readKeys : []) });
     if (catalog.status === 'absent') {
       if (prepared.status === 'unavailable') return prepared;
       if (prepared.status === 'partial') return { status: 'partial', channels: prepared.record.channels,
         revision: 'absent', diagnostics: prepared.diagnostics };
-      let sourceConflict = false;
-      try {
-        const receipt = await transfer.initializeRecord({ record: prepared.record, signingSecrets: prepared.signingSecrets,
-          expectedRevision: 'absent', sourceSettingsVersion: source.version });
-        sourceConflict = receipt.status === 'settings-conflict';
-      } catch { /* Unknown outcomes are read back, never blindly replayed. */ }
-      catalog = await readCatalog(input);
+      const initialized = await resolveCatalogRowInitializationV1({
+        initialize: () => transfer.initializeRecord({ record: prepared.record, signingSecrets: prepared.signingSecrets,
+          expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+        onUpdated: revision => ({ status: 'ready' as const, channels: prepared.record.channels, revision, diagnostics: [] as const }),
+        reread: () => readCatalog(input),
+        isAborted: () => Boolean(input.signal?.aborted),
+        onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+      });
+      const sourceConflict = initialized.status === 'reread' && initialized.receipt?.status === 'settings-conflict';
+      catalog = initialized.value;
       if (catalog.status === 'absent') return { status: 'unavailable', reason: sourceConflict ? 'source-version-conflict' : 'authority-not-confirmed' };
       if (catalog.status !== 'ready') return catalog;
       await input.onReadyBeforeCleanup?.(catalog);
       if (input.hasPendingCleanup?.()) return catalog;
     }
+    if (!Object.hasOwn(source.raw, 'notificationChannelsV1')) return { ...catalog, cleanup: { status: 'complete' } };
     if (prepared.status !== 'ready' || !isCompleteLegacyNotificationChannelSourceV1(source.raw)
       || !transfer.replaceSource || !transfer.normalizeHistory) {
       return { ...catalog, cleanup: { status: 'cleanup-pending' } };
@@ -144,11 +172,9 @@ export async function loadNotificationChannelCatalogV1(input: LoadInput): Promis
         return { ...catalog, cleanup: { status: 'cleanup-pending' } };
       }
       const raw = { ...source.raw };
-      if (Object.hasOwn(raw, 'notificationChannelsV1')) {
-        delete raw.notificationChannelsV1;
-        const receipt = await transfer.replaceSource({ raw, expectedVersion: source.version });
-        if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending' } };
-      }
+      delete raw.notificationChannelsV1;
+      const receipt = await transfer.replaceSource({ raw, expectedVersion: source.version });
+      if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending' } };
       if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending' } };
       const history = await transfer.normalizeHistory({ activeTransferredRoots: ['notificationChannelsV1'],
         activePrivateCatalogRevisions: { notificationChannels: catalog.revision } });

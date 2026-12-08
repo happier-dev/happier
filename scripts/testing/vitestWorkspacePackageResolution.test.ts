@@ -228,6 +228,26 @@ function firstPartyAliases(config: { resolve?: { alias?: unknown } }): readonly 
     return [];
 }
 
+test('Codex host imports resolve deployment workspace exports from source without built output', async (t) => {
+    const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+    const server = await createServer({
+        root: resolve(repoRoot, 'packages/plugins/codex'),
+        configFile: resolve(repoRoot, 'packages/plugins/codex/vitest.config.ts'),
+        server: { middlewareMode: true, watch: null },
+        optimizeDeps: { noDiscovery: true },
+        logLevel: 'silent',
+    });
+    t.after(async () => { await server.close(); });
+    const importer = resolve(repoRoot, 'apps/cli/src/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch.ts');
+    for (const [specifier, source] of [
+        ['@happier-dev/deployment-protocol', 'index.ts'],
+        ['@happier-dev/deployment-protocol/v1', 'v1/index.ts'],
+    ]) {
+        const resolved = await server.pluginContainer.resolveId(specifier, importer);
+        assert.equal(resolved?.id, resolve(repoRoot, 'packages/deployment-protocol/src', source));
+    }
+});
+
 test('host source aliases follow the importing host through the ordinary UI loader', async (t) => {
     const server = await createServer({
         configFile: resolve('apps/ui/vitest.config.ts'),
@@ -273,6 +293,7 @@ test('ordinary UI collection loads current Settings metadata from source with po
     symlinkSync(resolve(repoRoot, 'scripts'), resolve(fixtureRoot, 'scripts'), 'junction');
     symlinkSync(packageRoot, resolve(fixtureRoot, 'node_modules/@happier-dev/protocol'), 'junction');
     copyFileSync(resolve(repoRoot, 'apps/ui/vitest.config.ts'), resolve(uiRoot, 'vitest.config.ts'));
+    copyFileSync(resolve(repoRoot, 'apps/ui/eas.json'), resolve(uiRoot, 'eas.json'));
     const uiManifest = JSON.parse(readFileSync(resolve(repoRoot, 'apps/ui/package.json'), 'utf8'));
     uiManifest.dependencies['@happier-dev/new-ui-fixture'] = 'workspace:*';
     writeFileSync(resolve(uiRoot, 'package.json'), JSON.stringify(uiManifest));
@@ -298,6 +319,12 @@ test('ordinary UI collection loads current Settings metadata from source with po
         'export const BUILT_IN_SETTINGS_METADATA_V1 = [];',
         'throw new Error("Poisoned first-party dist evaluated");',
     ].join('\n'), 'utf8');
+    for (const [parent, retained] of [['', 'actions'], ['actions', 'settings'], ['actions/settings', 'builtInSettingsMetadata.ts']] as const) {
+        for (const entry of readdirSync(resolve(repoRoot, 'packages/protocol/src', parent), { withFileTypes: true })) {
+            if (entry.name === retained) continue;
+            symlinkSync(resolve(repoRoot, 'packages/protocol/src', parent, entry.name), resolve(packageRoot, 'src', parent, entry.name), entry.isDirectory() ? 'junction' : 'file');
+        }
+    }
     const collectorPath = resolve(uiRoot, 'sources/settingsMetadataCollection.ts');
     writeFileSync(collectorPath, [
         `import { BUILT_IN_SETTINGS_METADATA_V1 } from ${JSON.stringify(importId)};`,
@@ -338,12 +365,6 @@ test('ordinary UI collection loads current Settings metadata from source with po
     // the replica, retaining the copied metadata leaf and poisoned publication.
     for (const entry of readdirSync(resolve(repoRoot, 'apps/ui/sources'), { withFileTypes: true })) {
         symlinkSync(resolve(repoRoot, 'apps/ui/sources', entry.name), resolve(uiRoot, 'sources', entry.name), entry.isDirectory() ? 'junction' : 'file');
-    }
-    for (const [parent, retained] of [['', 'actions'], ['actions', 'settings'], ['actions/settings', 'builtInSettingsMetadata.ts']] as const) {
-        for (const entry of readdirSync(resolve(repoRoot, 'packages/protocol/src', parent), { withFileTypes: true })) {
-            if (entry.name === retained) continue;
-            symlinkSync(resolve(repoRoot, 'packages/protocol/src', parent, entry.name), resolve(packageRoot, 'src', parent, entry.name), entry.isDirectory() ? 'junction' : 'file');
-        }
     }
     rmSync(sourceEvaluationPath);
     const childTestPath = resolve(uiRoot, 'sources/settingsMetadataCollection.test.ts');
@@ -394,6 +415,7 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
         qaFixturesConfig,
         voiceModelpacksDirectSourceConfig,
         serverUnitConfig,
+        rootConfig,
     ] = await Promise.all([
         'apps/ui/vitest.artifact-cache.config.ts',
         'packages/plugin-sdk/vitest.facade-current.config.ts',
@@ -401,8 +423,9 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
         'packages/plugins/pi/vitest.realOwners.config.ts',
         'packages/plugins/pi/vitest.spawnedRealOwners.config.ts',
         'packages/tests/vitest.qa-fixtures.config.ts',
-        'packages/voice-modelpacks/vitest.direct-source.config.ts',
+        'packages/model-packs/vitest.direct-source.config.ts',
         'apps/server/vitest.config.ts',
+        'vitest.config.ts',
     ].map(async (configPath) => {
         // Authored Vitest configs are evaluated by Vite, including their source
         // policy dependencies; native Node imports are not that loading contract.
@@ -413,6 +436,15 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
         return loaded.config;
     }));
     for (const { config, pluginName, importId, expectedSourcePath, additionalImports = [] } of [
+        {
+            config: rootConfig,
+            pluginName: 'happier-root-workspace-package-sources',
+            importId: '@happier-dev/cli-common/connectedAccounts',
+            expectedSourcePath: '/packages/cli-common/src/connectedAccounts/index.ts',
+            additionalImports: [
+                ['@happier-dev/protocol/connect/connectedServiceCredentialKind', '/packages/protocol/src/connect/connectedServiceCredentialKind.ts'],
+            ],
+        },
         {
             config: serverUnitConfig,
             pluginName: 'happier-server-workspace-package-sources',
@@ -478,7 +510,7 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
         },
         {
             config: voiceModelpacksDirectSourceConfig,
-            pluginName: 'happier-voice-modelpacks-workspace-package-sources',
+            pluginName: 'happier-model-packs-workspace-package-sources',
             importId: '@happier-dev/protocol',
             expectedSourcePath: '/packages/protocol/src/index.ts',
         },
@@ -499,4 +531,15 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
             );
         }
     }
+});
+
+// SOURCE-TEST-CLASS-1112: a source SDK must not leak through to warm cli-common dist.
+test('source plugin resolves transitive SDK dependencies without emitted packages', () => {
+    const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+    const plugin = createWorkspacePackageSourcesPlugin([
+        { packageName: '@happier-dev/plugin-sdk', packageSourceRoot: resolve(repoRoot, 'packages/plugin-sdk/src') },
+    ]);
+    assert.equal(plugin.resolveId('@happier-dev/cli-common/tempDirs',
+        resolve(repoRoot, 'packages/plugin-sdk/src/runtime/tempTextFile.ts')),
+        resolve(repoRoot, 'packages/cli-common/src/tempDirs/index.ts'));
 });

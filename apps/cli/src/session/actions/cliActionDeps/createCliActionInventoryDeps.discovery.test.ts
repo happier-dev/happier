@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ApiClient } from '@/api/api';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
@@ -14,8 +15,76 @@ import { z } from 'zod/mini';
 import { configuration } from '@/configuration';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { DaemonMcpServersPreviewRequestSchema } from '@happier-dev/protocol/mcp/servers/previewV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 describe('native Action configuration discovery', () => {
+  it('reads Machine detail through the captured Account reader without creating another API client', async () => {
+    const createApi = vi.spyOn(ApiClient, 'create').mockRejectedValue(new Error('Unexpected API client construction'));
+    try {
+      const inventory = createCliActionInventoryDeps({
+        token: 'fixture-token', credentials: { token: 'fixture-token', encryption: null },
+        sessionId: '', mode: 'plain', ctx: null,
+        readOwnedMachine: async (id: string) => ({
+          id, encryptionMode: 'plain' as const, metadata: null, metadataVersion: 4, daemonState: null, daemonStateVersion: 0,
+        }),
+      });
+      const result = await inventory.machineDetail!({ machineId: 'worker' }, { surface: 'cli' }).catch(() => null);
+      expect(createApi).toHaveBeenCalledTimes(0);
+      expect(result).toMatchObject({ status: 'ready', machineId: 'worker', metadataVersion: 4 });
+    } finally {
+      createApi.mockRestore();
+    }
+  });
+
+  it('previews MCP servers in each hosted Session directory unless a directory or Session path is supplied', async () => {
+    const directories: string[] = [];
+    const createInventory = (path?: string) => createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '',
+      mode: 'plain', ctx: null, rawSession: { machineId: 'worker', ...(path ? { path } : {}) },
+      // Machine RPC is the boundary; directory selection and preview projection remain real.
+      callMachineAction: async input => {
+        expect(input.method).toBe(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW);
+        const request = DaemonMcpServersPreviewRequestSchema.parse(input.request);
+        directories.push(request.directory!);
+        return { ok: true, builtIn: [], managed: [], detected: [] };
+      },
+    });
+    const inventory = createInventory();
+    await Promise.all(['/hosted/first', '/hosted/second'].map(async workingDirectory => {
+      await runAddedHostedSession({ environment: process.env, workingDirectory, end: () => {} }, async () => {
+        expect(await inventory.spawnMcpServersPreview!({ agentId: 'codex' }, { surface: 'cli' })).toMatchObject({ ok: true });
+        await inventory.spawnMcpServersPreview!({ agentId: 'codex', directory: '/explicit/project' }, { surface: 'cli' });
+        await createInventory('/metadata/project').spawnMcpServersPreview!({ agentId: 'codex' }, { surface: 'cli' });
+      });
+    }));
+    await inventory.spawnMcpServersPreview!({ agentId: 'codex' }, { surface: 'cli' });
+    expect(directories.sort()).toEqual(['/hosted/first', '/explicit/project', '/metadata/project',
+      '/hosted/second', '/explicit/project', '/metadata/project', process.cwd()].sort());
+  });
+
+  it('keeps complete Machine model discovery and honors a deliberate 201-row projection', async () => {
+    const agentId = 'acme.discovery/assistant';
+    const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
+      // The selected Machine RPC is the boundary; schema admission and projection remain real.
+      callMachineAction: async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
+        agentId, availableModels: Array.from({ length: 202 }, (_, index) => ({ id: `model-${index}`, name: `Model ${index}` })),
+        supportsFreeform: false, source: 'dynamic',
+      }) }),
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+    for (const [limit, count] of [[undefined, 202], [201, 201], [2, 2]] as const) {
+      const result = await executor.execute('agents.models.list', { agentId, machineId: 'worker',
+        ...(limit === undefined ? {} : { limit }) }, { surface: 'cli', authority: 'present_user' });
+      expect(result).toMatchObject({ ok: true, result: { source: 'dynamic' } });
+      if (!result.ok) throw new Error('Model inventory refused');
+      const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.models.list'].parse(result.result);
+      if (!isJsonObject(parsed)) throw new Error('Expected model inventory object');
+      expect(parsed.items).toContainEqual({ id: 'model-0', label: 'Model 0' });
+      expect(parsed.items).toHaveLength(count);
+    }
+  });
+
   it.each([
     ['filesystem_identity_custody_unavailable', false],
     ['agent_isolation_unavailable', false],
@@ -60,17 +129,17 @@ describe('native Action configuration discovery', () => {
       },
     });
     const args = { agentId, backendTargetKey, machineId: 'worker', modelId: 'small' };
-    expect(await inventory.agentsModelsList(args)).toMatchObject({ items: [{ id: 'small' }], source: 'dynamic' });
-    const config = await inventory.agentsConfigOptionsList!(args);
+    expect(await inventory.agentsModelsList(args, { surface: 'cli' })).toMatchObject({ items: [{ id: 'small' }], source: 'dynamic' });
+    const config = await inventory.agentsConfigOptionsList!(args, { surface: 'cli' });
     expect(config).toMatchObject({ items: [{ id: 'reasoning_effort', options: [{ value: 'low' }] }], source: 'dynamic' });
     expect(JSON.stringify(config)).not.toContain('private-current');
-    expect(await inventory.agentsConfigOptionsList!({ ...args, modelId: 'other' })).toMatchObject({ items: [] });
+    expect(await inventory.agentsConfigOptionsList!({ ...args, modelId: 'other' }, { surface: 'cli' })).toMatchObject({ items: [] });
     mismatch = true;
-    expect(await inventory.agentsConfigOptionsList!(args)).toMatchObject({ items: [], source: 'unavailable' });
+    expect(await inventory.agentsConfigOptionsList!(args, { surface: 'cli' })).toMatchObject({ items: [], source: 'unavailable' });
     mismatch = false;
     unavailable = true;
     for (const read of [inventory.agentsModelsList, inventory.agentsConfigOptionsList!]) {
-      expect(await read(args)).toMatchObject({ ok: false, errorCode: 'connected-service-preflight-failed' });
+      expect(await read(args, { surface: 'cli' })).toMatchObject({ ok: false, errorCode: 'connected-service-preflight-failed' });
     }
   });
 
@@ -166,7 +235,7 @@ describe('native Action configuration discovery', () => {
           expect.objectContaining({ id: 'small', description: 'model-probe-1' }),
         ]) });
       const unavailable = await inventory.agentsConfigOptionsList!({ agentId, backendTargetKey, modelId: 'small', machineId: 'other-machine' });
-      expect(unavailable).toMatchObject({ ok: false, errorCode: 'agent_inventory_probe_failed' });
+      expect(unavailable).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
       const foreignHome = await inventory.agentsConfigOptionsList!({ agentId, backendTargetKey, modelId: 'small',
         machineId: 'machine', serverId: 'other-home' });
       expect(foreignHome).toMatchObject({ ok: false, errorCode: 'agent_inventory_probe_failed' });

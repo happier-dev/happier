@@ -12,7 +12,7 @@ import {
     type NativeCryptoWorkerBatchResult,
     type NativeCryptoWorkerBatchSource,
     type NativeCryptoWorkerCapability,
-    type NativeCryptoWorkerDataKeyEnvelopeItem,
+    type NativeCryptoWorkerDataKeyEnvelopeRequest,
     type NativeCryptoWorkerOperation,
     type NativeCryptoWorkerSecretboxJsonItem,
 } from './types';
@@ -164,14 +164,14 @@ function supportedOperationsMatch(supportedOperations: readonly NativeCryptoWork
     ].every((operation) => supportedOperations.includes(operation));
 }
 
-function buildDataKeyItems(): readonly NativeCryptoWorkerDataKeyEnvelopeItem[] {
+function buildDataKeyBatches(): readonly NativeCryptoWorkerDataKeyEnvelopeRequest[] {
     const direct = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.directSecretKey;
     const compatibility = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.compatibilitySeed;
     const undersized = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.undersizedDataKeyEnvelope;
     const oversized = CRYPTO_GOLDEN_VECTORS.encryptedDataKeyEnvelopeV1.oversizedDataKeyEnvelope;
     const wrongRecipientSecret = base64FromHex('11'.repeat(32));
 
-    return [
+    const cases = [
         {
             envelopeBase64: base64FromHex(direct.envelope.hex),
             recipientSecretKeyOrSeedBase64: base64FromHex(direct.recipientSecretKeyOrSeed.hex),
@@ -213,6 +213,16 @@ function buildDataKeyItems(): readonly NativeCryptoWorkerDataKeyEnvelopeItem[] {
             recipientSecretKeyOrSeedBase64: base64FromHex(direct.recipientSecretKeyOrSeed.hex),
         },
     ];
+    const batches: NativeCryptoWorkerDataKeyEnvelopeRequest[] = [];
+    for (const { envelopeBase64, recipientSecretKeyOrSeedBase64 } of cases) {
+        const batch = batches.at(-1);
+        if (batch?.material.recipientSecretKeyOrSeedBase64 === recipientSecretKeyOrSeedBase64) {
+            batches[batches.length - 1] = { ...batch, items: [...batch.items, { envelopeBase64 }] };
+        } else {
+            batches.push({ scope: probeScope, items: [{ envelopeBase64 }], material: { recipientSecretKeyOrSeedBase64 } });
+        }
+    }
+    return batches;
 }
 
 function buildExpectedDataKeyItems(): readonly (string | null)[] {
@@ -398,7 +408,7 @@ export async function runNativeCryptoWorkerProbe(
         && supportedOperationsMatch(supportedOperations)
         && (expectedBatchSource !== 'native' || (capability.nativeVersion ?? 0) > 0);
 
-    let dataKeyResult: NativeCryptoWorkerBatchOk<string | null> | null = null;
+    const dataKeyResults: NativeCryptoWorkerBatchOk<string | null>[] = [];
     let secretboxResult: NativeCryptoWorkerBatchOk<unknown | null> | null = null;
     let aesGcmResult: NativeCryptoWorkerBatchOk<unknown | null> | null = null;
     let dataKeyError: string | null = null;
@@ -410,10 +420,11 @@ export async function runNativeCryptoWorkerProbe(
     const aesGcmExpected = buildExpectedAesGcmItems();
 
     try {
-        dataKeyResult = okResult(await worker.decryptDataKeyEnvelopeV1({
-            scope: probeScope,
-            items: buildDataKeyItems(),
-        }));
+        for (const batch of buildDataKeyBatches()) {
+            const result = okResult(await worker.decryptDataKeyEnvelopeV1(batch));
+            if (!result) throw new Error('Data-key worker probe did not complete');
+            dataKeyResults.push(result);
+        }
     } catch (error) {
         dataKeyError = normalizeError(error);
     }
@@ -436,8 +447,8 @@ export async function runNativeCryptoWorkerProbe(
         aesGcmError = normalizeError(error);
     }
 
-    const batchSources = collectBatchSources([dataKeyResult, secretboxResult, aesGcmResult]);
-    const dataKeyItems = dataKeyResult?.items ?? [];
+    const batchSources = collectBatchSources([...dataKeyResults, secretboxResult, aesGcmResult]);
+    const dataKeyItems = dataKeyResults.flatMap(result => result.items);
     const secretboxItems = secretboxResult?.items ?? [];
     const aesGcmItems = aesGcmResult?.items ?? [];
     const dataKeyValidIndexes = [0, 1, 2, 3, 8] as const;
@@ -449,7 +460,7 @@ export async function runNativeCryptoWorkerProbe(
     const secretboxInvalidIndexes = [8, 9] as const;
     const aesGcmValidIndexes = [0, 1, 2, 3, 4, 5, 6, 7, 10] as const;
     const aesGcmInvalidIndexes = [8, 9] as const;
-    const dataKeyPass = dataKeyResult !== null && resultItemsMatch(dataKeyItems, dataKeyExpected);
+    const dataKeyPass = dataKeyError === null && resultItemsMatch(dataKeyItems, dataKeyExpected);
     const secretboxPass = secretboxResult !== null && resultItemsMatch(secretboxItems, secretboxExpected);
     const aesGcmPass = aesGcmResult !== null && resultItemsMatch(aesGcmItems, aesGcmExpected);
     const dataKeyInvalidNulls = countNullIndexes(dataKeyItems, dataKeyInvalidIndexes);
@@ -460,7 +471,7 @@ export async function runNativeCryptoWorkerProbe(
     const secretboxValidItems = countMatchingIndexes(secretboxItems, secretboxExpected, secretboxValidIndexes);
     const aesGcmValidItems = countMatchingIndexes(aesGcmItems, aesGcmExpected, aesGcmValidIndexes);
     const fixedLengthRejectedItems = countNullIndexes(dataKeyItems, dataKeyFixedLengthIndexes);
-    const fixedLengthPass = dataKeyResult !== null && fixedLengthRejectedItems === fixedLengthDataKeyItems;
+    const fixedLengthPass = dataKeyError === null && fixedLengthRejectedItems === fixedLengthDataKeyItems;
     const validItemsAfterInvalid = [
         dataKeyItems[8] !== null && valuesMatch(dataKeyItems[8], dataKeyExpected[8]),
         secretboxItems[10] !== null && valuesMatch(secretboxItems[10], secretboxExpected[10]),

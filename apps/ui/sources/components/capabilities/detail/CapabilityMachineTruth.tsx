@@ -6,14 +6,16 @@ import { CapabilityStatusChip } from '@/components/capabilities/status/Capabilit
 import type { CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 /** The list form's visible rows before the rest fold (lab `ad`: more than 8 folds). */
 const LIST_FOLD_AFTER = 8;
+const LOADING: ItemLoadState = Object.freeze({ kind: 'loading' });
 
 export type CapabilityMachineTruthRow = Readonly<{
     machineId: string;
@@ -28,7 +30,10 @@ export type CapabilityMachineTruthRow = Readonly<{
     /** A quiet dated line at the end ("last known Oct 9"). */
     note?: string;
     status?: CapabilityStatus | null;
-    /** An offline machine reads dimmed; its last-known facts stay. */
+    /**
+     * An offline machine reads dimmed and waits behind the section's one "N offline machines" row, which says
+     * offline for all of them; its `who`, `status` and `note` carry only its last-known facts, never "offline".
+     */
     offline?: boolean;
     /** That machine's own operations (Install, Update, Remove), in the row's control column. */
     actions?: React.ReactNode;
@@ -51,6 +56,11 @@ export function CapabilityMachineTruth(props: Readonly<{
     sectionAction?: Readonly<{ label: string; onPress: () => void; busy?: boolean; icon?: IconName }>;
     /** Open on arrival (a machine needs the person). */
     defaultExpanded?: boolean;
+    /**
+     * The rules that decide these machines are not read yet: the rows are reserved, and the section
+     * never says it is on no machine.
+     */
+    loading?: boolean;
     /** What the section says when it is on no machine (default: "No machines yet"). */
     emptyLabel?: string;
     /**
@@ -70,10 +80,13 @@ export function CapabilityMachineTruth(props: Readonly<{
     // The list form shows its first rows; a long tail (machines that can't run it, offline) folds behind one row.
     const [showAll, setShowAll] = React.useState(false);
     const visibleCount = Math.max(1, props.visibleCount ?? LIST_FOLD_AFTER);
+    // Offline machines are said once: they wait behind one row that names how many, after the reachable ones.
+    const onlineRows = props.rows.filter((row) => !row.offline);
+    const offlineRows = props.rows.filter((row) => row.offline);
     // The machine a page opens (for example, the one a recovery names) is never folded away.
     const shownRows = showAll
-        ? props.rows
-        : props.rows.filter((row, index) => index < visibleCount || row.machineId === props.expandedMachineId);
+        ? onlineRows
+        : onlineRows.filter((row, index) => index < visibleCount || row.machineId === props.expandedMachineId);
     const action = props.sectionAction;
     return (
         <ItemGroup
@@ -93,7 +106,9 @@ export function CapabilityMachineTruth(props: Readonly<{
                 />
             ) : undefined}
         >
-            {props.rows.length === 0 ? (
+            {props.loading ? (
+                <ItemLoadStateRows testID={`${props.testID}:loading`} state={LOADING} rows={1} lines={1} />
+            ) : props.rows.length === 0 ? (
                 <Item testID={`${props.testID}:none`} title={props.emptyLabel ?? t('capabilities.detail.noMachines')} showChevron={false} />
             ) : props.presentation === 'list' ? (
                 <>
@@ -106,16 +121,21 @@ export function CapabilityMachineTruth(props: Readonly<{
                             onExpandedChange={props.onExpandedMachineChange}
                         />
                     ))}
-                    {shownRows.length < props.rows.length ? (
+                    {shownRows.length < onlineRows.length ? (
                         <Item
                             testID={`${props.testID}:more`}
-                            title={t('capabilities.detail.moreMachines', { count: props.rows.length - shownRows.length })}
+                            title={t('capabilities.detail.moreMachines', { count: onlineRows.length - shownRows.length })}
                             titleStyle={styles.more}
-                            leftElement={<ExpandableItemCaret expanded={false} />}
                             onPress={() => setShowAll(true)}
-                            showChevron={false}
                         />
                     ) : null}
+                    <OfflineMachines
+                        rows={offlineRows}
+                        testID={props.testID}
+                        alone={onlineRows.length === 0}
+                        expandedMachineId={props.expandedMachineId}
+                        onExpandedMachineChange={props.onExpandedMachineChange}
+                    />
                 </>
             ) : (
                 <ExpandableItem
@@ -128,23 +148,72 @@ export function CapabilityMachineTruth(props: Readonly<{
                             {...(headerProps as Readonly<Record<string, unknown>>)}
                             testID={`${props.testID}:summary`}
                             title={t('capabilities.detail.byMachine')}
-                            leftElement={<ExpandableItemCaret expanded={open} />}
+                            keepChevronWithRightElement
                             rightElement={open ? null : (
                                 <View style={styles.summaryLine}>
                                     <Text variant="meta" numberOfLines={1} style={styles.summaryText}>{props.summary}</Text>
                                     {props.summaryNote ? <Text variant="meta" numberOfLines={1} style={styles.summaryNote}>{`· ${props.summaryNote}`}</Text> : null}
                                 </View>
                             )}
-                            showChevron={false}
                         />
                     )}
                 >
-                    {expanded ? props.rows.map((row) => (
-                        <CapabilityMachineTruthRowView key={row.machineId} row={row} testID={props.testID} />
-                    )) : null}
+                    {expanded ? (
+                        <>
+                            {onlineRows.map((row) => (
+                                <CapabilityMachineTruthRowView key={row.machineId} row={row} testID={props.testID} />
+                            ))}
+                            <OfflineMachines rows={offlineRows} testID={props.testID} alone={onlineRows.length === 0} />
+                        </>
+                    ) : null}
                 </ExpandableItem>
             )}
         </ItemGroup>
+    );
+}
+
+/**
+ * The section's offline machines behind one row that says so once ("2 offline machines"). It opens in place into
+ * their dimmed rows with the last-known facts; it starts open when nothing else is listed or the page opened one.
+ */
+function OfflineMachines(props: Readonly<{
+    rows: readonly CapabilityMachineTruthRow[];
+    testID: string;
+    alone: boolean;
+    expandedMachineId?: string | null;
+    onExpandedMachineChange?: (machineId: string | null) => void;
+}>): React.ReactElement | null {
+    const holdsOpenMachine = props.rows.some((row) => row.machineId === props.expandedMachineId);
+    // Until the person opens or closes it, the group follows the current rows: a first read with no reachable machine
+    // opens it, and it must not stay open once reachable ones arrive (213 offline rows held a live page open).
+    const [chosen, setChosen] = React.useState<boolean | null>(null);
+    if (props.rows.length === 0) return null;
+    const shown = holdsOpenMachine || (chosen ?? props.alone);
+    return (
+        <ExpandableItem
+            testID={`${props.testID}:offline:disclosure`}
+            expanded={shown}
+            onExpandedChange={setChosen}
+            showDivider={false}
+            header={({ headerProps }) => (
+                <Item
+                    {...(headerProps as Readonly<Record<string, unknown>>)}
+                    testID={`${props.testID}:offline`}
+                    title={t('capabilities.detail.offlineMachines', { count: props.rows.length })}
+                    titleStyle={styles.more}
+                />
+            )}
+        >
+            {shown ? props.rows.map((row) => (
+                <CapabilityMachineTruthRowView
+                    key={row.machineId}
+                    row={row}
+                    testID={props.testID}
+                    expanded={props.expandedMachineId === row.machineId}
+                    onExpandedChange={props.onExpandedMachineChange}
+                />
+            )) : null}
+        </ExpandableItem>
     );
 }
 

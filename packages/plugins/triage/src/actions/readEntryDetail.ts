@@ -1,20 +1,19 @@
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import {
+    type TriageAdmittedReviewV1,
+    type TriageReviewSkipV1,
     type TriageEntryRefV1,
-    type TriageLinkedSessionProjectionV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
-import type { CorpusCollectionHandleV1 } from '../corpus/collections/handles.js';
-import {
-    CORPUS_SOURCE_INSTANCE_LIFECYCLE,
-} from '../corpus/collections/ids.js';
-import { findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
-import { readTriageSessionLinksPageV1 } from '../sessions/readEntrySessionLinks.js';
-import { createTriageSourceSessionRelations, type TriageSourceSessionLinkV1 } from '../sessions/sourceSessionRelations.js';
+import { admitConfiguredEntrySourceRow, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
+import { readReviewOutcome } from '../corpus/marks/setPinned.js';
+import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
-import { isTriageAccountCaller, isTriageHostActionCaller, resolveTriageCallerSource } from './callerSource.js';
+import { resolveTriageCallerSources } from './callerSource.js';
+import { disconnectedSourceError } from './resolveResource.js';
 import type {
     TriageReadEntryDetailInputV1,
     TriageReadEntryDetailResultV1,
@@ -30,81 +29,21 @@ import type {
  * snapshot. External links read directly from Account data. Sources that declare
  * their own relation read supply it through the same source-neutral owner.
  *
- * It is caller-bound to this target's own surfaces and authenticated host Actions. The configured instance
- * carries the owning source's account binding and its source-private
- * configuration token, and the aggregate list Action deliberately withholds both
- * from its summaries; unrelated plugin callers remain refused. Host automated
- * callers must resolve a currently admitted source and declared kind first.
+ * Every Account reader resolves the named admitted source and declared kind.
+ * The configured instance must belong to that source; its binding and routing
+ * token carry no credential material.
  */
 
-const INVALID_CALLER: TriageReadEntryDetailResultV1 = Object.freeze({ kind: 'invalidCaller' });
 const UNAVAILABLE: TriageReadEntryDetailResultV1 = Object.freeze({ kind: 'unavailable' });
 
-/**
- * The generic Session facts one link may present.
- *
- * A Session the generic owner cannot currently answer for keeps its
- * `sessionId` and loses only the two presentation fields (`CONTRACT.md` §7): an
- * unavailable Session is not evidence that the link never existed, and a reader
- * that dropped the row would tell a person their work is not connected to
- * anything.
- */
-export type TriageLinkedSessionSummaryReaderV1 = (
-    sessionId: string,
-    options?: PluginCancellationOptions,
-) => Promise<Readonly<{ title?: string; updatedAtMs?: number }> | null>;
-
 export type TriageReadEntryDetailDepsV1 = Readonly<{
-    sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>;
-    sessionLinks: Pick<CorpusCollectionHandleV1, 'query' | 'identityTag'>;
-    readSessionSummary: TriageLinkedSessionSummaryReaderV1;
-    sourceRelations?: Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'findConfiguredInstance' | 'read'>;
+    sourceRelations: Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'findConfiguredInstance' | 'read'>;
+    /** The entry's readable Review relation and latest recorded skip. */
+    readReviewOutcome?: (entryRef: TriageEntryRefV1, options?: PluginCancellationOptions) => Promise<Readonly<{
+        admittedReview?: TriageAdmittedReviewV1; reviewSkip?: TriageReviewSkipV1;
+    }>>;
     signal?: AbortSignal;
 }>;
-
-/**
- * One bounded page of this entry's links, over the declared `by-entry` index.
- *
- * The bound is one generic Collection page. The Collection cursor crosses only
- * this plugin-private Action and is returned untouched; the mounted reader may
- * hand it back, but neither side interprets or persists it.
- */
-async function readLinkedSessions(
-    entryRef: TriageEntryRefV1,
-    deps: TriageReadEntryDetailDepsV1,
-    cursor?: string,
-    options?: PluginCancellationOptions,
-    sourceLinks?: readonly TriageSourceSessionLinkV1[],
-): Promise<Readonly<{
-    sessions: readonly TriageLinkedSessionProjectionV1[];
-    nextCursor?: string;
-}>> {
-    const page = sourceLinks === undefined ? await readTriageSessionLinksPageV1(deps.sessionLinks, {
-        relation: { entryRef },
-        ...(cursor === undefined ? {} : { cursor }),
-    }, options) : { links: sourceLinks, nextCursor: undefined };
-
-    const projections: TriageLinkedSessionProjectionV1[] = [];
-    for (const link of page.links) {
-        let summary: Awaited<ReturnType<TriageLinkedSessionSummaryReaderV1>> = null;
-        try {
-            summary = await deps.readSessionSummary(link.sessionId, options);
-        } catch {
-            // The generic Session owner is a boundary. An unavailable answer
-            // costs the two presentation fields and never the link itself.
-            summary = null;
-        }
-        projections.push(Object.freeze({
-            sessionId: link.sessionId,
-            ...(summary?.title === undefined ? {} : { displayTitle: summary.title }),
-            ...(summary?.updatedAtMs === undefined ? {} : { updatedAtMs: summary.updatedAtMs }),
-        }));
-    }
-    return Object.freeze({
-        sessions: Object.freeze(projections),
-        ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
-    });
-}
 
 export async function readTriageEntryDetail(
     input: TriageReadEntryDetailInputV1,
@@ -113,47 +52,32 @@ export async function readTriageEntryDetail(
     const options: PluginCancellationOptions | undefined = deps.signal
         ? { signal: deps.signal }
         : undefined;
-    // Source-role reads already need a current configured view. Use that same
-    // invocation's records; direct Account readers keep their private-id lookup.
-    const row = deps.sourceRelations
-        ? await deps.sourceRelations.findConfiguredInstance(input.sourceInstanceId)
-        : await findConfiguredSourceInstanceRow(
-            deps.sourceInstances,
-            input.sourceInstanceId,
-            options,
-        );
-    // A retired row is not a connection a detail may be read through. It is kept
-    // so an explicit reactivation stays possible, not so a mounted surface can
-    // keep opening it.
-    if (!row || row.value.lifecycle !== CORPUS_SOURCE_INSTANCE_LIFECYCLE.active) return UNAVAILABLE;
-
-    const configured = row.value.configured;
-    // The selection names the entry AND the connection, and the row must be the
-    // one that observed that entry's source. A configured instance of a
-    // different source could otherwise be handed to a renderer that would read
-    // its own provider with somebody else's routing token.
-    if (configured.instance.source.pluginId !== input.entryRef.source.pluginId
-        || configured.instance.source.localId !== input.entryRef.source.localId) {
-        return UNAVAILABLE;
-    }
-
-    const sourceLinks = await deps.sourceRelations?.read({ entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId });
-    if (sourceLinks !== undefined && sourceLinks.kind !== 'complete') throw new Error('triage:sessionLinks:sourceUnavailable');
-    const linkedSessionPage = await readLinkedSessions(
-        input.entryRef,
-        deps,
-        input.linkedSessionsCursor,
-        options,
-        sourceLinks?.sourceOwned ? sourceLinks.links : undefined,
+    const row = admitConfiguredEntrySourceRow(
+        await deps.sourceRelations.findConfiguredInstance(input.sourceInstanceId, input.entryRef),
+        input.entryRef.source,
+        input.forSessionPullRequest,
     );
+    if (row === null) return UNAVAILABLE;
 
+    const [sourceLinks, reviewOutcome] = await Promise.all([
+        deps.sourceRelations.read({ entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId,
+            paged: true, ...(input.linkedSessionsCursor === undefined ? {} : { cursor: input.linkedSessionsCursor }) }),
+        // Linked-Session pagination only continues the pager; skip entry-level user-mark + review.get reads.
+        input.linkedSessionsCursor === undefined ? deps.readReviewOutcome?.(input.entryRef, options) : undefined,
+    ]);
+    const { admittedReview, reviewSkip } = reviewOutcome ?? {};
     return Object.freeze({
         kind: 'read',
-        instance: configured,
-        linkedSessions: linkedSessionPage.sessions,
-        ...(linkedSessionPage.nextCursor === undefined
+        instance: row.value.configured,
+        linkedSessions: Object.freeze(sourceLinks.links.map(({ sessionId }) => Object.freeze({ sessionId }))),
+        ...(admittedReview === undefined ? {} : { admittedReview }),
+        ...(reviewSkip === undefined ? {} : { reviewSkip }),
+        ...(sourceLinks.kind !== 'complete' && sourceLinks.nextCursor === undefined
+            ? { linkedSessionsAttention: true as const }
+            : {}),
+        ...(sourceLinks.nextCursor === undefined
             ? {}
-            : { linkedSessionsNextCursor: linkedSessionPage.nextCursor }),
+            : { linkedSessionsNextCursor: sourceLinks.nextCursor }),
     });
 }
 
@@ -162,25 +86,41 @@ export function createTriageReadEntryDetailActionHandler(): TriageDataActionHand
     TriageReadEntryDetailResultV1
 > {
     return async (input, context: TriageDataActionContext) => {
-        if (!isTriageAccountCaller(context)) return INVALID_CALLER;
-        if (isTriageHostActionCaller(context)) {
-            const resolution = await resolveTriageCallerSource(context, { signal: context.signal }, input.entryRef.source);
-            if (resolution.kind !== 'source'
-                || !resolution.caller.contribution.descriptor.kinds.some((kind) => kind.id === input.entryRef.kindId)) {
-                return UNAVAILABLE;
-            }
+        const resolution = await resolveTriageCallerSources(context, { signal: context.signal }, input.entryRef.source);
+        if (resolution.kind !== 'sources'
+            || !resolution.callers[0]?.contribution.descriptor.kinds.some((kind) => kind.id === input.entryRef.kindId)) {
+            if (input.forSessionPullRequest) throw disconnectedSourceError();
+            return UNAVAILABLE;
         }
-        const { sourceInstances, sessionLinks } = bindCorpusCollections(
+        const { sourceInstances, sessionLinks, userMarks } = bindCorpusCollections(
             requireTriageAccountStorage(context),
         );
-        return await readTriageEntryDetail(input, {
-            sourceInstances,
-            sessionLinks,
-            sourceRelations: createTriageSourceSessionRelations(context, { sourceInstances, sessionLinks }),
-            // Portable Account execution has no Session service. These optional
-            // display facts stay absent while authoritative links remain present.
-            readSessionSummary: async () => null,
+        const sources = indexTriageAdmittedSourcesV1(resolution.callers.map(caller => caller.contribution));
+        const record = await readConfiguredEntrySourceRow(sourceInstances, input, {
+            signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(sources),
+        });
+        const detail = await readTriageEntryDetail(input, {
+            sourceRelations: createTriageSourceSessionRelations(context, { sourceInstances, sessionLinks }, {
+                entryRef: input.entryRef, sources, record,
+            }),
+            readReviewOutcome: async (entryRef, readOptions) => {
+                const outcome = await readReviewOutcome({ collections: { userMarks }, entryRef,
+                    ...(readOptions?.signal ? { signal: readOptions.signal } : {}) });
+                const { admittedReview, ...remainingOutcome } = outcome;
+                if (admittedReview === undefined) return outcome;
+                try {
+                    await context.services.actions.execute('review.get', { reviewId: admittedReview.reviewId }, readOptions);
+                } catch (error) {
+                    context.signal.throwIfAborted();
+                    // Review reads own visibility. Keep the durable mark because the same refusal
+                    // also covers a Review the current requester cannot see.
+                    if (isPluginError(error) && error.code === 'review_not_found') return remainingOutcome;
+                }
+                return outcome;
+            },
             ...(context.signal ? { signal: context.signal } : {}),
         });
+        if (input.forSessionPullRequest && detail.kind === 'unavailable') throw disconnectedSourceError();
+        return detail;
     };
 }

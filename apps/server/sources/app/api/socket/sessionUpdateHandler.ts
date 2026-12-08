@@ -1,3 +1,7 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readPrismaDriverErrorCause } from "@/storage/prismaErrors";
+import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { sessionAliveEventsCounter, socketMessageAckCounter, websocketEventsCounter } from "@/app/monitoring/metrics/index";
 import {
     buildMessageUpdatedUpdate,
@@ -11,31 +15,33 @@ import {
 } from "@/app/events/eventRouter";
 import { resolveSessionMessageAccountActor } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db } from "@/storage/db";
+import { bindSessionTranscriptApprovalVisualPublication } from '@/app/session/sessionTranscriptApprovalVisualPublication';
 import { RetainedContextPendingMaterializeRequestV5Schema } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import {
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V2,
+    SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    SessionTranscriptObservationBatchAckV1Schema,
+    SessionTranscriptObservationBatchInputV1Schema,
     SessionTranscriptObservationAckV1Schema,
     SessionTranscriptObservationCapabilityAckSchema,
     SessionTranscriptObservationCapabilityRequestSchema,
     SessionTranscriptObservationInputSchema,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { AsyncLock, isLockAdmissionDeadlineExceededError } from "@/utils/runtime/lock";
 import { debug, error as logError, log } from "@/utils/logging/log";
 import { randomUUID } from 'node:crypto';
 import { recordWebLatencyPhase, timeWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
-import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
-import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { readSocketMessageDiagnosticsLogsEnabled } from '@/app/home/settings/authDiagnosticsFlag';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { Socket } from "socket.io";
 import { z } from 'zod/mini';
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
-import { admitApiTokenSessionOperation } from "@/app/api/utils/apiTokenRouteAdmission";
+import { admitApiTokenSessionOperation, isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { API_TOKEN_SOCKET_EVENT_ACTIONS } from '@happier-dev/protocol/socketRpc';
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
@@ -47,14 +53,16 @@ import {
     updateSessionMetadata,
 } from "@/app/session/sessionWriteService";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
-import { publishSessionTurnMutationUpdate } from "@/app/session/turns/publishSessionTurnMutationUpdate";
+import { publishSessionTurnMutationAfterCommit } from "@/app/session/turns/publishSessionTurnMutationUpdate";
+import { publishSessionAfterCommit } from "@/app/session/publishSessionAfterCommit";
 import { publishSessionReadCursorUpdate } from "@/app/session/readCursor/publishSessionReadCursorUpdate";
-import { recordSessionAlive } from "@/app/presence/presenceRecorder";
+import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { resolvePresenceTimeoutConfig } from "@/app/presence/timeout";
 import {
     blockPendingDelivery,
     mapPendingMaterializationError,
     materializeNextPendingMessageInTx,
+    readPendingCustodyDeliveryStatusesInTx,
     readSessionPendingState,
     resolveAcceptedPendingDelivery,
     settlePendingInputAdmission,
@@ -62,21 +70,21 @@ import {
     type SettlePendingInputAdmissionResult,
 } from "@/app/session/pending/pendingMessageService";
 import { serializePendingMaterializedMessage } from "@/app/session/pending/serializePendingMaterializedMessage";
-import { loadPendingActivationPublication } from "@/app/session/pending/publishPendingMutation";
+import { emitPendingChanged } from "@/app/session/pending/publishPendingMutation";
 import { normalizeIncomingSessionMessageContent } from "@/app/session/messageContent/normalizeIncomingSessionMessageContent";
+import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { resolveStructuralSessionAccess } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
-import { resolveCurrentSessionRecipientAccountIds } from "@/app/session/access/sessionRecipients";
 import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessageSidechainId";
 import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SessionPendingExecutionRunMaterializeNextRequestV2Schema, SessionPendingExecutionRunMaterializeNextResponseV2Schema, SessionPendingExecutionRunAcceptedRequestV2Schema, SessionPendingExecutionRunAcceptedResponseV2Schema, SessionPendingExecutionRunBlockRequestV2Schema, SessionPendingExecutionRunBlockResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
-import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunSessionUpdateStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isRecoveredHistoryTranscriptObservationProvenance } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import { PrimaryTurnStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -90,9 +98,10 @@ import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
 import { TranscriptStreamSegmentDeltaEphemeralMessageSchema, TranscriptStreamSegmentEphemeralMessageSchema } from "@happier-dev/protocol/updates";
 import type { SessionEndAckResponse } from "@happier-dev/protocol/updates";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
-import { canPublishFromSessionScopedSocket, canTargetSessionFromSocket } from "./sessionScopedBinding";
+import { canTargetSessionFromSocket } from "./sessionScopedBinding";
+import { admitCurrentSessionPublication } from './currentSessionPublicationAdmission';
 import { hasExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema, SessionMessageReplyMutationResultV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema, SessionMessageReplySourceTurnReleaseResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -101,6 +110,7 @@ import {
     acknowledgeSessionFollowFrontierInTx,
     acknowledgeAdmittedSessionFollowInputInTx,
     observePendingSessionFollowForDestinationInTx,
+    readSessionFollowTerminalAckFacts,
 } from "@/app/session/follow/sessionFollowEdgeService";
 import {
     acknowledgeAccountVoiceFollowInTx,
@@ -118,8 +128,6 @@ import {
     projectSessionTranscriptPublicationUnanchoredProjection,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import {
-    isTransactionAcquisitionUnavailableError,
-    isTransactionConflictExhaustedError,
     isTransactionDeadlineExceededError,
 } from "@/storage/inTx";
 
@@ -133,15 +141,9 @@ function resolveReadyOwnerActivityDelivery(localId: unknown): "rich_sender" | "h
     return "rich_sender";
 }
 
-function scheduleTrackedSessionBadgeRefresh(params: Parameters<typeof refreshTrackedSessionAccountBadgePushes>[0]): void {
-    void refreshTrackedSessionAccountBadgePushes(params).catch((error) => {
-        log({ module: 'websocket', level: 'error' }, `Error in session badge refresh: ${error}`);
-    });
-}
-
 const RELEASED_UI_V0_2_0_DIRECT_USER_MESSAGE_SENT_FROM = new Set(["web", "ios", "android", "mac", "pending_send_now", "retry"]);
 const PENDING_MATERIALIZATION_RETRY_AFTER_MS = 1_000;
-const ExecutionRunPublicStateSocketSchema = z.object(ExecutionRunPublicStateSchema.shape);
+const ExecutionRunSessionUpdateStateSocketSchema = z.object(ExecutionRunSessionUpdateStateSchema.shape);
 const TranscriptStreamSegmentEphemeralSocketMessageSchema = z.object(TranscriptStreamSegmentEphemeralMessageSchema.shape);
 const TranscriptStreamSegmentDeltaEphemeralSocketMessageSchema = z.object(TranscriptStreamSegmentDeltaEphemeralMessageSchema.shape);
 
@@ -175,6 +177,13 @@ type SessionEndSocketPayload = Readonly<{
     sid?: unknown;
     time?: unknown;
 }>;
+
+/** Exact Pending localIds; undefined = malformed request. */
+function readPendingCustodyLocalIds(value: unknown): string[] | undefined {
+    if (!Array.isArray(value)) return undefined;
+    const localIds = value.map(localId => readPendingLocalId(localId));
+    return localIds.every((localId, index) => localId !== null && localId === value[index]) ? localIds as string[] : undefined;
+}
 
 function readExpectedRuntimeActivityRevision(data: unknown): number | null {
     if (!data || typeof data !== 'object') return null;
@@ -213,32 +222,10 @@ function toPendingSocketState(value: { pendingCount: number; pendingBlockedCount
 }
 
 async function emitPublicationSafePendingChanged(params: Readonly<{
-    data: Parameters<typeof buildPendingChangedUpdate>[0];
+    data: Omit<Parameters<typeof emitPendingChanged>[0], "recipientCursors">;
     recipientCursors: readonly Readonly<{ accountId: string; cursor: number }>[];
 }>): Promise<void> {
-    const { sessionId, ...rawProjection } = params.data;
-    const [session, pendingActivationAuthorization] = await Promise.all([
-        loadSessionTranscriptPublicationRecipientProjection(sessionId),
-        loadPendingActivationPublication(sessionId),
-    ]);
-    if (!session) return;
-    await Promise.all(params.recipientCursors.map(async ({ accountId, cursor }) => {
-        const projection = projectSessionTranscriptPublicationPendingProjection(
-            { ...rawProjection, pendingActivationAuthorization },
-            session,
-            accountId,
-        );
-        if (projection.kind === "suppress") return;
-        await eventRouter.emitUpdate({
-            userId: accountId,
-            payload: buildPendingChangedUpdate(
-                { sessionId, ...projection.value },
-                cursor,
-                randomKeyNaked(12),
-            ),
-            recipientFilter: { type: "all-interested-in-session", sessionId },
-        });
-    }));
+    await emitPendingChanged({ ...params.data, recipientCursors: [...params.recipientCursors] });
 }
 
 async function publishAcceptedPendingSettlement(params: Readonly<{
@@ -260,7 +247,7 @@ async function publishAcceptedPendingSettlement(params: Readonly<{
             },
             recipientCursors,
         });
-        await refreshTrackedSessionAccountBadgePushes({
+        scheduleTrackedSessionBadgeRefresh({
             badgeAttentionChanged: result.badgeAttentionChanged ?? false,
             sessionId: params.sessionId,
         });
@@ -303,7 +290,7 @@ async function publishAcceptedPendingSettlement(params: Readonly<{
         },
         recipientCursors: recipientCursorsPending,
     });
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: result.badgeAttentionChanged,
         sessionId: params.sessionId,
     });
@@ -349,7 +336,7 @@ async function publishPendingInputAdmissionSettlement(params: Readonly<{
         },
         recipientCursors: result.recipientCursorsPending,
     });
-    await refreshTrackedSessionAccountBadgePushes({
+    scheduleTrackedSessionBadgeRefresh({
         badgeAttentionChanged: result.badgeAttentionChanged,
         sessionId: params.sessionId,
     });
@@ -381,11 +368,11 @@ function sessionFollowAckErrorCauses(error: unknown) {
             && (/^P\d{4}$/.test(record.code) || record.code === 'SQLITE_BUSY'
                 || record.code === 'database_transaction_conflict_exhausted')
             ? record.code : undefined;
-        const meta = record && 'meta' in record && typeof record.meta === 'object' && record.meta !== null ? record.meta : null;
+        const driverCode = readPrismaDriverErrorCause(cause)?.code;
         const sqlState = code === undefined && record && 'code' in record
             && typeof record.code === 'string' && /^[0-9A-Z]{5}$/.test(record.code)
-            ? record.code : meta && 'code' in meta && typeof meta.code === 'string' && /^[0-9A-Z]{5}$/.test(meta.code)
-                ? meta.code : undefined;
+            ? record.code : driverCode !== undefined && /^[0-9A-Z]{5}$/.test(driverCode)
+                ? driverCode : undefined;
         causes.push({ name, ...(code ? { code } : {}), ...(sqlState ? { sqlState } : {}) });
         cause = record && 'cause' in record ? record.cause : undefined;
     }
@@ -447,6 +434,11 @@ export function sessionUpdateHandler(
             trustedSessionPublisher?.binding.sessionId,
         ));
     };
+    // Publisher packets use the Session transport. The handler still checks
+    // binding and current publisher authority for every registered mutation.
+    const registerPublisherEvent: typeof registerSessionEvent = (event, listener) =>
+        connection.connectionType === "session-scoped" ? registerSessionEvent(event, listener) : socket;
+
     let legacyAliveInFlight = false;
     // Bound retained observations by expiry without changing the default settled-write cadence.
     const observationRefreshWindowMs = resolvePresenceTimeoutConfig().sessionTimeoutMs / 2;
@@ -454,7 +446,8 @@ export function sessionUpdateHandler(
     let legacyAliveFailureStreak = 0;
     let pendingLegacyAlive: Readonly<{
         observedAtMs: number;
-        record: Parameters<typeof recordSessionAlive>[0];
+        sessionId: string;
+        retainedContext?: RetainedPendingContextV1;
     }> | null = null;
     let legacyAliveTimer: ReturnType<typeof setTimeout> | null = null;
     let legacyAliveStopped = false;
@@ -467,7 +460,7 @@ export function sessionUpdateHandler(
         legacyAliveStopped = true;
         clearPendingLegacyAlive();
     };
-    registerSessionEvent("disconnect", stopLegacyAlive);
+    registerPublisherEvent("disconnect", stopLegacyAlive);
     // The authenticated publisher reports whether it owns rich delivery to the
     // Account owner. Keep that fact with this exact socket/publisher authority so
     // later committed turn failures use the same centralized Activity routing
@@ -503,7 +496,7 @@ export function sessionUpdateHandler(
         return publisherAuthority ? composeSessionActivityRuntimeComposition(publisherAuthority, delivery, wasReported) : undefined;
     };
 
-    registerSessionEvent(
+    registerPublisherEvent(
         SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT,
         async (data: unknown, callback?: (response: unknown) => void) => {
             const respond = (response: unknown) =>
@@ -550,7 +543,7 @@ export function sessionUpdateHandler(
         },
     );
 
-    registerSessionEvent(SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionMessageReplySourceTurnReleaseResultV1Schema.parse(response));
         const request = SessionMessageReplySourceTurnReleaseV1Schema.safeParse(data);
         if (!request.success || !trustedSessionPublisher || trustedSessionPublisher.binding.sessionId !== request.data.sessionId
@@ -678,11 +671,13 @@ export function sessionUpdateHandler(
     // Follow observation/ACK callers wait for their socket lifetime. Storage
     // owns transaction acquisition, execution and retry budgets; these handlers
     // must not impose a shorter request deadline on valid Follow work.
-    registerSessionEvent(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionFollowObservePendingResponseV1Schema.parse(response));
         const request = SessionFollowObservePendingRequestV1Schema.safeParse(data);
         try {
-            if (!await isServerFeatureEnabledForHome("sessions.following")) {
+            // One Home configuration read decides both Follow gates of this observation.
+            const homeEnv = await readHomeEffectiveEnv();
+            if (!isServerFeatureEnabledForRequest("sessions.following", homeEnv)) {
                 respond({ ok: false, v: 1, error: "unsupported" });
                 return;
             }
@@ -690,13 +685,14 @@ export function sessionUpdateHandler(
                 respond({ ok: false, v: 1, error: request.success ? "forbidden" : "invalid_request" });
                 return;
             }
-            const autonomousExchangeEnabled = await isServerFeatureEnabledForHome('sessions.autonomousExchange');
+            const autonomousExchangeEnabled = isServerFeatureEnabledForRequest('sessions.autonomousExchange', homeEnv);
             const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
                 socket,
                 authorityMode: "snapshot",
                 isolationLevel: "Serializable", // Follow sources, access and frontiers must describe one observation.
-                operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.sessionId)) return null;
+                operation: async (authority, tx, verified) => {
+                    // The snapshot already proved this exact publisher and generation; re-read only without that proof.
+                    if (!verified && !await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.sessionId, undefined, { admittedWork: true })) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -704,7 +700,7 @@ export function sessionUpdateHandler(
                     if (!supportsMachineSessionFollowContextV1(machine?.operationProtocolCapabilities)) {
                         return { unsupported: true as const };
                     }
-                    const session = await tx.session.findUnique({ where: { id: request.data.sessionId }, select: { publisherGeneration: true } });
+                    const session = verified ?? await tx.session.findUnique({ where: { id: request.data.sessionId }, select: { publisherGeneration: true } });
                     if (!session) return null;
                     const observation = await observePendingSessionFollowForDestinationInTx(tx, {
                         includeManager: request.data.includeManager,
@@ -738,8 +734,10 @@ export function sessionUpdateHandler(
                     ? [] : observations,
                 ...(request.data.wakeAdmission ? { wakeAdmission:
                     autonomousExchangeEnabled && request.data.supportsWakeAdmission === true
-                        ? result.wakeAdmission ?? { status: 'held', code: 'session_input_target_unavailable' }
-                        : { status: 'held', code: 'session_input_target_unavailable' } } : {}),
+                        ? result.wakeAdmission ?? { status: 'held', code: 'session_input_target_unavailable',
+                            failureCause: projectActionFailureCauseV1(undefined, 'session.follow.admission_absent') }
+                        : { status: 'held', code: 'session_input_target_unavailable',
+                            failureCause: projectActionFailureCauseV1(undefined, 'session.follow.observation_unavailable') } } : {}),
             });
         } catch (error) {
             log({
@@ -754,7 +752,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionFollowAcknowledgeResponseV1Schema.parse(response));
         const request = SessionFollowAcknowledgeRequestV1Schema.safeParse(data);
         let phase = 'feature';
@@ -785,9 +783,10 @@ export function sessionUpdateHandler(
                 // publication admission and revalidates inside the edge owner.
                 authorityMode: "snapshot",
                 isolationLevel: "Serializable", // Frontier acceptance composes current edge, source and destination authority.
-                operation: async (authority, tx) => {
+                operation: async (authority, tx, verified) => {
                     phase = 'publisher_authority';
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, destinationSessionId)) return { ok: false as const, rejection: "stale_publisher_generation" as const };
+                    // The snapshot already proved this exact publisher and generation; re-read only without that proof.
+                    if (!verified && !await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, destinationSessionId, undefined, { admittedWork: true })) return { ok: false as const, rejection: "stale_publisher_generation" as const };
                     phase = 'machine_capability';
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
@@ -834,13 +833,11 @@ export function sessionUpdateHandler(
         } catch (error) {
             diagnose(sessionFollowAckErrorCauses(error));
             respond({ ok: false, v: 1, error: isLockAdmissionDeadlineExceededError(error)
-                || isTransactionDeadlineExceededError(error)
-                || isTransactionConflictExhaustedError(error)
-                || isTransactionAcquisitionUnavailableError(error) ? "retryable" : "internal" });
+                || isTransactionStorageError(error) ? "retryable" : "internal" });
         }
     });
 
-    registerSessionEvent(ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(AccountVoiceFollowObservePendingResponseV1Schema.parse(response));
         if (admission?.principalKind === "ephemeral-session-runner") {
             respond({ ok: false, v: 1, error: "forbidden" });
@@ -873,7 +870,7 @@ export function sessionUpdateHandler(
                 socket,
                 isolationLevel: "Serializable", // Voice-follow admission, active target and source observations share one snapshot.
                 operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId)) return null;
+                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true })) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -915,7 +912,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(AccountVoiceFollowAcknowledgeResponseV1Schema.parse(response));
         if (admission?.principalKind === "ephemeral-session-runner") {
             respond({ ok: false, v: 1, error: "forbidden" });
@@ -948,7 +945,7 @@ export function sessionUpdateHandler(
                 socket,
                 isolationLevel: "Serializable", // Voice frontier acceptance participates in the target/edge replacement family.
                 operation: async (authority, tx) => {
-                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId)) return null;
+                    if (!await hasExactCurrentPublisherAuthorityInTx(tx, authority, userId, request.data.voiceSessionId, undefined, { admittedWork: true })) return null;
                     const machine = await tx.machine.findUnique({
                         where: { id: authority.machineId },
                         select: { operationProtocolCapabilities: true },
@@ -1031,34 +1028,14 @@ export function sessionUpdateHandler(
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
             });
             if (pendingState.ok) {
-                const session = await loadSessionTranscriptPublicationRecipientProjection(sid);
-                if (session) await Promise.all(result.recipientCursors.map(async ({ accountId, cursor }) => {
-                    const pendingProjection = projectSessionTranscriptPublicationPendingProjection(
-                        {
-                            pendingCount: pendingState.pendingCount,
-                            pendingBlockedCount: pendingState.pendingBlockedCount,
-                            pendingVersion: pendingState.pendingVersion,
-                            changedByAccountId: userId,
-                            pendingActivationAuthorization: await loadPendingActivationPublication(sid),
-                        },
-                        session,
-                        accountId,
-                    );
-                    if (pendingProjection.kind === "suppress") return;
-                    const payload = buildPendingChangedUpdate(
-                        {
-                            sessionId: sid,
-                            ...pendingProjection.value,
-                        },
-                        cursor,
-                        randomKeyNaked(12),
-                    );
-                    await eventRouter.emitUpdate({
-                        userId: accountId,
-                        payload,
-                        recipientFilter: { type: "all-interested-in-session", sessionId: sid },
-                    });
-                }));
+                await emitPendingChanged({
+                    sessionId: sid,
+                    pendingCount: pendingState.pendingCount,
+                    pendingBlockedCount: pendingState.pendingBlockedCount,
+                    pendingVersion: pendingState.pendingVersion,
+                    changedByAccountId: userId,
+                    recipientCursors: [...result.recipientCursors],
+                });
             }
         }
         if ("badgeAttentionChanged" in result && result.badgeAttentionChanged) {
@@ -1070,7 +1047,7 @@ export function sessionUpdateHandler(
         return { didWrite };
     };
 
-    registerSessionEvent(SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionTranscriptObservationCapabilityAckSchema.parse(response));
         try {
             const request = SessionTranscriptObservationCapabilityRequestSchema.safeParse(data);
@@ -1094,80 +1071,112 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
-        const respond = (response: unknown) => callback?.(SessionTranscriptObservationAckV1Schema.parse(response));
-        try {
-            const parsed = SessionTranscriptObservationInputSchema.safeParse(data);
-            if (!parsed.success) {
-                respond({ ok: false, error: "invalid_observation" });
-                return;
-            }
-            const observation = parsed.data;
-            // Reserved Agent-transition divider namespace. Even a trusted session
-            // publisher may not mint or overwrite a divider row: the owner-only
-            // transition service is its sole writer.
-            if (isSessionAgentTransitionDividerLocalId(observation.localId)) {
-                respond({ ok: false, error: "invalid_observation" });
-                return;
-            }
-            const isRecoveredHistory = isRecoveredHistoryTranscriptObservationProvenance(
-                observation.provenance,
-            );
-            if (
-                !canTargetSessionFromSocket({ socket, connection, sessionId: observation.sessionId })
-                || !trustedSessionPublisher
-                || trustedSessionPublisher.binding.sessionId !== observation.sessionId
-            ) {
-                respond({ ok: false, error: "forbidden" });
-                return;
-            }
-            const result = await trustedSessionPublisher.presence.runAsCurrentPublisher({
-                socket,
-                operation: async (publisherAuthority) => await createSessionMessage({
-                    inputAdmission: "transcriptOnly",
-                    actorUserId: userId,
-                    sessionId: observation.sessionId,
-                    localId: observation.localId,
-                    sidechainId: observation.sidechainId,
-                    messageRole: observation.messageRole,
-                    ...(typeof observation.content === "string"
-                        ? { ciphertext: observation.content }
-                        : { content: observation.content }),
-                    publisherAuthority,
-                    runtimeComposition: composeSessionActivityRuntimeComposition(publisherAuthority),
-                    trustedSourceTimestamps: { createdAt: observation.createdAt, updatedAt: observation.updatedAt },
-                    trustedTranscriptObservationProvenance: observation.provenance,
-                    ...(observation.v === 2 && observation.surfaceItemReference !== undefined
-                        ? { trustedSurfaceItemReference: observation.surfaceItemReference } : {}),
-                    ...(isRecoveredHistory
-                        ? { trustedAttentionImpact: SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT }
-                        : {}),
-                    ...(observation.sessionEventType && !isRecoveredHistory
-                        ? { trustedSessionEventType: observation.sessionEventType }
-                        : {}),
-                }),
-            });
-            if (result === null || !result.ok) {
-                respond({
-                    ok: false,
-                    error: result === null || result.error === "forbidden"
-                        ? "forbidden"
-                        : result.error === "internal" ? "internal" : "invalid_observation",
+    /**
+     * One transcript observation: the write is acknowledged as soon as it commits, and its
+     * fan-out runs afterwards (`publish`). Both the single and the batch event use this path.
+     */
+    const observeTranscript = async (data: unknown): Promise<Readonly<{
+        ack: unknown;
+        /** The committed observation's fan-out, for `publishSessionAfterCommit` on its Session. */
+        publication?: Readonly<{ sessionId: string; publish: () => Promise<void> }>;
+    }>> => {
+        const parsed = SessionTranscriptObservationInputSchema.safeParse(data);
+        if (!parsed.success) {
+            return { ack: { ok: false, error: "invalid_observation" } };
+        }
+        const observation = parsed.data;
+        // Reserved Agent-transition divider namespace. Even a trusted session
+        // publisher may not mint or overwrite a divider row: the owner-only
+        // transition service is its sole writer.
+        if (isSessionAgentTransitionDividerLocalId(observation.localId)) {
+            return { ack: { ok: false, error: "invalid_observation" } };
+        }
+        const isRecoveredHistory = isRecoveredHistoryTranscriptObservationProvenance(
+            observation.provenance,
+        );
+        if (
+            !canTargetSessionFromSocket({ socket, connection, sessionId: observation.sessionId })
+            || !trustedSessionPublisher
+            || trustedSessionPublisher.binding.sessionId !== observation.sessionId
+        ) {
+            return { ack: { ok: false, error: "forbidden" } };
+        }
+        const result = await trustedSessionPublisher.presence.runAsCurrentPublisher({
+            socket,
+            operation: async (publisherAuthority) => {
+                const written = await createSessionMessage({
+                inputAdmission: "transcriptOnly",
+                actorUserId: userId,
+                sessionId: observation.sessionId,
+                localId: observation.localId,
+                sidechainId: observation.sidechainId,
+                messageRole: observation.messageRole,
+                ...(typeof observation.content === "string"
+                    ? { ciphertext: observation.content }
+                    : { content: observation.content }),
+                publisherAuthority,
+                runtimeComposition: composeSessionActivityRuntimeComposition(publisherAuthority),
+                trustedSourceTimestamps: { createdAt: observation.createdAt, updatedAt: observation.updatedAt },
+                usageTimingV1: observation.usageTimingV1,
+                trustedTranscriptObservationProvenance: observation.provenance,
+                ...(observation.v === 2 && observation.toolOutputPart !== undefined
+                    ? { trustedToolOutputPart: observation.toolOutputPart } : {}),
+                ...(observation.v === 2 && observation.surfaceItemReference !== undefined
+                    ? { trustedSurfaceItemReference: observation.surfaceItemReference } : {}),
+                ...(isRecoveredHistory
+                    ? { trustedAttentionImpact: SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT }
+                    : {}),
+                ...(observation.sessionEventType && !isRecoveredHistory
+                    ? { trustedSessionEventType: observation.sessionEventType }
+                    : {}),
                 });
-                return;
-            }
-            recordWebLatencyPhase('socket.transcript-observation.ack', 0);
-            respond({
-                ok: true,
-                status: "observed",
-                id: result.message.id,
-                seq: result.message.seq,
-                localId: result.message.localId,
-                didWrite: result.didWrite,
-                ...(result.didUpdate ? { didUpdate: true } : {}),
-                ingestedAt: result.message.createdAt.getTime(),
-            });
-            if (!result.didWrite && !result.didUpdate) return;
+                if (written.ok && observation.v === 2 && observation.approvalRequestArtifactId) {
+                    const bound = await bindSessionTranscriptApprovalVisualPublication({
+                        accountId: userId, artifactId: observation.approvalRequestArtifactId,
+                        sessionId: observation.sessionId, localId: observation.localId,
+                        messageId: written.message.id, content: typeof observation.content === 'string'
+                            ? { t: 'encrypted', c: observation.content } : observation.content,
+                    });
+                    if (!bound) return { ok: false, error: 'invalid-params' } as const;
+                }
+                if (!written.ok || !observation.followFacts || observation.sidechainId) return { ...written, followRoutes: null };
+                // The terminal original's follow facts for this publisher's own Account, under the same
+                // admission as the route read it replaces (feature, credential kind, publisher, access).
+                // The row is committed: a facts failure never fails its ack; the host falls back to the route read.
+                const followRoutes = await (async () => await isServerFeatureEnabledForHome("sessions.following")
+                    && !isRestrictedAuthTokenKind(socket.data.authTokenKind)
+                    ? await readSessionFollowTerminalAckFacts({ accountId: userId, sessionId: observation.sessionId,
+                        machineId: publisherAuthority.machineId, authentication: readSessionAccessAuthenticationFromSocket(socket),
+                        originalCreatedAt: written.message.createdAt.getTime() })
+                    : null)().catch((error: unknown) => {
+                        log({ module: "websocket", level: "warn" }, `Terminal follow facts unavailable; ack sent without them: ${error}`);
+                        return null;
+                    });
+                return { ...written, followRoutes };
+            },
+        });
+        if (result === null || !result.ok) {
+            return { ack: {
+                ok: false,
+                error: result === null || result.error === "forbidden"
+                    ? "forbidden"
+                    : result.error === "internal" ? "internal" : "invalid_observation",
+            } };
+        }
+        recordWebLatencyPhase('socket.transcript-observation.ack', 0);
+        const ack = {
+            ok: true,
+            status: "observed",
+            id: result.message.id,
+            seq: result.message.seq,
+            localId: result.message.localId,
+            didWrite: result.didWrite,
+            ...(result.didUpdate ? { didUpdate: true } : {}),
+            ingestedAt: result.message.createdAt.getTime(),
+            ...(result.followRoutes ? { followRoutes: result.followRoutes } : {}),
+        } as const;
+        if (!result.didWrite && !result.didUpdate) return { ack };
+        return { ack, publication: { sessionId: observation.sessionId, publish: async () => {
             // Runtime observation never infers a human actor from `actorUserId`
             // or `messageRole`; the receipt-derived projector answers, and it
             // answers explicit null for machine-observed rows.
@@ -1175,15 +1184,31 @@ export function sessionUpdateHandler(
                 ...result.message,
                 accountActor: await resolveSessionMessageAccountActor(result.message),
             };
+            // Relay the producer's append only when the row it replaced is exactly the base it names.
+            const previousRevision = result.didUpdate ? result.previousRevision : undefined;
+            const appendEnvelope = observation.append ? normalizeIncomingSessionMessageContent(observation.append.content) : null;
+            // The same storage normalization as the stored row, so base + append equals it.
+            const appendContent = appendEnvelope ? normalizeSessionMessageContentForStorage(appendEnvelope) : null;
+            // Storage mode is enforced at this write boundary too: an append is relayed only in the
+            // stored row's envelope mode (`encrypted` vs `plain`).
+            const storedContentMode = normalizeIncomingSessionMessageContent(observation.content)?.t;
+            const append = observation.append && appendContent && previousRevision
+                && appendContent.t === storedContentMode
+                && previousRevision.sourceUpdatedAt?.getTime() === observation.append.baseUpdatedAt
+                ? { content: appendContent, base: { updatedAt: previousRevision.updatedAt.getTime(), length: observation.append.baseLength } }
+                : undefined;
             await Promise.all(result.recipientCursors.map(async ({ accountId, cursor }) => {
                 const options = result.attentionImpact ? { attentionImpact: result.attentionImpact } : undefined;
                 const payload = result.didWrite
                     ? buildNewMessageUpdate(observedMessage, observation.sessionId, cursor, randomKeyNaked(12), options)
-                    : buildMessageUpdatedUpdate(observedMessage, observation.sessionId, cursor, randomKeyNaked(12), options);
-                eventRouter.emitUpdate({
+                    : buildMessageUpdatedUpdate(observedMessage, observation.sessionId, cursor, randomKeyNaked(12),
+                        append ? { ...options, append } : options);
+                // Awaited, so this Session's queued fan-out stays in commit order.
+                await eventRouter.emitUpdate({
                     userId: accountId,
                     payload,
                     recipientFilter: { type: "all-interested-in-session", sessionId: observation.sessionId },
+                    deliveryAccess: result.deliveryAccess,
                 });
             }));
             if (result.didWrite) {
@@ -1201,10 +1226,59 @@ export function sessionUpdateHandler(
                 badgeAttentionChanged: result.badgeAttentionChanged,
                 sessionId: observation.sessionId,
             });
+        } } };
+    };
+
+    registerPublisherEvent(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+        const respond = (response: unknown) => callback?.(SessionTranscriptObservationAckV1Schema.parse(response));
+        let observed: Awaited<ReturnType<typeof observeTranscript>>;
+        try {
+            observed = await observeTranscript(data);
         } catch (error) {
             log({ module: "websocket", level: "warn" }, `Transcript observation failed: ${error}`);
             respond({ ok: false, error: "internal" });
+            return;
         }
+        respond(observed.ack);
+        if (observed.publication) {
+            await publishSessionAfterCommit(observed.publication.sessionId, "Transcript observation", observed.publication.publish);
+        }
+    });
+
+    // Observes in arrival order and stops at the first refusal, so nothing later commits ahead of
+    // it. Each observation's fan-out follows its commit in the same order, overlapping the next write.
+    registerPublisherEvent(SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+        const respond = (response: unknown) => callback?.(SessionTranscriptObservationBatchAckV1Schema.parse(response));
+        const parsed = SessionTranscriptObservationBatchInputV1Schema.safeParse(data);
+        if (!parsed.success) {
+            respond({ ok: false, error: "invalid_observation" });
+            return;
+        }
+        const acks: unknown[] = [];
+        let publications = Promise.resolve();
+        for (const observation of parsed.data.observations) {
+            const sessionId = observation !== null && typeof observation === "object" && "sessionId" in observation
+                ? observation.sessionId : undefined;
+            if (sessionId !== parsed.data.sessionId) {
+                acks.push({ ok: false, error: "invalid_observation" });
+                break;
+            }
+            let observed: Awaited<ReturnType<typeof observeTranscript>>;
+            try {
+                observed = await observeTranscript(observation);
+            } catch (error) {
+                log({ module: "websocket", level: "warn" }, `Transcript observation failed: ${error}`);
+                acks.push({ ok: false, error: "internal" });
+                break;
+            }
+            acks.push(observed.ack);
+            if (observed.publication) {
+                publications = publishSessionAfterCommit(observed.publication.sessionId, "Transcript observation", observed.publication.publish);
+            }
+            if ((observed.ack as { ok?: unknown }).ok !== true) break;
+        }
+        respond({ ok: true, acks });
+        await publications;
     });
 
     registerSessionEvent('update-metadata', async (data: any, callback: (response: any) => void) => {
@@ -1235,11 +1309,13 @@ export function sessionUpdateHandler(
             const updateMetadata = async (
                 publisherAuthority?: Parameters<typeof updateSessionMetadata>[0]["publisherAuthority"],
             ) => await updateSessionMetadata({
+                publishCurrentView: true,
                 actorUserId: userId,
                 sessionId: sid,
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
                 expectedVersion,
                 metadataCiphertext: metadata,
+                usageTimingV1: data.usageTimingV1,
                 ...(typeof lastViewedSessionSeqHint === "number"
                     ? { readCursorHintV1: { lastViewedSessionSeq: lastViewedSessionSeqHint } }
                     : {}),
@@ -1293,34 +1369,13 @@ export function sessionUpdateHandler(
                     skipSenderConnection: connection,
                 });
             }
-            const metadataUpdate = {
-                value: result.metadata,
-                version: result.version,
-            };
-            await Promise.all(result.recipientCursors
-                .filter(({ accountId }) => accountId === userId)
-                .map(async ({
-                accountId,
-                cursor,
-            }) => {
-                const payload = buildUpdateSessionUpdate(
-                    sid,
-                    cursor,
-                    randomKeyNaked(12),
-                    metadataUpdate,
-                    undefined,
-                );
-                eventRouter.emitUpdate({
-                    userId: accountId,
-                    payload,
-                    recipientFilter: {
-                        type: "all-interested-in-session",
-                        sessionId: sid,
-                    },
-                    skipSenderConnection:
-                        accountId === userId ? connection : undefined,
-                });
-            }));
+            await publishSessionCurrentViewUpdates({
+                sessionId: sid,
+                recipientCursors: result.recipientCursors,
+                source: { kind: "legacy_v0", sessionOwnerId: userId,
+                    metadata: { value: result.metadata, version: result.version } },
+                skipSenderConnection: connection,
+            });
             scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: result.badgeAttentionChanged,
                 sessionId: sid,
@@ -1393,16 +1448,19 @@ export function sessionUpdateHandler(
             const updateAgentState = async (
                 publisherAuthority?: import("@/app/presence/sessionPublisherPresence").CurrentSessionPublisherAuthority,
             ) => await updateSessionAgentState({
+                    publishCurrentView: true,
                     actorUserId: userId,
                     sessionId: sid,
                     expectedVersion,
                     agentStateCiphertext: agentState,
+                usageTimingV1: data.usageTimingV1,
                     ...(typeof pendingPermissionRequestCount === "number" ? { pendingPermissionRequestCount } : {}),
                     ...(typeof pendingUserActionRequestCount === "number" ? { pendingUserActionRequestCount } : {}),
                     ...(pendingRequestNewestCreatedAt !== undefined ? { pendingRequestNewestCreatedAt } : {}),
                     ...(parsedUserActionRequiredOccurrences?.success
                         ? { userActionRequiredOccurrences: parsedUserActionRequiredOccurrences.data }
                         : {}),
+                    poolTransport: { io: socket.nsp.server, forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     ...(runtimeComposition ? { runtimeComposition } : {}),
                     ...(admission?.principalKind === "ephemeral-session-runner" && publisherAuthority
                         ? {
@@ -1454,10 +1512,6 @@ export function sessionUpdateHandler(
                 ownerActivityDelivery = reportedOwnerActivityDelivery;
             }
 
-            const agentStateUpdate = {
-                value: result.agentState,
-                version: result.version,
-            };
             const rawRealtimeProjection = (
                 typeof result.pendingPermissionRequestCount === "number"
                 || typeof result.pendingUserActionRequestCount === "number"
@@ -1484,31 +1538,14 @@ export function sessionUpdateHandler(
                         : {}),
                 }
                 : undefined;
-            await Promise.all(result.recipientCursors
-                .filter(({ accountId }) => accountId === userId)
-                .map(async ({
-                accountId,
-                cursor,
-            }) => {
-                const payload = buildUpdateSessionUpdate(
-                    sid,
-                    cursor,
-                    randomKeyNaked(12),
-                    undefined,
-                    agentStateUpdate,
-                    rawRealtimeProjection,
-                );
-                eventRouter.emitUpdate({
-                    userId: accountId,
-                    payload,
-                    recipientFilter: {
-                        type: "all-interested-in-session",
-                        sessionId: sid,
-                    },
-                    skipSenderConnection:
-                        accountId === userId ? connection : undefined,
-                });
-            }));
+            await publishSessionCurrentViewUpdates({
+                sessionId: sid,
+                recipientCursors: result.recipientCursors,
+                source: { kind: "legacy_v0", sessionOwnerId: userId,
+                    agentState: { value: result.agentState, version: result.version },
+                    runtimeProjection: rawRealtimeProjection },
+                skipSenderConnection: connection,
+            });
             scheduleTrackedSessionBadgeRefresh({
                 badgeAttentionChanged: result.badgeAttentionChanged,
                 sessionId: sid,
@@ -1526,7 +1563,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
         const request = SessionRuntimeActivitySnapshotRequestSchema.safeParse(value);
         if (!request.success || !trustedSessionPublisher || trustedSessionPublisher.binding.sessionId !== request.data.sessionId) {
             acknowledge?.(SessionRuntimeActivitySnapshotAckSchema.parse({
@@ -1541,6 +1578,7 @@ export function sessionUpdateHandler(
                 socket,
                 binding: trustedSessionPublisher.binding,
                 completeSnapshot: request.data.snapshot,
+                retainedContext: request.data.retainedContext,
             }));
             if (result.status === "rejected") {
                 if (result.reason === "invalid-params") {
@@ -1612,12 +1650,15 @@ export function sessionUpdateHandler(
                 parsed.data.sessionId,
                 ownerActivityDelivery ?? "rich_sender",
             );
+            const applyStartedAt = Date.now();
             const result = await applySessionTurnMutation({
                 actorUserId: userId,
                 mutation: parsed.data,
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
+                poolTransport: { io: socket.nsp.server, forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                 ...(runtimeComposition ? { runtimeComposition } : {}),
             });
+            const committedAt = Date.now();
 
             if (!result.ok) {
                 if (result.error === "forbidden") {
@@ -1628,15 +1669,18 @@ export function sessionUpdateHandler(
                     callback?.({ result: "not-found" });
                     return;
                 }
-                callback?.({ result: "error" });
+                callback?.({ result: "error",
+                    ...(result.error === "invalid-params" && result.code ? { code: result.code } : {}),
+                    ...(result.error === "invalid-params" && result.reason ? { reason: result.reason } : {}),
+                });
                 return;
             }
 
-            await publishSessionTurnMutationUpdate({
-                sessionId: parsed.data.sessionId,
-                actorUserId: userId,
-                connection,
-                result,
+            // Acknowledge on commit, like transcript lines: the runner's turn end and the next
+            // send wait on this ack, not on client fan-out or badge work.
+            const published = publishSessionTurnMutationAfterCommit({
+                sessionId: parsed.data.sessionId, actorUserId: userId, connection, result,
+                action: parsed.data.action, applyStartedAtMs: applyStartedAt, committedAtMs: committedAt,
             });
             callback?.({
                 result: "success",
@@ -1644,6 +1688,7 @@ export function sessionUpdateHandler(
                 receipt: result.receipt,
                 ...(result.reason ? { reason: result.reason } : {}),
             });
+            await published;
         } catch (error) {
             log({ module: "websocket", level: "error" }, `Error in session-turn-mutation: ${error}`);
             callback?.({ result: "error" });
@@ -1738,9 +1783,8 @@ export function sessionUpdateHandler(
             }
             return;
         }
-        const observation = pendingLegacyAlive;
-        const sid = observation.record.sessionId;
-        clearPendingLegacyAlive();
+        let observation = pendingLegacyAlive;
+        const sid = observation.sessionId;
         legacyAliveInFlight = true;
         let legacyAlivePersisted = false;
         try {
@@ -1748,6 +1792,10 @@ export function sessionUpdateHandler(
                 publisher.presence,
                 async () => {
                     if (legacyAliveStopped) return { status: "superseded" } as const;
+                    // Coalesce the whole received tuple until shared admission. A queued close
+                    // may clear pending work; its accepted alive still precedes it at receipt time.
+                    observation = pendingLegacyAlive ?? observation;
+                    clearPendingLegacyAlive();
                     const observedAt = new Date(observation.observedAtMs);
                     const touched = await publisher.presence.touchPublisher({ socket, observedAt });
                     return touched.status === "unregistered" && !legacyAliveStopped
@@ -1756,6 +1804,7 @@ export function sessionUpdateHandler(
                             binding: publisher.binding,
                             completeActivitySnapshot: { state: "unknown", activeCount: 0 },
                             observedAt,
+                            retainedContext: observation.retainedContext,
                         })
                         : touched;
                 },
@@ -1770,8 +1819,11 @@ export function sessionUpdateHandler(
                 observation.observedAtMs + observationRefreshWindowMs,
             );
 
-            await recordSessionAlive(observation.record);
-
+            // 2026-11-04 heartbeat ruling, applied to Sessions: fan-out only on
+            // online/offline transitions. An active→active beat has no cursor and
+            // only moved the liveness deadline above; offline (deadline, close)
+            // carries activeAt. Per-beat audience and UI work is zero.
+            if (presenceResult.status === "touched" && presenceResult.recipientCursors.length === 0) return;
             const session = await loadSessionTranscriptPublicationRecipientProjection(sid);
             if (session) await Promise.all(
                 presenceResult.recipientCursors.map(async ({ accountId, cursor }) => {
@@ -1847,9 +1899,10 @@ export function sessionUpdateHandler(
         }
     };
 
-    registerSessionEvent('session-alive', async (data: {
+    registerPublisherEvent('session-alive', async (data: {
         sid: string;
         time: number;
+        retainedContext?: unknown;
         thinking?: boolean;
         latestTurnStatus?: unknown;
         latestTurnStatusObservedAt?: unknown;
@@ -1861,27 +1914,17 @@ export function sessionUpdateHandler(
         const observedAtMs = Date.now();
         const timestamp = Math.min(data.time, observedAtMs);
         if (timestamp < observedAtMs - 1000 * 60 * 10) return;
-        const latestTurnStatus = PrimaryTurnStatusV1Schema.safeParse(data.latestTurnStatus);
-        const latestTurnStatusObservedAt = typeof data.latestTurnStatusObservedAt === "number"
-            && Number.isFinite(data.latestTurnStatusObservedAt)
-            && data.latestTurnStatusObservedAt >= 0
-            ? Math.trunc(data.latestTurnStatusObservedAt)
-            : null;
+        const retainedContext = data.retainedContext === undefined ? undefined
+            : RetainedPendingContextV1Schema.safeParse(data.retainedContext);
         pendingLegacyAlive = {
             observedAtMs,
-            record: {
-                accountId: userId,
-                sessionId: data.sid,
-                timestamp,
-                ...(latestTurnStatus.success && latestTurnStatusObservedAt !== null
-                    ? { latestTurnStatus: latestTurnStatus.data, latestTurnStatusObservedAt }
-                    : {}),
-            },
+            sessionId: data.sid,
+            ...(retainedContext?.success ? { retainedContext: retainedContext.data } : {}),
         };
         await flushLegacyAlive();
     });
 
-    registerSessionEvent('execution-run-updated', async (data: any) => {
+    registerPublisherEvent('execution-run-updated', async (data: any) => {
         try {
             websocketEventsCounter.inc({ event_type: 'execution-run-updated' });
 
@@ -1889,33 +1932,20 @@ export function sessionUpdateHandler(
             const runRaw = data?.run;
             if (!sid) return;
 
-            if (!await canPublishFromSessionScopedSocket({
-                socket,
-                connection,
-                sessionId: sid,
-                requireMachineBinding: true,
-            })) {
-                return;
-            }
-
-            const access = await resolveStructuralSessionAccess(db, { accountId: userId, sessionId: sid });
-            if (access?.level !== 'owner') return;
-
-            // Strip unknown fields before rebroadcasting (clients treat this as a hint; keep the payload tight).
-            const parsedRun = ExecutionRunPublicStateSocketSchema.safeParse(runRaw);
-            if (!parsedRun.success) {
-                return;
-            }
-
-            const recipientAccountIds = await resolveCurrentSessionRecipientAccountIds({ sessionId: sid });
-            if (!recipientAccountIds || recipientAccountIds.length === 0) return;
-            const publication = await loadSessionTranscriptPublicationRecipientProjection(sid);
-            if (!publication) return;
+            const admission = await admitCurrentSessionPublication({
+                socket, connection, sessionId: sid,
+                parse: () => {
+                    const parsed = ExecutionRunSessionUpdateStateSocketSchema.safeParse(runRaw);
+                    return parsed.success ? parsed.data : null;
+                },
+            });
+            if (!admission) return;
+            const { recipientAccountIds, publication } = admission;
 
             const payload = {
                 type: 'execution-run-updated' as const,
                 sessionId: sid,
-                run: parsedRun.data,
+                run: admission.value,
             };
 
             // Live execution-run facts carry no sequence anchor, so every
@@ -1942,39 +1972,30 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent('transcript-stream-segment', async (data: any) => {
+    registerPublisherEvent('transcript-stream-segment', async (data: any) => {
         try {
             websocketEventsCounter.inc({ event_type: 'transcript-stream-segment' });
 
             const sid = typeof data?.sid === 'string' ? String(data.sid).trim() : '';
             if (!sid) return;
 
-            if (!await canPublishFromSessionScopedSocket({
-                socket,
-                connection,
-                sessionId: sid,
-                requireMachineBinding: true,
-            })) {
-                return;
-            }
-
-            const access = await resolveStructuralSessionAccess(db, { accountId: userId, sessionId: sid });
-            if (access?.level !== 'owner') return;
-
-            const parsedMessage = TranscriptStreamSegmentEphemeralSocketMessageSchema.safeParse(data?.message);
-            if (!parsedMessage.success) {
-                return;
-            }
-
-            const recipientAccountIds = await resolveCurrentSessionRecipientAccountIds({ sessionId: sid });
-            if (!recipientAccountIds || recipientAccountIds.length === 0) return;
-            const publication = await loadSessionTranscriptPublicationRecipientProjection(sid);
-            if (!publication) return;
+            const admission = await admitCurrentSessionPublication({
+                socket, connection, sessionId: sid,
+                parse: () => {
+                    const parsed = TranscriptStreamSegmentEphemeralSocketMessageSchema.safeParse(data?.message);
+                    return parsed.success ? parsed.data : null;
+                },
+                // A segment's first emission is tick 1. A publisher without ticks has no segment
+                // boundary to read at, so each of its checkpoints counts as one.
+                opensSegment: message => (message.tick ?? 1) === 1,
+            });
+            if (!admission) return;
+            const { recipientAccountIds, publication } = admission;
 
             const payload = {
                 type: 'transcript-stream-segment' as const,
                 sessionId: sid,
-                message: parsedMessage.data,
+                message: admission.value,
             };
 
             for (const participantUserId of recipientAccountIds) {
@@ -1997,41 +2018,29 @@ export function sessionUpdateHandler(
     });
 
     // Delta form of the live transcript segment stream: carries ONLY appended text plus
-    // tick/baseLength chaining fields. Mirrors the snapshot handler exactly (session-scoped-socket
-    // proof, edit+owner access, per-event schema validation with `.strip()`).
-    registerSessionEvent('transcript-stream-segment-delta', async (data: any) => {
+    // tick/baseLength chaining fields. Mirrors the snapshot handler exactly (the connect-admitted
+    // publisher, its held audience, per-event schema validation with `.strip()`).
+    registerPublisherEvent('transcript-stream-segment-delta', async (data: any) => {
         try {
             websocketEventsCounter.inc({ event_type: 'transcript-stream-segment-delta' });
 
             const sid = typeof data?.sid === 'string' ? String(data.sid).trim() : '';
             if (!sid) return;
 
-            if (!await canPublishFromSessionScopedSocket({
-                socket,
-                connection,
-                sessionId: sid,
-                requireMachineBinding: true,
-            })) {
-                return;
-            }
-
-            const access = await resolveStructuralSessionAccess(db, { accountId: userId, sessionId: sid });
-            if (access?.level !== 'owner') return;
-
-            const parsedMessage = TranscriptStreamSegmentDeltaEphemeralSocketMessageSchema.safeParse(data?.message);
-            if (!parsedMessage.success) {
-                return;
-            }
-
-            const recipientAccountIds = await resolveCurrentSessionRecipientAccountIds({ sessionId: sid });
-            if (!recipientAccountIds || recipientAccountIds.length === 0) return;
-            const publication = await loadSessionTranscriptPublicationRecipientProjection(sid);
-            if (!publication) return;
+            const admission = await admitCurrentSessionPublication({
+                socket, connection, sessionId: sid,
+                parse: () => {
+                    const parsed = TranscriptStreamSegmentDeltaEphemeralSocketMessageSchema.safeParse(data?.message);
+                    return parsed.success ? parsed.data : null;
+                },
+            });
+            if (!admission) return;
+            const { recipientAccountIds, publication } = admission;
 
             const payload = {
                 type: 'transcript-stream-segment-delta' as const,
                 sessionId: sid,
-                message: parsedMessage.data,
+                message: admission.value,
             };
 
             for (const participantUserId of recipientAccountIds) {
@@ -2138,7 +2147,7 @@ export function sessionUpdateHandler(
                     return;
                 }
 
-                if (readServerConfig(await readHomeConfigEnv(), SERVER_CONFIG.HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS)) {
+                if (readSocketMessageDiagnosticsLogsEnabled()) {
                     const loggedLength = (() => {
                         if (content.t === "encrypted") return content.c.length;
                         try {
@@ -2166,6 +2175,7 @@ export function sessionUpdateHandler(
                         actorUserId: userId,
                         sessionId: sid,
                         content,
+                        usageTimingV1: data.usageTimingV1,
                         localId,
                         messageRole: admission?.principalKind === "api-token-session-viewer" ? "user" : parsedMessageRole?.data,
                         sidechainId,
@@ -2260,7 +2270,7 @@ export function sessionUpdateHandler(
         });
     });
 
-    registerSessionEvent(
+    registerPublisherEvent(
         SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1,
         async (data: unknown, callback?: (response: unknown) => void) => {
             await receiveMessageLock.inLock(async () => {
@@ -2340,7 +2350,8 @@ export function sessionUpdateHandler(
                             : result.error === "conflict"
                                 ? "session_input_source_authority_mismatch"
                                 : "session_input_invalid";
-                    respond({ v: 1, result: { status: "rejected", code } });
+                    respond({ v: 1, result: code === 'session_input_target_unavailable'
+                        ? rejectUnavailableSessionInputV1('session.input.settlement_lookup') : { status: "rejected", code } });
                 } catch (error) {
                     log(
                         { module: "session-input-admission-settlement", level: "error", sessionId, localId },
@@ -2360,7 +2371,7 @@ export function sessionUpdateHandler(
         },
     );
 
-    registerSessionEvent(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, async (data: unknown, callback?: (response: unknown) => void) => {
         await receiveMessageLock.inLock(async () => {
             const parsed = SessionPendingExecutionRunBlockRequestV2Schema.safeParse(data);
             if (!parsed.success) {
@@ -2379,7 +2390,7 @@ export function sessionUpdateHandler(
                     socket,
                     operation: (publisherAuthority) => blockPendingDelivery({
                         authentication: readSessionAccessAuthenticationFromSocket(socket),
-                        actorUserId: userId, sessionId, localId, reason,
+                        actorUserId: userId, sessionId, localId, reason, runtimeIssueV1: parsed.data.runtimeIssueV1,
                         targetExecutionRunId: recipient.runId, publisherAuthority,
                     }),
                 });
@@ -2403,7 +2414,7 @@ export function sessionUpdateHandler(
     });
 
     for (const executionRunTarget of [false, true]) {
-        registerSessionEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2 : ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+        registerPublisherEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2 : ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
             await receiveMessageLock.inLock(async () => {
                 const parsed = (executionRunTarget ? SessionPendingExecutionRunAcceptedRequestV2Schema : AcceptedPendingSettlementRequestV1Schema).safeParse(data);
                 const respond = (response: unknown) => {
@@ -2440,6 +2451,7 @@ export function sessionUpdateHandler(
                             publisherAuthority,
                             diagnosticCorrelationId,
                             ...(parsed.data.acceptedDelivery === undefined ? {} : { acceptedDelivery: parsed.data.acceptedDelivery }),
+                            usageTimingV1: parsed.data.usageTimingV1,
                             ...('acceptedTurn' in parsed.data && parsed.data.acceptedTurn !== undefined ? { acceptedTurn: parsed.data.acceptedTurn } : {}),
                             ...("recipient" in parsed.data ? { targetExecutionRunId: parsed.data.recipient.runId, expectedSidechainId: parsed.data.sidechainId } : {}),
                         }),
@@ -2490,7 +2502,7 @@ export function sessionUpdateHandler(
     }
 
     for (const executionRunTarget of [false, true]) {
-        registerSessionEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 : 'pending-materialize-next', async (data: unknown, callback?: (response: unknown) => void) => {
+        registerPublisherEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 : 'pending-materialize-next', async (data: unknown, callback?: (response: unknown) => void) => {
             const targetRequest = executionRunTarget ? SessionPendingExecutionRunMaterializeNextRequestV2Schema.safeParse(data) : null;
             const respond = (response: Record<string, unknown>) => {
                 if (!executionRunTarget) { callback?.(response); return; }
@@ -2543,6 +2555,15 @@ export function sessionUpdateHandler(
                         return;
                     }
                     const expectedRuntimeActivityRevision = readExpectedRuntimeActivityRevision(data);
+                    // The claiming host's held main-route custody: their statuses ride on this reply
+                    // instead of a separate Pending list read before the claim.
+                    const custodyLocalIds = executionRunTarget || raw.custodyLocalIds === undefined ? null
+                        : readPendingCustodyLocalIds(raw.custodyLocalIds);
+                    if (custodyLocalIds === undefined) {
+                        respond({ ok: false, error: "invalid-params" });
+                        return;
+                    }
+                    const custodyReply: { statuses: Awaited<ReturnType<typeof readPendingCustodyDeliveryStatusesInTx>> | null } = { statuses: null };
                     const materialize = (
                         publisherAuthority: import("@/app/presence/sessionPublisherPresence").CurrentSessionPublisherAuthority,
                         tx: import("@/storage/inTx").Tx,
@@ -2564,8 +2585,15 @@ export function sessionUpdateHandler(
                         ? null
                         : await publisher.presence.runAsCurrentPublisherInTx({
                             socket,
-                            operation: materialize,
+                            operation: async (publisherAuthority, tx) => {
+                                const claimed = await materialize(publisherAuthority, tx);
+                                custodyReply.statuses = custodyLocalIds
+                                    ? await readPendingCustodyDeliveryStatusesInTx(tx, { sessionId: sid, localIds: custodyLocalIds })
+                                    : null;
+                                return claimed;
+                            },
                         });
+                    const custody = custodyReply.statuses ? { custodyDeliveryStatuses: custodyReply.statuses } : {};
 
                     if (result === null) {
                         respond({ ok: false, error: "forbidden" });
@@ -2590,9 +2618,10 @@ export function sessionUpdateHandler(
                             ...(result.deferredReason ? { deferredReason: result.deferredReason } : {}),
                             ...(result.localId ? { localId: result.localId } : {}),
                             ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
+                            ...custody,
                         } as const;
                         respond(response);
-                        if (result.pendingStateChanged === true) {
+                        if (result.pendingStateChanged === true) await publishSessionAfterCommit(sid, "Pending materialization", async () => {
                             const recipientCursorsPending = result.recipientCursorsPending ?? [];
                             await emitPublicationSafePendingChanged({
                                 data: {
@@ -2604,11 +2633,11 @@ export function sessionUpdateHandler(
                                 },
                                 recipientCursors: recipientCursorsPending,
                             });
-                            await refreshTrackedSessionAccountBadgePushes({
+                            scheduleTrackedSessionBadgeRefresh({
                                 badgeAttentionChanged: result.badgeAttentionChanged ?? false,
                                 sessionId: sid,
                             });
-                        }
+                        });
                         return;
                     }
 
@@ -2620,8 +2649,10 @@ export function sessionUpdateHandler(
                         message: serializePendingMaterializedMessage(result.message, { nativeAdmission: true }),
                         ...toPendingSocketState(result),
                         ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
+                        ...custody,
                     });
 
+                    await publishSessionAfterCommit(sid, "Pending materialization", async () => {
                     const committedMessage = result.message.id !== null && result.message.seq !== null
                         ? {
                             ...result.message,
@@ -2667,11 +2698,11 @@ export function sessionUpdateHandler(
                         badgeAttentionChanged: result.badgeAttentionChanged,
                         sessionId: sid,
                     });
+                    });
                 } catch (error) {
                     if (
                         isLockAdmissionDeadlineExceededError(error)
-                        || isTransactionDeadlineExceededError(error)
-                        || isTransactionAcquisitionUnavailableError(error)
+                        || isTransactionStorageError(error)
                     ) throw error;
                     logUnexpectedRequestError(error, { module: 'websocket', socketId: socket.id,
                         sessionId: trustedSessionPublisher?.binding.sessionId,
@@ -2692,8 +2723,7 @@ export function sessionUpdateHandler(
                     event: 'pending-materialization-failed', phase: 'admission' });
                 if (
                     isLockAdmissionDeadlineExceededError(error)
-                    || isTransactionDeadlineExceededError(error)
-                    || isTransactionAcquisitionUnavailableError(error)
+                    || isTransactionStorageError(error)
                 ) {
                     respond({
                         ok: false,
@@ -2707,8 +2737,7 @@ export function sessionUpdateHandler(
         });
     }
 
-    if (connection.connectionType !== "user-scoped") {
-    registerSessionEvent('session-end', async (data: SessionEndSocketPayload, callback?: (response: SessionEndAckResponse) => void) => {
+    registerPublisherEvent('session-end', async (data: SessionEndSocketPayload, callback?: (response: SessionEndAckResponse) => void) => {
         const respond = (response: SessionEndAckResponse): void => {
             callback?.(response);
         };
@@ -2761,9 +2790,8 @@ export function sessionUpdateHandler(
             respond({ ok: false, error: "internal" });
         }
     });
-    }
 
-    registerSessionEvent(SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
         const request = SessionRuntimeActivityCloseRequestSchema.safeParse(value);
         if (!request.success || !trustedSessionPublisher || trustedSessionPublisher.binding.sessionId !== request.data.sessionId) {
             acknowledge?.(SessionRuntimeActivityCloseAckSchema.parse({

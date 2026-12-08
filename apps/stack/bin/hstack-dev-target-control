@@ -32,8 +32,28 @@ sync_control_state_dir() {
   # Sandboxes bind the host /tmp; TMPDIR and stack storage may be caller-private
   # or read-only, so neither can own this shared state.
   # Separate daemons can use identical session names (e.g. sibling checkouts).
-  # Retain the daemon's existing namespace beneath the shared per-uid root.
-  printf '/tmp/happier-sync-control-%s%s/hstack-control\n' "$(id -u)" "${MUTAGEN_DATA_DIRECTORY%/data}"
+  # Resolve the daemon namespace before placing it beneath the shared root.
+  # Relative storage is supported by the runtime owner; raw parent traversals
+  # must not become part of the per-uid directory name or escape its root.
+  # Keep this lexical (the daemon directory may not exist or be writable) and
+  # native: control dispatch must not start a JavaScript runtime to find state.
+  sync_remainder=$MUTAGEN_DATA_DIRECTORY
+  case "$sync_remainder" in /*) ;; *) sync_remainder=$PWD/$sync_remainder ;; esac
+  sync_namespace=''
+  while [ -n "$sync_remainder" ]; do
+    sync_component=${sync_remainder%%/*}
+    case "$sync_remainder" in
+      */*) sync_remainder=${sync_remainder#*/} ;;
+      *) sync_remainder='' ;;
+    esac
+    case "$sync_component" in
+      ''|.) ;;
+      ..) sync_namespace=${sync_namespace%/*} ;;
+      *) sync_namespace=$sync_namespace/$sync_component ;;
+    esac
+  done
+  sync_namespace=${sync_namespace%/data}
+  printf '/tmp/happier-sync-control-%s/%s/hstack-control\n' "$(id -u)" "${sync_namespace#/}"
 }
 
 run_control_command() {
@@ -92,7 +112,8 @@ run_control_command() {
 
 check_sync_session_clean() {
   session_name=$1
-  allow_needs_flush=${2-0}
+  allow_preparation=${2-0}
+  observe_only=${3-0}
   case "$session_name" in ''|*[!A-Za-z0-9._-]*)
     printf '%s\n' "hstack-dev-target-control: invalid sync session name: $session_name" >&2
     return 1
@@ -102,7 +123,9 @@ check_sync_session_clean() {
     printf '%s\n' 'hstack-dev-target-control: MUTAGEN_DATA_DIRECTORY is required for sync inspection' >&2
     return 1
   }
-  sync_template='{{range .}}{{.Name}}|{{.Status}}|{{.Paused}}|{{.Alpha.Connected}}|{{if .Alpha.Connected}}{{if .Alpha.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.ScanProblems}}/{{.Alpha.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.TransitionProblems}}/{{.Alpha.ExcludedTransitionProblems}}{{else}}X{{end}}|{{.Beta.Connected}}|{{if .Beta.Connected}}{{if .Beta.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.ScanProblems}}/{{.Beta.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.TransitionProblems}}/{{.Beta.ExcludedTransitionProblems}}{{else}}X{{end}}|{{if .Paused}}paused|0|ok|0|0{{else}}active|{{.SuccessfulCycles}}|{{if .LastError}}error{{else}}ok{{end}}|{{len .Conflicts}}|{{.ExcludedConflicts}}{{end}}|{{.Alpha.Watch.Mode}}|{{.Beta.Watch.Mode}}{{println}}{{range .Alpha.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Alpha.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{end}}'
+  # Paused Mutagen sessions have no embedded EndpointState. Branch before
+  # reading it, including the problem ranges, so pause remains an observable fact.
+  sync_template='{{range .}}{{if .Paused}}{{.Name}}|{{.Status}}|true|false|X|X|X|false|X|X|X|paused|0|ok|0|0|||{{index .Labels "io.mutagen.project"}}{{println}}{{else}}{{.Name}}|{{.Status}}|{{.Paused}}|{{.Alpha.Connected}}|{{if .Alpha.Connected}}{{if .Alpha.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.ScanProblems}}/{{.Alpha.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Alpha.Connected}}{{len .Alpha.TransitionProblems}}/{{.Alpha.ExcludedTransitionProblems}}{{else}}X{{end}}|{{.Beta.Connected}}|{{if .Beta.Connected}}{{if .Beta.Scanned}}1{{else}}0{{end}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.ScanProblems}}/{{.Beta.ExcludedScanProblems}}{{else}}X{{end}}|{{if .Beta.Connected}}{{len .Beta.TransitionProblems}}/{{.Beta.ExcludedTransitionProblems}}{{else}}X{{end}}|active|{{.SuccessfulCycles}}|{{if .LastError}}error{{else}}ok{{end}}|{{len .Conflicts}}|{{.ExcludedConflicts}}|{{.Alpha.Watch.Mode}}|{{.Beta.Watch.Mode}}{{println}}{{range .Alpha.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.TransitionProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Alpha.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{range .Beta.ScanProblems}}{{printf "%s|%s\n" .Path .Error}}{{end}}{{end}}{{end}}'
   if ! status_output=$(mutagen sync list "$session_name" --template "$sync_template" 2>/dev/null); then
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization status inspection failed" >&2
     return 1
@@ -112,7 +135,7 @@ check_sync_session_clean() {
     return 1
   }
   status_line=$(printf '%s\n' "$status_output" | sed -n '1p')
-  IFS='|' read -r s_name s_status s_paused s_alpha_connected s_alpha_scanned s_alpha_scan s_alpha_trans s_beta_connected s_beta_scanned s_beta_scan s_beta_trans s_active s_cycles s_error s_conflicts s_excluded s_alpha_watch s_beta_watch <<EOF
+  IFS='|' read -r s_name s_status s_paused s_alpha_connected s_alpha_scanned s_alpha_scan s_alpha_trans s_beta_connected s_beta_scanned s_beta_scan s_beta_trans s_active s_cycles s_error s_conflicts s_excluded s_alpha_watch s_beta_watch s_project <<EOF
 $status_line
 EOF
   [ "$s_name" = "$session_name" ] || {
@@ -120,11 +143,11 @@ EOF
     return 1
   }
   [ "$s_paused" = false ] || {
-    printf '%s\n' "hstack-dev-target-control: $session_name synchronization is paused" >&2
+    printf '%s\n' "hstack-dev-target-control: $session_name sync session paused (${s_project:-$session_name})" >&2
     return 1
   }
   [ "$s_active" = active ] || {
-    printf '%s\n' "hstack-dev-target-control: $session_name synchronization is paused" >&2
+    printf '%s\n' "hstack-dev-target-control: $session_name sync session paused (${s_project:-$session_name})" >&2
     return 1
   }
   case "$s_status" in
@@ -147,15 +170,13 @@ EOF
     return 1
   }
   # Every unresolved scan or transition problem blocks admission, regardless of
-  # path or file type. Known races may request the existing fresh-scan recovery.
+  # path or file type. Cached problems may request the existing fresh rescan.
   for scan_counts in "$s_alpha_scan" "$s_beta_scan" "$s_alpha_trans" "$s_beta_trans"; do
     case "$scan_counts" in ''|*[!0-9/]*|/*|*/|*/*/*) return 1 ;; esac
     case "$scan_counts" in */*) ;; *) return 1 ;; esac
   done
   expected_transition_count=$(( ${s_alpha_trans%/*} + ${s_beta_trans%/*} ))
   expected_scan_count=$(( ${s_alpha_scan%/*} + ${s_beta_scan%/*} ))
-  scan_errors=''
-  transition_errors=''
   problem_details=''
   blocking_scan_count=0
   blocking_transition_count=0
@@ -184,41 +205,23 @@ EOF
 }$problem_path: $problem_error"
       if [ "$problem_index" -le "$expected_transition_count" ]; then
         blocking_transition_count=$((blocking_transition_count + 1))
-        transition_errors="${transition_errors}${transition_errors:+
-}$problem_error"
       else
         blocking_scan_count=$((blocking_scan_count + 1))
-        scan_errors="${scan_errors}${scan_errors:+
-}$problem_error"
       fi
     done <<EOF
 $problem_lines
 EOF
   fi
-  sync_fact_transientScanProblems=0
   if [ "${s_alpha_scan#*/}" != 0 ] || [ "${s_beta_scan#*/}" != 0 ]; then
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization has excluded scan problems" >&2
     return 1
   fi
-  if [ "$blocking_scan_count" -gt 0 ]; then
-    if ! classify_transient_mutagen_scan_errors "$scan_errors"; then
-      printf '%s\n' "hstack-dev-target-control: $session_name synchronization has unsafe scan problems: $problem_details" >&2
-      return 1
-    fi
-    sync_fact_transientScanProblems=1
-  fi
-  sync_fact_transientTransitionProblems=0
   if [ "${s_alpha_trans#*/}" != 0 ] || [ "${s_beta_trans#*/}" != 0 ]; then
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization has excluded transition problems" >&2
     return 1
   fi
-  if [ "$blocking_transition_count" -gt 0 ]; then
-    if ! classify_transient_mutagen_transition_errors "$transition_errors"; then
-      printf '%s\n' "hstack-dev-target-control: $session_name synchronization has unsafe transition problems: $problem_details" >&2
-      return 1
-    fi
-    sync_fact_transientTransitionProblems=1
-  fi
+  sync_fact_transitionProblems=0
+  if [ "$blocking_transition_count" -gt 0 ]; then sync_fact_transitionProblems=1; fi
   sync_fact_watching=0; [ "$s_status" != Watching ] || sync_fact_watching=1
   sync_fact_noWatch=0
   if [ "$s_alpha_watch" = WatchModeNoWatch ] && [ "$s_beta_watch" = WatchModeNoWatch ]; then sync_fact_noWatch=1; fi
@@ -232,21 +235,33 @@ EOF
   if [ "$blocking_scan_count" -gt 0 ]; then sync_fact_scanProblems=1; fi
   classify_clean_mutagen_readiness
   if [ "$sync_readiness" = rescan ]; then
+    [ "$observe_only" = 1 ] && return 0
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization needs a fresh scan (scan=$s_alpha_scan/$s_beta_scan transition=$s_alpha_trans/$s_beta_trans): $problem_details" >&2
-    return 2
-  fi
-  if [ "$sync_readiness" != ready ] && { [ "$sync_readiness" != needs-flush ] || [ "$allow_needs_flush" != 1 ]; }; then
+    [ "$allow_preparation" = 1 ] || return 2
+  elif [ "$sync_readiness" != ready ] && { [ "$sync_readiness" != needs-flush ] || [ "$allow_preparation" != 1 ]; }; then
+    [ "$observe_only" = 1 ] && return 0
     printf '%s\n' "hstack-dev-target-control: $session_name synchronization is $sync_readiness (scanned=$sync_fact_scanned cycles=$s_cycles)" >&2
     return 1
   fi
-  if [ "${HSTACK_SYNC_CHECK_VERBOSE-}" = 1 ]; then
+  if [ "$observe_only" != 1 ] && [ "${HSTACK_SYNC_CHECK_VERBOSE-}" = 1 ]; then
     printf '%s\n' "$status_line"
   fi
   return 0
 }
 
+refresh_tooling_pin() {
+  # Every remote dispatch crosses this flush: give it HEAD's bytes of each package
+  # module the checkout changed, so remote stack tooling never loads another
+  # lane's half-landed edit (P03-TOOLING-ISOLATION). A failure is reported and
+  # leaves that host on the checkout's bytes; it never blocks the flush.
+  pin_repo=${HAPPIER_STACK_SYNC_SOURCE_DIR:-$control_dir/../../..}
+  [ -f "$control_dir/localToolingPackagePin.mjs" ] || return 0
+  node "$control_dir/localToolingPackagePin.mjs" --refresh "$pin_repo" >&2 \
+    || printf '%s\n' 'hstack-dev-target-control: tooling pin refresh failed; remote tooling may load uncommitted package edits' >&2
+}
+
 flush_and_check_sync() {
-  recovery_used=${HSTACK_SYNC_RECOVERY_USED-0}
+  refresh_tooling_pin
   control_child=''
   cancel_control_flush() {
     trap - HUP INT TERM
@@ -257,21 +272,52 @@ flush_and_check_sync() {
     exit 130
   }
   trap 'cancel_control_flush' HUP INT TERM
-  while :; do
-    # Synchronization progress is diagnostic; callers reserve stdout for the
-    # exact-session health record or their command payload.
-    "$control_path" -- "$@" >&2 &
-    control_child=$!
-    wait "$control_child"
-    status=$?
-    control_child=''
-    [ "$status" -eq 0 ] || break
+  # Mutagen acknowledges the cycle triggered after this request, even when
+  # later alpha changes have already started another cycle. Reported problems
+  # get one fresh rescan; Mutagen may retain a removed path's scan error.
+  # Remaining problems settle with their path.
+  # Progress stays diagnostic; stdout belongs to health records or payloads.
+  "$control_path" -- "$@" >&2 &
+  control_child=$!
+  # Mutagen's flush process can remain open while its session changes to a
+  # terminal state. Observe the same session owner while that process is open;
+  # this has no deadline and lets a real session failure terminate the wait.
+  monitor_status=0
+  while kill -0 "$control_child" 2>/dev/null; do
+    check_sync_session_clean "$session_name" 1 1
+    monitor_status=$?
+    if [ "$monitor_status" -ne 0 ]; then
+      kill -TERM "$control_child" 2>/dev/null || true
+      wait "$control_child" 2>/dev/null || true
+      control_child=''
+      trap - HUP INT TERM
+      return "$monitor_status"
+    fi
+    sleep 1
+  done
+  wait "$control_child"
+  status=$?
+  control_child=''
+  if [ "$status" -eq 0 ]; then
     check_sync_session_clean "$session_name"
     status=$?
-    if [ "$status" -ne 2 ] || [ "$recovery_used" = 1 ]; then break; fi
-    recovery_used=1
-    printf '%s\n' "hstack-dev-target-control: $session_name retrying transient problems through one fresh flush" >&2
-  done
+    if [ "$status" -eq 2 ]; then
+      printf '%s\n' "hstack-dev-target-control: $session_name requesting one fresh scan after reported synchronization problems" >&2
+      "$control_path" -- "$@" >&2 &
+      control_child=$!
+      wait "$control_child"
+      status=$?
+      control_child=''
+      if [ "$status" -eq 0 ]; then
+        check_sync_session_clean "$session_name"
+        status=$?
+      fi
+    fi
+    if [ "$status" -eq 2 ]; then
+      printf '%s\n' "HSTACK_SYNC_PROBLEM: $session_name: $problem_details" >&2
+      status=1
+    fi
+  fi
   trap - HUP INT TERM
   return "$status"
 }
@@ -309,7 +355,6 @@ locked_sync_flush() {
     shared_status=$?
     [ "$shared_status" -ne 0 ] || exit 0
     [ "$shared_status" -eq 2 ] || exit "$shared_status"
-    HSTACK_SYNC_RECOVERY_USED=1
   fi
   # Publish start before dispatch so demand during this flight cannot join it.
   flight_started=$((flight_started + 1))
@@ -336,14 +381,8 @@ case "${1-}" in
     case "$session_name" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
     check_sync_session_clean "$session_name" 1
     status=$?
-    if [ "$status" -eq 2 ]; then
-      printf '%s\n' "hstack-dev-target-control: $session_name requesting a fresh scan through the dispatch flush barrier" >&2
-      # Flush progress is diagnostic output, not the selector's health record.
-      # Publish only the final exact-session observation on stdout.
-      HSTACK_SYNC_RECOVERY_USED=1 HSTACK_SYNC_CHECK_VERBOSE=0 "$control_path" --sync-flush "$session_name" -- mutagen sync flush "$session_name" >&2 || exit 1
-      check_sync_session_clean "$session_name"
-      status=$?
-    fi
+    # Candidate inspection admits recoverable preparation without doing it.
+    # Only the selected target crosses the mandatory clean flush barrier.
     [ "$status" -eq 0 ] || exit 1
     exit 0
     ;;

@@ -7,8 +7,9 @@ export function getLinkedFilesActionChipPlacement(): AgentInputControlPlacement 
     return { id: 'linkedFiles', title: t('navigationPlacement.linkedFiles'), icon: 'at', defaultPlacement: 'overflow', menu: { disclosure: false } };
 }
 
+/** `@` leads a Discussion composer's toolbar beside "+" (work-loop R3 comment boxes); a person can still move it. */
 export function getMentionActionChipPlacement(): AgentInputControlPlacement {
-    return { id: 'shortcuts:mention', title: t('session.collaboration.discussion.composer.mention'), icon: 'at', defaultPlacement: 'overflow' };
+    return { id: 'shortcuts:mention', title: t('session.collaboration.discussion.composer.mention'), icon: 'at', defaultPlacement: 'pinned' };
 }
 
 export function getSessionSourceContextActionChipPlacement(): AgentInputControlPlacement {
@@ -20,7 +21,8 @@ export function getTemporaryComputerTeamAccessActionChipPlacement(): AgentInputC
 }
 
 export function getConnectedServicesAuthActionChipPlacement(params: Readonly<{ scoped?: boolean }> = {}): AgentInputControlPlacement {
-    return { id: params.scoped ? 'connectedServices:new-session-connected-services-auth' : 'connectedServices', title: t('connectedServices.authChip.popoverTitle'), icon: 'path', defaultPlacement: 'overflow' };
+    // Its default placement is the registry's (`agentInputControlRegistry`), decided once there.
+    return { id: params.scoped ? 'connectedServices:new-session-connected-services-auth' : 'connectedServices', title: t('connectedServices.authChip.popoverTitle'), icon: 'path' };
 }
 
 export function getReviewCommentsActionChipPlacement(): AgentInputControlPlacement {

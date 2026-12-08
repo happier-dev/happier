@@ -35,7 +35,7 @@ In **New Session**, choose **Temporary computer** as the destination instead of 
 machine, then set up the session as usual — agent, model, prompt, permissions,
 and any files you want to send.
 
-Two choices are specific to this destination:
+Set the options for this destination:
 
 **Choose the computer platform** — Windows · x64, macOS · Apple silicon, macOS ·
 Intel, Linux · x64, or Linux · ARM64. Pick the platform of the computer that will
@@ -104,6 +104,14 @@ access, preparing the encrypted session, creating the session — and then the
 session is live. From your side you see the same sequence, ending at **Session is
 ready**, and from then on it is an ordinary session: same transcript, same
 steering, same approvals.
+
+The Runner's exact-request approval above is separate from permission to watch
+or control its desktop. In current 0.3 development source, Computer Actions use
+the ordinary Action approval policy, including applicable per-Action waivers;
+the daemon does not add another approval prompt. Selected-source consent,
+See/Use access and OS permissions still apply. See
+[Watching a computer](/sessions/session-settings#watching-a-computer-in-development-builds)
+for that separate workflow.
 
 ## Lifetime, and stopping it
 

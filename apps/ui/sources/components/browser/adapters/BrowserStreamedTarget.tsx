@@ -1,19 +1,37 @@
 import * as React from 'react';
-import { Animated, Image, Platform, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, Image, PixelRatio, Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { MachineLiveStreamControlSidebandV1, MachineLiveStreamInputControlKindV1 } from '@happier-dev/protocol';
+import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type { BrowserEventBatchV1 } from '@happier-dev/protocol/browser/events/v1';
+import { BrowserInputModifierV1Schema, type BrowserInputEventV1, type BrowserInteractionStateV1 } from '@happier-dev/protocol/browser/input/v1';
 
+import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
+import { useRemoteViewerActions, type RemoteViewerKeyboard } from '@happier-dev/plugin-ui/presentation';
+import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
+import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { LiveStreamPlayer, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
 import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { TextInput } from '@/components/ui/text/Text';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
 import type { BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 
 import { BrowserFrameStatusCapsule } from '../frame/BrowserFrameStatusCapsule';
-import { buildBrowserStreamSidebandControl } from './browserStreamSidebandControl';
+import { BrowserPageInteractions } from '../streamed/BrowserPageInteractions';
+import { readBrowserUploadFile } from '../streamed/browserUploadFiles';
+import { BrowserSoftKeyboardButton } from '../streamed/BrowserSoftKeyboardButton';
+import { useBrowserSoftKeyboard } from '../streamed/useBrowserSoftKeyboard';
+import { useBrowserViewerViewport } from '../streamed/useBrowserViewerViewport';
+import { buildBrowserStreamSidebandControl, buildBrowserViewerInput } from './browserStreamSidebandControl';
+import { mapLiveStreamPointToContent } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: {
@@ -25,8 +43,29 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
     },
+    pictureFrame: {
+        position: 'absolute',
+    },
     inputOverlay: {
         ...StyleSheet.absoluteFillObject,
+    },
+    // A letterboxed page (another viewer's screen sets its size) keeps an edge of its own against the
+    // inset around it, so the bars read as space outside the page, not as part of it.
+    letterboxEdge: {
+        position: 'absolute',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.border.default,
+        pointerEvents: 'none',
+    },
+    // The phone keyboard's host: focusable and present (a hidden input cannot summon a keyboard), but
+    // drawn nowhere a person sees it. It never holds the page's value.
+    keyboardSentinel: {
+        position: 'absolute',
+        left: 0,
+        bottom: 0,
+        width: 1,
+        height: 1,
+        opacity: 0,
     },
 }));
 
@@ -38,12 +77,19 @@ const stylesheet = StyleSheet.create((theme) => ({
 export type BrowserStreamedSurfaceRuntime = Readonly<{
     /** Where the browser runs, for honest copy ("It runs on MacBook Pro"). */
     machineName: string | null;
+    closedAfterRestart?: Extract<import('@happier-dev/protocol/browser/control/v1').BrowserCommandV1, { kind: 'openView' }>;
+    onReopen?: () => Promise<void>;
     /** The player's state for this view's stream, or null when no stream could be opened. */
     playerState: (LiveStreamPlayerDisplayState & Readonly<{ avccChunks?: readonly Uint8Array[] }>) | null;
     /** The view's source is known and the stream is opening (no frame yet). */
     connecting?: boolean;
     /** The discovery owner's typed prerequisite/failure, distinct from a stream failure. */
     unavailableReason?: Extract<BrowserDaemonControlDispatchClientResult, { ok: false }>['reason'];
+    discoveryFailure?: ActionExecuteFailure;
+    /** The lifecycle owner's terminal cause survives retirement of the capture stream. */
+    diagnosticCode?: string;
+    /** The lifecycle reducer reports a crashed view or unavailable adapter. */
+    terminal?: boolean;
     /** Try to open the stream again after it failed. */
     onRetry?: () => void;
     /**
@@ -54,39 +100,60 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     firstUse?: 'preparing' | 'opening' | 'installFailed' | 'sandboxUnavailable';
     /** The page the agent asked for while its browser is preparing or opening: the chrome's address shows it. */
     firstUseTargetUrl?: string;
+    firstUseFailure?: ActionExecuteFailure;
     /**
      * Viewer input back to the registered source: tap, scroll and typing reach the page, and the
      * daemon turns them into a human takeover. Absent when the source accepts no input.
      */
     input?: Readonly<{
+        viewerKey?: string;
         sourceId: string;
         streamId: string;
         send: (control: MachineLiveStreamControlSidebandV1) => void;
+        viewport?: BrowserEventBatchV1['viewport'] | null;
+        viewerInput?: BrowserEventBatchV1['viewerInput'] | null;
+        editableTarget?: BrowserEventBatchV1['editableTarget'] | null;
+        /** The page's open dialog, file request and downloads, as the daemon last projected them. */
+        interaction?: BrowserInteractionStateV1 | null;
+        /** Answers the page as this viewer at the admitted control epoch; absent until one is known. */
+        sendInput?: (event: BrowserViewerInputEvent) => void;
+        /** Fetches a finished download's bytes and saves them on this device; absent where it cannot. */
+        saveDownload?: (downloadId: string) => void;
+        /** Focused controlling-viewer clipboard intent; never encoded as a letter key. */
+        clipboardShortcut?: RemoteViewerClipboardShortcut;
     }> | null;
 }>;
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+/** A human page input before the runtime stamps its target and sequence. */
+export type BrowserViewerInputEvent = DistributiveOmit<BrowserInputEventV1, 'target' | 'sequence'>;
+
 /** The gestures a browser source turns into page input (tap, scroll, typed text, keys). */
-const BROWSER_INPUT_KINDS: ReadonlySet<MachineLiveStreamInputControlKindV1> = new Set([
-    'tap', 'swipe', 'keyboard_text', 'keyboard_key',
+const BROWSER_INPUT_KINDS: ReadonlySet<LiveStreamInputGesture['kind']> = new Set([
+    'tap', 'swipe', 'drag', 'wheel', 'keyboard_text', 'keyboard_key',
 ]);
-const supportsBrowserInput = (kind: MachineLiveStreamInputControlKindV1): boolean => BROWSER_INPUT_KINDS.has(kind);
+const supportsBrowserInput = (kind: LiveStreamInputGesture['kind']): boolean => BROWSER_INPUT_KINDS.has(kind);
 
 /**
  * Where a `contain`-fitted frame of `frame` size is drawn inside `viewport`. `maxScale` caps the fit
  * (a picture that must not be drawn larger than its own pixels passes `1 / devicePixelRatio`).
+ * `align: 'top'` keeps the frame against the top edge, as a page reads, while it spans the viewport; a frame held
+ * at its cap is smaller than the viewport both ways, so it centres like a picture. `center` letterboxes evenly.
  */
 export function containRect(
     viewport: Readonly<{ width: number; height: number }>,
     frame: Readonly<{ width: number; height: number }> | null,
     maxScale: number = Number.POSITIVE_INFINITY,
+    align: 'center' | 'top' = 'center',
 ) {
     if (!frame || !(frame.width > 0 && frame.height > 0) || !(viewport.width > 0 && viewport.height > 0)) {
         return { x: 0, y: 0, width: viewport.width, height: viewport.height };
     }
-    const scale = Math.min(viewport.width / frame.width, viewport.height / frame.height, maxScale);
+    const fit = Math.min(viewport.width / frame.width, viewport.height / frame.height);
+    const scale = Math.min(fit, maxScale);
     const width = frame.width * scale;
     const height = frame.height * scale;
-    return { x: (viewport.width - width) / 2, y: (viewport.height - height) / 2, width, height };
+    return { x: (viewport.width - width) / 2, y: align === 'top' && scale === fit ? 0 : (viewport.height - height) / 2, width, height };
 }
 
 /** A kept last frame is not the live page: it recedes while the status capsule says why (lab ST). */
@@ -149,37 +216,97 @@ export function BrowserStreamedConnecting(props: Readonly<{ testID: string; titl
     );
 }
 
-function StreamedPicture(props: Readonly<{ stalled: boolean; children: React.ReactNode }>): React.ReactElement {
+function StreamedPicture(props: Readonly<{
+    stalled: boolean;
+    /** Where the page is drawn once its shape is known; the player then fills exactly that rect. */
+    frame: Readonly<{ left: number; top: number; width: number; height: number }> | null;
+    children: React.ReactNode;
+}>): React.ReactElement {
     const opacity = usePictureOpacity(props.stalled);
-    return <Animated.View style={[stylesheet.picture, { opacity }]}>{props.children}</Animated.View>;
+    return <Animated.View style={[props.frame ? [stylesheet.pictureFrame, props.frame] : stylesheet.picture, { opacity }]}>{props.children}</Animated.View>;
 }
 
-/** Where the page is drawn inside the live surface (px), for input mapping and the agent cursor. */
-export type BrowserStreamedPageRect = Readonly<{ x: number; y: number; width: number; height: number }>;
+/**
+ * Where the page is drawn inside the live surface (px), for input mapping and the agent cursor, and the
+ * page's own size (null until its first frame is measured; the rect is then the whole surface).
+ */
+export type BrowserStreamedPageRect = Readonly<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    pageSize: Readonly<{ width: number; height: number }> | null;
+}>;
 
 function BrowserStreamInput(props: Readonly<{
     input: NonNullable<BrowserStreamedSurfaceRuntime['input']>;
     viewport: Readonly<{ width: number; height: number }>;
     content: BrowserStreamedPageRect;
+    /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
+    probeEditable: boolean;
+    controls: RemoteViewerStageControls;
+    keyboard?: RemoteViewerKeyboard;
+    onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     testID: string;
 }>): React.ReactElement {
-    const { viewport, content } = props;
-    const { send, sourceId, streamId } = props.input;
-    const onGesture = React.useCallback((gesture: Readonly<{ eventId: string; action: LiveStreamInputGesture }>) => {
+    const { viewport, content, probeEditable } = props;
+    const { send, sendInput, sourceId, streamId } = props.input;
+    const sendGesture = React.useCallback((gesture: Readonly<{ eventId: string; action: LiveStreamInputGesture }>) => {
+        const browserInput = buildBrowserViewerInput(gesture.action);
+        if (browserInput && sendInput) { sendInput(browserInput); return; }
         const control = buildBrowserStreamSidebandControl({ sourceId, streamId, eventId: gesture.eventId, gesture: gesture.action });
         if (control) send(control);
-    }, [send, sourceId, streamId]);
+        if (probeEditable && sendInput && control?.kind === 'tap') sendInput({ kind: 'editableProbe', x: control.x, y: control.y });
+    }, [probeEditable, send, sendInput, sourceId, streamId]);
+    const actionSequence = React.useRef(0);
+    const sendAction = React.useCallback((action: LiveStreamInputGesture) => sendGesture({eventId: `viewer:${Date.now()}:${++actionSequence.current}`, action}), [sendGesture]);
+    const controlling = props.input.viewerInput?.controlling === true;
+    const onFileDrop = React.useCallback((files: readonly File[], point: Readonly<{ x: number; y: number }>) => {
+        if (!sendInput) return;
+        // Use the same picture/content projection as pointer input (including local zoom).
+        const target = mapLiveStreamPointToContent({ point, viewport, content });
+        if (!target) return;
+        void Promise.all(files.map(readBrowserUploadFile)).then(files => {
+            sendInput({ kind: 'fileDrop', ...target, files });
+        }).catch(() => undefined);
+    }, [sendInput, viewport, content]);
+    const actions = useRemoteViewerActions({enabled: controlling, sendGesture: sendAction, clipboardShortcut: props.input.clipboardShortcut,
+        keyboard: props.keyboard, supportedModifiers: BrowserInputModifierV1Schema.options});
+    const onGesture = React.useCallback((gesture: Readonly<{eventId: string; action: LiveStreamInputGesture}>) => {
+        const action = !controlling || (gesture.action.kind === 'pointer' && gesture.action.phase === 'cancel') ? gesture.action : actions.prepareGesture(gesture.action);
+        if (action) sendGesture({...gesture, action});
+    }, [actions.prepareGesture, controlling, sendGesture]);
+    const supports = React.useCallback((kind: LiveStreamInputGesture['kind']) => kind === 'move' ? controlling
+        : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, sendInput]);
+    const published = React.useMemo(() => ({...actions, inputMode: {value: props.controls.mode, setMode: props.controls.setMode},
+        resetZoom: props.controls.resetZoom}), [actions, props.controls.mode, props.controls.setMode, props.controls.resetZoom]);
+    const publishActions = React.useRef(props.onRemoteActionsChange);
+    publishActions.current = props.onRemoteActionsChange;
+    React.useEffect(() => { publishActions.current?.(published); return () => publishActions.current?.(null); }, [published]);
     return (
         <View style={stylesheet.inputOverlay}>
             <LiveStreamInputLayer
                 inputAccepted
-                supports={supportsBrowserInput}
+                supports={supports}
+                mode={props.controls.mode}
+                localZoom
+                zoomReset={props.controls.zoomReset}
+                restTransform={props.controls.restTransform}
+                dragPansView={props.controls.dragPansView}
+                coveredBottom={props.controls.coveredBottom}
+                onViewTransformChange={props.controls.onViewTransformChange}
+                renderCursor={props.controls.renderCursor}
+                renderDragTrail={props.controls.renderDragTrail}
                 viewport={viewport}
                 content={content}
                 onGesture={onGesture}
+                onClipboardShortcut={props.input.clipboardShortcut}
+                onFileDrop={onFileDrop}
                 accessibilityLabel={t('browserPresence.stream.inputA11y')}
                 testID={props.testID}
             />
+            <RemoteViewerControlBar actions={published} controls={props.controls} enabled={controlling}
+                onCoverChange={props.controls.onCoverChange} testID={`${props.testID}-controls`} />
         </View>
     );
 }
@@ -230,7 +357,10 @@ export function resolveBrowserStreamedSurfaceState(state: BrowserStreamedSurface
  */
 export function BrowserStreamedTarget(props: Readonly<{
     runtime: BrowserStreamedSurfaceRuntime | null;
+    onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     agentName: string;
+    /** No agent resolves: the connecting title names none. */
+    agentless?: boolean;
     onOpenPageHere?: () => void;
     onClosePage?: () => void;
     /**
@@ -238,10 +368,14 @@ export function BrowserStreamedTarget(props: Readonly<{
      * `contain`, so the agent cursor and viewer input both map through this one rect.
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
+    /** The page's host for the page's own dialogs ("localhost:5173 says"). */
+    pageHost?: string | null;
+    /** A person is driving the page; when that is not this viewer, another viewer answers the page. */
+    humanInControl?: boolean;
     testID: string;
 }>): React.ReactElement {
     const playerState = props.runtime?.playerState ?? null;
-    const surfaceState = resolveBrowserStreamedSurfaceState(playerState);
+    const surfaceState = props.runtime?.terminal ? 'unavailable' : resolveBrowserStreamedSurfaceState(playerState);
     const machineName = props.runtime?.machineName ?? null;
     const pictureUp = surfaceState === 'live' || surfaceState === 'stalled';
     const [viewport, setViewport] = React.useState<Readonly<{ width: number; height: number }> | null>(null);
@@ -254,18 +388,62 @@ export function BrowserStreamedTarget(props: Readonly<{
     // The page's natural size is read only when something maps through it (viewer input, the cursor).
     const wantsPageRect = Boolean(props.runtime?.input) || Boolean(props.onPageRectChange);
     const frameSize = useFirstFrameSize(pictureUp && wantsPageRect ? playerState?.lastFrameUrl : null, playerState?.phase);
-    const pageRect = pictureUp && viewport ? containRect(viewport, frameSize) : null;
+    const input = props.runtime?.input ?? null;
+    // The daemon's applied page size is the page's shape once it is known (the controlling viewer may
+    // have resized it since the first frame); the first frame stands in until then.
+    const pageShape = input?.viewport ?? frameSize;
+    // A page someone else sized reads like a page: across the pane, from the top. Below it the inset stays;
+    // the page itself scrolls through the forwarded wheel and swipe, so the pane needs no scroller of its own.
+    // Never larger than the page itself: its own CSS size once the daemon reports it, else one frame pixel per
+    // device pixel (as the Computer viewer holds a window). A smaller page sits whole in the middle, sharp.
+    const pageCap = input?.viewport ? 1 : 1 / PixelRatio.get();
+    const controlling = input?.viewerInput?.controlling === true;
+    // The page has the whole stage: a finger's control bar floats over its foot, and the stage lets that foot be
+    // lifted clear of the bar. A controlling viewer sizes the remote page to the whole stage.
+    const pageRect = pictureUp && viewport ? { ...containRect(viewport, pageShape, pageCap, 'top'), pageSize: frameSize } : null;
+    const sendInput = input?.sendInput;
+    // The controlling viewer's screen sets the page's size; everyone else letterboxes it.
+    useBrowserViewerViewport({
+        controlling: controlling && Boolean(sendInput),
+        viewport: viewport ? { width: Math.round(viewport.width), height: Math.round(viewport.height), deviceScaleFactor: PixelRatio.get() } : null,
+        sendViewport: next => sendInput?.({ kind: 'viewport', ...next }),
+    });
+    const phone = useSurfaceStateSize() === 'phone';
+    const viewerActions = React.useRef<RemoteViewerHostActions | null>(null);
+    const onRemoteActionsChange = React.useCallback((actions: RemoteViewerHostActions | null) => {
+        viewerActions.current = actions;
+        props.onRemoteActionsChange?.(actions);
+    }, [props.onRemoteActionsChange]);
+    const keyboard = useBrowserSoftKeyboard({
+        enabled: phone && controlling && Boolean(sendInput),
+        target: input?.editableTarget ?? null,
+        sendText: text => viewerActions.current?.sendText(text),
+        sendKey: key => viewerActions.current?.sendKey(key),
+    });
+    const keyboardActions = React.useMemo(() => phone ? ({available: keyboard.available, focused: keyboard.focused,
+        showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}) : undefined,
+        [phone, keyboard.available, keyboard.focused, keyboard.showKeyboard, keyboard.hideKeyboard]);
+    // On a phone a viewer who only watches sees the page fill the pane (the stage owns that view); the remote
+    // page keeps the size its controller gave it.
+    const fillsPane = useRemoteViewerFillsPane(!controlling);
+    const letterboxed = !fillsPane && pageRect !== null && viewport !== null
+        && (pageRect.width < viewport.width - 1 || pageRect.height < viewport.height - 1);
+    const otherViewerControls = props.humanInControl === true && !controlling;
     const onPageRectChange = props.onPageRectChange;
     React.useEffect(() => {
-        onPageRectChange?.(pageRect);
-    }, [onPageRectChange, pageRect?.x, pageRect?.y, pageRect?.width, pageRect?.height]); // eslint-disable-line react-hooks/exhaustive-deps
+        // The Agent's cursor is drawn over the page where it rests: filled on a passive phone, whole elsewhere.
+        // A viewer's own pan or pinch moves only the picture (as local zoom always has).
+        const view = fillsPane && pageRect && viewport ? remoteViewerFillTransform(viewport, pageRect, pageShape ?? pageRect) : null;
+        onPageRectChange?.(view && pageRect ? { ...pageRect, x: pageRect.x * view.scale + view.x, y: pageRect.y * view.scale + view.y,
+            width: pageRect.width * view.scale, height: pageRect.height * view.scale } : pageRect);
+    }, [onPageRectChange, fillsPane, viewport, pageRect?.x, pageRect?.y, pageRect?.width, pageRect?.height, frameSize, pageShape?.width, pageShape?.height]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => () => onPageRectChange?.(null), [onPageRectChange]);
 
-    if (surfaceState === 'connecting' || (props.runtime?.connecting && surfaceState === 'unavailable')) {
+    if (surfaceState === 'connecting' || (props.runtime?.connecting && !props.runtime.terminal && surfaceState === 'unavailable')) {
         return (
             <BrowserStreamedConnecting
                 testID={`${props.testID}-connecting`}
-                title={t('browserPresence.stream.connectingTitle', { agent: props.agentName })}
+                title={props.agentless ? t('browserPresence.stream.connectingTitleAgentless') : t('browserPresence.stream.connectingTitle', { agent: props.agentName })}
                 reason={machineName ? t('browserPresence.stream.connectingBody', { machine: machineName }) : undefined}
             />
         );
@@ -276,7 +454,7 @@ export function BrowserStreamedTarget(props: Readonly<{
                 <SurfaceStateCard
                     kind="unavailable"
                     iconName="browsers"
-                    title={t('browserPresence.stream.endedTitle', { agent: props.agentName })}
+                    title={props.agentless ? t('browserPresence.stream.endedTitleAgentless') : t('browserPresence.stream.endedTitle', { agent: props.agentName })}
                     reason={t('browserPresence.stream.endedBody')}
                     action={props.onOpenPageHere ? { label: t('browserPresence.stream.openPageHere'), onPress: props.onOpenPageHere,
                         testID: `${props.testID}-ended-open` } : undefined}
@@ -288,22 +466,45 @@ export function BrowserStreamedTarget(props: Readonly<{
     }
     if (surfaceState === 'unavailable' || !playerState) {
         const onRetry = props.runtime?.onRetry;
+        const fallback = props.runtime?.terminal ? t('browserPresence.stream.endedBody')
+            : props.agentless ? t('browserPresence.stream.unavailableBodyAgentless')
+            : t('browserPresence.stream.unavailableBody', { agent: props.agentName });
+        const failure = props.runtime?.diagnosticCode ? undefined : props.runtime?.discoveryFailure;
+        const presented = failure ? presentActionExecutionFailure(failure, fallback, { closedCodesOnly: true }) : null;
         return (
             <View testID={`${props.testID}-unavailable`} style={stylesheet.root}>
                 <SurfaceStateCard
                     kind="unavailable"
                     iconName="eye-slash"
-                    title={t('browserPresence.stream.unavailableTitle', { agent: props.agentName })}
-                    reason={t('browserPresence.stream.unavailableBody', { agent: props.agentName })}
-                    diagnosticCode={playerState?.diagnostic?.reasonCode}
+                    title={props.runtime?.terminal ? t('browserPresence.stream.stoppedTitle') : props.agentless ? t('browserPresence.stream.unavailableTitleAgentless') : t('browserPresence.stream.unavailableTitle', { agent: props.agentName })}
+                    reason={presented?.reason ?? fallback}
+                    diagnosticCode={props.runtime?.diagnosticCode ?? failure?.errorCode ?? playerState?.diagnostic?.reasonCode}
+                    diagnosticDetail={presented?.technicalDetails.filter(line => line.key !== 'code')
+                        .map(line => `${line.label}: ${line.value}`).join('\n')}
                     action={onRetry ? { label: t('browserPresence.stream.tryAgain'), onPress: onRetry } : undefined}
                 />
             </View>
         );
     }
+    const discoveryFailure = props.runtime?.discoveryFailure;
+    const discoveryPresentation = discoveryFailure ? presentActionExecutionFailure(discoveryFailure,
+        t('browserPresence.stream.unavailableBody', { agent: props.agentName }), { closedCodesOnly: true }) : null;
     return (
         <View testID={`${props.testID}-${surfaceState}`} style={stylesheet.root} onLayout={onLayout}>
-            <StreamedPicture stalled={surfaceState === 'stalled'}>
+            {discoveryFailure && discoveryPresentation ? <SurfaceFreshnessLine testID={`${props.testID}-discovery-failure`} tone="warning"
+                reason={discoveryPresentation.reason} action={{ label: t('common.details'), onPress: () => showActionFailureDetails({
+                    code: discoveryFailure.errorCode,
+                    context: Object.fromEntries(discoveryPresentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value])),
+                }) }} /> : null}
+            <RemoteViewerStage key={input?.viewerKey} viewerKey={input?.viewerKey} viewport={viewport ?? {width: 1, height: 1}}
+                content={pageRect} pictureSize={pageShape} passive={!controlling}
+                enabled={Boolean(input && viewport && pageRect && surfaceState === 'live')}
+                testID={props.testID} renderInput={controls => input && viewport && pageRect && surfaceState === 'live' ? (
+                    <BrowserStreamInput input={input} viewport={viewport} content={pageRect} controls={controls} keyboard={keyboardActions}
+                        onRemoteActionsChange={onRemoteActionsChange} probeEditable={phone} testID={`${props.testID}-input`} />
+                ) : null}>
+            <StreamedPicture stalled={surfaceState === 'stalled'}
+                frame={pageRect && pageShape ? { left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height } : null}>
                 <LiveStreamPlayer
                     testID={`${props.testID}-player`}
                     state={playerState}
@@ -313,12 +514,25 @@ export function BrowserStreamedTarget(props: Readonly<{
                         : undefined}
                 />
             </StreamedPicture>
-            {props.runtime?.input && viewport && pageRect ? (
-                <BrowserStreamInput
-                    input={props.runtime.input}
-                    viewport={viewport}
-                    content={pageRect}
-                    testID={`${props.testID}-input`}
+            {letterboxed && pageRect ? <View style={[stylesheet.letterboxEdge, {left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height}]}
+                testID={`${props.testID}-letterbox`} /> : null}
+            </RemoteViewerStage>
+            {phone && controlling && sendInput ? (
+                <TextInput ref={keyboard.inputRef} {...keyboard.sentinelProps} style={stylesheet.keyboardSentinel}
+                    accessibilityLabel={t('browserPresence.interaction.showKeyboard')} testID={`${props.testID}-keyboard-sentinel`} />
+            ) : null}
+            <BrowserSoftKeyboardButton
+                visible={keyboard.available && !keyboard.focused}
+                onPress={keyboard.showKeyboard}
+                testID={`${props.testID}-keyboard`}
+            />
+            {input ? (
+                <BrowserPageInteractions
+                    interaction={input.interaction}
+                    pageHost={props.pageHost ?? null}
+                    answer={otherViewerControls ? undefined : sendInput}
+                    onSaveDownload={input.saveDownload ? download => input.saveDownload?.(download.downloadId) : undefined}
+                    testID={`${props.testID}-interaction`}
                 />
             ) : null}
             <BrowserFrameStatusCapsule

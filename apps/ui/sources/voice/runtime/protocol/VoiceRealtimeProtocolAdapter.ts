@@ -9,9 +9,8 @@ import type {
   VoiceTurnControlAction,
 } from '@happier-dev/plugin-sdk/voice/client';
 import type {
-  VoiceConversationToolEffectCalls,
   VoiceRealtimeJsonValue,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceConnectionCloseReason } from '@/voice/runtime/connection/VoiceRealtimeConnection';
 import type { VoiceTurnControlCapabilities } from './VoiceTurnControlCapabilities';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -32,8 +31,6 @@ export type VoiceRealtimePreparedSession = Extract<
 export type VoiceRealtimeProtocolAdapter = Readonly<{
   id: string;
   turnControls: VoiceTurnControlCapabilities;
-  /** Omission stays fail-closed for legacy/internal adapter fixtures. */
-  toolEffectCalls?: VoiceConversationToolEffectCalls;
   preflight?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;

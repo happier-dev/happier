@@ -1,4 +1,5 @@
-import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { sync } from '@/sync/sync';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import * as React from "react";
 import { useShallow } from 'zustand/react/shallow';
@@ -7,6 +8,8 @@ import { View, Pressable, Platform } from 'react-native';
 import { Modal } from '@/modal';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { TranscriptPassageMarkdownView } from './messageSelection/TranscriptPassageMarkdownView';
+import { resolveTranscriptPassageSource } from './messageSelection/transcriptPassageSelection';
 import { TranscriptFindMessageProvider, useTranscriptFindActive, useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { t } from '@/text';
@@ -16,8 +19,13 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 import { useLayoutMaxWidthStyle } from "@/components/ui/layout/layout";
 import { ToolView } from '@/components/tools/shell/views/ToolView';
 import { ToolTimelineRow } from '@/components/tools/shell/views/ToolTimelineRow';
-import { selectToolApprovalRequestsForMessages } from '@/components/tools/shell/views/toolApprovalPromptMatching';
-import { buildMessageRouteId, resolveMessageRouteIdForDisplay } from "@happier-dev/session-core/messages";
+import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsForMessages } from '@/components/tools/shell/views/toolApprovalPromptMatching';
+import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
+import { presentsSettledPetImportApproval } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
+import { readApprovalResultReceipt } from './references/approvalResultInput';
+import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
+import { ApprovalCheckRunLink, readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
+import { buildMessageRouteId } from "@happier-dev/session-core/messages";
 import { readUnsupportedContentMeta } from "@happier-dev/session-core/messages";
 import {
   resolveUnsupportedContentPresentation,
@@ -31,44 +39,63 @@ import { useOptionalTranscriptSelectionRow } from '@/components/sessions/transcr
 import {
   resolveSelectableMessageText,
 } from '@/components/sessions/transcript/messageSelection/resolveSelectableMessageText';
-import { prepareTranscriptMessageBody, readTranscriptAttachmentsMeta, resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
+import { prepareTranscriptMessageBody, readableMessageText, readTranscriptAttachmentsMeta, resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { renderStructuredMessage } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
+import { parseHappierMetaEnvelope } from './structured/happierMetaEnvelope';
+import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
+import { ConversationTurnV1Schema } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { hasToolCarriedStructuredResultCard } from '@/components/sessions/transcript/structured/structuredToolResultCards';
+import { ForgeEvidenceInputCard } from '@/components/sessions/transcript/forgeEvidence/ForgeEvidenceInputCard';
+import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Text } from '@/components/ui/text/Text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions';
 import { useMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
+import { useTranscriptNicknameTargets } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { StructuredReferencesRow } from '@/components/sessions/transcript/references/StructuredReferencesRow';
 import { useMessageInlineReferences } from '@/components/sessions/transcript/references/useMessageInlineReferences';
 import { ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
 import { useMessageComposerAttachments } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useTranscriptMotion } from '@/components/sessions/transcript/motion/TranscriptMotionContext';
-import { PeerMessageRow } from '@/components/sessions/transcript/peer/PeerMessageRow';
 import { ThinkingTimelineRow } from '@/components/sessions/transcript/thinking/ThinkingTimelineRow';
-import { TranscriptEventRow, TranscriptHostWakeNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
+import { resolveThinkingFoldPresentation } from '@/components/sessions/transcript/thinking/thinkingFoldPresentation';
+import { PeerMessageRow } from '@/components/sessions/transcript/peer/PeerMessageRow';
+import { TranscriptEventRow, TranscriptFailureNotice, TranscriptFollowSourceNotice, TranscriptHostWakeNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { projectWorkerCardDelivery } from '@/components/sessions/transcript/events/followWorkerCardDelivery';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
-import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
-import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+import { TurnFailureRecovery } from '@/components/sessions/transcript/events/TurnFailureRecovery';
+import { TeamCredentialDenialRecovery } from '@/components/sessions/transcript/events/TeamCredentialDenialRecovery';
+import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
+import { isRuntimeIssueStatedByStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import { isHostAuthoredInputMeta, isHostOnboardingInputMeta, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
-import { transcriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
-import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
 import { AttachmentsMessageRow } from '@/components/sessions/attachments/messages/AttachmentsMessageRow';
 import { AttachmentsInlineImages } from '@/components/sessions/attachments/messages/AttachmentsInlineImages';
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
 import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { CommittedMessageActions } from '@/components/sessions/transcript/messageActions/CommittedMessageActions';
-import { presentDiscussionSecondOpinion } from '@/components/discussions/DiscussionSecondOpinionSheet';
+import { useOpenDiscussionSecondOpinion } from '@/components/discussions/useOpenDiscussionSecondOpinion';
+import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import type { DiscussionSecondOpinionSourceV1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
-import { readCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
+import { useCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
+import { useTranscriptRowTouchOpened } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
 import { resolveMessagePinAvailability } from '@/components/sessions/transcript/messageActions/resolveMessagePinAvailability';
 import type { PersistedSessionMessagePinV1 } from "@happier-dev/session-core/pins";
 import { resolveToolRowPinAction } from '@/components/sessions/transcript/toolCalls/ToolCallPinAction';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { useStreamingTextSmoothing } from '@/components/sessions/transcript/streaming/useStreamingTextSmoothing';
+import { StreamingTextContent } from '@/components/sessions/transcript/streaming/StreamingTextContent';
+import { useStreamedAgentMessage } from '@/components/sessions/transcript/streaming/streamedAgentText';
 import { readStreamSegmentMetaV1 } from "@happier-dev/session-core/reducer";
 import { resolveTranscriptMessageServerId } from '@/components/sessions/transcript/source/resolveTranscriptMessageServerId';
 import { useTranscriptFileLinks } from '@/components/sessions/transcript/useTranscriptFileLinks';
@@ -78,25 +105,31 @@ import {
   type TranscriptMessageDisplayCommon,
   type TranscriptToolChromeCommon,
   type TranscriptMessageRouteCommon,
+  resolveTranscriptToolRouteMessageId,
   useTranscriptSessionCommon,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
-import { getStorage, useSessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { useStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource, useSessionSelector } from '@/sync/domains/state/storage';
+import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
+import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptionsFrame } from '@/components/markdown/MarkdownBlockView';
+import { mayHaveSuggestedReplies } from '@/components/sessions/transcript/suggestedReplies';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
+import { useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
 
 const EMPTY_FOLLOW_DELIVERY_BY_LOCAL_ID: ReadonlyMap<string, FollowDeliveryProjectionV1 | null> = new Map();
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
+import { buildToolCallMessageRouteId, isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
 import type { TranscriptEventEmphasis } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import { Icon } from '@/components/ui/icons/Icon';
-import { ReturnedAnswerQuote, readReturnedAnswer } from '@/components/sessions/transcript/returnedAnswer/ReturnedAnswerQuote';
+import { ReturnedAnswerQuote } from '@/components/sessions/transcript/returnedAnswer/ReturnedAnswerQuote';
+import { readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
 import { SessionAskRecord } from '@/components/sessions/transcript/askRecord/SessionAskRecord';
-import { isSessionMessageInvocationAnchor } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
+import { isSessionMessageInvocationAnchor, presentsAsSessionAskRecord } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
 import { Typography } from '@/constants/Typography';
 import { SessionMessageAccountByline } from './SessionMessageAccountByline';
 import type { ToolViewDisplaySettings } from '@/components/tools/shell/views/toolViewDisplaySettings';
@@ -107,14 +140,13 @@ import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLo
 import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { resolveToolTranscriptSidechainId } from '@/components/tools/shell/views/resolveToolTranscriptSidechainId';
 
-const TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_TOP = 0;
+const NO_AGENT_INLINE_PICTURES: ReadonlyArray<Readonly<{ path: string; numberKey: string }>> = Object.freeze([]);
+
 // The jump-landing ring inherits the radius of the element it paints, so each
 // archetype hands its own corner radius to the shared attention surface.
 const TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS = 12;
 const TRANSCRIPT_AGENT_BLOCK_HIGHLIGHT_RADIUS = 16;
 const TRANSCRIPT_EVENT_ROW_HIGHLIGHT_RADIUS = 10;
-const TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_RIGHT = 0;
-const TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_Z_INDEX = 2;
 
 function shouldEnableFallbackTextNativeSelection(platformOS: typeof Platform.OS): boolean {
   return platformOS !== 'ios';
@@ -177,25 +209,44 @@ function RecoveredHistoryIndicator(props: Readonly<{ message: Message }>) {
  */
 function readPluginMessageAttributionLabel(
   provenance: Readonly<{
-    pluginId: string;
+    displayNameSnapshot?: string;
     externalActor?: Readonly<{ kind: 'human' | 'bot'; displayNameSnapshot?: string }>;
     contentProvenance?: 'original' | 'forwarded' | 'viaBot';
   }>,
 ): string {
   const externalActor = provenance.externalActor;
+  const source = provenance.displayNameSnapshot ?? t('message.pluginAttributionSource');
   if (!externalActor) {
-    return t('message.pluginAttribution', { pluginId: provenance.pluginId });
+    return t('message.pluginAttribution', { pluginId: source });
   }
   const sender = externalActor.displayNameSnapshot
     ?? (externalActor.kind === 'bot'
       ? t('message.pluginAttributionExternalBot')
       : t('message.pluginAttributionExternalSender'));
   return provenance.contentProvenance === 'forwarded'
-    ? t('message.pluginAttributionExternalForwarded', { sender, pluginId: provenance.pluginId })
-    : t('message.pluginAttributionExternal', { sender, pluginId: provenance.pluginId });
+    ? t('message.pluginAttributionExternalForwarded', { sender, pluginId: source })
+    : t('message.pluginAttributionExternal', { sender, pluginId: source });
 }
 
-function MessageProvenanceAttributionLabel(props: Readonly<{ testID: string; label: string }>) {
+function MessageProvenanceAttributionLabel(props: Readonly<{
+  testID: string;
+  label: string;
+  /** A second origin on the same quiet line; each part truncates on its own so neither is lost at phone width. */
+  detail?: string;
+}>) {
+  if (props.detail !== undefined) {
+    return (
+      <View
+        testID={props.testID}
+        accessibilityRole="text"
+        accessibilityLabel={`${props.label} · ${props.detail}`}
+        style={styles.messageProvenanceAttributionRow}
+      >
+        <Text numberOfLines={1} ellipsizeMode="tail" style={styles.messageProvenanceAttributionPart}>{props.label}</Text>
+        <Text numberOfLines={1} ellipsizeMode="tail" style={styles.messageProvenanceAttributionPart}>{`\u00a0·\u00a0${props.detail}`}</Text>
+      </View>
+    );
+  }
   return (
     <Text
       testID={props.testID}
@@ -210,6 +261,36 @@ function MessageProvenanceAttributionLabel(props: Readonly<{ testID: string; lab
   );
 }
 
+// Senders already demanded by a mounted transcript, so every row a sender delivered shares one read.
+const demandedProvenanceSenders = new WeakMap<object, Set<string>>();
+
+/**
+ * The name of the Session that produced a message. An archived or never-opened sender is not held by
+ * a cold view, so the exact by-id owner is asked once per distinct sender for this transcript: no
+ * turns, no messages, and static/public transcripts never read.
+ */
+function useSessionProvenanceName(sourceSessionId: string, serverId?: string | null): string {
+  const transcript = useOptionalSessionTranscriptSource();
+  const source = useSessionDisplayNameSource(sourceSessionId, serverId);
+  const held = source !== null;
+  const homeServerId = serverId ?? transcript?.serverId ?? null;
+  React.useEffect(() => {
+    if (held || transcript?.kind !== 'app') return;
+    const demanded = demandedProvenanceSenders.get(transcript) ?? new Set<string>();
+    demandedProvenanceSenders.set(transcript, demanded);
+    const key = `${homeServerId ?? ''}\u0000${sourceSessionId}`;
+    if (demanded.has(key)) return;
+    demanded.add(key);
+    void sync.ensureSessionVisibleForMessageRoute(sourceSessionId, {
+      ...(homeServerId ? { serverId: homeServerId } : {}), hydrateMessages: false, includeTurnsProjection: false,
+    }).then((result) => {
+      // A transient failure may be asked again by a later row; an unreadable sender keeps the generic name.
+      if (result.kind === 'retryable_failure' || result.kind === 'awaiting_push') demanded.delete(key);
+    }, () => { demanded.delete(key); });
+  }, [held, homeServerId, sourceSessionId, transcript]);
+  return source ? getSessionName(source, serverId) : t('message.provenanceSession');
+}
+
 function SessionMessageProvenanceAttribution(props: Readonly<{
   messageId: string;
   sourceSessionId: string;
@@ -217,8 +298,7 @@ function SessionMessageProvenanceAttribution(props: Readonly<{
 }>) {
   // Only Session-produced messages subscribe, and only to the fields that can
   // change the source title. The transcript Home qualifies the source identity.
-  const source = useSessionDisplayNameSource(props.sourceSessionId, props.serverId);
-  const sourceName = source ? getSessionName(source, props.serverId) : t('message.provenanceSession');
+  const sourceName = useSessionProvenanceName(props.sourceSessionId, props.serverId);
   return (
     <MessageProvenanceAttributionLabel
       testID={`transcript-provenance-attribution:${props.messageId}`}
@@ -242,7 +322,7 @@ function AppWorkflowMessageProvenanceAttribution(props: WorkflowMessageProvenanc
   const serverId = props.serverId ?? transcriptSource.serverId;
   // The transcript owner batches missing facts. Each chip reads only its exact title and authored
   // ordinal; unrelated Runs/invocations never repaint the message. A host-stamped number wins.
-  const display = getStorage()(useShallow((state) => {
+  const display = useStorage(useShallow((state) => {
     const inScope = !serverId || Boolean(state.profileScope
       && areServerProfileIdentifiersEquivalent(state.profileScope.serverId, serverId));
     const run = inScope ? state.workflowRunsById[workflowRunStoreKey(props.runId)] : undefined;
@@ -298,6 +378,59 @@ export function WorkflowMessageProvenanceAttribution(props: WorkflowMessageProve
     />;
 }
 
+type DiscussionMessageProvenanceProps = Readonly<{
+  messageId: string;
+  discussionId: string;
+  /** The Session that delivered it; absent when the viewer did, so the Discussion alone is named. */
+  senderSessionId?: string | null;
+  serverId?: string | null;
+}>;
+
+/** "From <Discussion>", or "From <sender> · <Discussion>" when another Session delivered it. */
+function DiscussionProvenanceByline(props: Readonly<{ testID: string; senderName: string | null; discussion: string }>) {
+  return props.senderName === null
+    ? <MessageProvenanceAttributionLabel testID={props.testID} label={t('message.provenanceFrom', { source: props.discussion })} />
+    : <MessageProvenanceAttributionLabel testID={props.testID}
+      label={t('message.provenanceFrom', { source: props.senderName })} detail={props.discussion} />;
+}
+
+function useDiscussionProvenanceTitle(discussionId: string, serverId?: string | null): string {
+  const transcriptSource = useSessionTranscriptSource();
+  const homeServerId = serverId ?? transcriptSource.serverId;
+  const address = React.useMemo(() => homeServerId ? { serverId: homeServerId } : null, [homeServerId]);
+  const discussionIds = React.useMemo(() => [discussionId], [discussionId]);
+  // The shared Discussion repository names it; an unknown title keeps the generic origin.
+  return useDiscussionTitles({ address, discussionIds }).get(discussionId) ?? t('message.provenanceDiscussion');
+}
+
+function AppDiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenanceProps) {
+  const discussion = useDiscussionProvenanceTitle(props.discussionId, props.serverId);
+  return (
+    <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`} senderName={null} discussion={discussion} />
+  );
+}
+
+function AppSessionDiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenanceProps & Readonly<{ senderSessionId: string }>) {
+  const sender = useSessionProvenanceName(props.senderSessionId, props.serverId);
+  const discussion = useDiscussionProvenanceTitle(props.discussionId, props.serverId);
+  return (
+    <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`} senderName={sender} discussion={discussion} />
+  );
+}
+
+/** A Discussion-delivered input always names the Discussion it came from. */
+function DiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenanceProps) {
+  const source = useSessionTranscriptSource();
+  // Static/public transcripts never subscribe to private Account Discussions.
+  if (source.kind !== 'app') {
+    return <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`}
+      senderName={props.senderSessionId ? t('message.provenanceSession') : null} discussion={t('message.provenanceDiscussion')} />;
+  }
+  return props.senderSessionId
+    ? <AppSessionDiscussionMessageProvenanceAttribution {...props} senderSessionId={props.senderSessionId} />
+    : <AppDiscussionMessageProvenanceAttribution {...props} />;
+}
+
 function MessageProvenanceAttribution(props: Readonly<{ message: Message; serverId?: string | null }>) {
   const provenance = React.useMemo(() => props.message.kind === 'user-text'
     ? readSessionMessageProvenance(props.message.meta, 'stored')
@@ -306,6 +439,11 @@ function MessageProvenanceAttribution(props: Readonly<{ message: Message; server
   // independent: producer metadata never invents or suppresses a human actor.
   // Input the person typed (in the app, the CLI or by voice) or a host relayed carries no origin label;
   // only a producer that is not the person (a Workflow, an Automation, a Session, a plugin) is named.
+  const discussion = props.message.kind === 'user-text' ? readDiscussionInputOrigin(props.message.meta) : null;
+  if (discussion) {
+    return <DiscussionMessageProvenanceAttribution messageId={props.message.id}
+      discussionId={discussion.discussionId} senderSessionId={discussion.senderSessionId} serverId={props.serverId} />;
+  }
   if (!provenance || provenance.kind === 'host' || provenance.kind === 'happierApp'
     || provenance.kind === 'cli' || provenance.kind === 'voice') return null;
   if (provenance.kind === 'workflow_invocation') {
@@ -359,6 +497,30 @@ function buildMessageMarkdownRenderCacheKey(messageId: string, revision: number 
     ? Math.trunc(revision)
     : 'legacy';
   return `${messageId}:${normalizedRevision}`;
+}
+
+/**
+ * The quiet line under a message: its time, and for a spoken Voice turn what kind of turn it was
+ * ("Spoken · 10:12", "Spoken aloud"). A Voice turn keeps its marker at rest, even when times show
+ * only on hover.
+ */
+function resolveMessageMetaText(input: Readonly<{
+  showTimestamp: boolean;
+  createdAt: number;
+  voiceTurnRole: 'user' | 'assistant' | null;
+  meta: unknown;
+}>): string | null {
+  const time = input.showTimestamp ? formatTranscriptMessageTimestamp(input.createdAt) : null;
+  if (!input.voiceTurnRole) return time;
+  const envelope = parseHappierMetaEnvelope(input.meta);
+  const schema = envelope?.kind === 'voice_agent_turn.v1' ? VoiceAgentTurnV1Schema
+    : envelope?.kind === 'conversation_turn.v1' ? ConversationTurnV1Schema : null;
+  const parsed = schema?.safeParse(envelope?.payload);
+  const deviceDisplayName = parsed?.success ? parsed.data.deviceDisplayName?.trim() : null;
+  const marker = t(input.voiceTurnRole === 'user' ? 'voiceMoments.spokenTurn'
+    : deviceDisplayName ? 'voicePresence.title' : 'voiceMoments.spokenAloud');
+  const provenance = deviceDisplayName ? `${marker} · ${deviceDisplayName}` : marker;
+  return time ? `${provenance} · ${time}` : provenance;
 }
 
 function resolveMessageTimestampPresentation(input: {
@@ -448,7 +610,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
   // active at first evaluation.
   const messageContentMaxWidthStyle = useLayoutMaxWidthStyle();
   const messageContentStyle = React.useMemo(
-    () => [styles.messageContent, messageContentMaxWidthStyle],
+    () => [styles.messageContainer, messageContentMaxWidthStyle],
     [messageContentMaxWidthStyle],
   );
   // Recognized returns use the quote even when the host delivered the input.
@@ -462,15 +624,16 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     props.messageDisplayCommon.debugInformationEnabled,
   ) === 'hidden') return null;
   const isHostFollowInput = props.message.kind === 'user-text' && isHostAuthoredInputMeta(props.message.meta);
-  // Follow's admitted model prompt remains in storage for the agent. Its exact
-  // delivery facts and cards own the person-visible notice, never prompt prose.
+  // An exact correlated card already presents this source. Otherwise keep the
+  // admitted source visible, even when historical acceptance is unknown.
   if (props.message.kind === 'user-text' && !returnedAnswer
-    && readHostFollowInputMeta(props.message.meta) && !props.hostWakeCount) return null;
+    && readHostFollowInputMeta(props.message.meta) && !props.hostWakeCount
+    && props.message.localId && props.toolRouteCommon.followWorkerCardsByInputLocalId?.has(props.message.localId)) return null;
   return (
-    <View style={styles.messageContainer} renderToHardwareTextureAndroid={true}>
-      <View style={messageContentStyle}>
+    <View style={messageContentStyle} renderToHardwareTextureAndroid={true}>
         <RecoveredHistoryIndicator message={props.message} />
-        {props.message.kind === 'user-text' && !isHostFollowInput && (
+        {/* A relayed Discussion message is written by the host's Account; its Discussion names the origin. */}
+        {props.message.kind === 'user-text' && !isHostFollowInput && !readHostDiscussionInputMeta(props.message.meta) && (
           <SessionMessageAccountByline
             messageId={props.message.id}
             actor={props.message.accountActor}
@@ -488,6 +651,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
           returnedAnswer={returnedAnswer}
           metadata={props.metadata}
           sessionId={props.sessionId}
+          serverId={resolveTranscriptMessageServerId(props.sessionId, props.serverId, props.forkCommon.sessionForkSupportSource?.serverId)}
           layoutContext={props.layoutContext ?? 'transcript'}
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           approvalRequests={props.approvalRequests}
@@ -511,10 +675,30 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
           toolChromeCommon={props.toolChromeCommon}
           toolRouteCommon={props.toolRouteCommon}
         />
-      </View>
     </View>
   );
 });
+
+function HostOnboardingNotice(props: Readonly<{
+  message: UserTextMessage; sessionId: string; serverId?: string | null; canSendMessages: boolean;
+}>) {
+  const source = useSessionTranscriptSource();
+  const canSend = source.useInteraction().canSendMessages && props.canSendMessages && source.actions !== null;
+  const facts = readSessionHostOnboardingPresentationV1(props.message.meta);
+  const displayText = readableMessageText(props.message.text, props.message.meta);
+  return <View style={styles.hostOnboarding}>
+    <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} displayText={displayText} />
+    {facts?.firstTask ? <View style={styles.hostOnboardingTask}>
+      <RoundButton testID="bot-template-first-task-chip" title={facts.firstTask} titleNumberOfLines="complete" style={styles.hostOnboardingTaskChip} size="small" display="secondary" disabled={!canSend}
+        onPress={() => {
+          if (!canSend || !source.actions || !facts.firstTask) return;
+          fireAndForget(source.actions.submitMessage(facts.firstTask, { callerSurface: 'message_option' })
+            .catch(error => { Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSendMessage')); }),
+          { tag: 'MessageView.firstTask' });
+        }} />
+    </View> : null}
+  </View>;
+}
 
 // RenderBlock function that dispatches to the correct component based on message kind
 function RenderBlock(props: {
@@ -551,10 +735,28 @@ function RenderBlock(props: {
   switch (props.message.kind) {
     case 'user-text':
       if (props.isHostFollowInput && !props.returnedAnswer) {
-        if (readHostFollowInputMeta(props.message.meta)) {
-          return props.hostWakeCount ? <TranscriptHostWakeNotice count={props.hostWakeCount} /> : null;
+        if (isHostOnboardingInputMeta(props.message.meta)) {
+          return <HostOnboardingNotice message={props.message} sessionId={props.sessionId} serverId={props.serverId}
+            canSendMessages={props.interaction.canSendMessages === true} />;
         }
-        return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
+        const followInput = readHostFollowInputMeta(props.message.meta);
+        if (followInput) {
+          return <>
+            {props.hostWakeCount ? <TranscriptHostWakeNotice count={props.hostWakeCount} /> : null}
+            <TranscriptFollowSourceNotice followInput={followInput} sessionId={props.sessionId}
+              serverId={props.serverId} messageId={props.message.id} createdAt={props.message.createdAt} />
+          </>;
+        }
+        const receipt = readApprovalResultReceipt(props.message);
+        if (receipt && 'workflowTriggerResult' in receipt && receipt.workflowTriggerResult !== undefined) {
+          const draft = readSavedAutomationDraft(receipt.workflowTriggerResult);
+          if (draft) return <SavedAutomationDraft draft={draft} serverId={props.serverId ?? undefined} />;
+        }
+        const request = receipt ? selectDeliveredTranscriptApprovalRequest(props.approvalRequests, receipt.artifactId) : undefined;
+        return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
+          displayText={receipt?.text}
+          declinedCheckRunId={receipt?.status === 'rejected' && request ? readDeclinedApprovalCheckRunId(request.approval) : null}
+          approvalReceipt={request && presentsSettledPetImportApproval(request.approval) ? request : undefined} />;
       }
       return (
         <UserTextBlock
@@ -676,28 +878,61 @@ function TranscriptTextNoticeRow(props: Readonly<{
   sessionId: string;
   serverId?: string | null;
   tone?: 'failure';
+  displayText?: string;
+  approvalReceipt?: OpenApprovalArtifactForSession;
+  declinedCheckRunId?: string | null;
 }>) {
   const transcriptSource = useSessionTranscriptSource();
   const find = useTranscriptFindRow(props.message.id);
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
-  const event = React.useMemo<AgentEvent>(() => ({ type: 'message', message: props.message.text }), [props.message.text]);
+  const repeatCount = useTranscriptRuntimeIssueRepeatCount(props.message.id);
+  // The row reads what Find and copy read: the display owner's text (a decided approval reads as its receipt).
+  const messageText = props.displayText ?? resolveTranscriptMessageDisplayText(props.message).text ?? '';
+  // One row stands for a run of identical failures; the suffix keeps Find's ranges over the text intact.
+  const displayText = repeatCount === null ? messageText
+    : `${messageText} · ${t('session.transcriptFailureRepeated', { count: repeatCount })}`;
+  const event = React.useMemo<AgentEvent>(() => ({ type: 'message', message: displayText }), [displayText]);
+  const sessionAddress = transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null;
+  // A refused Team credential or a missing native Agent sign-in adds its recovery under the shared display text; Find and copy keep that text.
+  const runtimeIssue = props.tone === 'failure' && props.message.kind === 'agent-text' ? readRuntimeIssueMessageMeta(props.message.meta) : null;
+  const recovery = runtimeIssue?.source === 'team_credential'
+    ? <TeamCredentialDenialRecovery issue={runtimeIssue} address={sessionAddress} />
+    : runtimeIssue?.source === 'auth_error' ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : runtimeIssue?.failureCause?.phase === 'turn' ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress} /> : null;
+  // A start failure is said once, by the composer notice (with its action and Details) while it stands;
+  // the row reads as history once the Session recovers.
+  const statedByStartFailureNotice = useSessionSelector(props.sessionId, props.serverId, (session) => (
+    runtimeIssue !== null && session !== null && isRuntimeIssueStatedByStartFailureNotice(runtimeIssue, {
+      issue: session.lastRuntimeIssue, sessionActive: session.active === true,
+    })));
+  if (statedByStartFailureNotice) return null;
   return (
     <TranscriptJumpAttention
-      sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
+      sessionAddress={sessionAddress}
       routeMessageId={buildMessageRouteId(props.message)}
       seq={resolveTranscriptMessageSeq(props.message)}
       radius={TRANSCRIPT_EVENT_ROW_HIGHLIGHT_RADIUS}
       style={styles.eventHighlightSurface}
     >
-      <TranscriptEventRow
-        event={event}
-        tone={props.tone}
-        findSourceRanges={findSourceRanges}
-        messageId={props.message.id}
-        sessionId={props.sessionId}
-        serverId={props.serverId}
-        createdAt={props.message.createdAt}
-      />
+      {props.approvalReceipt ? (
+        <ApprovalPromptCard chrome="inline" artifact={props.approvalReceipt.artifact} approval={props.approvalReceipt.approval}
+          sessionId={props.sessionId} />
+      ) : props.tone === 'failure' ? (
+        // Every typed failure keeps its raw cause one press away (Details), under any recovery it offers.
+        <TranscriptFailureNotice text={displayText} findSourceRanges={findSourceRanges} issue={runtimeIssue} recovery={recovery} />
+      ) : (
+        <TranscriptEventRow
+          event={event}
+          findSourceRanges={findSourceRanges}
+          messageId={props.message.id}
+          sessionId={props.sessionId}
+          serverId={props.serverId}
+          createdAt={props.message.createdAt}
+          footer={props.declinedCheckRunId ? <ApprovalCheckRunLink
+            runId={props.declinedCheckRunId} serverId={props.serverId ?? transcriptSource.serverId}
+            onOpenRoute={transcriptSource.navigate} testID="transcript-approval-result-open-run"
+          /> : undefined}
+        />
+      )}
     </TranscriptJumpAttention>
   );
 }
@@ -722,16 +957,20 @@ function UserTextBlock(props: {
   isForkAllowed: () => boolean;
   messageDisplayCommon: TranscriptMessageDisplayCommon;
 }) {
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const find = useTranscriptFindRow(props.message.id);
   const findActive = useTranscriptFindActive();
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
   const { isHovered: isMessageHovered, hoverProps } = useRowActionHoverHost();
-  const [isCopyButtonHovered, setIsCopyButtonHovered] = React.useState(false);
   const [isActionRowFocused, setIsActionRowFocused] = React.useState(false);
   const handleActionsFocus = React.useCallback(() => setIsActionRowFocused(true), []);
   const handleActionsBlur = React.useCallback(() => setIsActionRowFocused(false), []);
   const isWeb = Platform.OS === 'web';
 	  const transcriptSource = useSessionTranscriptSource();
+  const cursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
+    ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, [transcriptSource.sessionId, transcriptSource.serverId, props.sessionId]);
+  const cursorFocused = useTranscriptMessageCursorFocused(cursorAddress, buildMessageRouteId(props.message));
+  const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
 	  const isDiscarded = isCommittedMessageDiscarded(props.metadata, props.message.localId);
   const { onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAttachmentPath } = useTranscriptFileLinks({
@@ -748,23 +987,22 @@ function UserTextBlock(props: {
   // An answer another session returned here is quoted as information, not drawn as the person's bubble.
   const returnedAnswer = props.returnedAnswer;
 
+  // Outside evidence delivered to the agent (a PR update, a CI failure) is drawn from its structured metadata
+  // (D-I12), as a standalone card instead of the rendered prompt in a bubble.
+  const forgeEvidence = React.useMemo(() => readSessionInputForgeEvidenceV1(props.message.meta), [props.message.meta]);
   // Row-local hover/focus state must not re-admit the message's structured content.
-  const structuredNode = React.useMemo(() => renderStructuredMessage({
+  const structuredNode = React.useMemo(() => forgeEvidence !== null
+    ? <ForgeEvidenceInputCard evidence={forgeEvidence} testID={`transcript-forge-evidence:${props.message.id}`} sessionId={props.sessionId} serverId={props.serverId} />
+    : renderStructuredMessage({
 	    message: props.message,
 	    sessionId: props.sessionId,
         serverId: props.serverId,
         interaction: props.interaction,
 	    onJumpToAnchor: handleJumpToAnchor,
 	    debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
-	  }), [props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
+	  }), [forgeEvidence, props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
     props.messageDisplayCommon.debugInformationEnabled]);
-  const sessionMediaMeta = React.useMemo(() => {
-    const primaryEnvelope = parseHappierMetaEnvelope(props.message.meta);
-    const envelope = primaryEnvelope?.kind === 'session_media.v1'
-      ? primaryEnvelope
-      : parseHappierMetaEnvelope(props.message.meta, 'happierMedia');
-    return parseSessionMediaMessageMeta(envelope);
-  }, [props.message.meta]);
+  const sessionMediaMeta = React.useMemo(() => readTranscriptSessionMediaMeta(props.message.meta), [props.message.meta]);
   const isStructuredOnly = structuredNode != null;
 
   const attachmentsMeta = React.useMemo(() => readTranscriptAttachmentsMeta(props.message.meta), [props.message.meta]);
@@ -783,18 +1021,30 @@ function UserTextBlock(props: {
   const unsupportedContentText = messageDisplay.unsupportedContentText;
   const markdownText = messageDisplay.text;
   const renderedMarkdownText = markdownText ?? props.message.displayText ?? props.message.text;
+  const passageSource = React.useMemo(() => resolveTranscriptPassageSource({ message: props.message,
+    sessionId: props.sessionId, serverId: props.serverId ?? transcriptSource.serverId,
+    canSendMessages: transcriptSource.kind === 'app' && props.canSendMessages && sourceCanSendMessages,
+    historical: props.historical, discarded: isDiscarded, structured: isStructuredOnly || unsupportedContentMeta != null,
+    text: renderedMarkdownText,
+  }), [props.message, props.sessionId, props.serverId, transcriptSource.serverId, transcriptSource.kind,
+    props.canSendMessages, sourceCanSendMessages, props.historical, isDiscarded, isStructuredOnly, unsupportedContentMeta, renderedMarkdownText]);
 
-  // One projection for both branches (D-6). Sessions come only from the envelope (INV-5);
-  // files additionally keep the permanent text scan (D-5).
+  const nicknameTargets = useTranscriptNicknameTargets();
   const structuredReferenceProjection = useMessageStructuredReferences({
+    message: props.message,
     meta: props.message.meta,
     text: renderedMarkdownText,
+    ownSessionId: props.sessionId,
+    nicknameTargets,
   });
+  const userFindRanges = React.useMemo(() => structuredReferenceProjection.projectFindRange
+    ? findSourceRanges?.map(structuredReferenceProjection.projectFindRange)
+    : findSourceRanges, [findSourceRanges, structuredReferenceProjection]);
   const structuredReferences = structuredReferenceProjection.row;
   const composerAttachments = useMessageComposerAttachments(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline);
   // D5: a message composed with inline references shows its pictures numbered above the text and
   // its chips in place; a legacy (0.2) message keeps today's composition.
-  const inlineComposition = structuredReferenceProjection.inline.size > 0
+  const inlineComposition = (structuredReferenceProjection.hasAuthoredInline ?? structuredReferenceProjection.inline.size > 0)
     || (attachmentsMeta?.attachments.some((attachment) => attachment.id !== undefined) ?? false);
   const inlinePictureKeys = React.useMemo(() => [
     ...(attachmentsMeta?.attachments ?? []).map((attachment) => ({ path: attachment.path, numberKey: attachment.id ?? attachment.path })),
@@ -823,13 +1073,13 @@ function UserTextBlock(props: {
     })(), { tag: 'MessageView.handleOptionPress.userMessage' });
   }, [props.canSendMessages, props.sessionId, sourceCanSendMessages, transcriptSource.actions]);
   const handleOptionLongPress = React.useCallback<OptionLongPressHandler>(async (option) => {
-    const ok = await setClipboardStringSafe(option.title);
+    const ok = await writeClipboard(option.title);
     if (!ok) {
       Modal.alert(t('common.error'), t('items.failedToCopyToClipboard'));
       return false;
     }
     return true;
-  }, []);
+  }, [writeClipboard]);
 
   const selectableMessage = React.useMemo(() => {
     if (isDiscarded) return null;
@@ -852,13 +1102,17 @@ function UserTextBlock(props: {
     pins: props.messagePins ?? [],
     pinActionEnabled: props.messageDisplayCommon.transcriptMessagePinActionEnabled,
   }), [props.message, props.messagePins, props.sessionId, props.messageDisplayCommon.transcriptMessagePinActionEnabled]);
+  const coarsePrimaryPointer = useCoarsePrimaryPointer();
+  // A touch host (native, coarse-pointer web) opens this message's timestamp and actions by tap or long-press.
+  const touchRevealKey = Platform.OS !== 'web' || coarsePrimaryPointer ? props.message.id : null;
+  const touchOpened = useTranscriptRowTouchOpened(props.message.id);
   const rowActionVisibilityInput = {
     platformOS: Platform.OS,
     isRowHovered: isMessageHovered,
-    isActionHovered: isCopyButtonHovered,
-    isRowFocused: isActionRowFocused,
-    coarsePrimaryPointer: readCoarsePrimaryPointer(),
+    isRowFocused: isActionRowFocused || cursorFocused,
+    coarsePrimaryPointer,
     selectionModeActive: selectionModeActionsVisible,
+    touchOpened,
   } as const;
   const hasPinButton = props.onToggleMessagePin != null && messagePinAvailability.status === 'available';
   const showMessageActions = shouldShowTranscriptRowActions(rowActionVisibilityInput);
@@ -872,9 +1126,14 @@ function UserTextBlock(props: {
     isWeb,
     showActions: showMessageActions,
   });
-  const timestampText = timestampPresentation.showTimestamp
-    ? formatTranscriptMessageTimestamp(props.message.createdAt)
-    : null;
+  const timestampText = resolveMessageMetaText({
+    showTimestamp: timestampPresentation.showTimestamp,
+    createdAt: props.message.createdAt,
+    voiceTurnRole: messageDisplay.isVoiceAgentTurn ? 'user' : null,
+    meta: props.message.meta,
+  });
+  // A Voice turn's marker carries the Voice planet, as the conversation's other Voice lines do.
+  const timestampGlyph = messageDisplay.isVoiceAgentTurn ? 'planet' as const : undefined;
 
 
   if (isVoiceAgentTurn && (markdownText == null || markdownText.trim().length === 0)) {
@@ -892,11 +1151,11 @@ function UserTextBlock(props: {
       settings={props.messageDisplayCommon} rollbackAction={props.rollbackAction}
       messagePins={props.messagePins} onToggleMessagePin={props.onToggleMessagePin}
       showActions={showMessageActions} showPinAction={showPinButton}
-      timestampText={timestampText} invertTimestampAndActions={timestampPresentation.invertTimestampAndActions}
+      timestampText={timestampText} timestampGlyph={timestampGlyph} invertTimestampAndActions={timestampPresentation.invertTimestampAndActions}
       onActionsFocus={handleActionsFocus} onActionsBlur={handleActionsBlur}
-      onActionHoverIn={isWeb ? () => setIsCopyButtonHovered(true) : undefined}
-      onActionHoverOut={isWeb ? () => setIsCopyButtonHovered(false) : undefined}
       hoverProps={hoverProps}
+      touchRevealKey={touchRevealKey}
+      cursorFocused={cursorFocused}
 >
       {(actionsRow) => (
         <View
@@ -904,20 +1163,20 @@ function UserTextBlock(props: {
           style={[styles.structuredUserMessageContainer, props.historical ? styles.historicalMessageContainer : null]}
         >
           {selectionEnabled && selectableMessage ? (
-            <View style={styles.messageSelectionCheckboxSlot}>
-              <MessageSelectionCheckbox
-                messageId={props.message.id}
-                role={selectableMessage.role}
-                previewText={selectableMessage.text}
-                testID={`transcript-message-select-checkbox:${props.message.id}`}
-              />
-            </View>
+            <MessageSelectionCheckbox
+              messageId={props.message.id}
+              role={selectableMessage.role}
+              previewText={selectableMessage.text}
+              testID={`transcript-message-select-checkbox:${props.message.id}`}
+              edge="inset"
+            />
           ) : null}
           <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
             routeMessageId={buildMessageRouteId(props.message)}
             seq={resolveTranscriptMessageSeq(props.message)}
             radius={TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS}
+            cursorFocused={cursorFocused}
             style={styles.structuredUserMessageContent}
           >
             {structuredNode}
@@ -996,7 +1255,11 @@ function UserTextBlock(props: {
   );
   const bubbleContent = (
           <>
-            <MarkdownView codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])} markdown={renderedMarkdownText} findActive={findActive} findSourceRanges={findSourceRanges} renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)} onOptionPress={handleOptionPress} onOptionLongPress={handleOptionLongPress} onLinkPress={handleMarkdownLinkPress} selectable={true} profile="transcript" textStyle={styles.transcriptMarkdownText} inlineReferences={inlineReferences} />
+            <TranscriptPassageMarkdownView passageSource={passageSource} destinationSessionId={props.sessionId}
+                codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])} markdown={structuredReferenceProjection.markdown ?? renderedMarkdownText}
+                findActive={findActive} findSourceRanges={userFindRanges} renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
+                onOptionPress={handleOptionPress} onOptionLongPress={handleOptionLongPress} onLinkPress={handleMarkdownLinkPress}
+                selectable profile="user" textStyle={transcriptTextStyle} inlineReferences={inlineReferences} />
             {inlineComposition ? null : bubblePictures}
             {nonImageAttachments.length > 0 ? (
               <AttachmentsMessageRow
@@ -1032,11 +1295,11 @@ function UserTextBlock(props: {
       settings={props.messageDisplayCommon} rollbackAction={props.rollbackAction}
       messagePins={props.messagePins} onToggleMessagePin={props.onToggleMessagePin}
       showActions={showMessageActions} showPinAction={showPinButton}
-      timestampText={timestampText} invertTimestampAndActions={timestampPresentation.invertTimestampAndActions}
+      timestampText={timestampText} timestampGlyph={timestampGlyph} invertTimestampAndActions={timestampPresentation.invertTimestampAndActions}
       onActionsFocus={handleActionsFocus} onActionsBlur={handleActionsBlur}
-      onActionHoverIn={isWeb ? () => setIsCopyButtonHovered(true) : undefined}
-      onActionHoverOut={isWeb ? () => setIsCopyButtonHovered(false) : undefined}
       hoverProps={hoverProps}
+      touchRevealKey={touchRevealKey}
+      cursorFocused={cursorFocused}
 >
       {(actionsRow) => (
       <View
@@ -1044,14 +1307,14 @@ function UserTextBlock(props: {
         style={[styles.userMessageContainer, props.historical ? styles.historicalMessageContainer : null]}
       >
         {selectionEnabled && selectableMessage ? (
-          <View style={styles.messageSelectionCheckboxSlot}>
-            <MessageSelectionCheckbox
-              messageId={props.message.id}
-              role={selectableMessage.role}
-              previewText={selectableMessage.text}
-              testID={`transcript-message-select-checkbox:${props.message.id}`}
-            />
-          </View>
+          <MessageSelectionCheckbox
+            messageId={props.message.id}
+            role={selectableMessage.role}
+            previewText={selectableMessage.text}
+            testID={`transcript-message-select-checkbox:${props.message.id}`}
+            edge="inset"
+            inBubble={returnedAnswer == null}
+          />
         ) : null}
         <View
           style={styles.userMessageWrapper}
@@ -1068,7 +1331,7 @@ function UserTextBlock(props: {
           ) : null}
           <UserMessageBubble
             discarded={isDiscarded}
-            attention={{ sessionAddress: transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message), radius: TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS }}
+            attention={{ sessionAddress: transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message), radius: TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS, cursorFocused }}
           >
             {bubbleContent}
           </UserMessageBubble>
@@ -1079,6 +1342,35 @@ function UserTextBlock(props: {
       </View>
     )}
     </CommittedMessageActions>
+  );
+}
+
+/** The one part of an agent row that follows its streamed text; the row draws the message it holds. */
+function AgentStreamedText(props: Readonly<{
+  message: AgentTextMessage;
+  sessionId: string;
+  resolveMarkdown: (message: AgentTextMessage) => string;
+  hidePartialOutput: boolean;
+  streamedMessageRef: React.MutableRefObject<AgentTextMessage | null>;
+  enabled: boolean;
+  settleDelayMs: number;
+  onStreamingChange: (streaming: boolean) => void;
+  children: (streaming: Parameters<React.ComponentProps<typeof StreamingTextContent>['children']>[0], markdown: string) => React.ReactNode;
+}>) {
+  const message = useStreamedAgentMessage(props.message, props.sessionId);
+  const markdown = React.useMemo(() => props.resolveMarkdown(message), [message, props.resolveMarkdown]);
+  React.useLayoutEffect(() => {
+    props.streamedMessageRef.current = message;
+  }, [message, props.streamedMessageRef]);
+  return (
+    <StreamingTextContent
+      enabled={props.enabled}
+      targetText={props.hidePartialOutput ? '...' : markdown}
+      settleDelayMs={props.settleDelayMs}
+      onStreamingChange={props.onStreamingChange}
+    >
+      {(streaming) => props.children(streaming, markdown)}
+    </StreamingTextContent>
   );
 }
 
@@ -1105,21 +1397,26 @@ function AgentTextBlock(props: {
   messageDisplayCommon: TranscriptMessageDisplayCommon;
   toolDisplaySettings?: ToolViewDisplaySettings;
 }) {
+  const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const find = useTranscriptFindRow(props.message.id);
   const findActive = useTranscriptFindActive();
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
   const findRevealId = find?.reveal?.blockId === 'text' ? find.reveal.requestId : undefined;
   React.useEffect(() => {
-    if (findRevealId !== undefined && props.message.isThinking) props.onThinkingExpandedChange?.(true);
-  }, [findRevealId, props.message.isThinking, props.onThinkingExpandedChange]);
+    if (findRevealId !== undefined && props.message.isThinking) setThinkingExpandedRef.current(true);
+  }, [findRevealId, props.message.isThinking]);
+  const setThinkingExpandedRef = React.useRef<(next: boolean) => void>(() => {});
   const { isHovered: isMessageHovered, hoverProps } = useRowActionHoverHost();
-  const [isCopyButtonHovered, setIsCopyButtonHovered] = React.useState(false);
   const [isActionRowFocused, setIsActionRowFocused] = React.useState(false);
   const handleActionsFocus = React.useCallback(() => setIsActionRowFocused(true), []);
   const handleActionsBlur = React.useCallback(() => setIsActionRowFocused(false), []);
   const isWeb = Platform.OS === 'web';
   const fallbackTextSelectable = shouldEnableFallbackTextNativeSelection(Platform.OS);
 	  const transcriptSource = useSessionTranscriptSource();
+  const cursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
+    ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, [transcriptSource.sessionId, transcriptSource.serverId, props.sessionId]);
+  const cursorFocused = useTranscriptMessageCursorFocused(cursorAddress, buildMessageRouteId(props.message));
+  const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
   const { onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAgentSessionMediaPath } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.serverId, canOpenFiles: props.canOpenFiles,
@@ -1130,6 +1427,13 @@ function AgentTextBlock(props: {
     debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
     thinkingDisplayMode: props.messageDisplayCommon.sessionThinkingDisplayMode,
   }), [props.message, props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.sessionThinkingDisplayMode]);
+  // While the message streams the row holds it (`holdsStreamedAgentTextDelta`): the text leaf follows the
+  // streamed text, and Copy reads the message that leaf last drew.
+  const resolveMarkdown = React.useCallback((message: AgentTextMessage) => resolveTranscriptMessageDisplayText(message, {
+    debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
+    thinkingDisplayMode: props.messageDisplayCommon.sessionThinkingDisplayMode,
+  }).text ?? message.text, [props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.sessionThinkingDisplayMode]);
+  const streamedMessageRef = React.useRef<AgentTextMessage | null>(null);
   const {
     sessionThinkingDisplayMode,
     sessionThinkingInlineChrome,
@@ -1171,16 +1475,22 @@ function AgentTextBlock(props: {
     if (cleaned.length <= 120) return cleaned;
     return cleaned.slice(0, 117) + '…';
   };
-  const selectableMessage = (() => {
+  const resolveSelectableText = (message: AgentTextMessage) => {
     const base = resolveSelectableMessageText({
-      message: props.message,
+      message,
       isStructuredOnly,
       hasAttachmentBlockToStrip: false,
     });
     return base && agentUnsupportedContentText != null ? { ...base, text: agentUnsupportedContentText } : base;
-  })();
+  };
+  const selectableMessage = resolveSelectableText(props.message);
   const selectionEnabled = props.messageDisplayCommon.transcriptMessageSelectionEnabled === true && selectableMessage != null;
   const copyText = selectableMessage?.text ?? (isStructuredOnly ? props.message.text : markdown);
+  const readCopyText = () => {
+    const streamed = streamedMessageRef.current;
+    if (streamed === null || streamed === props.message || streamed.id !== props.message.id) return copyText;
+    return resolveSelectableText(streamed)?.text ?? (isStructuredOnly ? streamed.text : resolveMarkdown(streamed));
+  };
   const handleOptionPress = React.useCallback((option: Option) => {
     fireAndForget((async () => {
       try {
@@ -1196,14 +1506,34 @@ function AgentTextBlock(props: {
       }
     })(), { tag: 'MessageView.handleOptionPress.agentMessage' });
   }, [props.canSendMessages, props.sessionId, sourceCanSendMessages, transcriptSource.actions]);
+  const hideSuggestedRepliesAfterReplyRaw = props.messageDisplayCommon.transcriptHideSuggestedRepliesAfterReply;
+  const hideSuggestedRepliesAfterReply = props.historical !== true && (
+    typeof hideSuggestedRepliesAfterReplyRaw === 'boolean'
+      ? hideSuggestedRepliesAfterReplyRaw
+      : settingsDefaults.transcriptHideSuggestedRepliesAfterReply
+  );
+  // The options stay in the message text; answering only hides their buttons, so turning the
+  // setting off brings every set back.
+  const suggestedRepliesAnswered = useIsFollowedByUserTextMessage(
+    props.sessionId,
+    props.message,
+    hideSuggestedRepliesAfterReply && mayHaveSuggestedReplies(props.message),
+  );
+  const suggestedRepliesMessageId = props.message.id;
+  const suggestedRepliesCreatedAt = props.message.createdAt;
+  const frameSuggestedReplies = React.useCallback<MarkdownInteractiveOptionsFrame>((options) => (
+    <TranscriptCollapsible id={`suggested-replies:${suggestedRepliesMessageId}`} createdAt={suggestedRepliesCreatedAt} expanded={!suggestedRepliesAnswered}>
+      {options}
+    </TranscriptCollapsible>
+  ), [suggestedRepliesAnswered, suggestedRepliesCreatedAt, suggestedRepliesMessageId]);
   const handleOptionLongPress = React.useCallback<OptionLongPressHandler>(async (option) => {
-    const ok = await setClipboardStringSafe(option.title);
+    const ok = await writeClipboard(option.title);
     if (!ok) {
       Modal.alert(t('common.error'), t('items.failedToCopyToClipboard'));
       return false;
     }
     return true;
-  }, []);
+  }, [writeClipboard]);
 
   const selectionRow = useOptionalTranscriptSelectionRow(props.message.id);
   const selectionModeActionsVisible = selectionEnabled && selectionRow.isSelectionMode;
@@ -1217,13 +1547,17 @@ function AgentTextBlock(props: {
     pins: props.messagePins ?? [],
     pinActionEnabled: props.messageDisplayCommon.transcriptMessagePinActionEnabled,
   }), [props.message, props.messagePins, props.sessionId, props.messageDisplayCommon.transcriptMessagePinActionEnabled]);
+  const coarsePrimaryPointer = useCoarsePrimaryPointer();
+  // A touch host (native, coarse-pointer web) opens this message's timestamp and actions by tap or long-press.
+  const touchRevealKey = Platform.OS !== 'web' || coarsePrimaryPointer ? props.message.id : null;
+  const touchOpened = useTranscriptRowTouchOpened(props.message.id);
   const rowActionVisibilityInput = {
     platformOS: Platform.OS,
     isRowHovered: isMessageHovered,
-    isActionHovered: isCopyButtonHovered,
-    isRowFocused: isActionRowFocused,
-    coarsePrimaryPointer: readCoarsePrimaryPointer(),
+    isRowFocused: isActionRowFocused || cursorFocused,
+    coarsePrimaryPointer,
     selectionModeActive: selectionModeActionsVisible,
+    touchOpened,
   } as const;
   const hasPinButton = props.onToggleMessagePin != null && messagePinAvailability.status === 'available';
   const showMessageActions = shouldShowTranscriptRowActions(rowActionVisibilityInput);
@@ -1236,14 +1570,31 @@ function AgentTextBlock(props: {
     isWeb,
     showActions: showMessageActions,
   });
-  const timestampText = timestampPresentation.showTimestamp
-    ? formatTranscriptMessageTimestamp(props.message.createdAt)
-    : null;
+  const timestampText = resolveMessageMetaText({
+    showTimestamp: timestampPresentation.showTimestamp,
+    createdAt: props.message.createdAt,
+    voiceTurnRole: messageDisplay.isVoiceAgentTurn ? 'assistant' : null,
+    meta: props.message.meta,
+  });
+  // A Voice turn's marker carries the Voice planet, as the conversation's other Voice lines do.
+  const timestampGlyph = messageDisplay.isVoiceAgentTurn ? 'planet' as const : undefined;
 
   const renderThinkingAsToolCard = props.message.isThinking && sessionThinkingDisplayMode === 'tool';
   const renderThinkingInline = props.message.isThinking === true && !renderThinkingAsToolCard;
     const normalizedThinkingInlinePresentation: 'full' | 'summary' =
       sessionThinkingInlinePresentation === 'full' ? 'full' : 'summary';
+  // The thought's open state: the list's when it owns it, this row's otherwise. A folded thought is one line with no
+  // action row, so it joins its run (`transcriptRowRhythm.ts`); opening it brings back its actions and band (#996).
+  const [ownThinkingExpanded, setOwnThinkingExpanded] = React.useState(normalizedThinkingInlinePresentation === 'full');
+  const thinkingExpanded = props.thinkingExpanded ?? ownThinkingExpanded;
+  const setThinkingExpanded = props.onThinkingExpandedChange ?? setOwnThinkingExpanded;
+  setThinkingExpandedRef.current = setThinkingExpanded;
+  const thinkingFolded = renderThinkingInline && !thinkingExpanded;
+  const thinkingFold = resolveThinkingFoldPresentation({
+    density: props.messageDisplayCommon.transcriptDensity ?? 'full',
+    streaming: props.activeThinkingMessageId === props.message.id,
+    message: props.message,
+  });
     const normalizedThinkingInlineChrome: 'plain' | 'card' =
       sessionThinkingInlineChrome === 'plain' ? 'plain' : 'card';
   const thinkingMarkdownTextStyle =
@@ -1283,8 +1634,6 @@ function AgentTextBlock(props: {
       transcriptStreamingPartialOutputEnabled !== true &&
       shouldRenderActiveStreamSegmentPlain;
 
-  const renderText = shouldHidePartialStreamingOutput ? '...' : markdown;
-
   // Thinking text streams append-only exactly like assistant text and shares
   // the one pacer instance; only the render-path swap below stays
   // assistant-only (thinking keeps its own renderers).
@@ -1296,23 +1645,25 @@ function AgentTextBlock(props: {
       isStructuredOnly !== true &&
       props.message.peer === undefined &&
       (streamSegmentMeta ? streamSegmentAssistantStreaming === true : true);
-  const streaming = useStreamingTextSmoothing({
-      enabled: streamingSmoothingEligible,
-      targetText: renderText,
-      settleDelayMs: transcriptStreamingSettleDelayMs,
-  });
-  const thinkingRenderMarkdown =
-      props.message.isThinking === true && streamingSmoothingEligible ? streaming.displayText : markdown;
-  const thinkingStreamingActive =
-      props.message.isThinking === true && streamingSmoothingEligible && streaming.isStreaming;
+  // Only the pacer's streaming transitions affect row accessibility and passage admission.
+  // Its changing text stays in StreamingTextContent, below the row's chrome.
+  const [streamingActive, setStreamingActive] = React.useState(false);
   const shouldRenderStreamingPlain =
-      shouldRenderActiveStreamSegmentPlain || (props.message.isThinking !== true && streaming.isStreaming);
+      shouldRenderActiveStreamSegmentPlain || (props.message.isThinking !== true && streamingActive);
   const shouldRenderStreamingMarkdown =
       shouldRenderStreamingPlain && transcriptStreamingMarkdownRenderingEnabled === true;
+  const passageDiscarded = isCommittedMessageDiscarded(props.metadata, props.message.localId);
+  const passageSource = React.useMemo(() => resolveTranscriptPassageSource({ message: props.message,
+    sessionId: props.sessionId, serverId: props.serverId ?? transcriptSource.serverId,
+    canSendMessages: transcriptSource.kind === 'app' && props.canSendMessages && sourceCanSendMessages,
+    historical: props.historical, discarded: passageDiscarded, structured: isStructuredOnly || agentUnsupportedContentMeta != null,
+    streaming: shouldRenderStreamingPlain || streamSegmentAssistantStreaming, text: markdown,
+  }), [props.message, props.sessionId, props.serverId, transcriptSource.serverId, transcriptSource.kind,
+    props.canSendMessages, sourceCanSendMessages, props.historical, passageDiscarded, isStructuredOnly,
+    agentUnsupportedContentMeta, shouldRenderStreamingPlain, streamSegmentAssistantStreaming, markdown]);
   // The pacer already meters reveal frequency, so the streaming Markdown path
   // renders its output directly; the parse cache keeps per-frame cost bounded
   // to the changing tail block.
-  const streamingMarkdownText = streaming.displayText;
   const committedStreamingMarkdownMessageIdRef = React.useRef<string | null>(null);
   const staticRenderPlaceholderEnabled =
       shouldRenderStreamingMarkdown ||
@@ -1337,27 +1688,38 @@ function AgentTextBlock(props: {
         'aria-atomic': false,
       }
     : null;
+  const nicknameTargets = useTranscriptNicknameTargets();
   const structuredReferenceProjectionDeferred = useMessageStructuredReferences({
+    message: props.message,
     meta: props.message.meta,
     text: markdown,
+    ownSessionId: props.sessionId,
     enabled: messageDisplay.text !== null && !shouldRenderStreamingPlain,
+    nicknameTargets: !shouldRenderStreamingMarkdown && !props.message.isThinking ? nicknameTargets : undefined,
   });
+  const agentFindRanges = React.useMemo(() => structuredReferenceProjectionDeferred.projectFindRange
+    ? findSourceRanges?.map(structuredReferenceProjectionDeferred.projectFindRange)
+    : findSourceRanges, [findSourceRanges, structuredReferenceProjectionDeferred]);
   const structuredReferencesDeferred = structuredReferenceProjectionDeferred.row;
-  const agentSessionMediaMeta = React.useMemo(() => {
-    const primaryEnvelope = parseHappierMetaEnvelope(props.message.meta);
-    const envelope = primaryEnvelope?.kind === 'session_media.v1'
-      ? primaryEnvelope
-      : parseHappierMetaEnvelope(props.message.meta, 'happierMedia');
-    return parseSessionMediaMessageMeta(envelope);
-  }, [props.message.meta]);
+  // An agent's own `@Session` references draw as the same inline chips as a user's.
+  const { inlineReferences: agentInlineReferences } = useMessageInlineReferences({
+    projection: structuredReferenceProjectionDeferred,
+    pictures: NO_AGENT_INLINE_PICTURES,
+    serverId: props.serverId,
+    openPath: handleOpenAgentSessionMediaPath,
+    surface: 'agent',
+  });
+  const agentSessionMediaMeta = React.useMemo(() => readTranscriptSessionMediaMeta(props.message.meta), [props.message.meta]);
 
   // L7: an interactive transcript (one that can navigate) offers Second opinion and Discuss… on a committed answer.
+  const discussionPaneScopeId = useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, props.serverId ?? transcriptSource.serverId));
   const navigateFromTranscript = transcriptSource.navigate;
   const answerText = selectableMessage?.text ?? null;
+  const openSecondOpinion = useOpenDiscussionSecondOpinion(discussionPaneScopeId);
   const openDiscussionSource = React.useCallback((source: DiscussionSecondOpinionSourceV1, intent: 'second_opinion' | 'discuss') => {
     if (source.kind !== 'session' || answerText === null || !navigateFromTranscript) return;
-    presentDiscussionSecondOpinion({ source, intent, sourceText: answerText, onNavigate: navigateFromTranscript });
-  }, [answerText, navigateFromTranscript]);
+    openSecondOpinion({ source, intent, sourceText: answerText, onNavigate: navigateFromTranscript });
+  }, [answerText, navigateFromTranscript, openSecondOpinion]);
 
   // Hidden thinking and filtered text keep the mounted row's hook order stable.
   if (messageDisplay.text === null) return null;
@@ -1365,17 +1727,19 @@ function AgentTextBlock(props: {
   return (
     <CommittedMessageActions
       message={props.message} sessionId={props.sessionId} serverId={props.serverId}
-      selectableText={selectableMessage} copyText={copyText} isStructuredOnly={isStructuredOnly}
+      selectableText={selectableMessage} copyText={copyText} readCopyText={readCopyText} isStructuredOnly={isStructuredOnly}
       openDiscussionSource={navigateFromTranscript ? openDiscussionSource : undefined}
       canFork={props.canFork} forkCommon={props.forkCommon} isForkAllowed={props.isForkAllowed}
       settings={props.messageDisplayCommon} rollbackAction={props.rollbackAction}
       messagePins={props.messagePins} onToggleMessagePin={props.onToggleMessagePin}
       showActions={showMessageActions} showPinAction={showPinButton}
-      timestampText={timestampText} invertTimestampAndActions={timestampPresentation.invertTimestampAndActions}
+      timestampText={timestampText} timestampGlyph={timestampGlyph}
+      // A spoken reply's marker sits under the start of its left-aligned text; the person's sits under their bubble.
+      timestampLeading={messageDisplay.isVoiceAgentTurn} invertTimestampAndActions={timestampPresentation.invertTimestampAndActions}
       onActionsFocus={handleActionsFocus} onActionsBlur={handleActionsBlur}
-      onActionHoverIn={isWeb ? () => setIsCopyButtonHovered(true) : undefined}
-      onActionHoverOut={isWeb ? () => setIsCopyButtonHovered(false) : undefined}
       hoverProps={hoverProps}
+      touchRevealKey={touchRevealKey}
+      cursorFocused={cursorFocused}
     >
       {(actionsRow) => (
       <TranscriptJumpAttention
@@ -1383,6 +1747,8 @@ function AgentTextBlock(props: {
         routeMessageId={buildMessageRouteId(props.message)}
         seq={resolveTranscriptMessageSeq(props.message)}
         radius={TRANSCRIPT_AGENT_BLOCK_HIGHLIGHT_RADIUS}
+        frameless
+        cursorFocused={cursorFocused}
         viewProps={{
           collapsable: false,
           ...streamingLiveRegionProps,
@@ -1391,22 +1757,41 @@ function AgentTextBlock(props: {
         style={[
           styles.agentMessageContainer,
           props.message.isThinking === true ? styles.agentMessageContainerThinking : null,
+          thinkingFolded ? styles.agentMessageContainerThinkingFolded : null,
           props.historical ? styles.historicalMessageContainer : null,
         ]}
       >
         {selectionEnabled && selectableMessage ? (
-          <View style={styles.messageSelectionCheckboxSlot}>
-            <MessageSelectionCheckbox
-              messageId={props.message.id}
-              role={selectableMessage.role}
-              previewText={selectableMessage.text}
-              testID={`transcript-message-select-checkbox:${props.message.id}`}
-            />
-          </View>
+          <MessageSelectionCheckbox
+            messageId={props.message.id}
+            role={selectableMessage.role}
+            previewText={selectableMessage.text}
+            testID={`transcript-message-select-checkbox:${props.message.id}`}
+            edge="flush"
+          />
         ) : null}
         {structuredNode}
+        <MarkdownInteractiveOptionsFrameContext.Provider value={frameSuggestedReplies}>
         {isStructuredOnly ? null : (
-          renderThinkingAsToolCard ? (
+          <AgentStreamedText
+            message={props.message}
+            sessionId={props.sessionId}
+            resolveMarkdown={resolveMarkdown}
+            hidePartialOutput={shouldHidePartialStreamingOutput}
+            streamedMessageRef={streamedMessageRef}
+            enabled={streamingSmoothingEligible}
+            settleDelayMs={transcriptStreamingSettleDelayMs}
+            onStreamingChange={setStreamingActive}
+          >
+          {(streaming, markdown) => {
+            const thinkingRenderMarkdown = props.message.isThinking === true && streamingSmoothingEligible
+              ? streaming.displayText : markdown;
+            const thinkingStreamingActive = props.message.isThinking === true && streamingSmoothingEligible && streaming.isStreaming;
+            const shouldRenderStreamingPlain = shouldRenderActiveStreamSegmentPlain
+              || (props.message.isThinking !== true && streaming.isStreaming);
+            const shouldRenderStreamingMarkdown = shouldRenderStreamingPlain && transcriptStreamingMarkdownRenderingEnabled === true;
+            const streamingMarkdownText = streaming.displayText;
+            return renderThinkingAsToolCard ? (
             <ToolView
               metadata={props.metadata}
               tool={{
@@ -1430,13 +1815,13 @@ function AgentTextBlock(props: {
                 <ThinkingTimelineRow
                   id={props.message.id}
                   createdAt={props.message.createdAt}
-                  label={t('sessionInfo.thinking')}
+                  label={thinkingFold.label}
                   summary={deriveThinkingSummary(thinkingRenderMarkdown)}
                   expandedByDefault={normalizedThinkingInlinePresentation === 'full'}
                   pulseEnabled={thinkingPulseEnabled}
                   chrome={normalizedThinkingInlineChrome}
-                  expanded={props.thinkingExpanded}
-                  onExpandedChange={props.onThinkingExpandedChange}
+                  expanded={thinkingExpanded}
+                  onExpandedChange={setThinkingExpanded}
                 >
                   <MarkdownView
                     testID="transcript-thinking-body-markdown"
@@ -1468,23 +1853,24 @@ function AgentTextBlock(props: {
                   summary={deriveThinkingSummary(markdown)}
                   revealRequestId={findRevealId}
                 >
-                  <MarkdownView
-                    markdown={markdown}
+                  <TranscriptPassageMarkdownView
+                    passageSource={passageSource} destinationSessionId={props.sessionId} markdown={structuredReferenceProjectionDeferred.markdown ?? markdown}
                     codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])}
-                    findActive={findActive} findSourceRanges={findSourceRanges}
+                    findActive={findActive} findSourceRanges={agentFindRanges}
                     agentTexMath
                     renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
                     onOptionPress={handleOptionPress}
                     onOptionLongPress={handleOptionLongPress}
                     onLinkPress={handleMarkdownLinkPress}
                     selectable={true}
-                    profile="transcript"
-                    textStyle={styles.transcriptMarkdownText}
+                    profile="assistant"
+                    textStyle={transcriptTextStyle}
+                    inlineReferences={agentInlineReferences}
                   />
                 </PeerMessageRow>
               ) : shouldRenderStreamingMarkdown ? (
-                  <MarkdownView
-                      markdown={streamingMarkdownText}
+                  <TranscriptPassageMarkdownView
+                      passageSource={null} destinationSessionId={props.sessionId} markdown={streamingMarkdownText}
                       codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])}
                       findActive={findActive} findSourceRanges={findSourceRanges}
                       agentTexMath
@@ -1493,8 +1879,8 @@ function AgentTextBlock(props: {
                       onOptionLongPress={handleOptionLongPress}
                       onLinkPress={handleMarkdownLinkPress}
                       selectable={true}
-                      profile="transcript"
-                      textStyle={styles.transcriptMarkdownText}
+                      profile="assistant"
+                      textStyle={transcriptTextStyle}
                       streamingMode="streaming"
                       streamingAnimated={streamingRevealAnimationEnabled}
                       streamingRevealPreset={streamingRevealPreset}
@@ -1503,29 +1889,33 @@ function AgentTextBlock(props: {
                   <Text
                       testID={`transcript-streaming-plain:${props.message.id}`}
                       selectable={fallbackTextSelectable}
-                      style={[styles.transcriptMarkdownText, styles.streamingPlainText]}
+                      style={[transcriptTextStyle, styles.streamingPlainText]}
                   >
                       <FindHighlightedText text={streaming.displayText} ranges={findSourceRanges} selectable={fallbackTextSelectable} />
                   </Text>
               ) : (
-                  <MarkdownView
-                      markdown={markdown}
+                  <TranscriptPassageMarkdownView
+                      passageSource={passageSource} destinationSessionId={props.sessionId} markdown={structuredReferenceProjectionDeferred.markdown ?? markdown}
                       codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])}
-                      findActive={findActive} findSourceRanges={findSourceRanges}
+                      findActive={findActive} findSourceRanges={agentFindRanges}
                       agentTexMath
                       renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
                       onOptionPress={handleOptionPress}
                       onOptionLongPress={handleOptionLongPress}
                       onLinkPress={handleMarkdownLinkPress}
                       selectable={true}
-                      profile={props.message.isThinking ? 'thinking' : 'transcript'}
-                      textStyle={props.message.isThinking ? styles.thinkingMarkdownText : styles.transcriptMarkdownText}
+                      profile={props.message.isThinking ? 'thinking' : 'assistant'}
+                      textStyle={props.message.isThinking ? styles.thinkingMarkdownText : transcriptTextStyle}
                       staticRenderPlaceholderEnabled={staticRenderPlaceholderEnabled}
+                      inlineReferences={agentInlineReferences}
                   />
               )
             )
-          )
+          );
+          }}
+          </AgentStreamedText>
         )}
+        </MarkdownInteractiveOptionsFrameContext.Provider>
         {structuredReferencesDeferred.length > 0 ? (
           <StructuredReferencesRow
             sessionId={props.sessionId}
@@ -1545,7 +1935,7 @@ function AgentTextBlock(props: {
             mediaPreviewEnabled={props.canPreviewMedia}
           />
         ) : null}
-          {actionsRow}
+          {thinkingFolded ? null : actionsRow}
       </TranscriptJumpAttention>
     )}
     </CommittedMessageActions>
@@ -1585,12 +1975,16 @@ function ToolCallBlock(props: {
   const structuredPinHost = useRowActionHoverHost();
   const toolRouteMessageId = 'messageRouteId' in props.toolRouteCommon
     ? props.toolRouteCommon.messageRouteId
-    : resolveMessageRouteIdForDisplay({ message: props.message, ...props.toolRouteCommon });
+    : resolveTranscriptToolRouteMessageId(props.message, props.toolRouteCommon);
   // Narrow after the live message and its displayed route are known. Doing this at the list
   // renderer would miss streaming inputs and repeat the route owner's reverse-index lookup.
   const approvalRequests = selectToolApprovalRequestsForMessages({ requests: props.approvalRequests,
     sessionId: props.sessionId, rowId: props.message.id, messages: [message], messageId: toolRouteMessageId });
   const toolSeq = resolveTranscriptMessageSeq(props.message);
+  const askRecordServerId = props.toolChromeCommon.serverId ?? null;
+  const presentsAskRecord = React.useMemo(() => askRecordServerId !== null
+    && presentsAsSessionAskRecord(props.message, { serverId: askRecordServerId, sessionId: props.sessionId }),
+  [askRecordServerId, props.message, props.sessionId]);
   const { onJumpToAnchor: handleJumpToAnchor, openPath: handleOpenToolSessionMediaPath } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.toolChromeCommon.serverId,
     canOpenFiles: props.interaction.canOpenFiles === true,
@@ -1610,13 +2004,12 @@ function ToolCallBlock(props: {
 	    debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
 	  }), [message, props.sessionId, props.toolChromeCommon.serverId, props.interaction, handleJumpToAnchor,
     props.messageDisplayCommon.debugInformationEnabled]);
-  const hasStructuredNode = structuredNode != null;
-  const { turnChanges, shouldRenderToolChrome } = React.useMemo(() => deriveToolMessageDisplay({
+  const structuredResultIsCard = hasToolCarriedStructuredResultCard(message);
+  const { turnChanges, shouldRenderToolChrome, sessionMedia: toolSessionMediaMeta } = React.useMemo(() => deriveToolMessageDisplay({
     tool: message.tool,
-    hasStructuredNode,
-    toolViewTimelineChromeMode,
-    permissionDisabledReason: props.interaction.permissionDisabledReason,
-  }), [message.tool, hasStructuredNode, toolViewTimelineChromeMode, props.interaction.permissionDisabledReason]);
+    meta: props.message.meta,
+    presentedAsAskRecord: presentsAskRecord,
+  }), [message.tool, props.message.meta, presentsAskRecord]);
   const toolPinAction = resolveToolRowPinAction({
     sessionId: props.sessionId,
     seq: toolSeq,
@@ -1628,23 +2021,25 @@ function ToolCallBlock(props: {
     onTogglePin: props.onToggleToolPin,
     testID: `transcript-tool-call-pin:${props.message.id}`,
   });
-  const toolSessionMediaMeta = React.useMemo(() => {
-    const primaryEnvelope = parseHappierMetaEnvelope(props.message.meta);
-    const envelope = primaryEnvelope?.kind === 'session_media.v1'
-      ? primaryEnvelope
-      : parseHappierMetaEnvelope(props.message.meta, 'happierMedia');
-    return parseSessionMediaMessageMeta(envelope);
-  }, [props.message.meta]);
+  const coarsePrimaryPointer = useCoarsePrimaryPointer();
+  const toolMedia = toolSessionMediaMeta ? (
+    <SessionMediaInlineImages
+      sessionId={props.sessionId}
+      media={toolSessionMediaMeta.inlineMedia}
+      onOpenPath={handleOpenToolSessionMediaPath}
+      fileOpenEnabled={props.interaction.canOpenFiles === true}
+      mediaPreviewEnabled={props.interaction.canPreviewMedia === true}
+    />
+  ) : null;
+  // A feed tool row is a run row: it leaves no space of its own; its list decides the space after it from the
+  // row that follows (`transcriptRowRhythm.ts`).
   const containerStyle = [
     styles.toolContainer,
     props.layoutContext === 'tool_calls_group' ? styles.toolContainerEmbedded : null,
-    toolViewTimelineChromeMode === 'activity_feed'
-      ? (props.layoutContext === 'tool_calls_group' ? styles.toolContainerFeedEmbedded : styles.toolContainerFeed)
-      : styles.toolContainerCards,
   ];
   const containerContent = (
     <TranscriptFindMessageProvider messageId={props.message.id} routeMessageId={toolRouteMessageId}>
-      {structuredNode}
+      {!shouldRenderToolChrome ? structuredNode : null}
       {turnChanges ? (
         <TranscriptTurnChangesCard
           sessionId={props.sessionId}
@@ -1652,17 +2047,17 @@ function ToolCallBlock(props: {
           turnId={turnChanges.turnId}
           files={turnChanges.files}
           firstHunkAnchors={turnChanges.firstHunkAnchors}
+          repositoryRelative={turnChanges.repositoryRelative}
           messageId={toolRouteMessageId}
           fileOpenEnabled={props.interaction.canOpenFiles === true}
         />
       ) : null}
-      {!shouldRenderToolChrome && toolPinAction ? (
+      {!shouldRenderToolChrome && !presentsAskRecord && toolPinAction ? (
         <RowActionRevealSlot
           revealed={shouldShowTranscriptRowPinAction({
             platformOS: Platform.OS,
             isRowHovered: structuredPinHost.isHovered,
-            isActionHovered: false,
-            coarsePrimaryPointer: readCoarsePrimaryPointer(),
+            coarsePrimaryPointer,
             pinned: toolPinAction.pinned,
           })}
           style={styles.structuredToolPinAction}
@@ -1685,7 +2080,10 @@ function ToolCallBlock(props: {
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
           displaySettings={props.toolChromeCommon.toolDisplaySettings}
-        />
+        >
+          {structuredResultIsCard ? null : structuredNode}
+          {toolMedia}
+        </ToolTimelineRow>
       ) : (
         <ToolView
           tool={message.tool}
@@ -1700,24 +2098,24 @@ function ToolCallBlock(props: {
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
           displaySettings={props.toolChromeCommon.toolDisplaySettings}
-        />
+        >
+          {structuredResultIsCard ? null : structuredNode}
+          {toolMedia}
+        </ToolView>
       )) : null}
-      {isSessionMessageInvocationAnchor(props.message) ? (
-        <SessionAskRecord message={props.message} sessionId={props.sessionId} serverId={props.toolChromeCommon.serverId ?? null} embedded />
-      ) : null}
-      {toolSessionMediaMeta ? (
-        <SessionMediaInlineImages
-          sessionId={props.sessionId}
-          media={toolSessionMediaMeta.inlineMedia}
-          onOpenPath={handleOpenToolSessionMediaPath}
-          fileOpenEnabled={props.interaction.canOpenFiles === true}
-          mediaPreviewEnabled={props.interaction.canPreviewMedia === true}
-        />
+      {shouldRenderToolChrome && structuredResultIsCard ? structuredNode : null}
+      {presentsAskRecord ? (
+        <SessionAskRecord message={props.message} sessionId={props.sessionId} serverId={askRecordServerId} embedded
+          details={{
+            routeMessageId: buildToolCallMessageRouteId({ toolId: typeof message.tool.id === 'string' ? message.tool.id : null, fallbackMessageId: toolRouteMessageId }),
+            revealed: shouldShowTranscriptRowActions({ platformOS: Platform.OS, isRowHovered: structuredPinHost.isHovered,
+              coarsePrimaryPointer }),
+          }} />
       ) : null}
     </TranscriptFindMessageProvider>
   );
   // The tool chrome (ToolView / ToolTimelineRow) owns the jump-landing attention
-  // when it renders. A suppressed-chrome structured row has no chrome to own it,
+  // when it renders. A turn-changes or Ask record has no chrome to own it,
   // so the row container carries the same treatment — one highlight store, one
   // timing owner, one ring per landed row.
   if (!shouldRenderToolChrome) {
@@ -1742,14 +2140,16 @@ function ToolCallBlock(props: {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The offered first task stands apart from the greeting that follows it, not pressed against its first line.
+  hostOnboarding: { gap: theme.space.s8, paddingBottom: theme.space.s12 },
+  hostOnboardingTask: { alignItems: 'flex-start', paddingHorizontal: theme.space.s16 },
+  // A long example task wraps inside the column; it is offered whole, never clipped at a phone's edge.
+  hostOnboardingTaskChip: { maxWidth: '100%' },
+  // One centered column per message: the full row width up to the layout's max width.
   messageContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-  },
-  messageContent: {
     flexDirection: 'column',
-    flexGrow: 1,
-    flexBasis: 0,
+    width: '100%',
+    alignSelf: 'center',
     minWidth: 0,
   },
   recoveredHistoryIndicator: {
@@ -1768,6 +2168,19 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.space.s4,
     color: theme.colors.text.secondary,
     textAlign: 'right',
+  },
+  messageProvenanceAttributionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignSelf: 'stretch',
+    marginHorizontal: theme.space.s16,
+    marginTop: theme.space.s12,
+    marginBottom: theme.space.s4,
+  },
+  messageProvenanceAttributionPart: {
+    ...Typography.variant('meta'),
+    flexShrink: 1,
+    color: theme.colors.text.secondary,
   },
   workflowProvenanceRow: {
     alignSelf: 'stretch',
@@ -1844,6 +2257,10 @@ const styles = StyleSheet.create((theme) => ({
   agentMessageContainerThinking: {
     alignSelf: 'stretch',
   },
+  // Folded, a thought draws no action row and so reserves no band: the list sets the space after it.
+  agentMessageContainerThinkingFolded: {
+    paddingBottom: 0,
+  },
   eventHighlightSurface: {
     alignSelf: 'stretch',
   },
@@ -1857,27 +2274,9 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: 'flex-end',
     marginTop: theme.space.s4,
   },
-  toolContainerCards: {
-    paddingBottom: 0,
-  },
-  toolContainerFeed: {
-    paddingBottom: theme.transcript.messageGap,
-  },
-  toolContainerFeedEmbedded: {
-    paddingBottom: 0,
-  },
-  messageSelectionCheckboxSlot: {
-    position: 'absolute',
-    top: TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_TOP,
-    right: TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_RIGHT,
-    zIndex: TRANSCRIPT_SELECTION_CHECKBOX_ANCHOR_Z_INDEX,
-  },
   debugText: {
     color: theme.colors.message.event.foreground,
     fontSize: 12,
-  },
-  transcriptMarkdownText: {
-    ...transcriptMarkdownTextStyle,
   },
   streamingPlainText: {
     color: theme.colors.text.primary,

@@ -1,3 +1,5 @@
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderErrorV1Schema, createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -26,6 +28,7 @@ import { logger } from '@/ui/logger';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 
 import type { ProviderConnectionServiceDeps } from './service/types';
+import type { ManagedProviderInvocationAccountAuthority } from '@/plugins/runtime/providerBindings/runtimeTypes';
 
 export type PublicManagedProviderRuntimeStartOperation = NonNullable<
   ProviderConnectionServiceDeps['startManagedProviderRuntime']
@@ -40,6 +43,7 @@ export type ManagedProviderExplicitStartCustodyRequest =
     >;
     revalidateRetainedCurrentness?(signal?: AbortSignal, invalidation?: ProviderBrokerRetainedCurrentnessInvalidation): Promise<boolean>;
     signal: AbortSignal;
+    modelCatalogs?: import('@/plugins/runtime/invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
   }>;
 
 export type ManagedProviderExplicitStartCustody = Readonly<{
@@ -71,8 +75,9 @@ function failForCoordinatorCode(
   startupFailure?: PublicManagedProviderRuntimeStartupFailure,
 ): never {
   try {
+    const { message: _nativeMessage, stderrLine: _nativeStderr, ...diagnostic } = startupFailure ?? {};
     logger.warnLocalFile('[Provider] Managed runtime start refused', { startFailureCode: code,
-      ...(startupFailure ? { startupFailure } : {}) });
+      ...(startupFailure ? { startupFailure: diagnostic } : {}) });
   } catch {
     // Preserve the original closed Provider outcome if file logging fails.
   }
@@ -85,7 +90,9 @@ function failForCoordinatorCode(
   if (code === 'managed_provider_runtime_unavailable') {
     throw createProviderErrorV1('provider_contribution_unavailable', { machineId });
   }
-  throw createProviderErrorV1('provider_endpoint_unavailable', { machineId });
+  throw createProviderErrorV1('provider_endpoint_unavailable', { machineId,
+    ...(startupFailure ? { failureCause: startupFailure.failureCause } : {}),
+  });
 }
 
 /**
@@ -97,7 +104,9 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
   machineId: string;
   happyHomeDir: string;
   controller?: PluginReloadController;
+  accountAuthority?: ManagedProviderInvocationAccountAuthority | null;
   operationClaim?: ManagedProviderExplicitStartCustodyRequest['operationClaim'];
+  modelCatalogs?: ManagedProviderExplicitStartCustodyRequest['modelCatalogs'];
   retirementGroup?: ManagedProviderExplicitStartCustodyRequest['retirementGroup'];
   revalidateRetainedCurrentness?: ManagedProviderExplicitStartCustodyRequest['revalidateRetainedCurrentness'];
   resolveSharedGateway?: ResolveSharedManagedProviderGatewayBinding;
@@ -105,6 +114,9 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
 }>): (request: Parameters<PublicManagedProviderRuntimeStartOperation>[0]) =>
   Promise<ManagedProviderEndpointAccessProjection> {
   return async (request) => {
+    if (input.accountAuthority === null) {
+      throw createProviderErrorV1('provider_endpoint_unavailable', { machineId: input.machineId });
+    }
     const parsed = parseProviderContributionIdentityV1(request.contributionKey);
     if (
       !parsed
@@ -160,11 +172,6 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
         });
       }
 
-      if (!await requestAuthorizationIsCurrent()) {
-        throw authorizationFailure ?? createProviderErrorV1('provider_authorization_changed', {
-          machineId: input.machineId,
-        });
-      }
       const sharedGateway = request.sharedGateway ?? (request.connectionId && input.resolveSharedGateway
         ? await input.resolveSharedGateway({
             connectionId: request.connectionId,
@@ -199,9 +206,11 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
           launchResourceScope.register(release);
           try {
             const invocationServices = await createInvocationServices({
+              ...(input.accountAuthority ? { accountAuthority: input.accountAuthority } : {}),
               ...(sharedGateway ? { sharedGateway } : {}),
               identity: request.identity,
               purposeBindings: request.purposeBindings,
+              ...(input.modelCatalogs ? { modelCatalogs: input.modelCatalogs } : {}),
               operationClaim: input.operationClaim ?? {
                 kind: 'explicitStart',
                 machineId: input.machineId,
@@ -299,6 +308,7 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
       if (providerError.success) throw providerError.data;
       throw createProviderErrorV1('provider_endpoint_unavailable', {
         machineId: input.machineId,
+        failureCause: projectActionFailureCauseV1(failure, 'providers.runtime_acquire'),
       });
     }
     return result;
@@ -322,11 +332,14 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
   machineId: string;
   happyHomeDir: string;
   controller?: PluginReloadController;
+  runtimeRegistryLease?: PluginRuntimeRegistryLease;
+  accountAuthority?: ManagedProviderInvocationAccountAuthority | null;
 }>): ManagedProviderExplicitStartCustody {
   const withRegistry = async <T>(
     read: (registry: ResolvedExecutablePluginRuntimeRegistry) => Promise<T>,
     fallback: T,
   ): Promise<T> => {
+    if (input.runtimeRegistryLease) return await read(input.runtimeRegistryLease.registry);
     let lease: PluginRuntimeRegistryLease | null = null;
     try {
       lease = await acquireAuthoritativePluginRuntimeRegistryLease({
@@ -343,6 +356,7 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
   const withRegistryRequired = async <T>(
     read: (registry: ResolvedExecutablePluginRuntimeRegistry) => Promise<T>,
   ): Promise<T> => {
+    if (input.runtimeRegistryLease) return await read(input.runtimeRegistryLease.registry);
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
       happyHomeDir: input.happyHomeDir,
       ...(input.controller ? { controller: input.controller } : {}),
@@ -370,6 +384,7 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
       const start = createManagedProviderExplicitStartOperation({
         ...input,
         operationClaim: request.operationClaim,
+        ...(request.modelCatalogs ? { modelCatalogs: request.modelCatalogs } : {}),
         ...(request.retirementGroup ? { retirementGroup: request.retirementGroup } : {}),
         ...(request.revalidateRetainedCurrentness
           ? {
@@ -380,17 +395,18 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
         signal: request.signal,
       });
       try {
-        const projection = await start(request);
+        // Home admits the consumer before startup can materialize credentials
+        // or physical custody. The same callback remains the retained wake owner.
+        request.signal.throwIfAborted();
         const retainedCurrent = request.revalidateRetainedCurrentness
           ? await request.revalidateRetainedCurrentness(request.signal)
           : true;
         if (!request.signal.aborted && !retainedCurrent) {
-          if (!await retire(request)) {
-            await Promise.resolve(projection.cleanup()).catch(() => undefined);
-          }
+          await retire(request);
           throw createProviderErrorV1('provider_authorization_changed', { machineId: input.machineId });
         }
-        return projection;
+        request.signal.throwIfAborted();
+        return await start({ ...request, ...(input.runtimeRegistryLease ? { runtimeRegistryLease: input.runtimeRegistryLease } : {}) });
       } catch (error) {
         const providerError = ProviderErrorV1Schema.safeParse(error);
         try {
@@ -401,7 +417,13 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
         } catch {
           // Diagnostics cannot change the existing closed source refusal.
         }
-        return null;
+        // Retain classified startup facts, never exception prose, context or credentials.
+        const failureCause = providerError.success && providerError.data.failureCause
+          ? readActionFailureCauseV1(providerError.data.failureCause)
+          : isPluginError(error) && error.data.failureCause
+            ? readActionFailureCauseV1(error.data.failureCause)
+            : projectActionFailureCauseV1(error, 'providers.runtime_start');
+        throw createProviderErrorV1(providerError.success ? providerError.data.code : 'provider_endpoint_unavailable', { failureCause });
       }
     },
     retire,

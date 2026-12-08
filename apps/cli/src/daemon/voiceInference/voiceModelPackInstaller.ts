@@ -1,8 +1,9 @@
 import { join } from 'node:path';
 import { readFile, rm, stat } from 'node:fs/promises';
 
-import { assertManifestPathsSafe } from '@happier-dev/protocol/voice/modelPacks/pathSafety';
-import { ModelPackManifestSchema, parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
+import { assertManifestPathsSafe } from '@happier-dev/protocol/modelPacks/pathSafety';
+import { ModelPackManifestSchema, parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ModelPackManifest } from '@happier-dev/protocol';
 import {
@@ -13,7 +14,7 @@ import {
   resolveModelPackManifestUrl,
   type ModelPackDownloadStream,
   type ModelPackUrlPolicy,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import {
   createNodeModelPackDownloadOpener,
@@ -23,7 +24,7 @@ import {
 import { assertVoiceInferencePackIdFilesystemSafe } from './voiceInferenceWorker.shared';
 import { logger } from '../../ui/logger';
 
-type InstallProgress = Readonly<{
+export type InstallProgress = Readonly<{
   phase: 'queued' | 'downloading' | 'verifying' | 'installing' | 'complete' | 'error';
   progress: number;
   bytesDownloaded?: number | null;
@@ -37,8 +38,6 @@ type InstallProgress = Readonly<{
  * `HAPPIER_MODEL_PACK_MANIFESTS`) may use http on localhost.
  */
 const DAEMON_URL_POLICY: ModelPackUrlPolicy = { allowInsecureLoopback: true };
-const MODEL_PACK_MANIFEST_WALL_TIME_MS = 60_000;
-const MODEL_PACK_MANIFEST_IDLE_TIME_MS = 15_000;
 /**
  * The strict public declaration ceiling is 384 files and 512 voices. Their
  * bounded path/URL/catalog fields fit below 2 MiB; retain another 2 MiB for the
@@ -70,10 +69,7 @@ async function fetchJson(params: Readonly<{
   try {
     stream = await createNodeModelPackDownloadOpener({
       urlPolicy: DAEMON_URL_POLICY,
-      resolveAddresses: params.network?.resolveAddresses,
-      pinnedTransport: params.network?.pinnedTransport,
-      wallTimeMs: MODEL_PACK_MANIFEST_WALL_TIME_MS,
-      idleTimeMs: MODEL_PACK_MANIFEST_IDLE_TIME_MS,
+      transport: params.network?.transport,
     })({
       url: params.url,
       signal: params.signal ?? new AbortController().signal,
@@ -118,10 +114,12 @@ export async function fetchVoiceModelPackManifest(params: Readonly<{
   network?: NodeModelPackDownloadNetwork;
 }>): Promise<ModelPackManifest> {
   const normalizedPackId = assertVoiceInferencePackIdFilesystemSafe(params.packId);
+  const catalogEntry = getModelPackCatalogEntry(normalizedPackId);
+  if (catalogEntry?.runtimeFamily === 'transformers_onnx') return parseModelPackManifest(catalogEntry.manifest);
   const manifestUrl = resolveVoiceModelPackManifestUrl(params.packId, params.env ?? process.env);
   // LB-M1: validate the manifest document URL through the SAME shared url policy
   // owner the UI uses (network.ts) BEFORE any network round-trip, so both hosts
-  // share one transport-safety owner. The per-file https/host gate still runs at
+  // share one transport-safety owner. Per-file URL validation still runs at
   // install time via the installer core; this closes the manifest-document hole.
   assertModelPackUrlAllowed(manifestUrl, DAEMON_URL_POLICY);
   const manifest = parseModelPackManifest(await fetchJson({
@@ -140,13 +138,15 @@ export async function fetchVoiceModelPackManifest(params: Readonly<{
   return manifest;
 }
 
+const StoredModelPackManifestSchema = createStoredReadSchema(ModelPackManifestSchema);
+
 export async function readInstalledVoiceModelPackManifest(params: Readonly<{
   packsRootDir: string;
   packId: string;
 }>): Promise<ModelPackManifest | null> {
   try {
     const manifestPath = join(params.packsRootDir, assertVoiceInferencePackIdFilesystemSafe(params.packId), 'pack.json');
-    return createStoredReadSchema(ModelPackManifestSchema).parse(JSON.parse(await readFile(manifestPath, 'utf8')));
+    return StoredModelPackManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')));
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
       // JSON/schema errors can include receipt contents, so keep only their type.
@@ -212,7 +212,7 @@ export async function removeInstalledVoiceModelPack(params: Readonly<{
 export async function statInstalledVoiceModelPack(params: Readonly<{
   packsRootDir: string;
   packId: string;
-}>): Promise<Readonly<{ exists: boolean; updatedAtMs: number }>> {
+}>): Promise<Readonly<{ exists: boolean; updatedAtMs: number | null }>> {
   try {
     const safePackId = assertVoiceInferencePackIdFilesystemSafe(params.packId);
     const fileStats = await stat(join(params.packsRootDir, safePackId, 'pack.json'));
@@ -223,7 +223,7 @@ export async function statInstalledVoiceModelPack(params: Readonly<{
   } catch {
     return {
       exists: false,
-      updatedAtMs: Date.now(),
+      updatedAtMs: null,
     };
   }
 }

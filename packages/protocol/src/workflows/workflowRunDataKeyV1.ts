@@ -2,11 +2,17 @@ import tweetnacl from 'tweetnacl';
 import { prepareResourceRecipientKeyEnvelopesV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AutomationAccountCurrentnessWitnessV1 } from '../automations/automationAccountCurrentnessV1.js';
-import { deriveAccountMachineKeyFromRecoverySecret } from '../crypto/accountScopedCipher.js';
+import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1,
   WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from './workflowRunKeyV1.js';
+import type { AccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
+
+/** Reader material has no Account cursor and cannot authorize execution or sealing. */
+export type WorkflowRunReadEncryptionV1 =
+  | Readonly<{ witness: Readonly<{ mode: 'plain' }> }>
+  | Readonly<{ witness: Readonly<{ mode: 'e2ee' }>; material: AccountScopedCryptoMaterialSnapshotV1 }>;
 
 export type WorkflowRunDataKeyV1 = Readonly<{ mode: 'plain' }>
   | Readonly<{ mode: 'e2ee'; runDataKey: Uint8Array }>;
@@ -15,11 +21,9 @@ export type WorkflowRunEncryptionV1 = Readonly<{
   runCrypto: WorkflowRunDataKeyV1;
 }>;
 
-function machineKey(encryption: AvailableAutomationAccountEncryptionV1): Uint8Array {
-  if (!isAvailableE2eeAutomationAccountEncryptionV1(encryption)) throw new Error('workflow_run_key_unavailable');
-  return encryption.material.material.type === 'legacy'
-    ? deriveAccountMachineKeyFromRecoverySecret(encryption.material.material.secret)
-    : encryption.material.material.machineKey;
+function machineKey(encryption: WorkflowRunReadEncryptionV1): Uint8Array {
+  if (encryption.witness.mode !== 'e2ee' || !('material' in encryption)) throw new Error('workflow_run_key_unavailable');
+  return resolveAccountContentSecretKey(encryption.material.material);
 }
 
 /** Admission and Account transition both allocate one independent key per Run. */
@@ -37,12 +41,12 @@ export function prepareWorkflowRunDataKeyV1(params: Readonly<{
   if (runDataKey.length !== 32) throw new Error('workflow_run_key_unavailable');
   const owner: WorkflowRunRecipientKeyEnvelopeV1 = {
     recipientAccountId: params.accountId,
-    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: runDataKey,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey(params.encryption)).publicKey,
       randomBytes: params.randomBytes })),
     recipientContentPublicKeyFingerprint: params.encryption.material.contentPublicKeyFingerprint,
   };
-  const recipients = prepareResourceRecipientKeyEnvelopesV1({ dataKey: runDataKey,
+  const recipients = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
     // A fresh Run/transition key requires fresh envelopes even for existing recipients.
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId)
       .map(item => ({ ...item, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null })),
@@ -52,7 +56,7 @@ export function prepareWorkflowRunDataKeyV1(params: Readonly<{
 
 /** Caller Account material opens only its envelope; content always binds the Run owner. */
 export function resolveWorkflowRunDataKeyV1(params: Readonly<{
-  encryption: AvailableAutomationAccountEncryptionV1;
+  encryption: WorkflowRunReadEncryptionV1;
   census: WorkflowRunRecipientCensusResponseV1;
 }>): Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
   | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }> {
@@ -64,7 +68,7 @@ export function resolveWorkflowRunDataKeyV1(params: Readonly<{
     return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'plain' } } };
   }
   if (!census.dataEncryptionKey) return { kind: 'unavailable', reason: 'history_not_readable' };
-  if (!isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)) return { kind: 'unavailable', reason: 'encryption_setup_required' };
+  if (params.encryption.witness.mode !== 'e2ee' || !('material' in params.encryption)) return { kind: 'unavailable', reason: 'encryption_setup_required' };
   if (!census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'waiting_for_keys' };
   try {
     const envelope = decodeBase64(census.callerDataEncryptionKey);
@@ -95,7 +99,7 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
     || !census.callerDataEncryptionKey || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw Object.assign(new Error('workflow_run_key_changed'), { code: 'currentness_conflict' });
   }
-  const recipientKeyEnvelopes = prepareResourceRecipientKeyEnvelopesV1({ dataKey: params.runCrypto.runDataKey,
+  const recipientKeyEnvelopes = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey,
     recipients: census.recipients.filter(item => item.recipientAccountId !== census.ownerAccountId), randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();

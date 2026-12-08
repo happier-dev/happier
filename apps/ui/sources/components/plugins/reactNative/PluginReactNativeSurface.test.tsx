@@ -12,6 +12,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
+import { getPluginUiEphemeralSharedScope } from '../surfaces/pluginUiEphemeralSharedScope';
+import type { PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui/hostApi';
 import { projectPluginUiTheme } from '../surfaces/pluginUiThemeProjection';
 import { darkTheme } from '@/theme';
 import type { PluginUiPrivatePresentationHost } from '../surfaces/pluginUiPrivatePresentationHost';
@@ -61,7 +63,6 @@ const defaultCanonicalSurface = createPluginSurfaceContextFixture({
 const defaultHostApiAdapter = createCanonicalPluginReactNativeHostApiAdapter({
     surface: defaultCanonicalSurface,
     requestSurface: surfaceContext,
-    requestIdPrefix: 'rn:test-default',
     handleRequest: async () => ({ accepted: true }),
     installedMethods: PLUGIN_UI_HOST_METHODS_V1,
 });
@@ -77,6 +78,169 @@ afterAll(() => {
 });
 
 describe('PluginReactNativeSurface', () => {
+    it('starts one read per cold widget, keeps it through later updates and cancels it on unmount', async () => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const readMetrics = vi.fn((_widget: string, _signal: AbortSignal) => {});
+        const updaters = new Map<string, (value: string) => void>();
+        function Widget({ id }: Readonly<{ id: string }>) {
+            const [value, setValue] = React.useState('first');
+            updaters.set(id, setValue);
+            React.useEffect(() => {
+                const read = new AbortController();
+                readMetrics(id, read.signal);
+                return () => read.abort();
+            }, [id]);
+            return React.createElement('WidgetContent', { testID: id, value });
+        }
+        const element = (id: string) => <PluginReactNativeSurface
+            surfaceId={id}
+            cacheKey={id}
+            renderContext={defaultRenderContext}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            load={async () => ({ renderSurface: () => <Widget id={id} /> })}
+            loadPolicy={{ source: 'installedArtifact' }}
+        />;
+        const readsFor = (id: string) => readMetrics.mock.calls
+            .filter(([widget]) => widget === id)
+            .map(([, signal]) => signal.aborted ? 'aborted' : 'active');
+        const screen = await renderScreen(<>{element('cold-vitals-a')}{element('cold-vitals-b')}</>);
+        let mounted = true;
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('cold-vitals-a')).toBeTruthy();
+                expect(screen.findByTestId('cold-vitals-b')).toBeTruthy();
+            });
+            await flushHookEffects();
+            expect({ a: readsFor('cold-vitals-a'), b: readsFor('cold-vitals-b') })
+                .toEqual({ a: ['active'], b: ['active'] });
+
+            await act(async () => { updaters.get('cold-vitals-a')?.('updated'); });
+            expect(screen.findByTestId('cold-vitals-a')?.props.value).toBe('updated');
+            expect(readsFor('cold-vitals-a')).toEqual(['active']);
+
+            mounted = false;
+            await screen.unmount();
+            expect({ a: readsFor('cold-vitals-a'), b: readsFor('cold-vitals-b') })
+                .toEqual({ a: ['aborted'], b: ['aborted'] });
+        } finally {
+            if (mounted) await screen.unmount();
+        }
+    });
+
+    it.each([
+        {
+            code: 'load_error',
+            reason: 'pluginRuntime.localArtifactLoadFailure',
+            load: async () => { throw new Error('Synthetic loader failure'); },
+        },
+        {
+            code: 'invalid_surface_module',
+            reason: 'pluginRuntime.authorFailure',
+            // The loader boundary returned a module that does not meet the renderer contract.
+            load: async () => ({ renderSurface: null } as unknown as PluginReactNativeSurfaceModule),
+        },
+        {
+            code: 'render_error',
+            reason: 'pluginRuntime.localArtifactFailure',
+            load: async () => ({ renderSurface() { throw new Error('Synthetic render failure'); } }),
+        },
+    ])('explains a $code artifact failure across mounts', async ({ code, reason, load }) => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const watchdog = createPluginReactNativeWatchdog();
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const artifactDigest = `sha256:${'c'.repeat(64)}` as const;
+        const loadArtifact = vi.fn<() => Promise<PluginReactNativeSurfaceModule>>(load);
+        const element = (surfaceId: string) => <PluginReactNativeSurface
+            surfaceId={surfaceId}
+            renderContext={defaultRenderContext}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            cacheKey={`f7-failure:${code}`}
+            load={loadArtifact}
+            loadPolicy={{ source: 'installedArtifact' }}
+            watchdog={watchdog}
+            loadedRuntimeIdentity={{ pluginId: 'acme.preview', occurrenceId: 'failure-copy', artifactDigest }}
+        />;
+        try {
+            const first = await renderScreen(element('failure-first'));
+            try {
+                await flushHookEffects({ cycles: 3, turns: 2 });
+                expect(loadArtifact).toHaveBeenCalledOnce();
+                expect(first.findByTestId(`plugin-rn-ui-unavailable-diagnostic-${code}`)).toBeTruthy();
+                expect(first.findByTestId('plugin-rn-ui-unavailable-reason')?.props.children).toBe(reason);
+            } finally {
+                await first.unmount();
+            }
+            const successor = await renderScreen(element('failure-successor'));
+            try {
+                expect(loadArtifact).toHaveBeenCalledOnce();
+                expect(successor.findByTestId(`plugin-rn-ui-unavailable-diagnostic-${code}`)).toBeTruthy();
+                expect(successor.findByTestId('plugin-rn-ui-unavailable-reason')?.props.children).toBe(reason);
+            } finally {
+                await successor.unmount();
+            }
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
+
+    it('retries a failed mount at reconnect through its existing local retry owner', async () => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        let reachable = false;
+        const load = async () => {
+            if (!reachable) throw new Error('Home disconnected');
+            return { renderSurface: () => React.createElement('RecoveredSurface', { testID: 'reconnected-surface' }) };
+        };
+        const element = (interactionEnabled: boolean) => <PluginReactNativeSurface surfaceId="reconnect-surface"
+            cacheKey="reconnect-surface" decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            load={load} loadPolicy={{ source: 'installedArtifact' }} renderContext={defaultRenderContext}
+            interactionEnabled={interactionEnabled} />;
+        const screen = await renderScreen(element(true));
+        try {
+            await flushHookEffects();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable-action')).toBeTruthy();
+            await screen.update(element(false));
+            reachable = true;
+            await screen.update(element(true));
+            await flushHookEffects();
+            expect(screen.findByTestId('reconnected-surface')).toBeTruthy();
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps hidden content reveal motion stopped without retiring the renderer', async () => {
+        const animated = await import('react-native-reanimated');
+        const timing = vi.spyOn(animated, 'withTiming');
+        const cancel = vi.spyOn(animated, 'cancelAnimation');
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        let mounts = 0;
+        let unmounts = 0;
+        function Content() {
+            React.useEffect(() => { mounts++; return () => { unmounts++; }; }, []);
+            return React.createElement('NativeContent');
+        }
+        const module = { renderSurface: () => <Content /> };
+        const element = (presented: boolean) => <PluginReactNativeSurface surfaceId="surface_1"
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }} module={module}
+            renderContext={defaultRenderContext} privateHostBindings={{ presentationActive: presented }} />;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            screen = await renderScreen(element(false));
+            expect(mounts).toBe(1);
+            expect(timing).not.toHaveBeenCalled();
+            await screen.update(element(true));
+            expect(timing).toHaveBeenCalled();
+            const started = timing.mock.calls.length;
+            cancel.mockClear();
+            await screen.update(element(false));
+            expect(cancel).toHaveBeenCalled();
+            expect(timing).toHaveBeenCalledTimes(started);
+            expect(mounts).toBe(1);
+            expect(unmounts).toBe(0);
+        } finally {
+            await screen?.unmount();
+            timing.mockRestore();
+            cancel.mockRestore();
+        }
+    });
 
     it('renders host surface facts without re-admission while checking current host versions', async () => {
         const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
@@ -130,7 +294,7 @@ describe('PluginReactNativeSurface', () => {
 
         const screen = await renderScreen(<PluginReactNativeSurface
             surfaceId="surface_1"
-            renderContext={defaultRenderContext}
+            renderContext={{ ...defaultRenderContext, surface: createPluginSurfaceContextFixture({ machineConnectionPending: true }) }}
             decision={{ state: 'fallback', reason: 'channel_policy_denied', diagnostics: [], fallback: { kind: 'hostedWeb', contributionId: 'web' } }}
             load={load}
                     />);
@@ -174,6 +338,36 @@ describe('PluginReactNativeSurface', () => {
         expect(text).toContain('pluginSurfaces.state.offline.titleNothingLoaded');
         expect(text).not.toContain('pluginReactNative.unavailable');
         expect(text).not.toContain('pluginRuntime.unavailableGeneric');
+    });
+
+    it('keeps loading after Machine connection settles and mounts when the renderer arrives', async () => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const load = async () => ({
+            renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-started' }),
+        });
+        const element = (machineConnectionPending: boolean, loaderPending: boolean, loader?: typeof load) => <PluginReactNativeSurface
+            surfaceId="pending-native-renderer"
+            cacheKey="pending-native-renderer"
+            renderContext={{ ...defaultRenderContext, surface: createPluginSurfaceContextFixture({ machineConnectionPending }) }}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            interactionEnabled={false}
+            loaderPending={loaderPending}
+            load={loader}
+            loadPolicy={{ source: 'installedArtifact' }}
+        />;
+
+        const screen = await renderScreen(element(true, true));
+        expect(screen.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+
+        await screen.update(element(false, true));
+        expect(screen.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+
+        await screen.update(element(false, false, load));
+        await vi.waitFor(() => expect(screen.findByTestId('plugin-native-started')).toBeTruthy());
+        expect(screen.findByTestId('plugin-rn-ui-loading')).toBeNull();
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
     });
 
     it('renders a compatible loaded module through the boundary', async () => {
@@ -264,7 +458,6 @@ describe('PluginReactNativeSurface', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surfaceContext,
-            requestIdPrefix: 'rn-v2:test',
             handleRequest: vi.fn(async () => ({ accepted: true })),
             installedMethods: PLUGIN_UI_HOST_METHODS_V1,
         });
@@ -309,7 +502,6 @@ describe('PluginReactNativeSurface', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surfaceContext,
-            requestIdPrefix: 'rn-v2:private-context',
             handleRequest: vi.fn(async () => ({ accepted: true })),
             installedMethods: PLUGIN_UI_HOST_METHODS_V1,
         });
@@ -466,6 +658,57 @@ describe('PluginReactNativeSurface', () => {
         expect(screen.findByTestId('plugin-native-ephemeral-scope:missing')).toBeNull();
     });
 
+    it('presents one retained row on reopen with zero revalidation responses', async () => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const retirement = new AbortController();
+        const accountLifetime = {
+            scope: { serverId: 'retained-home', accountId: 'retained-account' },
+            isCurrent: () => !retirement.signal.aborted,
+            onRetire(listener: () => void) {
+                retirement.signal.addEventListener('abort', listener);
+                return { dispose: () => retirement.signal.removeEventListener('abort', listener) };
+            },
+        };
+        const scope = getPluginUiEphemeralSharedScope({ accountLifetime, pluginId: 'acme.preview',
+            pluginGenerationId: 'retained-release', isCurrent: accountLifetime.isCurrent });
+        if (!scope) throw new Error('Expected admitted presentation scope');
+        const retained = scope.acquire('rows', () => ({ value: ['retained-row'], retainWhenIdle: true, dispose() {} }));
+        retained?.release();
+        let responses = 0;
+        const revalidation = createDeferred<void>();
+        const completed = revalidation.promise.then(() => { responses += 1; });
+        function SurfaceEntryProvider(props: Readonly<{ ephemeralSharedScope?: PluginUiEphemeralSharedScope | null }>) {
+            const [rows, setRows] = React.useState<readonly string[]>([]);
+            React.useLayoutEffect(() => {
+                const lease = props.ephemeralSharedScope?.acquire<readonly string[]>('rows', () => ({ value: [], dispose() {} }));
+                setRows(lease?.value ?? []);
+                return () => lease?.release();
+            }, [props.ephemeralSharedScope]);
+            return <>{rows.map(row => React.createElement('RetainedRow', { key: row, testID: row }))}</>;
+        }
+        Object.defineProperty(SurfaceEntryProvider, Symbol.for('happier.pluginUi.privateSurfaceEntryProvider.v1'), { value: true });
+        const module = { renderSurface: () => React.createElement(SurfaceEntryProvider) };
+        const element = (ephemeralSharedScope: PluginUiEphemeralSharedScope | null) => <PluginReactNativeSurface
+            surfaceId="surface_1" decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            module={module} renderContext={defaultRenderContext} interactionEnabled={false}
+            privateHostBindings={{ ephemeralSharedScope, accountLifetime }} />;
+        const screen = await renderScreen(element(null));
+        try {
+            // The host's commit-safe scope binding settles before describe/scan.
+            await screen.update(element(scope));
+            expect(responses).toBe(0);
+            expect(screen.findAllByTestId('retained-row')).toHaveLength(1);
+            await act(async () => { revalidation.resolve(); await completed; });
+            expect(responses).toBe(1);
+            expect(screen.findAllByTestId('retained-row')).toHaveLength(1);
+        } finally {
+            revalidation.resolve();
+            await completed;
+            await screen.unmount();
+            retirement.abort();
+        }
+    });
+
     it('keeps private entry bindings paired with the last interactive context while an offline snapshot is retained', async () => {
         const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
         const { createCanonicalPluginReactNativeHostApiAdapter } = await import('./hostApi');
@@ -475,7 +718,6 @@ describe('PluginReactNativeSurface', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: canonicalSurface,
             requestSurface: surfaceContext,
-            requestIdPrefix: 'rn-v2:retained-private-bindings',
             handleRequest: vi.fn(async () => ({ accepted: true })),
             installedMethods: PLUGIN_UI_HOST_METHODS_V1,
         });
@@ -585,7 +827,6 @@ describe('PluginReactNativeSurface', () => {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({
             surface: lightSurface,
             requestSurface: surfaceContext,
-            requestIdPrefix: 'rn-v2:retained-theme',
             handleRequest: vi.fn(async () => ({ accepted: true })),
             installedMethods: PLUGIN_UI_HOST_METHODS_V1,
         });
@@ -785,7 +1026,7 @@ describe('PluginReactNativeSurface', () => {
             retired.abort();
             retiredLoad.reject(new Error('artifact_lease_revoked'));
         });
-        expect(watchdog.isContained({ artifactDigest })).toBe(false);
+        expect(watchdog.readFailure({ artifactDigest })).toBeNull();
         await screen.update(element(successor.signal, async () => healthy));
         await flushHookEffects();
         expect(screen.findByTestId('successor-native-module')).toBeTruthy();
@@ -850,10 +1091,7 @@ describe('PluginReactNativeSurface', () => {
     });
 
     describe('inside a Composer chip, whose caller owns the chrome', () => {
-        // The chip is the one pressable. A host state card carries its own action button, so
-        // every unavailable state must draw the caller's fallback (the chip's own icon and label)
-        // and never a card: a <button> inside a <button> is invalid HTML and two focus stops.
-        const chipFallback = React.createElement('ChipFallback', { testID: 'chip-own-content' });
+        // Terminal failures keep their cause visible without nesting recovery buttons inside the chip.
         const pressableCount = (screen: Awaited<ReturnType<typeof renderScreen>>): number => (
             screen.findAll((node) => typeof node.type === 'string' && typeof node.props?.onPress === 'function').length
         );
@@ -867,22 +1105,21 @@ describe('PluginReactNativeSurface', () => {
             );
         }
 
-        it('draws the fallback, not a card with an action, when the renderer is not admitted', async () => {
+        it('shows the admitted refusal without nesting an action button', async () => {
             const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
             const screen = await mountInChip(<PluginReactNativeSurface
                 surfaceId="surface_1"
                 renderContext={defaultRenderContext}
                 decision={{ state: 'fallback', reason: 'channel_policy_denied', diagnostics: [], fallback: { kind: 'hostedWeb', contributionId: 'web' } }}
-                stateFallback={chipFallback}
+                statePresentation="control"
                 recoveryAction={{ label: 'Manage plugin', onPress: () => undefined }}
             />);
 
-            expect(screen.findByTestId('chip-own-content')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
             expect(pressableCount(screen)).toBe(1);
         });
 
-        it('draws the fallback, not a Retry card, when the artifact fails to load', async () => {
+        it('shows the artifact load failure without nesting Retry', async () => {
             const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
             const load = vi.fn(() => Promise.reject(new Error('loader failed')));
             const screen = await mountInChip(<PluginReactNativeSurface
@@ -893,29 +1130,27 @@ describe('PluginReactNativeSurface', () => {
                 loadPolicy={{ source: 'installedArtifact' }}
                 cacheKey="cache_chip_load_failure"
                 watchdog={createPluginReactNativeWatchdog()}
-                stateFallback={chipFallback}
+                statePresentation="control"
             />);
             await flushHookEffects({ cycles: 1, turns: 2 });
 
             expect(load).toHaveBeenCalledTimes(1);
-            expect(screen.findByTestId('chip-own-content')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
             expect(screen.findByTestId('plugin-rn-ui-unavailable-action')).toBeNull();
             expect(pressableCount(screen)).toBe(1);
         });
 
-        it('draws the fallback when the runtime is offline and nothing loaded', async () => {
+        it('shows an unavailable state when the runtime is offline and nothing loaded', async () => {
             const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
             const screen = await mountInChip(<PluginReactNativeSurface
                 surfaceId="surface_1"
                 renderContext={defaultRenderContext}
                 decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
                 interactionEnabled={false}
-                stateFallback={chipFallback}
+                statePresentation="control"
             />);
 
-            expect(screen.findByTestId('chip-own-content')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
             expect(pressableCount(screen)).toBe(1);
         });
     });
@@ -978,6 +1213,98 @@ describe('PluginReactNativeSurface', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('keeps optional content quiet but shows loading for a declared embedded fallback slot', async () => {
+        // A card slot in a pane (the Git pane's PR card) must not claim the pane with a page skeleton that
+        // then collapses when the plugin has nothing to show; a destination keeps its page-shaped placeholder.
+        const pending = createDeferred<PluginReactNativeSurfaceModule>();
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const element = (embeddedPresentation?: 'content' | 'fill', targetedFallback?: React.ReactNode) => <PluginReactNativeSurface
+            surfaceId="surface_1"
+            renderContext={defaultRenderContext}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            load={() => pending.promise}
+            loadPolicy={{ source: 'installedArtifact' }}
+            cacheKey={`cache_embedded_${embeddedPresentation ?? 'destination'}_${targetedFallback != null}`}
+            {...(embeddedPresentation ? { embeddedPresentation } : {})}
+            {...(targetedFallback === undefined ? {} : { targetedFallback })}
+        />;
+        const destination = await renderScreen(element());
+        await flushHookEffects({ cycles: 1, turns: 2 });
+        expect(destination.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+
+        const content = await renderScreen(element('content'));
+        await flushHookEffects({ cycles: 1, turns: 2 });
+        expect(content.findByTestId('plugin-rn-ui-loading')).toBeNull();
+        expect(content.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+
+        const silentContent = await renderScreen(element('content', null));
+        await flushHookEffects({ cycles: 1, turns: 2 });
+        expect(silentContent.findByTestId('plugin-rn-ui-loading')).toBeNull();
+
+        // Triage already reserves its source's detail slot with a fallback. Its sibling agent step must not
+        // look like the entire Overview while the source artifact supplying the first steps is loading.
+        const requiredContent = await renderScreen(element('content', <React.Fragment>Source detail unavailable</React.Fragment>));
+        await flushHookEffects({ cycles: 1, turns: 2 });
+        expect(requiredContent.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+        expect(requiredContent.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+
+        pending.resolve({ renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-card' }) });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(content.findByTestId('plugin-native-card')).toBeTruthy();
+        expect(requiredContent.findByTestId('plugin-native-card')).toBeTruthy();
+        expect(requiredContent.findByTestId('plugin-rn-ui-loading')).toBeNull();
+    });
+
+    it('draws the widget frame\'s loading rows while a widget body\'s first artifact loads, never an empty card (owner 1330 01)', async () => {
+        // A widget's body is the card's content, not optional chrome: until the artifact answers, the frame's one
+        // first-load look stands in it, then the plugin's own view replaces it.
+        const pending = createDeferred<PluginReactNativeSurfaceModule>();
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+        const widget = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={4}>
+            <PluginReactNativeSurface
+                surfaceId="surface_widget"
+                renderContext={defaultRenderContext}
+                decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+                load={() => pending.promise}
+                loadPolicy={{ source: 'installedArtifact' }}
+                cacheKey="cache_embedded_widget_body"
+                embeddedPresentation="content"
+            />
+        </WidgetFrameBodyRowsContext.Provider>);
+        await flushHookEffects({ cycles: 1, turns: 2 });
+        expect(widget.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+        pending.resolve({ renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-widget' }) });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(widget.findByTestId('plugin-native-widget')).toBeTruthy();
+        expect(widget.findByTestId('plugin-rn-ui-loading')).toBeNull();
+    });
+
+    it('draws the loading placeholder while an ephemeral input picker\'s first artifact loads, never an empty picker', async () => {
+        // An Action field's picker is its modal's whole body, not optional content: with no placeholder the
+        // card stood empty above its Cancel until the view arrived.
+        const pending = createDeferred<PluginReactNativeSurfaceModule>();
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const picker = await renderScreen(<PluginReactNativeSurface
+            surfaceId="surface_picker"
+            renderContext={{ ...defaultRenderContext, surface: createPluginSurfaceContextFixture({
+                mount: { kind: 'embedded', role: 'ephemeralInput', presentation: 'content' },
+            }) }}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            load={() => pending.promise}
+            loadPolicy={{ source: 'installedArtifact' }}
+            cacheKey="cache_embedded_ephemeral_picker"
+            embeddedPresentation="content"
+            targetedFallback={null}
+        />);
+        await flushHookEffects({ cycles: 1, turns: 2 });
+        expect(picker.findByTestId('plugin-rn-ui-loading')).toBeTruthy();
+        pending.resolve({ renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-picker' }) });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(picker.findByTestId('plugin-native-picker')).toBeTruthy();
+        expect(picker.findByTestId('plugin-rn-ui-loading')).toBeNull();
     });
 
     it('retries a nonpersisted loader failure with a fresh mount attempt', async () => {
@@ -1046,7 +1373,7 @@ describe('PluginReactNativeSurface', () => {
 
             expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
             expect(screen.findByTestId('plugin-native-surface')).toBeTruthy();
-            expect(watchdog.isContained({ artifactDigest })).toBe(false);
+            expect(watchdog.readFailure({ artifactDigest })).toBeNull();
         } finally {
             vi.useRealTimers();
         }
@@ -1239,7 +1566,7 @@ describe('PluginReactNativeSurface', () => {
             await flushHookEffects({ cycles: 2, turns: 2 });
 
             expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
-            expect(watchdog.isContained({ artifactDigest })).toBe(true);
+            expect(watchdog.readFailure({ artifactDigest })).toBe('render_error');
         } finally {
             consoleError.mockRestore();
         }
@@ -1334,7 +1661,7 @@ describe('PluginReactNativeSurface', () => {
             expect(onCrash).toHaveBeenCalledWith('surface_1', expect.objectContaining({
                 message: 'targeted_contributor_render_failure',
             }));
-            expect(watchdog.isContained({ artifactDigest })).toBe(true);
+            expect(watchdog.readFailure({ artifactDigest })).toBe('render_error');
         } finally {
             consoleError.mockRestore();
         }

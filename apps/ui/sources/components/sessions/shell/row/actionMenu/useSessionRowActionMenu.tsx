@@ -5,16 +5,18 @@ import { confirmSessionArchive } from '@/components/sessions/actions/confirmSess
 import * as React from 'react';
 import type { View } from 'react-native';
 
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { DropdownMenuItem, DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
     SESSION_ACTION_ARCHIVE_ID,
+    SESSION_ACTION_CLEAR_STATUS_ID,
     SESSION_ACTION_DELETE_ID,
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
     SESSION_ACTION_EDIT_TAGS_ID,
     SESSION_ACTION_PUT_UNDER_ID,
     SESSION_ACTION_COORDINATOR_MAKE_ID,
     SESSION_ACTION_COORDINATOR_EDIT_ID,
+    SESSION_ACTION_COORDINATOR_BOARD_ID,
     SESSION_ACTION_COORDINATOR_ANSWERS_ID,
     SESSION_ACTION_COORDINATOR_STOP_ID,
     SESSION_ACTION_MARK_READ_ID,
@@ -39,7 +41,7 @@ import {
 } from '@/components/sessions/actions/sessionActionIds';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
 import { forgetRailPinOrigin, measureWindowRect, noteRailPinOrigin } from '@/components/sessions/bots/railPinFlight';
-import type { SessionActionExecutionOperations, SessionActionId, SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
+import type { SessionActionExecutionOperations, SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import type { SessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { Modal } from '@/modal';
@@ -47,17 +49,47 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 
 import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
+import {
+    resolveSessionAppearanceColorMenuChoice,
+    type SessionAppearanceColorMenuInput,
+} from '@/components/sessions/organization/sessionAppearanceColorMenu';
+import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID } from '@/components/sessions/actions/sessionActionIds';
+import { readSessionSectionMoveMenuChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
+import type { SessionRowSectionMove, SessionRowSpaceMembership } from '../../useSessionListRowMoveActionHandlers';
 import { Icon } from '@/components/ui/icons/Icon';
-import { sessionClearAttentionReminderWithServerScope, sessionSetAttentionReminderWithServerScope } from '@/sync/ops/sessionOrganization';
+import { executeSessionTriage, type SessionTriageIntent, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
+
+const executeRowAction = createFrontDoorActionExecute();
+const SETTLE_MENU_ID = 'row-settle';
+const executeRowTriage = (actionId: Parameters<typeof executeRowAction>[0], input: unknown, target: SessionTriageTarget, signal?: AbortSignal) =>
+    executeRowAction(actionId, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        defaultSessionId: target.sessionId, serverId: target.serverId ?? undefined, signal,
+    });
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
 import {
     SESSION_ROW_ACTION_OPEN_ID,
+    SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID,
     SESSION_ROW_ACTION_SELECT_ID,
     type SessionRowActionMenuState,
 } from './sessionRowActionMenuTypes';
 import { handleSessionReminderMenuSelection, isSessionReminderMenuItemId } from './handleSessionReminderMenuSelection';
 import { useSettingMutable } from '@/sync/domains/state/storage';
 import { useApplySessionReminderPresetIntent } from '@/sync/store/settingsWriters';
+import { useSessionRowPluginActions } from './useSessionRowPluginActions';
+
+function findMenuItem(items: readonly DropdownMenuItem[], itemId: string): DropdownMenuItem | null {
+    for (const item of items) {
+        if (item.id === itemId) return item;
+        const nested = item.submenu ? findMenuItem(item.submenu.items, itemId) : null;
+        if (nested) return nested;
+    }
+    return null;
+}
 
 function showActionError(error: unknown): void {
     if (error instanceof HappyError) {
@@ -65,35 +97,6 @@ function showActionError(error: unknown): void {
         return;
     }
     Modal.alert(t('common.error'), t('errors.unknownError'));
-}
-
-function resolveActionIdFromMenuItemId(itemId: string): SessionActionId | null {
-    switch (itemId) {
-        case SESSION_ACTION_RENAME_ID:
-        case SESSION_ACTION_STOP_ID:
-        case SESSION_ACTION_ARCHIVE_ID:
-        case SESSION_ACTION_UNARCHIVE_ID:
-        case SESSION_ACTION_DELETE_ID:
-        case SESSION_ACTION_PIN_ID:
-        case SESSION_ACTION_UNPIN_ID:
-        case SESSION_ACTION_EDIT_TAGS_ID:
-        case SESSION_ACTION_PUT_UNDER_ID:
-        case SESSION_ACTION_RAIL_PIN_ID:
-        case SESSION_ACTION_RAIL_UNPIN_ID:
-        case SESSION_ACTION_WORK_OPEN_ID:
-        case SESSION_ACTION_TALK_ID:
-        case SESSION_ACTION_MAKE_BOT_ID:
-        case SESSION_ACTION_MAKE_REGULAR_ID:
-        case SESSION_ACTION_TOOL_CALLS_TOGGLE_ID:
-        case SESSION_ACTION_TOOL_CALLS_USE_DEFAULT_ID:
-        case SESSION_ACTION_COORDINATOR_MAKE_ID:
-        case SESSION_ACTION_COORDINATOR_EDIT_ID:
-        case SESSION_ACTION_COORDINATOR_ANSWERS_ID:
-        case SESSION_ACTION_COORDINATOR_STOP_ID:
-            return itemId;
-        default:
-            return null;
-    }
 }
 
 async function executeLocalSessionAction(params: Readonly<{
@@ -140,22 +143,56 @@ export function useSessionRowActionMenu(params: Readonly<{
     onSetTags?: ((newTags: string[]) => void) | null;
     onTogglePinned?: (() => void) | null;
     leadingMenuItems?: readonly DropdownMenuItem[];
+    trailingMenuItems?: readonly DropdownMenuItem[];
     onSelectLeadingMenuItem?: (itemId: string) => boolean | Promise<boolean>;
     /** The Bots roster's compact menu instead of the list's; its Open row runs `onOpen`. */
     surface?: 'rowMenu' | 'botsRoster';
     /** The row's picture: an accepted Pin to rail travels from here to its rail slot (lab `b-rail`). */
     flightOriginRef?: React.RefObject<View | null>;
     onOpen?: () => void;
+    onOpenedInSideChat?: () => void;
     onMoveToFolder?: () => void;
+    /** Move to section's choices and chooser; the choices are read only while a menu is open. */
+    sectionMove?: SessionRowSectionMove;
+    spaceMembership?: SessionRowSpaceMembership;
+    menuOpen?: boolean;
+    showTriageShortcuts?: boolean;
     selectionModeAvailable?: boolean;
     selectionModeActive?: boolean;
     onEnterSelectionMode?: () => void;
-    isNativeMobile: boolean;
+    touchPrimaryPointer: boolean;
     setContextMenuOpen: (open: boolean) => void;
     openTagsMenuFromContext: () => void;
     reminder?: SessionReminderPresentation | null;
+    /** The session's own colour menu; null hides it (server without session appearances). */
+    appearance?: (SessionAppearanceColorMenuInput & Readonly<{
+        onChange: (color: SessionAppearanceColor | null) => void;
+    }>) | null;
+    /** Closes this row's open menus (an item that kept them open while it loaded is ready). */
+    closeMenus?: () => void;
 }>): SessionRowActionMenuState {
     const target = params.target;
+    const sideChat = useSideChat();
+    const address = normalizeSessionAddress(target.serverId, target.sessionId);
+    const sideChatAvailable = address !== null && sideChat !== null
+        && areServerProfileIdentifiersEquivalent(sideChat.serverId, address.serverId)
+        && isReadableSessionSelectionCandidate(target.session);
+    const openedTarget = React.useRef<SessionActionTarget | null>(null);
+    React.useLayoutEffect(() => {
+        if (!params.menuOpen) openedTarget.current = null;
+        else openedTarget.current ??= target;
+    }, [params.menuOpen, target]);
+    const spaceMembershipMenu = React.useMemo(
+        () => params.menuOpen && params.surface !== 'botsRoster' ? params.spaceMembership?.readMenu(params.iconColor) ?? null : null,
+        [params.iconColor, params.menuOpen, params.spaceMembership, params.surface],
+    );
+    const [customColorPickerLoading, setCustomColorPickerLoading] = React.useState(false);
+    const appearanceMenu = React.useMemo(
+        () => (params.appearance ? { ...params.appearance, customPickerLoading: customColorPickerLoading } : null),
+        [customColorPickerLoading, params.appearance],
+    );
+    const pluginActions = useSessionRowPluginActions({ serverId: target.serverId, sessionId: target.sessionId,
+        open: params.menuOpen === true });
     const archivePending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
     const [reminderPresets] = useSettingMutable('sessionReminderPresetsV1');
     const applyReminderPresetIntent = useApplySessionReminderPresetIntent();
@@ -284,7 +321,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         await executeSessionAction({
             actionId: SESSION_ACTION_DELETE_ID,
             target: deleteTarget,
-            context: { presentUserConfirmation: { actionId: 'session.delete' } },
+            context: { confirmed: true },
         });
     });
     const handleDeleteSession = React.useCallback(async () => {
@@ -297,9 +334,29 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
     }, [performDeleteMutation, target]);
 
+    const runTriage = React.useCallback(async (intent: SessionTriageIntent, selectedTarget = target, signal?: AbortSignal) => {
+        const [outcome] = await executeSessionTriage({
+            ...intent,
+            targets: [{ sessionId: selectedTarget.sessionId, serverId: selectedTarget.serverId,
+                agentStateVersion: selectedTarget.session.agentStateVersion, actionTarget: selectedTarget }],
+            execute: (actionId, input, triageTarget) => executeRowTriage(actionId, input, triageTarget, signal),
+        });
+        return outcome!.result;
+    }, [target]);
+    const settle = React.useCallback(async () => {
+        presentActionExecutionResult(await runTriage({ verb: 'settle' }));
+    }, [runTriage]);
+    const submitReminder = React.useCallback(async (remindAt: number | null, selectedTarget: SessionActionTarget, signal?: AbortSignal) => {
+        const result = await runTriage({ verb: 'snooze', remindAt }, selectedTarget, signal);
+        if (result.ok && !signal?.aborted) presentActionExecutionResult(result);
+        return result;
+    }, [runTriage]);
+    const canSettle = params.showTriageShortcuts === true && target.reminderAction.canSchedule;
     const moreMenuItems = React.useMemo(() => {
+        const settleItems = canSettle ? [{ id: SETTLE_MENU_ID, title: t('inbox.work.rows.settle'),
+            icon: <Icon name="check-circle" size={16} color={params.iconColor} /> }] : [];
         const selectItem = (
-            !params.isNativeMobile
+            !params.touchPrimaryPointer
             && params.selectionModeAvailable === true
             && params.selectionModeActive !== true
             && typeof params.onEnterSelectionMode === 'function'
@@ -311,37 +368,92 @@ export function useSessionRowActionMenu(params: Readonly<{
             }]
             : [];
         if (params.surface === 'botsRoster') {
-            return buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending });
+            return [...pluginActions.items, ...settleItems,
+                ...buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending,
+                    sideChatAvailable, reminderPresets, reminder: params.reminder })];
         }
         return buildSessionRowMoreMenuItems({
             target,
             archivePending,
+            sideChatAvailable,
             iconColor: params.iconColor,
             leadingItems: [
+                ...settleItems,
                 ...selectItem,
                 ...(params.leadingMenuItems ?? []),
+                ...pluginActions.items,
             ],
+            trailingItems: params.trailingMenuItems,
             canMoveToFolder: typeof params.onMoveToFolder === 'function',
+            sectionMoveItems: params.menuOpen ? params.sectionMove?.readMenuItems(params.iconColor) ?? null : null,
+            spaceMembershipMenu,
             reminderPresets,
             reminder: params.reminder,
             reminderNowMs: Date.now(),
+            appearance: appearanceMenu,
         });
     }, [
+        appearanceMenu,
+        spaceMembershipMenu,
         archivePending,
+        canSettle,
+        pluginActions.items,
         params.iconColor,
-        params.isNativeMobile,
+        params.touchPrimaryPointer,
         params.leadingMenuItems,
+        params.trailingMenuItems,
         params.onEnterSelectionMode,
         params.onMoveToFolder,
+        params.sectionMove,
+        params.menuOpen,
         params.selectionModeActive,
         params.selectionModeAvailable,
         params.surface,
         reminderPresets,
         params.reminder,
+        sideChatAvailable,
         target,
     ]);
 
-    const handleMoreMenuSelect = React.useCallback(async (itemId: string) => {
+    const handleMoreMenuSelect = React.useCallback(async (itemId: string, selection?: DropdownMenuSelection) => {
+        const reminderTarget = openedTarget.current ?? target;
+        if (itemId === SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID) {
+            const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
+            if (selectedAddress && (await sideChat?.open(selectedAddress))?.status === 'applied') params.onOpenedInSideChat?.();
+            else Modal.alert(t('common.error'), t('sideChat.unavailable'));
+            return;
+        }
+        const membershipChoice = spaceMembershipMenu?.choices.get(itemId);
+        if (membershipChoice) {
+            spaceMembershipMenu?.choose(membershipChoice);
+            return;
+        }
+        // Invoke the registered owner in the gesture, before unrelated async admission.
+        if ((findMenuItem(params.leadingMenuItems ?? [], itemId) || findMenuItem(params.trailingMenuItems ?? [], itemId))
+            && await params.onSelectLeadingMenuItem?.(itemId)) return;
+        if (await pluginActions.select(itemId, selection)) return;
+        if (params.appearance && itemId.startsWith(`${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:`)) {
+            const appearance = params.appearance;
+            try {
+                const color = await resolveSessionAppearanceColorMenuChoice({
+                    menuId: SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
+                    itemId,
+                    current: appearance.current,
+                    inherited: appearance.inherited,
+                    serverId: target.serverId,
+                    onPickerLoading: setCustomColorPickerLoading,
+                    closeMenus: params.closeMenus,
+                });
+                if (color !== undefined) appearance.onChange(color);
+            } catch (error) {
+                showActionError(error);
+            }
+            return;
+        }
+        if (itemId === SETTLE_MENU_ID) {
+            await settle();
+            return;
+        }
         if (isSessionReminderMenuItemId(itemId)) {
             await handleSessionReminderMenuSelection({
                 itemId,
@@ -349,12 +461,8 @@ export function useSessionRowActionMenu(params: Readonly<{
                 canClear: target.reminderAction.canClear,
                 presets: reminderPresets ?? [],
                 applyPresetIntent: applyReminderPresetIntent,
-                schedule: async (remindAt) => await sessionSetAttentionReminderWithServerScope(
-                    target.sessionId,
-                    remindAt,
-                    { serverId: target.serverId },
-                ),
-                clear: async () => await sessionClearAttentionReminderWithServerScope(target.sessionId, { serverId: target.serverId }),
+                schedule: (remindAt, signal) => submitReminder(remindAt, reminderTarget, signal),
+                clear: () => submitReminder(null, reminderTarget),
             });
             return;
         }
@@ -374,7 +482,9 @@ export function useSessionRowActionMenu(params: Readonly<{
             params.onOpen?.();
             return;
         }
-        if (await params.onSelectLeadingMenuItem?.(itemId)) {
+        const sectionChoice = readSessionSectionMoveMenuChoice(itemId);
+        if (sectionChoice) {
+            params.sectionMove?.choose(sectionChoice);
             return;
         }
         if (itemId === SESSION_ACTION_MOVE_TO_FOLDER_ID) {
@@ -398,18 +508,17 @@ export function useSessionRowActionMenu(params: Readonly<{
             return;
         }
 
-        const actionId = resolveActionIdFromMenuItemId(itemId);
-        if (actionId === SESSION_ACTION_RAIL_PIN_ID) {
+        if (itemId === SESSION_ACTION_RAIL_PIN_ID) {
             // Where the picture is now; the rail slot reads it only if the pin is accepted.
             const pinned = { serverId: target.serverId, sessionId: target.sessionId };
             noteRailPinOrigin(pinned, await measureWindowRect(params.flightOriginRef?.current));
-            await executeSessionAction({ actionId, target }).catch((error: unknown) => {
+            await executeSessionAction({ actionId: itemId, target }).catch((error: unknown) => {
                 forgetRailPinOrigin(pinned);
                 showActionError(error);
             });
             return;
         }
-        switch (actionId) {
+        switch (itemId) {
             case SESSION_ACTION_RENAME_ID:
                 await handleRenameSession();
                 return;
@@ -427,6 +536,7 @@ export function useSessionRowActionMenu(params: Readonly<{
                 return;
             case SESSION_ACTION_WORK_OPEN_ID:
             case SESSION_ACTION_TALK_ID:
+            case SESSION_ACTION_CLEAR_STATUS_ID:
             case SESSION_ACTION_PUT_UNDER_ID:
             case SESSION_ACTION_RAIL_UNPIN_ID:
             case SESSION_ACTION_MAKE_BOT_ID:
@@ -437,13 +547,17 @@ export function useSessionRowActionMenu(params: Readonly<{
             case SESSION_ACTION_COORDINATOR_EDIT_ID:
             case SESSION_ACTION_COORDINATOR_ANSWERS_ID:
             case SESSION_ACTION_COORDINATOR_STOP_ID:
-                await executeSessionAction({ actionId, target }).catch(showActionError);
+            case SESSION_ACTION_COORDINATOR_BOARD_ID:
+                await executeSessionAction({ actionId: itemId, target }).catch(showActionError);
                 return;
             default:
                 return;
         }
     }, [
+        spaceMembershipMenu,
+        params.appearance,
         confirmArchiveSession,
+        pluginActions.select,
         performStopMutation,
         handleAttentionStandingAction,
         handleReadStateAction,
@@ -453,16 +567,22 @@ export function useSessionRowActionMenu(params: Readonly<{
         target,
         params.onEnterSelectionMode,
         params.onOpen,
+        params.onOpenedInSideChat,
         params.onOpenFollowEditor,
         params.onMoveToFolder,
+        params.sectionMove,
         params.onSelectLeadingMenuItem,
+        params.leadingMenuItems,
+        params.trailingMenuItems,
         params.flightOriginRef,
         reminderPresets,
         applyReminderPresetIntent,
+        sideChat,
+        settle, submitReminder,
     ]);
 
     const contextMenuItems = React.useMemo((): DropdownMenuItem[] => {
-        if (!params.isNativeMobile) return [];
+        if (!params.touchPrimaryPointer) return [];
         const items: DropdownMenuItem[] = [];
         if (params.selectionModeAvailable === true && typeof params.onEnterSelectionMode === 'function') {
             items.push({
@@ -492,7 +612,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     }, [
         moreMenuItems,
         params.iconColor,
-        params.isNativeMobile,
+        params.touchPrimaryPointer,
         params.onEnterSelectionMode,
         params.onSetTags,
         params.onTogglePinned,
@@ -501,7 +621,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         target.isPinned,
     ]);
 
-    const handleContextMenuSelect = React.useCallback((itemId: string) => {
+    const handleContextMenuSelect = React.useCallback((itemId: string, selection?: DropdownMenuSelection) => {
         if (itemId === SESSION_ROW_ACTION_SELECT_ID) {
             params.setContextMenuOpen(false);
             params.onEnterSelectionMode?.();
@@ -521,11 +641,19 @@ export function useSessionRowActionMenu(params: Readonly<{
             }).catch(showActionError);
             return;
         }
+        // An item that loads first keeps the menu open; its owner closes it when ready.
+        if (findMenuItem(contextMenuItems, itemId)?.keepMenuOpen) {
+            void handleMoreMenuSelect(itemId, selection);
+            return;
+        }
         params.setContextMenuOpen(false);
-        void handleMoreMenuSelect(itemId);
-    }, [handleMoreMenuSelect, params, target]);
+        void handleMoreMenuSelect(itemId, selection);
+    }, [contextMenuItems, handleMoreMenuSelect, params, target]);
 
     return {
+        settle: canSettle ? settle : undefined,
+        reminderMenu: moreMenuItems.find(item => item.id === SESSION_ATTENTION_REMINDER_MENU_ID),
+
         tagMenuItems,
         handleTagMenuSelect,
         handleTagMenuCreate,

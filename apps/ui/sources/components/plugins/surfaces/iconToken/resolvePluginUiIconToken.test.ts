@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { PluginUiIconTokenV1Schema } from '@happier-dev/protocol';
+import { PluginUiIconTokenV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/tokens';
 import { HAPPIER_ICON_NAMES } from '@happier-dev/plugin-ui/presentation';
 
 import * as iconTokenResolver from './resolvePluginUiIconToken';
@@ -11,6 +11,7 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     browser: 'globe',
     copy: 'copy',
     file: 'file',
+    folder: 'folder',
     globe: 'globe',
     info: 'info',
     preview: 'eye',
@@ -64,19 +65,36 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     generate: 'sparkle',
     workflow: 'play-circle',
     neutral: 'minus-circle',
+    task: 'check-square',
+    rocket: 'rocket',
+    star: 'star',
+    flag: 'flag',
+    target: 'target',
+    flask: 'flask',
+    book: 'book',
+    heart: 'heart',
+    shield: 'shield',
+    edit: 'pencil-simple',
+    delete: 'trash',
+    pulse: 'pulse',
+    chart: 'chart-line',
+    database: 'database',
+    table: 'table',
+    view: 'eye',
+    server: 'hard-drives',
+    laptop: 'laptop',
+    cloud: 'cloud',
+    bolt: 'lightning',
+    chat: 'chat',
+    undo: 'arrow-counter-clockwise',
+    mic: 'microphone',
+    grid: 'squares-four',
 });
 
 describe('resolvePluginUiIconToken', () => {
-    it('renders recoverable failure, unavailable and denied states with their distinct calm glyphs', () => {
-        expect(iconTokenResolver.resolvePluginUiIconName('failure')).toBe('warning-circle');
-        expect(iconTokenResolver.resolvePluginUiIconName('unavailable')).toBe('cloud-slash');
-        expect(iconTokenResolver.resolvePluginUiIconName('denied')).toBe('lock');
-    });
-    it('gives each why-it-is-here reason its own glyph (lab c7 chips)', () => {
-        const reasons = ['review', 'attention', 'escalating', 'merge-ready', 'mention', 'assigned', 'new', 'waiting'] as const;
-        const glyphs = reasons.map((reason) => iconTokenResolver.resolvePluginUiIconName(reason));
-        expect(glyphs).not.toContain(iconTokenResolver.PLUGIN_UI_ICON_FALLBACK);
-        expect(new Set(glyphs).size).toBe(reasons.length);
+    it('admits the task token and renders the task glyph instead of the unknown-token fallback', () => {
+        expect(PluginUiIconTokenV1Schema.safeParse('task').success).toBe(true);
+        expect(iconTokenResolver.resolvePluginUiIconName('task')).toBe('check-square');
     });
     it('exposes the Protocol-owned semantic icon contract through the plugin-UI seam', () => {
         expect([...HAPPIER_ICON_NAMES]).toEqual([...PluginUiIconTokenV1Schema.options]);

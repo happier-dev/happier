@@ -12,6 +12,7 @@ import type { ResolvedProviderConnectionRecord } from '@/providers/registry';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { PLUGIN_MANIFEST as CUSTOM_ACP_MANIFEST } from '../../../../../packages/plugins/custom-acp/src/manifest';
 
 import { projectProviderConnectionCompatibility } from './compatibility';
@@ -144,6 +145,26 @@ function record(options: Readonly<{
 }
 
 describe('provider connection compatibility summary', () => {
+  it('reports the bundled Factory Droid target as unavailable for a standalone Provider connection', async () => {
+    const pluginId = 'happier.agent.droid';
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
+    const { registry } = fixture;
+    try {
+      expect(await registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'droid' }]))
+        .toEqual([{ pluginId, diagnostics: [] }]);
+      const summaries = projectProviderConnectionCompatibility({
+        lease: { registry, source: 'ephemeral', durableRevision: registry.durableRevision ?? -1, release: async () => undefined },
+        connection: record(),
+      });
+      expect(summaries).toContainEqual({
+        agentTargetKey: 'agent:happier.agent.droid/droid', agentName: 'Factory Droid',
+        status: 'incompatible', reasons: ['agent_external_providers_unsupported'],
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('uses the leased executable adapter and canonical compatibility resolver per agent', () => {
     expect(projectProviderConnectionCompatibility({ lease: lease(), connection: record() })).toEqual([
       { agentTargetKey: 'agent:happier.agent.claude/claude', agentName: 'Claude', status: 'incompatible', reasons: ['no_compatible_protocol'] },

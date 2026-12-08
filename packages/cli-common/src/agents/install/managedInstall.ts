@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
-import { chmod, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 
 import type { AgentCliInstallPlatform, AgentCliManagedInstallSpec } from '@happier-dev/agents';
 import { fetchGitHubLatestRelease, fetchGitHubReleaseByTag } from '@happier-dev/release-runtime';
@@ -27,6 +26,7 @@ import {
   resolveAgentCliManagedCommandRelativePathForRuntime,
   resolveAgentCliManagedInstallRootForRuntime,
   type AgentCliRuntimeDescriptor,
+  type AgentCliTargetPlatform,
 } from '../resolution.js';
 
 export type ManagedInstallDeps = Readonly<{
@@ -64,9 +64,22 @@ type GitHubReleasePayload = Readonly<{
 function resolveManagedAgentCommandPathInInstallDir(
   runtimeSpec: AgentCliRuntimeDescriptor,
   installDir: string,
-  env: NodeJS.ProcessEnv,
+  platform: AgentCliInstallPlatform,
 ): string {
-  return join(installDir, resolveAgentCliManagedCommandRelativePathForRuntime(runtimeSpec));
+  return join(installDir, resolveAgentCliManagedCommandRelativePathForRuntime(runtimeSpec, platform));
+}
+
+async function prepareManagedAgentInstallRoot(
+  runtimeSpec: AgentCliRuntimeDescriptor,
+  env: NodeJS.ProcessEnv,
+  target?: AgentCliTargetPlatform,
+): Promise<string> {
+  const installRoot = resolveAgentCliManagedInstallRootForRuntime(runtimeSpec, { processEnv: env, ...(target ? { target } : {}) });
+  await mkdir(installRoot, { recursive: true });
+  // Secure scratch creation makes recursive ancestors private. Only this
+  // runtime-code namespace is public; .tmp and install logs remain private.
+  if (process.platform !== 'win32') await chmod(dirname(installRoot), 0o755);
+  return installRoot;
 }
 
 function buildManagedPackageInstallEnvironment(env: NodeJS.ProcessEnv, workspaceDir: string): NodeJS.ProcessEnv {
@@ -119,214 +132,6 @@ async function writeManagedPackageLauncher(params: Readonly<{
   await chmod(params.outputPath, 0o755);
 }
 
-function resolveOpenCodePlatformName(platform: AgentCliInstallPlatform): 'darwin' | 'linux' | 'windows' {
-  return platform === 'win32' ? 'windows' : platform;
-}
-
-function resolveOpenCodeArchName(arch: string): 'x64' | 'arm64' | 'arm' | string {
-  if (arch === 'x64' || arch === 'arm64' || arch === 'arm') return arch;
-  return arch;
-}
-
-async function hasOpenCodeLinuxMuslRuntime(signal?: AbortSignal): Promise<boolean> {
-  if (process.platform !== 'linux') return false;
-  try {
-    return existsSync('/etc/alpine-release');
-  } catch {
-    // Ignore filesystem probes that are blocked by the host.
-  }
-  try {
-    const result = await execFileWithDeadline('ldd', ['--version'], { encoding: 'utf8', signal });
-    return `${result.stdout || ''}${result.stderr || ''}`.toLowerCase().includes('musl');
-  } catch {
-    return false;
-  }
-}
-
-async function supportsOpenCodeAvx2(params: Readonly<{
-  platform: AgentCliInstallPlatform;
-  arch: string;
-  env: NodeJS.ProcessEnv;
-  runCommand: typeof execFileWithDeadline;
-  signal?: AbortSignal;
-}>): Promise<boolean> {
-  if (params.arch !== 'x64') return false;
-
-  if (params.platform === 'linux') {
-    try {
-      const cpuinfo = readFileSync('/proc/cpuinfo', 'utf8');
-      return /(^|\s)avx2(\s|$)/i.test(cpuinfo);
-    } catch {
-      return false;
-    }
-  }
-
-  if (params.platform === 'darwin') {
-    try {
-      const result = await params.runCommand('sysctl', ['-n', 'hw.optional.avx2_0'], {
-        encoding: 'utf8',
-        env: params.env,
-        timeout: 1500,
-        signal: params.signal,
-      });
-      return String(result.stdout ?? '').trim() === '1';
-    } catch {
-      return false;
-    }
-  }
-
-  if (params.platform === 'win32') {
-    const command =
-      '(Add-Type -MemberDefinition "[DllImport(""kernel32.dll"")] public static extern bool IsProcessorFeaturePresent(int ProcessorFeature);" -Name Kernel32 -Namespace Win32 -PassThru)::IsProcessorFeaturePresent(40)';
-    for (const executable of ['powershell.exe', 'pwsh.exe', 'pwsh', 'powershell']) {
-      try {
-        const result = await params.runCommand(executable, ['-NoProfile', '-NonInteractive', '-Command', command], {
-          encoding: 'utf8',
-          env: params.env,
-          timeout: 3000,
-          signal: params.signal,
-          windowsHide: true,
-        });
-        const output = String(result.stdout ?? '').trim().toLowerCase();
-        if (output === 'true' || output === '1') return true;
-        if (output === 'false' || output === '0') return false;
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  return false;
-}
-
-async function resolveOpenCodePlatformPackageCandidates(params: Readonly<{
-  platform: AgentCliInstallPlatform;
-  arch: string;
-  env: NodeJS.ProcessEnv;
-  runCommand: typeof execFileWithDeadline;
-  signal?: AbortSignal;
-}>): Promise<ReadonlyArray<string>> {
-  const platform = resolveOpenCodePlatformName(params.platform);
-  const arch = resolveOpenCodeArchName(params.arch);
-  const base = `opencode-${platform}-${arch}`;
-  const baseline = arch === 'x64' && !await supportsOpenCodeAvx2(params);
-  params.signal?.throwIfAborted();
-
-  if (platform === 'linux') {
-    if (await hasOpenCodeLinuxMuslRuntime(params.signal)) {
-      if (arch === 'x64') {
-        return baseline
-          ? [`${base}-baseline-musl`, `${base}-musl`, `${base}-baseline`, base]
-          : [`${base}-musl`, `${base}-baseline-musl`, base, `${base}-baseline`];
-      }
-      return [`${base}-musl`, base];
-    }
-
-    if (arch === 'x64') {
-      return baseline
-        ? [`${base}-baseline`, base, `${base}-baseline-musl`, `${base}-musl`]
-        : [base, `${base}-baseline`, `${base}-musl`, `${base}-baseline-musl`];
-    }
-    return [base, `${base}-musl`];
-  }
-
-  if (arch === 'x64') return baseline ? [`${base}-baseline`, base] : [base, `${base}-baseline`];
-  return [base];
-}
-
-function readOptionalDependencyNames(packageJson: unknown): ReadonlySet<string> {
-  if (!packageJson || typeof packageJson !== 'object' || Array.isArray(packageJson)) return new Set();
-  const optionalDependencies = (packageJson as { optionalDependencies?: unknown }).optionalDependencies;
-  if (!optionalDependencies || typeof optionalDependencies !== 'object' || Array.isArray(optionalDependencies)) {
-    return new Set();
-  }
-  return new Set(Object.keys(optionalDependencies));
-}
-
-async function resolvePnpmPackageJsonPaths(params: Readonly<{
-  workspaceDir: string;
-  packageName: string;
-}>): Promise<ReadonlyArray<string>> {
-  const pnpmDir = join(params.workspaceDir, 'node_modules', '.pnpm');
-  const encodedName = params.packageName.replace('/', '+');
-  const prefix = `${encodedName}@`;
-  try {
-    const entries = await readdir(pnpmDir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
-      .map((entry) => join(pnpmDir, entry.name, 'node_modules', params.packageName, 'package.json'));
-  } catch {
-    return [];
-  }
-}
-
-async function resolvePackageJsonPaths(params: Readonly<{
-  workspaceDir: string;
-  packageName: string;
-  packageJsonPath: string;
-}>): Promise<ReadonlyArray<string>> {
-  const paths: string[] = [];
-  const requireFromOpenCode = createRequire(params.packageJsonPath);
-  const requireFromWorkspace = createRequire(join(params.workspaceDir, 'package.json'));
-  for (const requireFrom of [requireFromOpenCode, requireFromWorkspace]) {
-    try {
-      paths.push(requireFrom.resolve(`${params.packageName}/package.json`));
-    } catch {
-      // Fall back to package-manager-specific layouts below.
-    }
-  }
-  paths.push(...await resolvePnpmPackageJsonPaths({
-    workspaceDir: params.workspaceDir,
-    packageName: params.packageName,
-  }));
-  return [...new Set(paths)];
-}
-
-async function materializeOpenCodeManagedPackageBinary(params: Readonly<{
-  workspaceDir: string;
-  platform: AgentCliInstallPlatform;
-  env: NodeJS.ProcessEnv;
-  runCommand: typeof execFileWithDeadline;
-  signal?: AbortSignal;
-}>): Promise<Readonly<{ packageName: string }>> {
-  const packageDir = join(params.workspaceDir, 'node_modules', 'opencode-ai');
-  const packageJsonPath = join(packageDir, 'package.json');
-  const rawPackageJson = await readFile(packageJsonPath, 'utf8');
-  const optionalDependencyNames = readOptionalDependencyNames(JSON.parse(rawPackageJson));
-  const sourceBinary = params.platform === 'win32' ? 'opencode.exe' : 'opencode';
-  // The published opencode-ai launcher targets opencode.exe on every platform
-  // (vendor postinstall/publish contract, verified against 1.17.8 and 1.18.35).
-  const targetBinary = join(packageDir, 'bin', 'opencode.exe');
-  const candidates = (await resolveOpenCodePlatformPackageCandidates({
-    platform: params.platform,
-    arch: process.arch,
-    env: params.env,
-    runCommand: params.runCommand,
-    signal: params.signal,
-  })).filter((packageName) => optionalDependencyNames.has(packageName));
-
-  for (const packageName of candidates) {
-    for (const platformPackageJsonPath of await resolvePackageJsonPaths({
-      workspaceDir: params.workspaceDir,
-      packageName,
-      packageJsonPath,
-    })) {
-      try {
-        const sourceBinaryPath = join(dirname(platformPackageJsonPath), 'bin', sourceBinary);
-        await copyFile(sourceBinaryPath, targetBinary);
-        await chmod(targetBinary, 0o755);
-        return { packageName };
-      } catch {
-        // Try the next installed location for this platform package.
-      }
-    }
-  }
-
-  throw new Error(
-    `OpenCode managed install did not include a usable platform binary package for ${params.platform}/${process.arch}.`,
-  );
-}
-
 export async function installManagedPackageAgentCli(params: Readonly<{
   runtimeSpec: AgentCliRuntimeDescriptor;
   managedInstall: Extract<AgentCliManagedInstallSpec, { kind: 'managed_package' }>;
@@ -363,7 +168,7 @@ export async function installManagedPackageAgentCli(params: Readonly<{
   }
 
   params.signal?.throwIfAborted();
-  const installRoot = resolveAgentCliManagedInstallRootForRuntime(params.runtimeSpec, { processEnv: params.env });
+  const installRoot = await prepareManagedAgentInstallRoot(params.runtimeSpec, params.env);
   const scratchDir = await createManagedToolScratchDir({
     installDir: installRoot,
     prefix: params.runtimeSpec.id,
@@ -371,7 +176,7 @@ export async function installManagedPackageAgentCli(params: Readonly<{
   try {
     const candidateDir = join(scratchDir, 'candidate');
     const workspaceDir = join(candidateDir, 'workspace');
-    const launcherPath = resolveManagedAgentCommandPathInInstallDir(params.runtimeSpec, candidateDir, params.env);
+    const launcherPath = resolveManagedAgentCommandPathInInstallDir(params.runtimeSpec, candidateDir, params.platform);
     const launcherWorkspaceDir = join(installRoot, 'current', 'workspace');
     const runtimePathEntries = resolveJavaScriptRuntimePathEntries({
       processEnv: params.env,
@@ -397,7 +202,12 @@ export async function installManagedPackageAgentCli(params: Readonly<{
         .filter((value) => value.length > 0)
         .join(delimiter);
     }
-    const addArgs = ['--dir', workspaceDir, 'add', params.managedInstall.packageName, '--ignore-scripts'];
+    const addArgs = [
+      '--dir', workspaceDir, 'add', params.managedInstall.packageName,
+      ...(params.managedInstall.allowBuild === true
+        ? [`--allow-build=${params.managedInstall.packageName}`, '--ignore-scripts=false']
+        : ['--ignore-scripts']),
+    ];
     params.onProgress?.({ t: 'log', line: `Installing ${params.managedInstall.packageName}` });
     params.signal?.throwIfAborted();
     const invocation = resolveWindowsCommandInvocation({ command: pnpmCommand, args: addArgs, env: childEnv });
@@ -419,17 +229,6 @@ export async function installManagedPackageAgentCli(params: Readonly<{
       throw error;
     }
     params.signal?.throwIfAborted();
-
-    if (params.managedInstall.packageBinarySetup?.kind === 'opencode_platform_binary') {
-      const materialized = await materializeOpenCodeManagedPackageBinary({
-        workspaceDir,
-        platform: params.platform,
-        env: childEnv,
-        runCommand: params.deps.execFileWithDeadline ?? execFileWithDeadline,
-        signal: params.signal,
-      });
-      params.appendLogLine(params.logPath, `# opencode platform package: ${materialized.packageName}`);
-    }
 
     const packageBinarySetup = params.managedInstall.packageBinarySetup;
     const selectedPackageBin = packageBinarySetup?.kind === 'npm_package_bin'
@@ -458,6 +257,7 @@ export async function installManagedPackageAgentCli(params: Readonly<{
 async function resolveManagedBinaryAsset(params: Readonly<{
   managedInstall: Extract<AgentCliManagedInstallSpec, { kind: 'github_release_binary' }>;
   platform: AgentCliInstallPlatform;
+  arch: string;
   deps: ManagedInstallDeps;
   signal?: AbortSignal;
   env: NodeJS.ProcessEnv;
@@ -485,16 +285,16 @@ async function resolveManagedBinaryAsset(params: Readonly<{
 
   const assets = normalizeGitHubReleaseAssets(release);
   const declaredAssetName = params.managedInstall.assetNameByPlatform
-    ? params.managedInstall.assetNameByPlatform[params.platform][resolveManagedAssetArch(process.arch)]
+    ? params.managedInstall.assetNameByPlatform[params.platform][resolveManagedAssetArch(params.arch)]
     : null;
   const selected = (declaredAssetName
     ? [declaredAssetName]
-    : preferredGitHubReleaseAssetNames(params.managedInstall.binaryName))
+    : preferredGitHubReleaseAssetNames(params.managedInstall.binaryName, params.platform, params.arch))
     .map((name) => assets.find((asset) => asset.name === name))
     .find(Boolean);
   if (!selected) {
     throw new Error(
-      `No ${params.managedInstall.binaryName} release asset found for ${params.platform}/${process.arch}`,
+      `No ${params.managedInstall.binaryName} release asset found for ${params.platform}/${params.arch}`,
     );
   }
   if (!selected.digest) {
@@ -532,8 +332,8 @@ function normalizeGitHubReleaseAssets(release: unknown): GitHubReleaseAsset[] {
   return assets;
 }
 
-function preferredGitHubReleaseAssetNames(binaryName: string): string[] {
-  if (process.platform === 'darwin' && process.arch === 'arm64') {
+function preferredGitHubReleaseAssetNames(binaryName: string, platform: AgentCliInstallPlatform, arch: string): string[] {
+  if (platform === 'darwin' && arch === 'arm64') {
     return [
       `${binaryName}-darwin-arm64`,
       `${binaryName}-darwin-arm64.tar.gz`,
@@ -544,7 +344,7 @@ function preferredGitHubReleaseAssetNames(binaryName: string): string[] {
       `${binaryName}-aarch64-apple-darwin.zip`,
     ];
   }
-  if (process.platform === 'darwin' && process.arch === 'x64') {
+  if (platform === 'darwin' && arch === 'x64') {
     return [
       `${binaryName}-darwin-x64`,
       `${binaryName}-darwin-x64.tar.gz`,
@@ -555,7 +355,7 @@ function preferredGitHubReleaseAssetNames(binaryName: string): string[] {
       `${binaryName}-x86_64-apple-darwin.zip`,
     ];
   }
-  if (process.platform === 'linux' && process.arch === 'arm64') {
+  if (platform === 'linux' && arch === 'arm64') {
     return [
       `${binaryName}-linux-arm64`,
       `${binaryName}-linux-arm64.tar.gz`,
@@ -567,7 +367,7 @@ function preferredGitHubReleaseAssetNames(binaryName: string): string[] {
       `${binaryName}-aarch64-unknown-linux-gnu.tar.xz`,
     ];
   }
-  if (process.platform === 'linux' && process.arch === 'x64') {
+  if (platform === 'linux' && arch === 'x64') {
     return [
       `${binaryName}-linux-x64`,
       `${binaryName}-linux-x64.tar.gz`,
@@ -579,27 +379,29 @@ function preferredGitHubReleaseAssetNames(binaryName: string): string[] {
       `${binaryName}-x86_64-unknown-linux-gnu.tar.xz`,
     ];
   }
-  if (process.platform === 'win32' && process.arch === 'arm64') {
+  if (platform === 'win32' && arch === 'arm64') {
     return [
       `${binaryName}-windows-arm64.exe`,
       `${binaryName}-windows-arm64.zip`,
       `${binaryName}-aarch64-pc-windows-msvc.exe.zip`,
     ];
   }
-  if (process.platform === 'win32' && process.arch === 'x64') {
+  if (platform === 'win32' && arch === 'x64') {
     return [
       `${binaryName}-windows-x64.exe`,
       `${binaryName}-windows-x64.zip`,
       `${binaryName}-x86_64-pc-windows-msvc.exe.zip`,
     ];
   }
-  throw new Error(`Unsupported managed GitHub release platform: ${process.platform}/${process.arch}`);
+  throw new Error(`Unsupported managed GitHub release platform: ${platform}/${arch}`);
 }
 
 export async function installManagedBinaryAgentCli(params: Readonly<{
   runtimeSpec: AgentCliRuntimeDescriptor;
   managedInstall: Extract<AgentCliManagedInstallSpec, { kind: 'github_release_binary' }>;
   platform: AgentCliInstallPlatform;
+  /** Another platform's CPU architecture (a Session target): staged in its own root, never this Machine's CLI. */
+  target?: AgentCliTargetPlatform;
   env: NodeJS.ProcessEnv;
   logPath: string;
   deps: ManagedInstallDeps;
@@ -608,10 +410,12 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
   onProgress?: AgentInstallProgressCallback;
 }>): Promise<void> {
   params.signal?.throwIfAborted();
-  const installRoot = resolveAgentCliManagedInstallRootForRuntime(params.runtimeSpec, { processEnv: params.env });
+  const platform = params.target?.platform ?? params.platform;
+  const installRoot = await prepareManagedAgentInstallRoot(params.runtimeSpec, params.env, params.target);
   const asset = await resolveManagedBinaryAsset({
     managedInstall: params.managedInstall,
-    platform: params.platform,
+    platform,
+    arch: params.target?.arch ?? process.arch,
     deps: params.deps,
     env: params.env,
     signal: params.signal,
@@ -624,12 +428,8 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
     const archivePath = join(scratchDir, asset.name);
     const extractDir = join(scratchDir, 'extract');
     const candidateDir = join(scratchDir, 'candidate');
-    const candidateBinPath = resolveManagedAgentCommandPathInInstallDir(
-      params.runtimeSpec,
-      candidateDir,
-      params.env,
-    );
-    const archiveEntries = params.managedInstall.archiveEntriesByPlatform?.[params.platform];
+    const candidateBinPath = resolveManagedAgentCommandPathInInstallDir(params.runtimeSpec, candidateDir, platform);
+    const archiveEntries = params.managedInstall.archiveEntriesByPlatform?.[platform];
 
     await (params.deps.downloadGitHubReleaseAsset ?? downloadGitHubReleaseAsset)({
       url: asset.url,
@@ -670,7 +470,8 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
       signal: params.signal,
       candidatePath: candidateDir,
       reportWarning: (message) => params.appendLogLine(params.logPath, `# ${message}`),
-      activateVersionedRelease: params.platform !== 'win32',
+      // Promotion is a filesystem operation of this Machine (versioned `active` links need a POSIX host).
+      activateVersionedRelease: process.platform !== 'win32',
     });
   } finally {
     await removeHappierTempDirAsync(scratchDir);

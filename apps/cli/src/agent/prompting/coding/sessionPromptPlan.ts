@@ -1,16 +1,20 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import type { AgentSessionStartupInstructionsV1, SessionRolePromptContextV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { HostSessionRuntimeRunOptions } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
-import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
+import { renderSkillIndexV1, renderSkillReadGuidanceV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
+import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import type { SkillLibraryItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { resolvePluginPromptAssetBlocks, resolvePluginToolPromptContributions } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
+import { resolveSessionProjectComputeGuidance } from './resolveProjectComputeGuidance';
 import { prepareSessionPromptStackInputs } from './sessionPromptStack';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountProfilePromptStackSources } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { PromptStackAdmittedEntryV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
@@ -19,7 +23,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { configuration } from '@/configuration';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SessionCapabilityNoticeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { logger } from '@/ui/logger';
-import { isSessionAgentChangeTitleToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
+import { isSessionAgentChangeTitleToolAvailable, isSessionAgentToolAvailable } from '@/agent/tools/happierTools/resolveSessionNativeToolBridge';
 
 type PromptPreparationAccountSnapshot = ReturnType<typeof getActiveAccountSettingsSnapshot>;
 
@@ -36,15 +40,29 @@ function readPromptPreparationSettingsBasis(settings: Record<string, unknown> | 
   const enabledById = settings?.profileEnabledById;
   return {
     codingPromptBehaviorV1: settings?.codingPromptBehaviorV1,
-    // Actions policy contributes only title-tool guidance to this plan. Other
+    // Actions policy contributes title and opted-in compaction guidance. Other
     // Actions (including their approval policy) remain live at their own owner.
     sessionTitleToolAvailable: isSessionAgentChangeTitleToolAvailable({
       accountSettings: settings ?? {}, codingPromptBehavior: behavior,
+    }),
+    sessionCompactionToolAvailable: behavior.sessionCompactionNudge && isSessionAgentToolAvailable({
+      accountSettings: settings ?? {}, codingPromptBehavior: behavior, toolName: 'session_compact',
+    }),
+    // Plan-step guidance names the Happier checklist only while its tool is available.
+    sessionTasksToolAvailable: isSessionAgentToolAvailable({
+      accountSettings: settings ?? {}, codingPromptBehavior: behavior, toolName: 'session_tasks_set',
     }),
     profiles: profileId ? settings?.profiles : undefined,
     profileEnabled: profileId && enabledById && typeof enabledById === 'object'
       ? Reflect.get(enabledById, profileId) : undefined,
   };
+}
+
+/** Equal Settings cannot derive a different basis, so availability is not re-evaluated. */
+function isPromptPreparationSettingsBasisCurrent(prepared: Record<string, unknown> | null | undefined,
+  current: Record<string, unknown> | null | undefined, profileId: string | null, behavior: CodingPromptBehaviorV1) {
+  return isDeepStrictEqual(prepared, current) || isDeepStrictEqual(readPromptPreparationSettingsBasis(prepared, profileId, behavior),
+    readPromptPreparationSettingsBasis(current, profileId, behavior));
 }
 
 function readPromptPreparationProfileBasis(snapshot: NonNullable<PromptPreparationAccountSnapshot>, profileId: string | null) {
@@ -72,8 +90,7 @@ function readPromptPreparationAccountChange(prepared: PromptPreparationAccountSn
   // First network confirmation of equal Settings is hydration, not retirement.
   // Losing previously admitted availability still withdraws the plan.
   if (prepared.source !== 'none' && current.source === 'none') return 'account-availability-changed';
-  if (!isDeepStrictEqual(readPromptPreparationSettingsBasis(prepared.settings, profileId, behavior),
-    readPromptPreparationSettingsBasis(current.settings, profileId, behavior))) return 'account-settings-changed';
+  if (!isPromptPreparationSettingsBasisCurrent(prepared.settings, current.settings, profileId, behavior)) return 'account-settings-changed';
   if (!isDeepStrictEqual(prepared.settingsSecretsReadKeys, current.settingsSecretsReadKeys)) return 'account-keys-changed';
   if (!isDeepStrictEqual(readPromptPreparationProfileBasis(prepared, profileId),
     readPromptPreparationProfileBasis(current, profileId))) return 'account-profile-changed';
@@ -107,8 +124,11 @@ export type SessionPromptPlanResolver = {
 /** One full-plan producer for native startup and immediately-before-dispatch revisions. */
 export function createSessionPromptPlanResolver(params: Readonly<{
   opts: HostSessionRuntimeRunOptions;
-  session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'enqueueSessionEventCommitted'>;
+  session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'enqueueSessionEventCommitted'>
+    & Partial<Pick<ApiSessionClient, 'getProjectKey'>>;
   agentId: string;
+  /** The Session's own Agent facts; absent → the current catalog. */
+  agentCatalog?: Parameters<typeof resolveAgentToolsDelivery>[1];
   machineId: string;
   directory: string;
   serverId?: string;
@@ -120,13 +140,29 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   /** Captures fresh material from the same admitted Home/Account for one preparation. */
   readOperationContext?: () => SavedSecretOperationContextV1 | undefined;
 }>): SessionPromptPlanResolver {
-  const toolDelivery = resolveAgentToolsDelivery(params.agentId);
+  const toolDelivery = resolveAgentToolsDelivery(params.agentId, params.agentCatalog);
   let resolvedText: string | null = null;
+  let projectDesignPrompt: string | null | undefined;
   let optionalLibraryUnavailable = false;
   let revision = params.opts.agentSessionStartupInstructionsV1?.revision ?? 1;
   let startupInstructions: AgentSessionStartupInstructionsV1 | null = null;
   const compositionScope = createPromptCompositionScope();
   let composition: PromptPlanComposition | null = null;
+  // Title presence the plan was first prepared with for one native conversation.
+  // Initial naming is a one-shot instruction scoped to the conversation start:
+  // the Agent fulfilling it is not a plan revision, which would reopen the
+  // native runtime to redeliver startup instructions. A new conversation
+  // (null → id adopts the startup one) takes the current title presence.
+  let titleBasis: Readonly<{ conversationId: string | null; titled: boolean }> | null = null;
+  const readPlanTitleBasis = (metadata: ReturnType<typeof params.session.getMetadataSnapshot>): boolean => {
+    const conversationId = params.readNativeSessionId();
+    if (!titleBasis || (titleBasis.conversationId !== null && conversationId !== titleBasis.conversationId)) {
+      titleBasis = { conversationId, titled: hasSessionTitleInMetadata(metadata) };
+    } else if (titleBasis.conversationId === null && conversationId !== null) {
+      titleBasis = { conversationId, titled: titleBasis.titled };
+    }
+    return titleBasis.titled;
+  };
   let preparedBehavior: Readonly<{ accountSnapshot: ReturnType<typeof getActiveAccountSettingsSnapshot>; settings: Record<string, unknown> | null;
     profileId: string | null; behavior: CodingPromptBehaviorV1; operationContext?: SavedSecretOperationContextV1;
     activeAccountSnapshot: ReturnType<typeof getActiveAccountSettingsSnapshot> }> | null = null;
@@ -146,7 +182,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const operationContext = params.readOperationContext?.();
     const activeAccountSnapshot = getActiveAccountSettingsSnapshot();
     const executionRunsFeatureEnabled = resolveCliFeatureDecision({
-      featureId: 'execution.runs', env: process.env,
+      featureId: 'execution.runs',
     }).state === 'enabled';
     const featureIds = executionRunsFeatureEnabled ? ['execution.runs'] : [];
     const scope = {
@@ -157,6 +193,24 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     // Plugin augmentation and Account/Project source admission have independent
     // transports. Join them before composition, retaining the final Account
     // fences rather than serializing these reads or reusing an older plan.
+    const sessionMetadata = params.session.getMetadataSnapshot();
+    const admittedProjectKey = params.session.getProjectKey?.();
+    const shouldResolveComputeGuidance = admittedProjectKey !== null
+      && toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
+    const knownMetadataWorkspaceId = typeof sessionMetadata?.workspaceId === 'string' && sessionMetadata.workspaceId.trim().length > 0
+      ? sessionMetadata.workspaceId.trim()
+      : null;
+    const earlyComputeGuidancePromise = shouldResolveComputeGuidance && knownMetadataWorkspaceId
+      ? resolveSessionProjectComputeGuidance({
+          directory: params.directory,
+          serverId,
+          machineId: params.machineId,
+          workspaceId: knownMetadataWorkspaceId,
+          credentials: params.opts.credentials,
+          operationContext,
+          signal,
+        }).catch(() => null)
+      : null;
     const [promptPreparation, stackPreparation] = await Promise.allSettled([
       (async () => params.daemonBridge
         ? await params.daemonBridge.resolvePrompt(scope)
@@ -168,25 +222,62 @@ export function createSessionPromptPlanResolver(params: Readonly<{
               excludePluginIds ? { excludePluginIds } : undefined,
             ),
           })(),
-      prepareSessionPromptStackInputs({
-        credentials: params.opts.credentials, metadata: params.session.getMetadataSnapshot(), sessionId: params.session.sessionId,
-        machineId: params.machineId, directory: params.directory, signal, serverId,
-        operationContext,
-        accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
-      }),
+      (async () => {
+        const prepared = await prepareSessionPromptStackInputs({
+          credentials: params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
+          machineId: params.machineId, directory: params.directory, signal, serverId,
+          operationContext, admittedProjectKey,
+          includeProjectDesign: true, projectDesignPrompt,
+          accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
+        });
+        const computeGuidance = !shouldResolveComputeGuidance
+          ? null
+          : earlyComputeGuidancePromise
+            ? await earlyComputeGuidancePromise
+            : await resolveSessionProjectComputeGuidance({
+                directory: params.directory,
+                serverId,
+                machineId: params.machineId,
+                workspaceRef: prepared.workspaceRef,
+                credentials: params.opts.credentials,
+                operationContext,
+                signal,
+              }).catch(() => null);
+        return { prepared, computeGuidance };
+      })(),
     ]);
     // Do not leave an independent source read running after a failed IPC reply.
     if (promptPreparation.status === 'rejected') throw promptPreparation.reason;
     if (stackPreparation.status === 'rejected') throw stackPreparation.reason;
     const promptContributions = promptPreparation.value;
-    const preparedStack = stackPreparation.value;
-    const { accountSnapshot: currentAccount, assertCurrentAccount, ...stackInputs } = preparedStack;
+    const { prepared: preparedStack, computeGuidance: projectComputeGuidance } = stackPreparation.value;
+    const { accountSnapshot: currentAccount, assertCurrentAccount, workspaceRef: _workspaceRef, ...stackInputs } = preparedStack;
     const { settings, profileId } = stackInputs;
     const skills = params.readSessionSkills?.();
-    const skillIndex = skills?.plan.plan === 'index' && toolDelivery !== 'unsupported'
-      ? renderSkillIndexV1(skills.indexItems, params.session.sessionId) : '';
+    const skillReadAvailable = toolDelivery !== 'unsupported' && isSessionAgentToolAvailable({
+      accountSettings: settings ?? {}, profileId, toolName: 'skills_read',
+    });
+    const skillIndex = !skillReadAvailable ? '' : skills?.plan.plan === 'index'
+      ? renderSkillIndexV1(skills.indexItems, params.session.sessionId)
+      : skills?.plan.items.some(item => item.state === 'delivered')
+        ? renderSkillReadGuidanceV1(params.session.sessionId) : '';
+    // Built-in guidance must not depend on an Agent guessing a native path or
+    // asking the person to approve a shell read. Inherited skills stay on demand;
+    // the existing plan reason identifies an explicit Session selection.
+    const builtInSkillInstructions = skills?.plan.items.flatMap(item => {
+      if (item.state !== 'delivered' || item.reason !== 'session_added') return [];
+      const content = readReadOnlySkillContentV1(item.skillId);
+      return content && !content.frontmatter.disableModelInvocation ? [content.skillMd] : [];
+    }).join('\n\n') ?? '';
+    const skillPromptBlocks = [
+      ...(skillIndex ? [{ id: 'skills.index', scope: 'user_prompt' as const, text: skillIndex }] : []),
+      ...(builtInSkillInstructions ? [{ id: 'skills.built_in', scope: 'user_prompt' as const,
+        text: `The following Happier built-in skill instructions are already loaded. Use them directly; no SKILL.md file read is needed.\n\n${builtInSkillInstructions}` }] : []),
+    ];
     const plan = await resolveEffectiveCodingPromptPlan({
       ...stackInputs,
+      sessionMetadata,
+      sessionTitled: readPlanTitleBasis(sessionMetadata),
       compositionScope,
       signal,
       baseOverride,
@@ -198,11 +289,11 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       toolDeliverySessionId: toolDelivery === 'shell_bridge'
         ? params.session.sessionId : params.readNativeSessionId(),
       toolDeliveryDirectory: params.directory,
+      projectComputeGuidance,
       memoryMachineId: params.machineId,
       memoryRecallGuidanceEnabled: params.memoryRecallGuidanceEnabled,
       toolPromptContributions: promptContributions.toolPromptContributions,
-      promptAssetBlocks: skillIndex ? [...promptContributions.promptAssetBlocks,
-        { id: 'skills.index', scope: 'user_prompt', text: skillIndex }] : promptContributions.promptAssetBlocks,
+      promptAssetBlocks: [...promptContributions.promptAssetBlocks, ...skillPromptBlocks],
     }).catch(async (error: unknown) => {
       signal.throwIfAborted();
       // Failed preparation can carry private admission facts from the retired Account.
@@ -240,6 +331,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     preparedBehavior = { accountSnapshot: currentAccount, settings, profileId, behavior: plan.codingPromptBehavior, operationContext,
       activeAccountSnapshot: operationContext ? activeAccountSnapshot : getActiveAccountSettingsSnapshot() };
     assertPreparedPlanCurrent();
+    if (projectDesignPrompt === undefined) projectDesignPrompt = stackInputs.projectDesignPrompt;
     // Keep the confirmed authority basis after accepting initial hydration, so
     // a later loss of availability still withdraws this admitted preparation.
     preparedBehavior = { ...preparedBehavior, activeAccountSnapshot: getActiveAccountSettingsSnapshot() };
@@ -268,8 +360,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     }
     const currentSettings = preparedBehavior.operationContext ? capturedAccount?.settings
       : accountScopeKey ? activeAccount?.settings : params.opts.accountSettingsContext?.settings ?? null;
-    if (!isDeepStrictEqual(readPromptPreparationSettingsBasis(preparedBehavior.settings, preparedBehavior.profileId, preparedBehavior.behavior),
-      readPromptPreparationSettingsBasis(currentSettings, preparedBehavior.profileId, preparedBehavior.behavior))) return 'prepared-settings-changed';
+    if (!isPromptPreparationSettingsBasisCurrent(preparedBehavior.settings, currentSettings, preparedBehavior.profileId, preparedBehavior.behavior)) return 'prepared-settings-changed';
     if (preparedBehavior.profileId !== (params.session.getMetadataSnapshot()?.profileId ?? null)) return 'profile-selection-changed';
     return null;
   };

@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit';
 import { installEmbeddedTerminalPaneCommonModuleMocks } from './embeddedTerminalPaneTestHelpers';
 
@@ -49,15 +50,15 @@ vi.mock('@/components/ui/text/Text', () => ({
     Text: (props: any) => React.createElement('Text', props, props.children),
 }));
 
-vi.mock('@/utils/ui/clipboard', () => ({
-    setClipboardStringSafe: vi.fn(),
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: vi.fn(),
 }));
 
 vi.mock('@/utils/url/openExternalUrl', () => ({
     openExternalUrl: vi.fn(),
 }));
 
-import { EmbeddedTerminalPaneFrame } from './EmbeddedTerminalPaneFrame';
+import { EmbeddedTerminalPaneFrame, terminalAcceptsKeys } from './EmbeddedTerminalPaneFrame';
 import { embeddedTerminalPaneStyles } from './embeddedTerminalPaneStyles';
 import type { EmbeddedTerminalPaneController } from './types';
 
@@ -90,6 +91,82 @@ function makeController(overrides: Partial<EmbeddedTerminalPaneController>): Emb
 }
 
 describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
+    it('publishes only the displayed approval opener and retires it when another terminal state owns the line', async () => {
+        const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
+        const { installWebLockManagerMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+        const locks = installWebLockManagerMock();
+        function Publication() {
+            const commands = useCurrentUiContextComposedCommands();
+            usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+            return null;
+        }
+        let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
+        try {
+            home = await createPlainArtifactHomeFixture('https://terminal-approval-navigation.test');
+            function Surface({ recovery = false, pending = true }) {
+                const [opened, setOpened] = React.useState(0);
+                return <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}>
+                    <Publication />{`opened review ${opened}`}<EmbeddedTerminalPaneFrame title="shell"
+                        controller={makeController({ status: 'connecting', approvalPending: pending,
+                            inputRecoveryAvailable: recovery, onOpenApproval: () => setOpened(count => count + 1) })}
+                        chrome="none" surface={React.createElement('TerminalSurface')} testIdPrefix="pending" />
+                </CurrentUiContextCommandsProvider>;
+            }
+            const screen = await renderMountedCurrentUiContext(<Surface />);
+            const executor = createDefaultActionExecutor();
+            const readCommands = async () => {
+                const read = await executor.execute('ui.current_context.read', {}, { surface: 'agent' });
+                if (!read.ok) throw new Error('Expected terminal approval context');
+                return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
+            };
+            const inventory = await readCommands();
+            expect(inventory.map(command => command.title)).toEqual(['approvals.title']);
+            await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
+                { commandId: inventory[0]!.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
+            expect(screen.getTextContent()).toContain('opened review 1');
+            await screen.pressByTestIdAsync('pending-state-line-action');
+            expect(screen.getTextContent()).toContain('opened review 2');
+            await screen.update(<Surface recovery />);
+            expect(await readCommands()).toEqual([]);
+            expect(await executor.execute('ui.current_context.command.invoke', { commandId: inventory[0]!.id }, { surface: 'agent' }))
+                .toMatchObject({ ok: false });
+            await screen.update(<Surface pending={false} />);
+            expect(await readCommands()).toEqual([]);
+            await screen.unmount();
+        } finally { await home?.dispose(); locks.restore(); }
+    });
+    it('keeps writable disconnected Shell input available without admitting read-only or uncertain input', () => {
+        const disconnected = makeController({ status: 'error', connectionLost: true });
+        expect(terminalAcceptsKeys(disconnected)).toBe(true);
+        expect(terminalAcceptsKeys({ ...disconnected, readOnly: true })).toBe(false);
+        expect(terminalAcceptsKeys({ ...disconnected, inputRecoveryAvailable: true })).toBe(false);
+        expect(terminalAcceptsKeys({ ...disconnected, status: 'exited' })).toBe(false);
+        expect(terminalAcceptsKeys(makeController({ status: 'error', connectionLost: false }))).toBe(false);
+    });
+
+    it('keeps uncertain input recoverable with copy and discard while retaining output', async () => {
+        const copyInputRecovery = vi.fn(async () => {});
+        const discardInputRecovery = vi.fn();
+        const screen = await renderScreen(<EmbeddedTerminalPaneFrame title="shell" controller={makeController({
+            status: 'error', connectionLost: true, inputRecoveryAvailable: true, copyInputRecovery, discardInputRecovery,
+        })} chrome="none" surface={React.createElement('TerminalSurface')} testIdPrefix="input" platformOS="web" />);
+        expect(screen.findByTestId('input-surface')).toBeTruthy();
+        expect(screen.findByTestId('input-overlay')).toBeFalsy();
+        const copy = screen.findByTestId('input-recover-input');
+        const discard = screen.findByTestId('input-discard-input');
+        expect(copy).toBeTruthy();
+        expect(discard).toBeTruthy();
+        await copy?.props.onPress();
+        discard?.props.onPress();
+        expect(copyInputRecovery).toHaveBeenCalledOnce();
+        expect(discardInputRecovery).toHaveBeenCalledOnce();
+    });
     it('offers the shared pending-approval continuation while retaining the terminal surface', async () => {
         const onOpenApproval = vi.fn();
         const controller = { ...makeController({ status: 'connecting' }), approvalPending: true, onOpenApproval };
@@ -110,6 +187,28 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         expect(bare.getTextContent()).not.toContain('terminalWorkspace.states.connecting');
         // Only the Approvals action needs the callback.
         expect(bare.findByTestId('consent-state-line-action')).toBeFalsy();
+    });
+    it('keeps the first connection quiet while the session owner is still starting it', async () => {
+        const screen = await renderScreen(<EmbeddedTerminalPaneFrame title="shell" controller={makeController({
+            status: 'connecting', connectionRetryAvailable: false,
+        })} chrome="none" surface={React.createElement('TerminalSurface')} testIdPrefix="starting" platformOS="web" />);
+        expect(screen.findByType('TerminalSurface')).toBeTruthy();
+        expect(screen.findByTestId('starting-state-line-spinner')).toBeTruthy();
+        expect(screen.findByTestId('starting-state-line-action')).toBeFalsy();
+    });
+    it.each([undefined, true])('lets Retry supersede a stalled connection while retaining terminal output (owner recovery: %s)', async connectionRetryAvailable => {
+        const retryConnect = vi.fn();
+        const requestRestart = vi.fn();
+        const screen = await renderScreen(<EmbeddedTerminalPaneFrame title="shell" controller={makeController({
+            status: 'connecting', connectionRetryAvailable, retryConnect, requestRestart,
+        })} chrome="none" surface={React.createElement('TerminalSurface')} testIdPrefix="connecting" platformOS="web" />);
+        expect(screen.findByTestId('connecting-overlay')).toBeFalsy();
+        expect(screen.findByType('TerminalSurface')).toBeTruthy();
+        const retry = screen.findByTestId('connecting-state-line-action');
+        expect(retry).toBeTruthy();
+        retry?.props.onPress();
+        expect(retryConnect).toHaveBeenCalledOnce();
+        expect(requestRestart).not.toHaveBeenCalled();
     });
     it('keeps a connected terminal live even when an approval is pending', async () => {
         const screen = await renderScreen(<EmbeddedTerminalPaneFrame title="shell" controller={{ ...makeController({ status: 'connected' }), approvalPending: true }}

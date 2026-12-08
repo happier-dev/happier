@@ -30,23 +30,28 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         else process.env.HAPPIER_DB_TX_MAX_RETRIES = previousRetries;
     });
 
-    it.each(["Artifact", "Discussion", "Machine", "Workflow"] as const)("excludes a %s recipient's admitted writer before transition domain work", async kind => {
+    it.each(["Artifact", "Discussion", "Machine", "Workflow", "Task"] as const)("excludes a %s recipient's admitted writer before transition domain work", async kind => {
         const [owner, recipient] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
         const targetBinding = kind === "Discussion" ? createSignedAccountContentBinding() : null;
         if (kind === "Artifact") {
             const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
                 header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
-            await db.artifactAccountGrant.create({ data: { artifactId: artifact.id, accountId: recipient.id,
+            await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: artifact.id, accountId: recipient.id,
                 accessLevel: "view", createdByAccountId: owner.id } });
         } else if (kind === "Discussion") {
             const discussion = await db.discussion.create({ data: { ownerAccountId: owner.id, encryptionMode: "plain",
                 dataEncryptionKey: new Uint8Array(), titleContent: { t: "plain", v: "Title" },
                 creationLocalId: randomUUID(), creationEqualityEvidenceV1: {}, lastMessageAt: new Date() } });
-            await db.discussionAccountGrant.create({ data: { discussionId: discussion.id, accountId: recipient.id,
+            await db.discussionGrant.create({ data: { principalKind: 'account' as const, discussionId: discussion.id, accountId: recipient.id,
                 accessLevel: "view", createdByAccountId: owner.id } });
         } else if (kind === "Machine") {
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}" } });
-            await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: recipient.id,
+            await db.machineGrant.create({ data: { principalKind: 'account' as const, machineId: machine.id, accountId: recipient.id,
+                accessLevel: "view", createdByAccountId: owner.id } });
+        } else if (kind === "Task") {
+            const task = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${randomUUID()}`,
+                value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: { title: "Shared task" } })) } });
+            await db.taskGrant.create({ data: { principalKind: 'account' as const, taskId: task.id, accountId: recipient.id,
                 accessLevel: "view", createdByAccountId: owner.id } });
         } else {
             const run = await db.automationRun.create({ data: { accountId: owner.id, originKind: "direct", causeKind: null,
@@ -118,9 +123,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         const sessions = await Promise.all(accounts.map(account => db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         }, select: { id: true } })));
-        for (let index = 0; index < accounts.length; index++) await db.sessionShare.create({ data: {
-            sessionId: sessions[index].id, sharedByUserId: accounts[index].id,
-            sharedWithUserId: accounts[1 - index].id,
+        for (let index = 0; index < accounts.length; index++) await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: sessions[index].id, createdByAccountId: accounts[index].id,
+            accountId: accounts[1 - index].id,
         } });
         const firstEntered = deferred();
         const secondStarted = deferred();
@@ -164,7 +169,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         } finally {
             releaseFirst.resolve();
             const outcomes = [...await first, ...await second];
-            await db.sessionShare.deleteMany({ where: { sessionId: { in: sessions.map(session => session.id) } } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: { in: sessions.map(session => session.id) } } });
             await db.accountChange.deleteMany({ where: { accountId: { in: accounts.map(account => account.id) } } });
             await db.session.deleteMany({ where: { id: { in: sessions.map(session => session.id) } } });
             await db.account.deleteMany({ where: { id: { in: accounts.map(account => account.id) } } });

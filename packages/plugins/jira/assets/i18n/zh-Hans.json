@@ -80,7 +80,7 @@
   "plugins.triage.detailStory.noLineCounts": "未提供行数",
   "plugins.triage.detailStory.fileLines": "{path}：新增 {additions} 行，删除 {deletions} 行",
   "plugins.triage.detailStory.notAllRead": "还有检查未读取",
-  "plugins.triage.detailStory.showMore": "显示更多",
+  "plugins.triage.detailStory.showMore": "阅读更多",
   "plugins.triage.detailStory.showLess": "收起",
   "plugins.triage.detailStory.inFiles.one": "涉及 {count} 个文件",
   "plugins.triage.detailStory.inFiles.few": "涉及 {count} 个文件",
@@ -157,7 +157,7 @@
   "plugins.triage.sourceWrite.uncertain.description": "请先在那里检查，再重试。",
   "plugins.triage.sourceWrite.open": "在 {source} 中打开",
   "plugins.triage.sourceWrite.comment.label": "评论",
-  "plugins.triage.sourceWrite.comment.placeholder": "写评论",
-  "plugins.triage.sourceWrite.comment.publish": "发布评论",
+  "plugins.triage.sourceWrite.comment.placeholder": "在 {source} 上回复…",
+  "plugins.triage.sourceWrite.comment.publish": "发布到 {source}",
   "plugins.triage.sourceWrite.comment.published": "评论已发布"
 }

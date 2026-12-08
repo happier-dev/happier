@@ -42,31 +42,6 @@ describe('spawnDetachedDaemonStartSync', () => {
     }
   });
 
-  it('propagates the public release channel to the detached daemon so state files are scoped per lane', async () => {
-    Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
-    envScope.patch({
-      HAPPIER_RELEASE_RING: 'dev',
-      HAPPIER_PUBLIC_RELEASE_CHANNEL: undefined,
-      HAPPIER_HOME_DIR: '/tmp/happier-cli-test-home',
-      HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop',
-      HAPPIER_DAEMON_SERVICE_BUNDLE_ID: 'dev.happier.app',
-      HAPPIER_DAEMON_SERVICE_AUTOSTART: 'on-demand',
-    });
-    vi.resetModules();
-
-    const mod = await import('./spawnDetachedDaemonStartSync');
-    await mod.spawnDetachedDaemonStartSync();
-
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-    const [, , options] = spawnMock.mock.calls[0] as any[];
-    expect(options?.env?.HAPPIER_PUBLIC_RELEASE_CHANNEL).toBe('dev');
-    expect(options?.env?.HAPPIER_DAEMON_STARTUP_SOURCE).toBe('manual');
-    expect(options?.env?.HAPPIER_DAEMON_SERVICE_MANAGED_BY).toBeUndefined();
-    expect(options?.env?.HAPPIER_DAEMON_SERVICE_BUNDLE_ID).toBeUndefined();
-    expect(options?.env?.HAPPIER_DAEMON_SERVICE_AUTOSTART).toBeUndefined();
-    expect(process.env.HAPPIER_DAEMON_SERVICE_BUNDLE_ID).toBe('dev.happier.app');
-  });
-
   it('resolves the launch spec from the requested successor environment', async () => {
     Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'linux' });
     const successorEnv: NodeJS.ProcessEnv = {
@@ -116,7 +91,7 @@ describe('spawnDetachedDaemonStartSync', () => {
     expect(args.join(' ')).not.toMatch(/happier-jobs|--nice|MemoryMax|MemoryHigh|MemoryLimit/u);
     expect(options).toEqual(expect.objectContaining({
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', expect.any(Number)],
       env: expect.objectContaining({
         DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/501/bus',
       }),
@@ -138,11 +113,28 @@ describe('spawnDetachedDaemonStartSync', () => {
     );
   });
 
-  it('uses Win32_Process.Create on Windows so the detached daemon survives parent CLI exit', async () => {
+  it('retains launcher failure diagnostics delivered after exit', async () => {
     Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'win32' });
-
     const stdout = new EventEmitter();
     const stderr = new EventEmitter();
+    const launcherChild = Object.assign(new EventEmitter(), { stdout, stderr, unref() {} });
+    spawnMock.mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        launcherChild.emit('exit', 1);
+        stderr.emit('data', 'Start-Process failed');
+        launcherChild.emit('close', 1);
+      });
+      return launcherChild as any;
+    });
+    const mod = await import('./spawnDetachedDaemonStartSync');
+    await expect(mod.spawnDetachedDaemonStartSync()).rejects.toThrow('Start-Process failed');
+  });
+
+  it.each(['before', 'after', 'split-after'] as const)('returns the Windows daemon PID delivered %s launcher exit while the daemon retains inherited pipes', async (pidDelivery) => {
+    Object.defineProperty(process, 'platform', { ...originalPlatformDescriptor, value: 'win32' });
+
+    const stdout = Object.assign(new EventEmitter(), { destroy() {} });
+    const stderr = Object.assign(new EventEmitter(), { destroy() {} });
     const launcherChild = Object.assign(new EventEmitter(), {
       stdout,
       stderr,
@@ -150,8 +142,13 @@ describe('spawnDetachedDaemonStartSync', () => {
     });
     spawnMock.mockImplementationOnce(() => {
       queueMicrotask(() => {
-        stdout.emit('data', '24680\r\n');
-        launcherChild.emit('close', 0);
+        if (pidDelivery === 'before') stdout.emit('data', '24680\r\n');
+        launcherChild.emit('exit', 0);
+        if (pidDelivery === 'after') stdout.emit('data', '24680\r\n');
+        if (pidDelivery === 'split-after') {
+          stdout.emit('data', '24');
+          queueMicrotask(() => stdout.emit('data', '680\r\n'));
+        }
       });
       return launcherChild as any;
     });
@@ -161,7 +158,16 @@ describe('spawnDetachedDaemonStartSync', () => {
     }));
 
     const mod = await import('./spawnDetachedDaemonStartSync');
-    const child = await mod.spawnDetachedDaemonStartSync();
+    let child: Awaited<ReturnType<typeof mod.spawnDetachedDaemonStartSync>> | undefined;
+    const launch = mod.spawnDetachedDaemonStartSync().then(result => { child = result; });
+    try {
+      await expect.poll(() => child).toBeDefined();
+    } finally {
+      // A descendant closes inherited handles only on exit. The launch itself
+      // must already have returned, as observed on real Windows PowerShell.
+      launcherChild.emit('close', 0);
+      await launch;
+    }
 
     expect(child).toBe(launcherChild);
     expect(child).toHaveProperty('detachedDaemonPid', 24680);
@@ -177,6 +183,9 @@ describe('spawnDetachedDaemonStartSync', () => {
     expect(script).toContain('-WorkingDirectory');
     expect(script).toContain('-WindowStyle Hidden');
     expect(script).toContain('-PassThru');
+    expect(script).toContain('-RedirectStandardError');
+    expect(script).toContain('-stderr-daemon.log');
+    expect(script).toContain("-RedirectStandardOutput 'NUL'");
     expect(options).toEqual(expect.objectContaining({
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

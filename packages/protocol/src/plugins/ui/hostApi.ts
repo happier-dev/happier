@@ -1,38 +1,18 @@
-import semver from 'semver';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from './hostApiDefinition.js';
+import { isPluginUiHostApiVersionCompatibleV1 } from './hostApiVersion.js';
+import { readMissingPluginUiHostModulesV1 } from './hostModuleAdmission.js';
 
-export * from './hostApiDefinition.js';
-
-/**
- * Compares one explicitly supplied host version with an authored Host API
- * range using ordinary semver prerelease rules.
- */
-export function isPluginUiHostApiVersionCompatibleWithVersionV1(
-  hostVersion: unknown,
-  range: unknown,
-): boolean {
-  if (typeof hostVersion !== 'string' || typeof range !== 'string') return false;
-  const normalizedHostVersion = hostVersion.trim();
-  const normalizedRange = range.trim();
-  if (
-    semver.valid(normalizedHostVersion) === null
-    || normalizedRange.length === 0
-    || semver.validRange(normalizedRange) === null
-  ) return false;
-  return semver.satisfies(normalizedHostVersion, normalizedRange);
-}
+export * from './hostApiVersion.js';
 
 /**
- * The sole range-satisfaction decision for Host API negotiation.
- *
- * The wire carries a semver range, not one spelling of the current range. A
- * host with this initial API therefore accepts every valid range containing
- * the canonical version and refuses malformed or incompatible ranges before
- * advertising any methods.
+ * Current-host admission of an executable artifact: its Host API range, and
+ * every module it left external for the host (`executable.hostModules`). An
+ * artifact built against newer host-provided Protocol subpaths is refused here
+ * instead of failing inside evaluation.
  */
-export function isPluginUiHostApiVersionCompatibleV1(range: unknown): boolean {
-  return isPluginUiHostApiVersionCompatibleWithVersionV1(
-    PLUGIN_UI_HOST_API_VERSION_V1,
-    range,
-  );
+export function isPluginUiExecutableArtifactHostCompatibleV1(artifact: Readonly<{
+  hostUiApiRange: string;
+  executable: Readonly<{ hostModules?: readonly string[] }>;
+}>): boolean {
+  return isPluginUiHostApiVersionCompatibleV1(artifact.hostUiApiRange)
+    && readMissingPluginUiHostModulesV1(artifact.executable.hostModules).length === 0;
 }

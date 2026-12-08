@@ -22,10 +22,18 @@ installPopoverCommonModuleMocks({
 });
 
 // Safe-area measurements come from the device SDK; overlay and glance policy remain real.
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 34, left: 0 }),
-    initialWindowMetrics: null,
-}));
+vi.mock('react-native-safe-area-context', async () => {
+    const { createContext } = await import('react');
+    const insets = { top: 24, right: 0, bottom: 34, left: 0 };
+    return {
+        SafeAreaInsetsContext: createContext(insets),
+        useSafeAreaInsets: () => insets,
+        initialWindowMetrics: null,
+    };
+});
+
+// Collect the real UI graph after installing platform mocks, before timing interactions.
+const { VoiceGlanceOverlay } = await import('./VoiceGlancePopover');
 
 /**
  * D2 (qa-4-design-5): on a phone the Voice glance is the lab's sheet (grabber, the glance's own
@@ -69,7 +77,6 @@ function surface(voice: VoiceAttemptControlProjection): VoiceSurfaceViewModel {
         canBargeIn: true,
         canCancelTurn: false,
         canOpenConversation: false,
-        canTeleportToSessionRoot: false,
         controlsDisabled: false,
         controlsLoading: false,
         delegatedWork: null,
@@ -90,7 +97,7 @@ function surface(voice: VoiceAttemptControlProjection): VoiceSurfaceViewModel {
         onBargeIn: vi.fn(),
         onCancelTurn: vi.fn(),
         onOpenConversation: vi.fn(),
-        onTeleport: vi.fn(),
+        onOpenDelegatedSession: vi.fn(),
         onToggleExpanded: vi.fn(),
     };
 }
@@ -104,7 +111,6 @@ afterEach(async () => {
 });
 
 async function renderOverlay(model: VoiceSurfaceViewModel, onRequestClose: () => void) {
-    const { VoiceGlanceOverlay } = await import('./VoiceGlancePopover');
     const anchorRef = React.createRef<View>();
     return await renderScreen(<>
         <View ref={anchorRef} testID="anchor" />
@@ -125,9 +131,9 @@ describe('Voice glance presentation', () => {
         expect(screen.findByTestId('popover-sheet.close')).toBeNull();
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.children === t('voicePresence.title'))).toHaveLength(1);
 
-        await screen.pressByTestIdAsync('voice-glance-popover-mute');
+        await screen.pressByTestIdAsync('voice-glance-popover-transport-mute');
         expect(voice.onToggleMute).toHaveBeenCalledTimes(1);
-        await screen.pressByTestIdAsync('voice-glance-popover-end');
+        await screen.pressByTestIdAsync('voice-glance-popover-transport-end');
         expect(voice.onToggle).toHaveBeenCalledTimes(1);
 
         await screen.pressByTestIdAsync('voice-glance-popover-collapse');

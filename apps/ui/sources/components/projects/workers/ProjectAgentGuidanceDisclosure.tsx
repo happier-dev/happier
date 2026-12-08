@@ -2,7 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveProjectExecutionChoiceV1, type ProjectExecutionChoiceResolutionV1, type WorkerDestinationV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
+import {
+  formatProjectComputeAgentGuidanceV1,
+  PROJECT_SCRIPT_RUN_CLI_COMMAND,
+} from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
+import { resolveProjectExecutionChoiceV1, type ProjectExecutionChoiceResolutionV1, type ProjectExecutionChoiceV1, type WorkerDestinationV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 
 import {
   readProjectSetupAgentGuidance,
@@ -12,22 +16,29 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { describeMachineDestinationWorkerFacts } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
+import { useWorkerDestinationLabel } from './useWorkerDestinationLabel';
 
 /** The command agents run a Project script with, shared by the guide and the Scripts page's Agents sentence. */
-export const PROJECT_SCRIPT_RUN_COMMAND = 'happier project script run';
-const RUN_COMMAND = `${PROJECT_SCRIPT_RUN_COMMAND} <name> [--on <machine>]`;
-const EXEC_COMMAND = 'happier project compute exec -- <argv>';
+export const PROJECT_SCRIPT_RUN_COMMAND = PROJECT_SCRIPT_RUN_CLI_COMMAND;
+
+export type ProjectAgentGuidanceLabels = Readonly<{
+  destinationName?: string | null;
+  machineNames?: Readonly<Record<string, string | null | undefined>>;
+}>;
 
 /**
- * The read-only facts as agents receive them, in reading order (lab `s-agent` GUIDE): which scripts
- * may leave the checkout, how to run one, and whether explicit ad-hoc commands are allowed. Advisory
- * facts only: nothing here is approval or an accepted placement.
+ * The read-only facts as agents receive them, in reading order (lab `s-agent` GUIDE): renders the
+ * single canonical `formatProjectComputeAgentGuidanceV1` prompt block when portable scripts or
+ * compute workers are configured, accompanied only by non-duplicated UI advisory details (primary
+ * scripts, services, policy/override summary, and unavailable/refusal states).
  */
 export function describeProjectAgentGuidance(
   guidance: ProjectSetupAgentGuidance,
   project: string,
+  labels?: ProjectAgentGuidanceLabels,
 ): string {
   const scripts = guidance.scripts ?? [];
   const portable = scripts
@@ -36,13 +47,30 @@ export function describeProjectAgentGuidance(
   const primary = scripts
     .filter((script) => script.execution !== 'portable')
     .map((script) => script.name);
-  const width =
-    Math.max(portable.join(', ').length, primary.join(', ').length) + 2;
-  const line = (names: readonly string[], note: string) =>
-    `${names.join(', ').padEnd(width)}${note}`;
-  const destinationLabel = (destination: WorkerDestinationV1) => destination.kind === 'machine'
-    ? destination.machineId
-    : t(destination.selection === 'ask' ? 'projectWorkers.poolAsk' : 'projectWorkers.poolAutomatic', { pool: destination.poolId });
+  const preferences = guidance.workerPreferences;
+  const readyPreference = 'status' in preferences && preferences.status === 'ready'
+    ? preferences.preference
+    : null;
+  const configuredDestination = readyPreference?.destination
+    ?? (guidance.destination && 'configured' in guidance.destination ? guidance.destination.configured : undefined);
+  const resolvedDestinationName = labels?.destinationName?.trim() || null;
+  const resolveMachineName = (machineId: string): string => {
+    const named = labels?.machineNames?.[machineId]?.trim();
+    if (named) return named;
+    if (configuredDestination?.kind === 'machine' && configuredDestination.machineId === machineId && resolvedDestinationName) {
+      return resolvedDestinationName;
+    }
+    return machineId;
+  };
+  const destinationLabel = (destination: WorkerDestinationV1) => {
+    if (destination.kind === 'machine') return resolveMachineName(destination.machineId);
+    const poolName = configuredDestination?.kind === 'pool'
+      && configuredDestination.poolId === destination.poolId
+      && resolvedDestinationName
+      ? resolvedDestinationName
+      : destination.poolId;
+    return t(destination.selection === 'ask' ? 'projectWorkers.poolAsk' : 'projectWorkers.poolAutomatic', { pool: poolName });
+  };
   const resolutionLabel = (resolution: ProjectExecutionChoiceResolutionV1) => {
     if (resolution.status === 'resolved') return resolution.choice.kind === 'primary'
       ? t('projectWorkers.primary') : destinationLabel(resolution.choice.destination);
@@ -54,62 +82,85 @@ export function describeProjectAgentGuidance(
       case 'override_requires_review': return t('projectWorkers.changed');
     }
   };
-  const targetLines: string[] = [];
+
+  let workerSummary: string | null = null;
+  const observationDetailLines: string[] = [];
   const destination = guidance.destination;
   if (destination && 'configured' in destination && destination.configured && destination.observation) {
-    targetLines.push(`${t('projectWorkers.destination')}: ${destinationLabel(destination.configured)}`);
     const observation = destination.observation;
     if ('eligible' in observation) {
       const facts = describeMachineDestinationWorkerFacts(observation.eligible
         ? { eligible: true, worker: observation }
         : { eligible: false, reason: 'worker_refused', worker: observation });
-      if (facts) targetLines.push(facts);
+      if (facts) workerSummary = facts;
       if (!observation.eligible) {
-        if (observation.explanation === 'not_accepting') targetLines.push(t('projectWorkers.notAcceptingDetail'));
-        if (observation.explanation === 'worker_copy_missing') targetLines.push(t('projectWorkers.setUpCopy', {
-          machine: observation.workerCopy?.targetMachineId ?? destinationLabel(destination.configured),
+        if (observation.explanation === 'not_accepting') observationDetailLines.push(t('projectWorkers.notAcceptingDetail'));
+        else if (observation.explanation === 'worker_copy_missing') observationDetailLines.push(t('projectWorkers.setUpCopy', {
+          machine: observation.workerCopy?.targetMachineId
+            ? resolveMachineName(observation.workerCopy.targetMachineId)
+            : destinationLabel(destination.configured),
         }));
-        else targetLines.push(t('common.retry'));
+        else observationDetailLines.push(t('common.retry'));
       }
     } else if ('kind' in observation) {
-      targetLines.push(observation.kind === 'resolved'
-        ? `${t('projectWorkers.destination')}: ${observation.machineId}`
+      workerSummary = observation.kind === 'resolved'
+        ? `${t('projectWorkers.destination')}: ${resolveMachineName(observation.machineId)}`
         : t(observation.reason === 'empty' || observation.reason === 'no_available_machine'
-          ? 'projectWorkers.empty' : 'projectWorkers.statusUnavailable'));
-      if (observation.kind === 'unavailable') targetLines.push(t('projectWorkers.emptyDetail'));
+          ? 'projectWorkers.empty' : 'projectWorkers.statusUnavailable');
+      if (observation.kind === 'unavailable') observationDetailLines.push(t('projectWorkers.emptyDetail'));
     } else {
-      targetLines.push(t('projectWorkers.statusUnavailable'), t('common.retry'));
+      workerSummary = t('projectWorkers.statusUnavailable');
+      observationDetailLines.push(t('common.retry'));
     }
   }
-  const preferences = guidance.workerPreferences;
-  if ('status' in preferences && preferences.status === 'ready') {
-    const fallback = preferences.preference.unavailable;
-    targetLines.push(`${t('projectWorkers.whenUnavailable')}: ${t(fallback === 'primary'
+
+  const canonicalGuidance = formatProjectComputeAgentGuidanceV1({
+    workspace: guidance.sourceWorkspace,
+    portableScripts: portable.map((name) => ({ name })),
+    workerPreferences: readyPreference
+      ? {
+          enabled: readyPreference.enabled,
+          allowAdHoc: readyPreference.allowAdHoc,
+          ...(readyPreference.destination ? { destinationLabel: destinationLabel(readyPreference.destination) } : {}),
+          unavailable: readyPreference.unavailable,
+        }
+      : { enabled: false, allowAdHoc: false },
+    ...(workerSummary ? { workerSummary } : {}),
+  });
+
+  const policyLines: string[] = [];
+  if (readyPreference) {
+    const fallback = readyPreference.unavailable;
+    policyLines.push(`${t('projectWorkers.whenUnavailable')}: ${t(fallback === 'primary'
       ? 'projectWorkers.fallbackPrimary' : fallback === 'fail' ? 'projectWorkers.fallbackFail' : 'projectWorkers.fallbackAsk')}`);
   } else {
-    targetLines.push(t('projectWorkers.policyUnavailable'));
-    targetLines.push('status' in preferences && preferences.status === 'locked'
+    policyLines.push(t('projectWorkers.policyUnavailable'));
+    policyLines.push('status' in preferences && preferences.status === 'locked'
       ? t('projectWorkers.settingsLocked') : t('common.retry'));
   }
+
   // The workspace default is independent of declaration policy and named overrides.
-  const overrides = 'status' in preferences && preferences.status === 'ready' ? preferences.preference.scriptOverrides : {};
+  const overrides = readyPreference ? readyPreference.scriptOverrides : {};
   const isOverridden = (name: string) => Object.hasOwn(overrides, name);
-  const workspaceDefault = 'status' in preferences && preferences.status === 'ready'
-    ? resolveProjectExecutionChoiceV1({ execution: 'portable', preference: { status: 'ready', value: preferences.preference } })
+  const workspaceDefault = readyPreference
+    ? resolveProjectExecutionChoiceV1({ execution: 'portable', preference: { status: 'ready', value: readyPreference } })
     : null;
   const scriptTargetLines = [
     ...(workspaceDefault ? [t('projectWorkers.defaultSummary', { destination: resolutionLabel(workspaceDefault) })] : []),
     ...scripts.filter(script => isOverridden(script.name))
       .map(script => `${script.name}: ${resolutionLabel(script.resolution)}`),
   ];
+
   const adHoc = guidance.adHoc.resolution;
+  const adHocAdvisoryLines = adHoc.status === 'resolved'
+    ? (canonicalGuidance ? [] : [`${t('projectWorkers.guideAdHocLabel')}: ${t('projectWorkers.guideAdHocOn')}`])
+    : [`${t('projectWorkers.guideAdHocLabel')}: ${resolutionLabel(adHoc)}`];
+
   return [
     `# ${t('projectWorkers.guideHeader', { project })}`,
-    ...(portable.length > 0
-      ? [line(portable, t('projectWorkers.guideWorker'))]
-      : []),
+    ...(canonicalGuidance ? [canonicalGuidance.promptBlock] : []),
     ...(primary.length > 0
-      ? [line(primary, t('projectWorkers.guidePrimary'))]
+      ? [`${primary.join(', ')}  ${t('projectWorkers.guidePrimary')}`]
       : []),
     ...(guidance.scripts === null ? [t('projectWorkers.guideUnavailable'), t('common.retry')]
       : scripts.length === 0 ? [t('projectWorkers.guideNoScripts')] : []),
@@ -117,24 +168,70 @@ export function describeProjectAgentGuidance(
       ? [`${t('projects.pages.services')}: ${guidance.services!.map(service => service.name).join(', ')}`]
       : []),
     ...scriptTargetLines,
-    ...targetLines,
-    '',
-    `${t('projectWorkers.guideRunOne')}  ${RUN_COMMAND}`,
-    `  · ${t('projectWorkers.guideOutput')}`,
-    `  · ${t('projectWorkers.guideQueue')}`,
-    `  · ${t('projectWorkers.guideExit')}`,
-    '',
-    `${t('projectWorkers.guideOther')}  ${EXEC_COMMAND}`,
-    `  · ${adHoc.status === 'resolved' ? t('projectWorkers.guideAdHocOn') : resolutionLabel(adHoc)}`,
-    ...(adHoc.status === 'resolved'
-      ? [`  · ${t('projectWorkers.defaultSummary', { destination: resolutionLabel(adHoc) })}`] : []),
+    ...(!canonicalGuidance && workerSummary ? [workerSummary] : []),
+    ...observationDetailLines,
+    ...policyLines,
+    ...adHocAdvisoryLines,
   ].join('\n');
 }
 
 type GuidanceRead =
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; text: string }>
+  | Readonly<{ kind: 'ready'; guidance: ProjectSetupAgentGuidance }>
   | Readonly<{ kind: 'unavailable' }>;
+
+/**
+ * Mounted only while the disclosure is expanded so label subscriptions never run while collapsed.
+ */
+function ProjectAgentGuidanceBody(
+  props: Readonly<{
+    testID: string;
+    workspace: WorkspaceAddressV1;
+    guidance: ProjectSetupAgentGuidance;
+    project: string;
+  }>,
+) {
+  const configuredDestination = 'status' in props.guidance.workerPreferences && props.guidance.workerPreferences.status === 'ready'
+    ? props.guidance.workerPreferences.preference.destination
+    : props.guidance.destination && 'configured' in props.guidance.destination
+      ? props.guidance.destination.configured
+      : undefined;
+  const choice: ProjectExecutionChoiceV1 | null = configuredDestination
+    ? { kind: 'workers', destination: configuredDestination }
+    : null;
+  const destinationLabel = useWorkerDestinationLabel(
+    props.workspace.serverId,
+    choice,
+    props.workspace.machineId,
+  );
+  const observation = props.guidance.destination && 'observation' in props.guidance.destination
+    ? props.guidance.destination.observation
+    : null;
+  const observedMachineId = observation && 'kind' in observation && observation.kind === 'resolved'
+    ? observation.machineId
+    : observation && 'eligible' in observation && !observation.eligible && observation.workerCopy?.targetMachineId
+      ? observation.workerCopy.targetMachineId
+      : '';
+  const observedMachineName = useServerScopedMachineLabel(
+    props.workspace.serverId,
+    observedMachineId || null,
+  );
+  const text = React.useMemo(
+    () =>
+      describeProjectAgentGuidance(props.guidance, props.project, {
+        destinationName: destinationLabel.name,
+        ...(observedMachineId && observedMachineName
+          ? { machineNames: { [observedMachineId]: observedMachineName } }
+          : {}),
+      }),
+    [destinationLabel.name, observedMachineId, observedMachineName, props.guidance, props.project],
+  );
+  return (
+    <View testID={`${props.testID}.text`} style={styles.block}>
+      <CodeBlockView code={text} showHeaderRow={false} wrap showCopyButton />
+    </View>
+  );
+}
 
 /**
  * "What agents are told" (R3b-07): a disclosure on Scripts › Agents that demand-reads the factual
@@ -183,7 +280,7 @@ export function ProjectAgentGuidanceDisclosure(
             result.kind === 'ready'
               ? {
                   kind: 'ready',
-                  text: describeProjectAgentGuidance(result.guidance, project),
+                  guidance: result.guidance,
                 }
               : { kind: 'unavailable' },
         });
@@ -214,9 +311,12 @@ export function ProjectAgentGuidanceDisclosure(
       )}
     >
       {!expanded ? null : value.kind === 'ready' ? (
-        <View testID={`${props.testID}.text`} style={styles.block}>
-          <CodeBlockView code={value.text} showHeaderRow={false} wrap showCopyButton />
-        </View>
+        <ProjectAgentGuidanceBody
+          testID={props.testID}
+          workspace={props.workspace}
+          guidance={value.guidance}
+          project={project}
+        />
       ) : (
         <SurfaceStateCard
           size="line"

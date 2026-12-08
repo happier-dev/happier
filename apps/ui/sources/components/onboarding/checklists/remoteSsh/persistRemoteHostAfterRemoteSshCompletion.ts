@@ -8,8 +8,6 @@ import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassifi
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { prepareRemoteHostSaveInContext, saveRemoteHostInContext, type RemoteHostMutationResult } from '@/sync/api/account/apiRemoteHostCatalog';
-import { invalidateRemoteHostCatalogProjection } from '@/sync/engine/settings/remoteHostCatalogEngine';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type Completion = Readonly<{ machineId: string | null; relayRuntimeUrl: string | null }>;
 export type RemoteHostCompletionPersistResult = Readonly<{ ok: true; hostId: string; revision: number;
@@ -47,7 +45,6 @@ async function persistSavedCompletion(params: SavedCompletionParams, relayProfil
             } }, params.signal);
             if (!result.ok) return result;
             try { assertCurrent(); } catch { return { ...result, hostId: params.host.id, localOverrides: 'retired' }; }
-            fireAndForget(invalidateRemoteHostCatalogProjection(params.scope), { tag: 'RemoteSshCompletion.refreshSavedHost' });
             return { ...result, hostId: params.host.id };
         });
     } catch { return { ok: false, reason: 'changed' }; }
@@ -107,7 +104,6 @@ export async function persistRemoteHostAfterRemoteSshCompletion(params: Readonly
                 const result = await saveRemoteHostInContext(context, prepared.input, params.signal);
                 if (!result.ok) return result;
                 try { assertCurrent(); } catch { return { ...result, hostId: host.id, localOverrides: 'retired' }; }
-                fireAndForget(invalidateRemoteHostCatalogProjection(scope), { tag: 'RemoteSshCompletion.refreshNewHost' });
                 try {
                     upsertRemoteHostLocalOverrides(host.id, { identityFilePath: params.draft.identityFilePath });
                 } catch {

@@ -74,20 +74,22 @@ export async function getPosthogIssue(
         };
     }
 
-    const crud = await readPosthogIssueCrud(client, input, options);
+    const [crud, enrichment] = await Promise.all([
+        readPosthogIssueCrud(client, input, options),
+        client.requestJson(
+            {
+                method: 'POST',
+                path: errorTrackingIssueQueryPath(route.teamRouteId),
+                body: buildPosthogIssueQueryBody(input.issueId, input.detailWindow),
+            },
+            parsePosthogIssueQueryDetail,
+            options,
+        ),
+    ]);
     if (!crud.ok) {
         return { kind: 'unresolved', resolution: resolvePosthogCrudFailure(crud.failure) };
     }
 
-    const enrichment = await client.requestJson(
-        {
-            method: 'POST',
-            path: errorTrackingIssueQueryPath(route.teamRouteId),
-            body: buildPosthogIssueQueryBody(crud.value.id, input.detailWindow),
-        },
-        parsePosthogIssueQueryDetail,
-        options,
-    );
     if (!enrichment.ok) {
         return { kind: 'present', crud: crud.value, enrichmentFailure: enrichment.failure };
     }

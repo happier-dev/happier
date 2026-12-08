@@ -11,6 +11,7 @@ import {
     claudeSubscriptionQuotaFetcherDescriptor,
     createClaudeSubscriptionQuotaFetcher,
     parseClaudeSubscriptionUsageMeters,
+    resolveClaudeSubscriptionPlanLabelFromMetadata,
 } from './subscriptionFetcher.js';
 
 function buildClaudeOAuthRecord(now: number, overrides?: Readonly<{
@@ -52,6 +53,32 @@ function headersFromFetchCall(call: ReadonlyArray<unknown>): Record<string, unkn
 }
 
 describe('createClaudeSubscriptionQuotaFetcher', () => {
+    it.each([null, false, ' '] as const)('keeps an unreported allowance unknown instead of inventing zero usage (%j)', missing => {
+        const resetsAt = '2026-11-07T00:00:00Z';
+        const meters = parseClaudeSubscriptionUsageMeters({
+            five_hour: { utilization: 0, resets_at: resetsAt },
+            seven_day: { utilization: missing, used: missing, limit: 100, resets_at: resetsAt },
+            seven_day_sonnet: { utilization: null, used: 40, limit: 100, resets_at: resetsAt },
+        });
+        expect(meters.find(meter => meter.meterId === 'seven_day')).toMatchObject({
+            utilizationPct: null, used: null, limit: 100, status: 'unavailable', resetsAt: Date.parse(resetsAt),
+        });
+        expect(meters.find(meter => meter.meterId === 'five_hour')).toMatchObject({ utilizationPct: 0, status: 'ok' });
+        expect(meters.find(meter => meter.meterId === 'seven_day_sonnet')).toMatchObject({ utilizationPct: 40, status: 'ok' });
+    });
+
+    it.each([
+        ['pro', 'Claude Pro'], ['max', 'Claude Max'], ['team', 'Claude Team'],
+        ['enterprise', 'Claude Enterprise'], ['future_sku', 'future_sku'],
+    ])('publishes the display-ready subscription label for %s', (subscriptionType, label) => {
+        expect(resolveClaudeSubscriptionPlanLabelFromMetadata({ subscriptionType })).toBe(label);
+    });
+
+    it('names a native Max tier when no subscription type was supplied', () => {
+        expect(resolveClaudeSubscriptionPlanLabelFromMetadata({ rateLimitTier: 'max_20x' })).toBe('Claude Max 20x');
+        expect(resolveClaudeSubscriptionPlanLabelFromMetadata(null)).toBeNull();
+    });
+
     it('labels all-model and future provider windows through the canonical usage display owner', () => {
         const meters = parseClaudeSubscriptionUsageMeters({
             seven_day_all: { utilization: 20 },
@@ -100,7 +127,7 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
 
         expect(snapshot?.meters.some((meter) => meter.meterId === 'five_hour')).toBe(true);
         expect(snapshot?.meters.find((meter) => meter.meterId === 'five_hour')?.windowDurationMs).toBe(18_000_000);
-        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.anthropic.com/api/oauth/usage');
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1');
     });
 
     it('allows the Claude-owned private Anthropic OAuth usage endpoint when configured', async () => {
@@ -131,7 +158,7 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
         });
 
         expect(snapshot?.meters.some((meter) => meter.meterId === 'five_hour')).toBe(true);
-        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.anthropic.com/api/oauth/usage');
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1');
     });
 
     it('fetches and parses Claude subscription OAuth usage into a quota snapshot', async () => {
@@ -175,11 +202,12 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
             recordKey: {
                 providerId: 'claude',
                 subjectKind: 'unknown',
-                quotaScope: 'account',
+                // The canonical snapshot owner leaves provisional subjects' quota scope unknown.
+                quotaScope: 'unknown',
             },
             accountSubject: { kind: 'provisionalLocalSubject' },
             source: 'providerHttp',
-            planLabel: 'max',
+            planLabel: 'Claude Max',
             meters: expect.arrayContaining([
                 expect.objectContaining({ meterId: 'five_hour' }),
                 expect.objectContaining({ meterId: 'seven_day' }),
@@ -526,7 +554,7 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
             signal: new AbortController().signal,
         });
 
-        expect(snapshot?.planLabel).toBe('team');
+        expect(snapshot?.planLabel).toBe('Claude Team');
     });
 
     it('owns Claude subscription usage URL env mapping in the plugin descriptor', async () => {
@@ -560,7 +588,7 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
         });
 
         expect(snapshot?.staleAfterMs).toBe(123_000);
-        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://quota.happier.dev/anthropic/oauth/usage');
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://quota.happier.dev/anthropic/oauth/usage?cedar_ember=1&at_wall=1');
         expect(headersFromFetchCall(fetchMock.mock.calls[0] ?? [])['User-Agent']).not.toBe('happier-test');
     });
 
@@ -745,7 +773,7 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
         const now = 4_000_000;
         let usageCalls = 0;
         const fetchMock = vi.fn(async (url: string | URL | Request) => {
-            const ordinaryUsage = !String(url).includes('?');
+            const ordinaryUsage = String(url).includes('/oauth/usage');
             if (ordinaryUsage) usageCalls += 1;
             if (ordinaryUsage && usageCalls === 1) {
                 return {
@@ -849,7 +877,32 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
             signal: new AbortController().signal,
         });
 
-        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://quota.happier.dev/anthropic/oauth/usage');
+        expect(fetchMock.mock.calls[0]?.[0]).toBe('https://quota.happier.dev/anthropic/oauth/usage?cedar_ember=1&at_wall=1');
         expect(snapshot?.meters.find((meter) => meter.meterId === 'five_hour')?.utilizationPct).toBe(18);
+    });
+    it('attaches the OAuth-profile subscription status without inventing renewal or a period end', async () => {
+        const now = 1_000_000;
+        const json = (body: unknown, status = 200) => ({
+            ok: status >= 200 && status < 300, status, statusText: '', headers: new Headers(status === 429 ? { 'retry-after': '600' } : {}),
+            json: async () => body, text: async () => JSON.stringify(body), arrayBuffer: async () => new ArrayBuffer(0),
+        } as Response);
+        const usage = { five_hour: { utilization: 18, resets_at: '2026-02-16T00:00:00Z' } };
+        let usageStatus = 200;
+        const fetchMock = vi.fn(async (url: string) => String(url).endsWith('/profile')
+            ? json({ account: { uuid: 'user' }, organization: { uuid: 'org', organization_type: 'claude_max', subscription_status: 'active' } })
+            : json(usage, usageStatus));
+        vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+        const fetcher = createClaudeSubscriptionQuotaFetcher({ staleAfterMs: 300_000 });
+
+        const snapshot = await fetcher.loadQuota({ record: buildClaudeOAuthRecord(now), now, signal: new AbortController().signal });
+
+        expect(snapshot?.subscription).toEqual({ status: 'subscribed', renewal: 'unknown', observedAtMs: now, staleAfterMs: 300_000 });
+        expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/profile'))).toHaveLength(1);
+
+        fetchMock.mockClear();
+        usageStatus = 429;
+        await expect(fetcher.loadQuota({ record: buildClaudeOAuthRecord(now + 1), now: now + 1, signal: new AbortController().signal }))
+            .rejects.toBeInstanceOf(ConnectedServiceQuotaFetchError);
+        expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/profile'))).toBe(false);
     });
 });

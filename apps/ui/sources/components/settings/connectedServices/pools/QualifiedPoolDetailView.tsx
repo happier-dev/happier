@@ -1,5 +1,9 @@
 import * as React from 'react';
-import { Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { Modal } from '@/modal';
+import { isConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
+import type { PopoverAnchor } from '@/components/ui/popover';
+import { View, type LayoutChangeEvent } from 'react-native';
+import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
@@ -7,15 +11,15 @@ import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settin
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
-import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -30,14 +34,14 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
-import { buildSummaryMeters } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import type { UseQualifiedConnectedAccountGroupsResult } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountGroups';
 import { formatResetCountdown } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { getPoolStrategyPresentation, isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
-import { projectConnectedServiceQuotaSnapshotForLimitSelection } from '@/sync/domains/connectedServices/projectConnectedServiceQuotaSnapshotForLimitSelection';
 import {
+    poolMemberSelector,
+    poolMemberTarget,
     type QualifiedConnectedAccountUiGroup,
     type QualifiedConnectedAccountUiGroupMember,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
@@ -45,16 +49,21 @@ import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol
 import { compareConnectedServicePoolMemberOrderV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
-import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { qualifiedConnectedAccountGroupMemberSelectorKeyV4, sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import {
     presentQualifiedConnectedAccountTarget,
     type QualifiedConnectedAccountPresentationAccount,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
+import type { AgentUiPoolSetting } from '@/agents/registry/registryUiBehavior';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
-import { resolveConnectedServiceQuotaMeterLimitIdentity } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
-import type { ConnectedServiceAuthGroupPolicyV1, ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import {
+    isConnectedServiceQuotaCreditMeter,
+    resolveConnectedServiceQuotaMeterLimitIdentity,
+} from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { QualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 
@@ -65,15 +74,24 @@ import type { AgentDefaultChoice } from '../defaults/agentDefaultChoices';
 import { UsageMeterRow, UsageMeterStack } from '../usage/UsageMeterRow';
 import { PoolMembersSelectField, type PoolMembershipCandidate } from './PoolMembersSelectField';
 import { PoolMemberRow, type PoolMemberNote, type PoolMemberUsage } from './PoolMemberRow';
+import { projectIndexMeters } from '../index/projectIndexMeters';
+import { presentConnectedAccountAccessModeForAccount } from '../model/presentConnectedAccountAccessMode';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PoolQuotaLimitsSelectField, type PoolQuotaLimitCandidate } from './PoolQuotaLimitsSelectField';
 import { computePoolMembershipDiff } from './poolMembershipDiff';
-import { derivePoolUsage, resolvePoolManualSwitchSuggestion, type PoolUsage } from './derivePoolUsage';
+import { projectPoolUsage, resolvePoolManualSwitchSuggestion } from './derivePoolUsage';
 import type { usePoolGatewayChoices } from './usePoolGatewayChoices';
+import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
+import type { QualifiedPoolSharedCandidate } from './QualifiedPoolDraftView';
 import { PoolGatewaySection, type PoolGatewaySectionProps } from './PoolGatewaySection';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-type GroupStrategy = ConnectedServiceAuthGroupPolicyV1['strategy'];
-type GroupRecoveryMode = ConnectedServiceAuthGroupPolicyV1['recoveryMode'];
-type SwitchOnKey = keyof ConnectedServiceAuthGroupPolicyV1['switchOn'];
+type GroupStrategy = ConnectedServiceAuthGroupPolicyV2['strategy'];
+type GroupRecoveryMode = ConnectedServiceAuthGroupPolicyV2['recoveryMode'];
+type SwitchOnKey = keyof ConnectedServiceAuthGroupPolicyV2['switchOn'];
 type QuotaSnapshot = ConnectedServiceQuotaSnapshotV1 | QualifiedConnectedAccountQuotaSnapshotV4;
 
 const SWITCH_ON_KEYS: ReadonlyArray<SwitchOnKey> = ['usageLimit', 'authExpired', 'accountChanged', 'refreshFailure'];
@@ -81,8 +99,6 @@ const RECOVERY_MODES: ReadonlyArray<GroupRecoveryMode> = ['switch_or_wait', 'swi
 const TEST_ID = 'connected-services-pool-detail';
 const EMPTY_LABELS: Readonly<Record<string, string | undefined>> = Object.freeze({});
 const EMPTY_USAGE: Readonly<Record<string, PoolMemberQuota>> = Object.freeze({});
-/** Advanced rows under the disclosure: restore, switch when, stale probe, two switch limits, recovery, prompts. */
-const ADVANCED_SETTING_COUNT = 7;
 /** Width at which the pool meter can carry the wide reset column (label, bar, value, "next in … · 14:20"). */
 const LEFT_WIDE_MIN_WIDTH_PX = 520;
 
@@ -95,12 +111,14 @@ const identityPresenter: ConnectedAccountIdentityPresenter = (input) => ({
 /** An account of this service, eligible for pool membership. */
 export type QualifiedPoolDetailAccount = QualifiedConnectedAccountPresentationAccount & Readonly<{
     status?: unknown;
-}>;
+}> & Pick<QualifiedConnectedAccountProfileV4, 'accessMode'>;
 
 /** One member's usage as the batched quota owner holds it. */
 export type PoolMemberQuota = Readonly<{
     snapshot: QuotaSnapshot | null;
     loading: boolean;
+    /** The owner's last check for this member failed (a producer error or a failed read). */
+    failed?: boolean;
 }>;
 
 /**
@@ -124,6 +142,9 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     mutations: QualifiedPoolDetailMutations;
     /** `false` when the server or runtime cannot honor automatic fallback. */
     fallbackControlsEnabled?: boolean;
+    poolSettings?: readonly AgentUiPoolSetting[];
+    /** Agents (by title) whose live Sessions take the early switch only once the current turn ends. */
+    turnEndSwitchAgents?: readonly string[];
     fallbackDisabledSubtitle?: string;
     /** Explicit server permission combined with the applied service descriptor. */
     autoQuotaResetEnabled?: boolean;
@@ -139,14 +160,23 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     agentDefaults?: Readonly<{ choices: readonly AgentDefaultChoice[]; setDefault: (agentId: string, makeDefault: boolean) => void | Promise<void>; disabledReason?: string }> | null;
     /** The existing Provider update Action, with each gateway's exact vendor slot and replacement target. */
     gatewayUsage?: ReturnType<typeof usePoolGatewayChoices> | null;
+    onOpenGatewayDraft?: (route: string) => void;
     /** Names the account or pool a gateway draws on today, for the replacement question. */
     presentGatewayTarget?: PoolGatewaySectionProps['presentTarget'];
     onOpenGateway?: PoolGatewaySectionProps['onOpenGateway'];
     onOpenAccount?: (account: QualifiedConnectedAccountRef) => void;
+    sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
+    onOpenSharedAccount?: (teamCredential: TeamCredentialResourceRefV1) => void;
     /** Latest failure reported by the mutation owner; a rejected change must not fail silently. */
     error?: string | null;
-    onShareWithTeam?: () => void;
-    onConnectAccount?: () => void;
+    /** Where this pool is shared from: the Share action opens the one credential share sheet. */
+    shareSource?: TeamCredentialSourceHint;
+    /** Clears this pool's personal label (`connectedServices.labels.reset`), shown only while one is set. */
+    onResetLabel?: () => void;
+    /** Updates only this pool's personal label through the presentation Action owner. */
+    onSetLabel?: (label: string) => Promise<boolean>;
+    onConnectAccount?: (anchor?: PopoverAnchor) => void;
+    settled?: React.ReactNode;
     sharedWithTeamsAdministration?: React.ReactNode;
     /** Clock for countdowns; the live page passes nothing. */
     now?: number;
@@ -155,12 +185,20 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     initialManageMembersOpen?: boolean;
 }>;
 
+function memberSelectionKey(member: QualifiedConnectedAccountUiGroupMember): string {
+    return qualifiedConnectedAccountGroupMemberSelectorKeyV4(poolMemberSelector(member));
+}
+
+function memberMembershipKey(member: QualifiedConnectedAccountUiGroupMember): string {
+    return 'ref' in member ? `owned:${member.ref.accountId}` : `team:${member.teamCredential.resourceId}`;
+}
+
 function sortMembersByPriority(
     members: ReadonlyArray<QualifiedConnectedAccountUiGroupMember>,
 ): ReadonlyArray<QualifiedConnectedAccountUiGroupMember> {
     return [...members].sort((left, right) => compareConnectedServicePoolMemberOrderV1(
-        { accountId: left.ref.accountId, priority: left.priority },
-        { accountId: right.ref.accountId, priority: right.priority },
+        { accountId: memberSelectionKey(left), priority: left.priority },
+        { accountId: memberSelectionKey(right), priority: right.priority },
     ));
 }
 
@@ -189,6 +227,8 @@ export function buildPoolQuotaLimitCandidates(input: Readonly<{
     }>();
     for (const [snapshotIndex, snapshot] of input.snapshots.entries()) {
         for (const meter of snapshot.meters) {
+            // Credits are account-wide spend that every selection keeps, not a selectable allowance.
+            if (isConnectedServiceQuotaCreditMeter(meter)) continue;
             const id = resolveConnectedServiceQuotaMeterLimitIdentity(meter);
             const evidence = evidenceById.get(id) ?? {
                 labels: new Set<string>(),
@@ -274,10 +314,6 @@ function isRecoveryMode(value: string): value is GroupRecoveryMode {
     return (RECOVERY_MODES as readonly string[]).includes(value);
 }
 
-function isStale(snapshot: QuotaSnapshot, now: number): boolean {
-    return now > snapshot.fetchedAt + snapshot.staleAfterMs;
-}
-
 /** An integer typed in place, kept inside its bounds; the saved value comes back when refused. */
 function parseBoundedInteger(draft: string, min: number, max: number): number | null {
     const value = Number(draft.trim());
@@ -308,7 +344,6 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
     const [advancedExpanded, setAdvancedExpanded] = React.useState(props.initialAdvancedExpanded === true);
     const [membersMenuOpen, setMembersMenuOpen] = React.useState(props.initialManageMembersOpen === true);
     const [recoveryOpen, setRecoveryOpen] = React.useState(false);
-    const [moreOpen, setMoreOpen] = React.useState(false);
     const [compact, setCompact] = React.useState(false);
     /** The pool meter shows the reset clock ("· 14:20") only where the row has room for it. */
     const [leftWide, setLeftWide] = React.useState(true);
@@ -329,7 +364,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         serviceTitle: props.serviceLabel,
     }).primaryLabel, [accounts, group, labelsByKey, props.serviceLabel]);
 
-    /** One identity per account: the canonical presenter's name, then the privacy presenter over name and email. */
+    /** One identity per account, shared by member rows, choices and the active summary. */
     const identityOf = React.useCallback((accountId: string) => {
         const presentation = presentQualifiedConnectedAccountTarget({
             target: { kind: 'account', account: { service: group.ref.service, accountId } },
@@ -338,64 +373,86 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             labelsByKey,
             accountLabelsByAccountId: accountLabels,
             serviceTitle: props.serviceLabel,
+            presentIdentity: present,
         });
         const account = accounts.find((candidate) => candidate.ref.accountId === accountId);
-        const rawEmail = account?.providerIdentity?.email?.trim() || null;
-        // The whole page is one service, so the identity line is the email alone, and only when the
-        // name is not already the email (an account nobody named is called by its email).
-        const email = rawEmail && rawEmail !== presentation.primaryLabel ? rawEmail : null;
-        const shown = present({ label: presentation.primaryLabel, labelKind: presentation.primaryLabelKind, email });
-        return { name: shown.label ?? presentation.primaryLabel, email: shown.email };
+        const { email } = present({ email: account?.providerIdentity?.email?.trim() || null });
+        return { name: presentation.primaryLabel, email: email === presentation.primaryLabel ? null : email, accessMode: account?.accessMode };
     }, [accountLabels, accounts, group, labelsByKey, present, props.serviceLabel]);
 
+    const sharedById = React.useMemo(() => new Map(props.sharedCandidates?.map(candidate => [candidate.teamCredential.resourceId, candidate])), [props.sharedCandidates]);
+    const identityForMember = React.useCallback((member: QualifiedConnectedAccountUiGroupMember) => {
+        if ('ref' in member) return identityOf(member.ref.accountId);
+        const candidate = sharedById.get(member.teamCredential.resourceId);
+        return {
+            name: candidate?.title ?? t('teams.credentials.sharedWithYou'),
+            email: candidate?.subtitle ?? null,
+            accessMode: undefined,
+        };
+    }, [identityOf, sharedById]);
+    const quotaForMember = React.useCallback((member: QualifiedConnectedAccountUiGroupMember) =>
+        'ref' in member ? memberQuota[member.ref.accountId] : undefined, [memberQuota]);
     const sortedMembers = React.useMemo(() => sortMembersByPriority(group.members), [group.members]);
-    const memberItems = React.useMemo(() => sortedMembers.map((member) => ({ id: member.ref.accountId, title: identityOf(member.ref.accountId).name })), [identityOf, sortedMembers]);
-    const memberAccountIds = React.useMemo(() => sortedMembers.map((member) => member.ref.accountId), [sortedMembers]);
+    const membersBySelection = React.useMemo(() => new Map(sortedMembers.map(member => [memberSelectionKey(member), member])), [sortedMembers]);
+    const memberItems = React.useMemo(() => sortedMembers.map(member => ({ id: memberSelectionKey(member), title: identityForMember(member).name })), [identityForMember, sortedMembers]);
+    const membershipIds = React.useMemo(() => sortedMembers.map(memberMembershipKey), [sortedMembers]);
+    const activeMemberSelection = group.activeTeamCredentialMemberKey
+        ? qualifiedConnectedAccountGroupMemberSelectorKeyV4({ memberKey: group.activeTeamCredentialMemberKey })
+        : group.activeAccountId === null ? null : qualifiedConnectedAccountGroupMemberSelectorKeyV4({ connectedAccountId: group.activeAccountId });
 
-    /** Snapshots as the pool counts them: only the limits the pool is told to count. */
-    const countedSnapshotByAccountId = React.useMemo(() => {
-        const byId: Record<string, QuotaSnapshot | null> = {};
-        for (const member of group.members) {
-            byId[member.ref.accountId] = projectConnectedServiceQuotaSnapshotForLimitSelection(
-                memberQuota[member.ref.accountId]?.snapshot ?? null,
-                group.policy.quotaLimitSelection,
-            );
-        }
-        return byId;
-    }, [group.members, group.policy.quotaLimitSelection, memberQuota]);
+    const { usage, freshness } = React.useMemo(() => {
+        const accountById = new Map(accounts.map(account => [account.ref.accountId, account]));
+        return projectPoolUsage({
+            now,
+            quotaLimitSelection: group.policy.quotaLimitSelection,
+            members: group.members.map((member) => {
+                const quota = quotaForMember(member);
+                return {
+                    accountId: memberSelectionKey(member),
+                    enabled: member.enabled,
+                    credentialStatus: 'ref' in member ? accountById.get(member.ref.accountId)?.status : undefined,
+                    snapshot: quota?.snapshot ?? null,
+                    failed: quota?.failed,
+                };
+            }),
+        });
+    }, [accounts, quotaForMember, group.members, group.policy.quotaLimitSelection, now]);
 
-    const usage: PoolUsage = React.useMemo(() => derivePoolUsage({
-        now,
-        members: group.members.map((member) => ({
-            accountId: member.ref.accountId,
-            enabled: member.enabled,
-            meters: countedSnapshotByAccountId[member.ref.accountId]?.meters ?? null,
-        })),
-    }), [countedSnapshotByAccountId, group.members, now]);
-
-    const nextAccountId = React.useMemo(() => resolvePoolManualSwitchSuggestion({
-        activeAccountId: group.activeAccountId,
-        members: group.members.map((member) => ({ accountId: member.ref.accountId, enabled: member.enabled, priority: member.priority })),
-        roomByAccountId: usage.roomByAccountId,
-    }), [group.activeAccountId, group.members, usage]);
+    const nextMemberSelection = React.useMemo(() => resolvePoolManualSwitchSuggestion({
+        activeAccountId: activeMemberSelection,
+        members: group.members.map((member) => ({ accountId: memberSelectionKey(member), enabled: member.enabled, priority: member.priority })),
+        memberByAccountId: usage.memberByAccountId,
+    }), [activeMemberSelection, group.members, usage]);
 
     const binding: EntityFlatReorderBinding = {
         scope, kind: 'pool-member', items: memberItems,
         getItem: (id) => {
-            const member = sortedMembers.find(member => member.ref.accountId === id);
-            return scope && member ? { kind: 'pool-member', scope, pool: group.ref, member: member.ref } : null;
+            const member = membersBySelection.get(id);
+            return scope && member ? {
+                kind: 'pool-member', scope, pool: group.ref,
+                member: 'ref' in member ? member.ref : { memberKey: member.memberKey },
+            } : null;
         },
-        getSourceId: (item) => item.kind === 'pool-member' && sameQualifiedConnectedAccountGroupRef(item.pool, group.ref)
-            && item.member.service.pluginId === group.ref.service.pluginId && item.member.service.localId === group.ref.service.localId
-            ? item.member.accountId : null,
-        resolve: (accountId, position) => {
+        getSourceId: (item) => {
+            if (item.kind !== 'pool-member' || !sameQualifiedConnectedAccountGroupRef(item.pool, group.ref)) return null;
+            const member = item.member;
+            if ('memberKey' in member) return qualifiedConnectedAccountGroupMemberSelectorKeyV4(member);
+            return member.service.pluginId === group.ref.service.pluginId && member.service.localId === group.ref.service.localId
+                ? qualifiedConnectedAccountGroupMemberSelectorKeyV4({ connectedAccountId: member.accountId }) : null;
+        },
+        resolve: (selection, position) => {
             if (!scope) return entityReorderRefused('reorder_scope_unavailable');
             if (mutations.mutating) return entityReorderRefused('reorder_unavailable');
             const ids = memberItems.map(item => item.id);
-            const next = resolveAnchoredListMoveV1(ids, accountId, position);
-            if (!next) return entityReorderRefused('reorder_member_gone');
+            const next = resolveAnchoredListMoveV1(ids, selection, position);
+            const member = membersBySelection.get(selection);
+            const anchor = position.anchorId === null ? null : membersBySelection.get(position.anchorId);
+            if (!next || !member || anchor === undefined) return entityReorderRefused('reorder_member_gone');
             if (next.every((id, index) => id === ids[index])) return entityReorderRefused('same-position');
-            return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move: { accountId, position } }, preview: entityReorderPreview(position, memberItems) } };
+            const move = 'ref' in member && (anchor === null || 'ref' in anchor)
+                ? { accountId: member.ref.accountId, position: { anchorId: anchor?.ref.accountId ?? null, placement: position.placement } }
+                : { member: poolMemberSelector(member), position: { anchor: anchor ? poolMemberSelector(anchor) : null, placement: position.placement } };
+            return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move }, preview: entityReorderPreview(position, memberItems) } };
         },
         execute: async (effect) => {
             if (!scope) return { status: 'refused', reason: { code: 'reorder_scope_unavailable', message: t('entityDragDrop.reasons.gone') } };
@@ -407,71 +464,96 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         },
     };
 
-    const patchPolicy = React.useCallback(async (policy: Partial<ConnectedServiceAuthGroupPolicyV1>) => {
+    const patchPolicy = React.useCallback(async (policy: Partial<ConnectedServiceAuthGroupPolicyV2>) => {
         if (!fallbackControlsEnabled) return;
         await mutations.patch({ group, policy });
     }, [fallbackControlsEnabled, group, mutations]);
 
-    const [nameDraftState, setNameDraft] = React.useState<Readonly<{ ref: QualifiedConnectedAccountUiGroup['ref']; value: string }> | null>(null);
+    const [nameDraftState, setNameDraft] = React.useState<Readonly<{ ref: QualifiedConnectedAccountUiGroup['ref']; value: string; kind: 'definition' | 'label' }> | null>(null);
     const nameDraft = nameDraftState && sameQualifiedConnectedAccountGroupRef(nameDraftState.ref, group.ref)
         ? nameDraftState.value
         : null;
     if (nameDraftState && nameDraft === null) setNameDraft(null);
     const rename = React.useCallback(() => {
-        if (!mutations.mutating) setNameDraft({ ref: group.ref, value: group.displayName?.trim() ?? '' });
+        if (!mutations.mutating) setNameDraft({ ref: group.ref, value: group.displayName?.trim() ?? '', kind: 'definition' });
     }, [group.displayName, mutations.mutating]);
     const saveName = React.useCallback(async () => {
         if (nameDraft === null || mutations.mutating) return;
-        if (await mutations.patch({ group, displayName: nameDraft.trim() || null })) setNameDraft(null);
-    }, [group, mutations, nameDraft]);
+        const saved = nameDraftState?.kind === 'label'
+            ? await props.onSetLabel?.(nameDraft.trim())
+            : await mutations.patch({ group, displayName: nameDraft.trim() || null });
+        if (saved) setNameDraft(null);
+    }, [group, mutations, nameDraft, nameDraftState?.kind, props.onSetLabel]);
 
-    const setMemberEnabled = React.useCallback((account: QualifiedConnectedAccountRef, enabled: boolean) => {
-        void mutations.patchMember({ group, account, enabled });
+    const setMemberEnabled = React.useCallback((member: QualifiedConnectedAccountUiGroupMember, enabled: boolean) => {
+        void mutations.patchMember({ group, ...poolMemberTarget(member), enabled });
     }, [group, mutations]);
 
-    const setActiveMember = React.useCallback((account: QualifiedConnectedAccountRef) => {
+    const setActiveMember = React.useCallback((member: QualifiedConnectedAccountUiGroupMember) => {
         // The caller owns the runtime-cooldown override prompt: `setActiveAccount` rethrows it so one
         // owner decides whether to retry.
-        void mutations.setActiveAccount({ group, account });
+        void mutations.setActiveAccount({ group, ...poolMemberTarget(member) });
     }, [group, mutations]);
 
-    const removeMember = React.useCallback(async (account: QualifiedConnectedAccountRef) => {
-        await mutations.removeMember({ group, account });
-    }, [group, mutations]);
-
-    const membershipCandidates = React.useMemo<ReadonlyArray<PoolMembershipCandidate>>(
-        () => accounts.map((account) => {
+    const membershipChoices = React.useMemo(() => {
+        const choices = new Map<string, PoolMembershipCandidate>();
+        for (const account of accounts) {
             const identity = identityOf(account.ref.accountId);
-            const plan = memberQuota[account.ref.accountId]?.snapshot?.planLabel;
-            const subtitle = [identity.email, plan].filter(Boolean).join(' · ');
-            return {
-                accountId: account.ref.accountId,
-                title: identity.name,
-                ...(subtitle ? { subtitle } : {}),
-            };
-        }),
-        [accounts, identityOf, memberQuota],
-    );
+            const mode = presentConnectedAccountAccessModeForAccount(account, memberQuota[account.ref.accountId]?.snapshot?.planLabel);
+            const subtitle = [identity.email, mode].filter(Boolean).join(' · ');
+            const id = `owned:${account.ref.accountId}`;
+            choices.set(id, { accountId: id, title: identity.name, ...(subtitle ? { subtitle } : {}) });
+        }
+        for (const candidate of sharedById.values()) {
+            if (!candidate.eligible) continue;
+            const id = `team:${candidate.teamCredential.resourceId}`;
+            choices.set(id, { accountId: id, title: candidate.title, subtitle: candidate.subtitle });
+        }
+        // A retained member stays visible and removable after losing its source.
+        for (const member of sortedMembers) {
+            const id = memberMembershipKey(member);
+            if (choices.has(id)) continue;
+            const identity = identityForMember(member);
+            choices.set(id, { accountId: id, title: identity.name, subtitle: identity.email ?? undefined });
+        }
+        return choices;
+    }, [accounts, identityForMember, identityOf, memberQuota, sharedById, sortedMembers]);
+    const membershipCandidates = React.useMemo(() => [...membershipChoices.values()], [membershipChoices]);
+    const accountsByMembership = React.useMemo(() => new Map(accounts.map(account => [`owned:${account.ref.accountId}`, account.ref])), [accounts]);
+    const sharesByMembership = React.useMemo(() => new Map(
+        [...sharedById.values()].filter(candidate => candidate.eligible).map(candidate => [`team:${candidate.teamCredential.resourceId}`, candidate.teamCredential]),
+    ), [sharedById]);
 
     /** Apply a membership change: removals first, then adds, threading the returned group. */
-    const commitMembership = React.useCallback(async (nextSelectedAccountIds: ReadonlyArray<string>) => {
-        const { toAdd, toRemove } = computePoolMembershipDiff(memberAccountIds, nextSelectedAccountIds);
+    const commitMembership = React.useCallback(async (nextSelectedIds: ReadonlyArray<string>) => {
+        const { toAdd, toRemove } = computePoolMembershipDiff(membershipIds, nextSelectedIds);
+        if (toRemove.length > 0 && !await Modal.confirm(
+            t('connectedServices.detail.groupActions.removeMemberConfirmTitle'),
+            t('connectedServices.detail.groupActions.removeMembersConfirmBody', {
+                count: toRemove.length, members: toRemove.map(id => membershipChoices.get(id)?.title ?? '').join('\n'),
+            }), {
+                confirmText: t('connectedServices.detail.groupActions.removeMember'),
+                cancelText: t('common.cancel'), destructive: true,
+            },
+        )) return;
         let current = group;
-        for (const accountId of toRemove) {
-            const member = current.members.find((candidate) => candidate.ref.accountId === accountId);
+        for (const id of toRemove) {
+            const member = current.members.find(candidate => memberMembershipKey(candidate) === id);
             if (!member) continue;
-            const next = await mutations.removeMember({ group: current, account: member.ref });
+            const next = await mutations.removeMember({ group: current, ...poolMemberTarget(member) }, { confirmed: true });
             if (!next) return;
             current = next;
         }
-        for (const accountId of toAdd) {
-            const account = accounts.find((candidate) => candidate.ref.accountId === accountId);
-            if (!account) continue;
-            const next = await mutations.addMember({ group: current, account: account.ref });
+        for (const id of toAdd) {
+            const account = accountsByMembership.get(id);
+            const teamCredential = sharesByMembership.get(id);
+            const source = account ? { account } : teamCredential ? { teamCredential } : null;
+            if (!source) continue;
+            const next = await mutations.addMember({ group: current, ...source });
             if (!next) return;
             current = next;
         }
-    }, [accounts, group, memberAccountIds, mutations]);
+    }, [accountsByMembership, sharesByMembership, group, membershipChoices, membershipIds, mutations]);
 
     const deletePool = React.useCallback(async () => {
         await mutations.delete(group);
@@ -480,10 +562,10 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
     const enabledMembers = group.members.filter((member) => member.enabled);
     const enabledCount = enabledMembers.length;
     const memberCount = group.members.length;
-    const activeMember = group.members.find((member) => member.ref.accountId === group.activeAccountId) ?? null;
-    const activeName = activeMember ? identityOf(activeMember.ref.accountId).name : null;
-    const nextName = nextAccountId ? identityOf(nextAccountId).name : null;
-    const nextMember = nextAccountId ? group.members.find((member) => member.ref.accountId === nextAccountId) ?? null : null;
+    const activeMember = activeMemberSelection ? membersBySelection.get(activeMemberSelection) : undefined;
+    const activeName = activeMember ? identityForMember(activeMember).name : null;
+    const nextMember = nextMemberSelection ? membersBySelection.get(nextMemberSelection) : undefined;
+    const nextName = nextMember ? identityForMember(nextMember).name : null;
     const agentDefaultTitles = (props.agentDefaults?.choices ?? []).filter((choice) => choice.isDefault).map((choice) => choice.title);
 
     // ── Now: who is in use, and what happens when it runs out ──
@@ -494,13 +576,14 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         : null;
     let nowTitle: string;
     let nowDetail: string;
-    let nowAction: Readonly<{ label: string; onPress: () => void; testID: string }> | null = null;
+    let nowAction: Readonly<{ label: string; onPress: () => void; testID: string; email?: string }> | null = null;
     if (waiting && usage.firstBack) {
         nowTitle = t('connectedServicesPool.allWaitingTitle');
         const first = usage.firstBack;
+        const firstMember = membersBySelection.get(first.accountId);
         const waits = group.policy.recoveryMode !== 'off';
         nowDetail = `${t('connectedServicesPool.allWaitingFirst', {
-            name: identityOf(first.accountId).name,
+            name: firstMember ? identityForMember(firstMember).name : t('teams.credentials.title'),
             time: formatResetAtTime(first.atMs, now),
             countdown: formatResetCountdown(now, first.atMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER) ?? '',
         })} ${waits ? t('connectedServicesPool.sessionsWait') : t('connectedServicesPool.sessionsStop')}`;
@@ -515,10 +598,10 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         if (onlyOneOn) {
             nowDetail = t('connectedServicesPool.onlyOneOn', { name: activeName });
             if (firstOff) {
-                const offName = identityOf(firstOff.ref.accountId).name;
+                const offName = identityForMember(firstOff).name;
                 nowAction = {
                     label: t('connectedServicesPool.turnOn', { name: offName }),
-                    onPress: () => setMemberEnabled(firstOff.ref, true),
+                    onPress: () => setMemberEnabled(firstOff, true),
                     testID: `${TEST_ID}:now:turn-on`,
                 };
             }
@@ -532,27 +615,25 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         if (!nowAction && nextMember && nextName && fallbackControlsEnabled) {
             // Switch now = the pool's one active-member writer; it moves new turns, it does not claim
             // anything about sessions already running.
+            const nextEmail = identityForMember(nextMember).email;
             nowAction = {
+                ...(nextEmail ? { email: nextEmail } : {}),
                 label: t('connectedServicesPool.switchTo', { name: nextName }),
-                onPress: () => setActiveMember(nextMember.ref),
+                onPress: () => setActiveMember(nextMember),
                 testID: `${TEST_ID}:now:switch`,
             };
         }
     }
 
     // ── Left across the pool ──
-    const loadingEnabled = enabledMembers.some((member) => memberQuota[member.ref.accountId]?.loading === true
-        && !memberQuota[member.ref.accountId]?.snapshot);
-    const enabledSnapshots = enabledMembers
-        .map((member) => countedSnapshotByAccountId[member.ref.accountId])
-        .filter((snapshot): snapshot is QuotaSnapshot => snapshot != null);
-    // "As of" is when the pool was last read; a member whose own reading is old says so on its row,
-    // and the section says it is behind only when every reading it averages is old.
-    const lastRead = enabledSnapshots.length > 0 ? Math.max(...enabledSnapshots.map((snapshot) => snapshot.fetchedAt)) : null;
-    const allStale = enabledSnapshots.length > 0 && enabledSnapshots.every((snapshot) => isStale(snapshot, now));
-    const roomLine = usage.room.reporting > 0
+    const loadingEnabled = enabledMembers.some((member) => {
+        const quota = quotaForMember(member);
+        return quota?.loading === true && !quota.snapshot;
+    });
+    const { asOf: poolAsOf, notAnswering } = freshness;
+    const roomLine = usage.room.total > 0
         ? [
-            t('connectedServicesPool.roomCount', { count: usage.room.withRoom, total: usage.room.reporting }),
+            t('connectedServicesPool.roomCount', { count: usage.room.withRoom, total: usage.room.total }),
             ...(usage.room.unreported > 0 ? [t('connectedServicesPool.notReported', { count: usage.room.unreported })] : []),
         ].join(' · ')
         : null;
@@ -562,18 +643,31 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         ? buildPoolQuotaLimitCandidates({
             snapshots: group.members
                 .filter((member) => member.enabled)
-                .map((member) => memberQuota[member.ref.accountId]?.snapshot ?? null)
+                .map((member) => quotaForMember(member)?.snapshot ?? null)
                 .filter((snapshot): snapshot is QuotaSnapshot => snapshot !== null),
             enabledMemberCount: group.members.filter((member) => member.enabled).length,
             selectedProviderLimitIds: quotaLimitSelection?.mode === 'selected' ? quotaLimitSelection.providerLimitIds : [],
         })
-        : [], [group.members, memberQuota, props.quotaLimitSelectionEnabled, quotaLimitSelection]);
-    const quotaLoadingMemberCount = enabledMembers.filter((member) => memberQuota[member.ref.accountId]?.loading === true).length;
+        : [], [group.members, quotaForMember, props.quotaLimitSelectionEnabled, quotaLimitSelection]);
+    const quotaLoadingMemberCount = enabledMembers.filter((member) => quotaForMember(member)?.loading === true).length;
 
-    const moreItems: DropdownMenuItem[] = [
-        { id: 'rename', title: t('connectedServicesPool.rename') },
-        ...(props.onShareWithTeam ? [{ id: 'share', title: t('teams.credentials.create.action') }] : []),
-        { id: 'delete', title: t('connectedServices.pools.delete.title'), destructive: true },
+    // The pool's operations are one entity menu (the navigation fold lifts it into the phone's one
+    // overflow). Wide pages keep Share and the hand switch as buttons beside it; a compact page has
+    // room for neither, so they become rows of the same menu: Share, Rename, Switch, Delete.
+    const share = useCredentialShareAction({ name: label, ...(props.shareSource ? { source: props.shareSource } : {}) });
+    const moreActions: PageHeaderMenuAction[] = [
+        ...(compact && share ? [{ id: 'share', title: t('secretsSettings.share'), testID: `${TEST_ID}:share`, onSelect: (intent?: { anchor?: PopoverAnchor }) => share(intent?.anchor) }] : []),
+        { id: 'rename', title: t('connectedServicesPool.rename'), testID: `${TEST_ID}:menu:rename`, onSelect: () => { void rename(); } },
+        ...(compact && nowAction ? [{ id: 'switch', title: nowAction.label, testID: nowAction.testID, onSelect: nowAction.onPress,
+            // A menu row is narrow: the email that tells two same-named members apart reads under the verb.
+            ...(nowAction.email ? { subtitle: nowAction.email } : {}) }] : []),
+        ...(props.onSetLabel ? [{ id: 'editLabel', title: t('connectedServices.detail.actions.editLabel'), onSelect: () => setNameDraft({
+            ref: group.ref, value: labelsByKey[connectedEntitySubjectKeyV1({ kind: 'group', service: group.ref.service, groupId: group.ref.groupId })] ?? label,
+            kind: 'label',
+        }) }] : []),
+        ...(props.onResetLabel && labelsByKey[connectedEntitySubjectKeyV1({ kind: 'group', service: group.ref.service, groupId: group.ref.groupId })]
+            ? [{ id: 'resetLabel', title: t('connectedServicesCollection.resetPoolLabel'), onSelect: () => props.onResetLabel?.() }] : []),
+        { id: 'delete', title: t('connectedServices.pools.delete.title'), destructive: true, onSelect: () => { void deletePool(); } },
     ];
 
     const orderedMembers = sortedMembers;
@@ -582,7 +676,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         <PoolMembersSelectField
             testID={`${TEST_ID}:members-select`}
             candidates={membershipCandidates}
-            selectedAccountIds={memberAccountIds}
+            selectedAccountIds={membershipIds}
             onCommit={(next) => { void commitMembership(next); }}
             disabled={mutations.mutating}
             open={membersMenuOpen}
@@ -590,7 +684,22 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             searchPlaceholder={t('connectedServicesPool.searchAccounts', { service: props.serviceLabel })}
             onConnectAccount={props.onConnectAccount}
             serviceLabel={props.serviceLabel}
-            renderTrigger={({ toggle, disabled }) => memberCount === 0 ? <View /> : (
+            renderTrigger={({ toggle, disabled, open }) => memberCount === 0 ? (
+                <SurfaceStateCard
+                    testID={`${TEST_ID}:no-members`}
+                    kind="empty"
+                    size="details"
+                    icon={<Icon name="stack" size={28} color={theme.colors.text.secondary} />}
+                    title={t('connectedServicesPool.emptyTitle')}
+                    reason={t('connectedServicesPool.emptyReason', { service: props.serviceLabel })}
+                    action={{
+                        label: t('connectedServicesPool.manageMembers'),
+                        onPress: toggle,
+                        disabled: mutations.mutating,
+                        expanded: open,
+                    }}
+                />
+            ) : (
                 <RoundButton
                     testID={`${TEST_ID}:manage-members`}
                     size="small"
@@ -606,19 +715,15 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
 
     return (
         <ItemList testID={TEST_ID} pageColumn="wide" onLayout={(event) => {
-            const width = event.nativeEvent.layout.width;
-            if (width > 0) setCompact(width < PAGE_LIST_METRICS.rowStackBelowWidthPx);
+            const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
+            if (width !== null) setCompact(width < PAGE_LIST_METRICS.rowStackBelowWidthPx);
         }}>
             <SettingsPageHeader
                 testID={`${TEST_ID}:summary`}
                 title={label}
                 alwaysShowTitle
-                compactPresentation="centered"
-                primaryAction={compact ? { title: t('connectedServicesPool.rename'), onPress: () => { void rename(); } } : undefined}
                 leading={(
-                    <PageHeaderMarkSlot>
-                        <Icon name="stack" size={26} color={theme.colors.text.secondary} />
-                    </PageHeaderMarkSlot>
+                    <PageHeaderMarkIcon name="stack" />
                 )}
                 titleAccessory={!compact ? (
                     <IconButton
@@ -630,62 +735,46 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                         onPress={() => { void rename(); }}
                     />
                 ) : undefined}
-                details={<View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: compact ? 'center' : 'flex-start', gap: theme.space.s6 }}>
-                    <ConnectedServiceMark legacyServiceId={props.legacyServiceId} size="inline" />
-                    <Text style={styles.headerMeta}>{compact ? props.serviceLabel : memberCount > 0
-                        ? t('connectedServicesPool.membersOn', { service: props.serviceLabel, on: enabledCount, total: memberCount })
-                        : props.serviceLabel}</Text>
-                    {compact && props.agentDefaults ? <><Text style={styles.headerMeta}>·</Text><AgentDefaultMenuButton
-                        testID={`${TEST_ID}:default-for`}
-                        presentation="text"
-                        choices={props.agentDefaults.choices}
-                        onChange={props.agentDefaults.setDefault}
-                        disabledReason={props.agentDefaults.disabledReason}
-                    /></> : null}
+                // A healthy pool is quiet (lab s2svc:pool): what happens when the active account runs out is
+                // the page's purpose line, who is in use is its identity line, and the one hand switch is
+                // the header's action. Only a pool that needs you speaks with its own card below.
+                description={memberCount > 0 && !waiting ? nowDetail : t('connectedServicesPool.fallbackDescription')}
+                details={<View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 }}>
+                    <ConnectedServiceMark service={props.group.ref.service} legacyServiceId={props.legacyServiceId} size="inline" />
+                    <Text style={styles.headerMeta}>{[
+                        compact || memberCount === 0
+                            ? props.serviceLabel
+                            : t('connectedServicesPool.membersOn', { service: props.serviceLabel, on: enabledCount, total: memberCount }),
+                        memberCount > 0 && !waiting ? nowTitle : null,
+                    ].filter(Boolean).join(' · ')}</Text>
                 </View>}
-                actions={!compact ? (
+                // PageHeader folds these into the navigation overflow on a phone; the pool never withholds them.
+                actions={(
                     <View style={styles.headerActions}>
-                        {props.agentDefaults ? (
-                            <AgentDefaultMenuButton
-                                testID={`${TEST_ID}:default-for`}
-                                choices={props.agentDefaults.choices}
-                                onChange={props.agentDefaults.setDefault}
-                                disabledReason={props.agentDefaults.disabledReason}
+                        {nowAction && !waiting && !compact ? (
+                            <RoundButton
+                                testID={nowAction.testID}
+                                display="secondary"
+                                title={nowAction.label}
+                                onPress={nowAction.onPress}
                             />
                         ) : null}
-                        <DropdownMenu
-                            open={moreOpen}
-                            onOpenChange={setMoreOpen}
-                            items={moreItems}
-                            selectedId={null}
-                            onSelect={(id) => {
-                                if (id === 'rename') void rename();
-                                if (id === 'share') props.onShareWithTeam?.();
-                                if (id === 'delete') void deletePool();
-                            }}
-                            variant="selectable"
-                            rowKind="item"
-                            showCategoryTitles={false}
-                            placement="bottom"
-                            popoverAnchorAlign="end"
-                            trigger={({ toggle }) => (
-                                <IconButton
-                                    testID={`${TEST_ID}:more`}
-                                    accessibilityLabel={t('connectedServicesPool.moreActions')}
-                                    iconName="dots-three"
-                                    variant="plain"
-                                    onPress={toggle}
-                                />
-                            )}
+                        {props.shareSource && !compact ? <CredentialShareButton testID={`${TEST_ID}:share`} name={label} source={props.shareSource} /> : null}
+                        <PageHeaderMenu
+                            testID={`${TEST_ID}:more-menu`}
+                            triggerTestID={`${TEST_ID}:more`}
+                            accessibilityLabel={t('connectedServicesPool.moreActions')}
+                            actions={moreActions}
                         />
                     </View>
-                ) : undefined}
+                )}
             />
+            {props.settled}
             {nameDraft !== null ? (
                 <ItemGroup>
                     <SectionContentRow>
-                        <FieldItem label={t('connectedServices.detail.groupDetail.nameTitle')}>
-                            <FieldTextInput testID={`${TEST_ID}:name-field`} value={nameDraft} onChangeText={(value) => setNameDraft({ ref: group.ref, value })} editable={!mutations.mutating} accessibilityLabel={t('connectedServices.detail.groupDetail.nameTitle')} onSubmitEditing={() => { void saveName(); }} />
+                        <FieldItem label={t(nameDraftState?.kind === 'label' ? 'connectedServices.detail.actions.editLabel' : 'connectedServices.detail.groupDetail.nameTitle')}>
+                            <FieldTextInput testID={`${TEST_ID}:name-field`} value={nameDraft} onChangeText={(value) => setNameDraft(previous => previous ? { ...previous, value } : null)} editable={!mutations.mutating} accessibilityLabel={t(nameDraftState?.kind === 'label' ? 'connectedServices.detail.actions.editLabel' : 'connectedServices.detail.groupDetail.nameTitle')} onSubmitEditing={() => { void saveName(); }} />
                         </FieldItem>
                     </SectionContentRow>
                     <SectionContentRow>
@@ -700,14 +789,14 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                 <AttentionBanner testID={`${TEST_ID}:error`} title={t('common.error')} description={props.error} />
             ) : null}
 
-            {memberCount > 0 ? (
+            {memberCount > 0 && waiting ? (
                 <ItemGroup>
                     <Item
                         testID={`${TEST_ID}:now`}
                         title={nowTitle}
-                        subtitle={compact && !waiting ? getPoolStrategyPresentation(group.policy.strategy).lead ?? nowDetail : nowDetail}
+                        subtitle={nowDetail}
                         subtitleLines={0}
-                        leftElement={<Icon name={waiting ? 'clock' : 'circle'} size={18} color={waiting ? theme.colors.state.warning.foreground : theme.colors.text.secondary} />}
+                        leftElement={<Icon name="clock" size={18} color={theme.colors.state.warning.foreground} />}
                         rightElement={nowAction && !compact ? (
                             <RoundButton
                                 testID={nowAction.testID}
@@ -725,35 +814,23 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                 </ItemGroup>
             ) : null}
 
-            {memberCount > 0 && !compact ? (
+            {memberCount > 0 ? (
                 <ItemGroup
                     title={t('connectedServicesPool.leftTitle')}
                     description={t('connectedServicesPool.leftDescription')}
-                    action={lastRead !== null && !allStale ? <SurfaceAsOfLabel at={lastRead} testID={`${TEST_ID}:left:as-of`} /> : undefined}
                 >
-                    {allStale && lastRead !== null ? (
-                        <SectionContentRow>
-                            <SurfaceFreshnessLine
-                                testID={`${TEST_ID}:left:stale`}
-                                asOf={lastRead}
-                                reason={t('connectedServicesPool.usageNotAnswering', { service: props.serviceLabel })}
-                                tone="warning"
-                            />
-                        </SectionContentRow>
-                    ) : null}
                     {usage.windows.length > 0 ? (
                         <SectionContentRow testID={`${TEST_ID}:left`}>
                             <View onLayout={onLeftLayout}>
                                 <UsageMeterStack>
                                     {usage.windows.map((window) => (
                                         <UsageMeterRow
-                                            key={window.meterId}
+                                            key={window.key}
                                             testID={`${TEST_ID}:left:${window.meterId}`}
                                             label={window.label}
                                             remainingPct={window.remainingPct}
                                             resetsAt={window.resetsAt}
                                             tone={resolveQuotaMeterTone({ remainingPct: window.remainingPct, status: window.estimated ? 'estimated' : 'ok' })}
-                                            now={now}
                                             size={leftWide ? 'wide' : 'default'}
                                             resetPrefix="next"
                                             estimated={window.estimated}
@@ -774,43 +851,48 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             <ItemGroup
                 title={memberCount > 0 ? t('connectedServicesPool.membersTitle') : undefined}
                 description={memberCount > 0 ? t(compact ? 'connectedServicesPool.membersCompactDescription' : 'connectedServicesPool.membersDescription') : undefined}
-                action={memberCount > 0 ? manageMembers : undefined}
-            >
-            {memberCount === 0 ? (
-                <>
+                action={memberCount > 0 ? <View style={styles.headerActions}>
+                    {poolAsOf !== null && !notAnswering ? <SurfaceAsOfLabel at={poolAsOf} testID={`${TEST_ID}:members:as-of`} /> : null}
                     {manageMembers}
-                    <SurfaceStateCard
-                        testID={`${TEST_ID}:no-members`}
-                        kind="empty"
-                        size="details"
-                        icon={<Icon name="stack" size={28} color={theme.colors.text.secondary} />}
-                        title={t('connectedServicesPool.emptyTitle')}
-                        reason={t('connectedServicesPool.emptyReason', { service: props.serviceLabel })}
-                        action={{ label: t('connectedServicesPool.manageMembers'), onPress: () => setMembersMenuOpen(true) }}
-                    />
-                </>
-            ) : null}
+                </View> : undefined}
+            >
+                {notAnswering && poolAsOf !== null ? (
+                    <SectionContentRow>
+                        <SurfaceFreshnessLine
+                            testID={`${TEST_ID}:members:stale`}
+                            asOf={poolAsOf}
+                            reason={t('connectedServicesPool.usageNotAnswering', { service: props.serviceLabel })}
+                            tone="warning"
+                        />
+                    </SectionContentRow>
+                ) : null}
+                {memberCount === 0 ? manageMembers : null}
                 {memberCount > 0 ? (
                     <EntityFlatReorderList binding={binding} testID={`${TEST_ID}:reorder`}>
                         {orderedMembers.map((member, index) => {
-                            const accountId = member.ref.accountId;
-                            const identity = identityOf(accountId);
-                            const quota = memberQuota[accountId];
-                            const snapshot = countedSnapshotByAccountId[accountId] ?? null;
-                            const isActive = accountId === group.activeAccountId;
-                            const plan = snapshot?.planLabel ?? null;
+                            const selection = memberSelectionKey(member);
+                            const rowId = 'ref' in member ? member.ref.accountId : `team:${member.memberKey}`;
+                            const identity = identityForMember(member);
+                            const quota = quotaForMember(member);
+                            const snapshot = quota?.snapshot ?? null;
+                            const memberState = usage.memberByAccountId[selection];
+                            const isActive = selection === activeMemberSelection;
+                            const onOpen = 'ref' in member
+                                ? props.onOpenAccount && (() => props.onOpenAccount?.(member.ref))
+                                : props.onOpenSharedAccount && (() => props.onOpenSharedAccount?.(member.teamCredential));
+                            const mode = presentConnectedAccountAccessModeForAccount(identity, snapshot?.planLabel);
                             const autoOff = member.state.autoDisabledReason === 'model_not_entitled';
                             const note: PoolMemberNote | null = autoOff
                                 ? { icon: 'info', text: t('connectedServicesPool.autoOffModel') }
-                                : member.enabled && snapshot && isStale(snapshot, now)
-                                    ? { icon: 'clock', text: t('connectedServicesPool.checkedAt', { time: formatAsOfTime(snapshot.fetchedAt, now) }) }
-                                    : null;
+                                : null;
                             const memberUsage: PoolMemberUsage = !member.enabled
                                 ? { kind: 'off' }
+                                : isConnectedAccountSignedOut(memberState?.credentialStatus)
+                                    ? { kind: 'signedOut' }
                                 : snapshot
-                                    ? { kind: 'meters', meters: buildSummaryMeters(snapshot.meters, [], 'primary').slice(0, 2) }
+                                    ? { kind: 'meters', meters: projectIndexMeters(memberState?.reportedMeters ?? [], now).slice(0, 2) }
                                     : quota?.loading ? { kind: 'loading' } : { kind: 'none' };
-                            const actionId = (suffix: string) => `connected-services-pool:${group.ref.groupId}:member:${accountId}:action:${suffix}`;
+                            const actionId = (suffix: string) => `connected-services-pool:${group.ref.groupId}:member:${rowId}:action:${suffix}`;
                             const actions = (moveBy: (direction: -1 | 1) => void): ItemAction[] => [
                                 {
                                     id: actionId('move-up'),
@@ -831,25 +913,24 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                     title: t('connectedServices.detail.groupActions.removeMember'),
                                     icon: 'minus-circle',
                                     destructive: true,
-                                    onPress: () => void removeMember(member.ref),
+                                    onPress: () => void commitMembership(membershipIds.filter((id) => id !== memberMembershipKey(member))),
                                 },
                             ];
                             return (
-                                <EntityFlatReorderRow key={accountId} id={accountId}>{({ renderHandle, moveBy }) => (
+                                <EntityFlatReorderRow key={selection} id={selection}>{({ renderHandle, moveBy }) => (
                                     <PoolMemberRow
-                                        testID={`${TEST_ID}:member:${accountId}`}
+                                        testID={`${TEST_ID}:member:${rowId}`}
                                         title={identity.name}
-                                        identityLabel={[identity.email, plan].filter(Boolean).join(' · ') || null}
+                                        identityLabel={[identity.email, mode].filter(Boolean).join(' · ') || null}
                                         active={isActive}
                                         enabled={member.enabled}
                                         note={note}
                                         usage={memberUsage}
-                                        now={now}
-                                        onMakeActive={!isActive && fallbackControlsEnabled ? () => setActiveMember(member.ref) : null}
-                                        onEnabledChange={(next) => setMemberEnabled(member.ref, next)}
-                                        onOpen={props.onOpenAccount ? () => props.onOpenAccount?.(member.ref) : null}
+                                        onMakeActive={!isActive && fallbackControlsEnabled ? () => setActiveMember(member) : null}
+                                        onEnabledChange={(next) => setMemberEnabled(member, next)}
+                                        onOpen={onOpen ?? null}
                                         actions={actions(moveBy)}
-                                        reorderHandle={renderHandle(`${TEST_ID}:member:${accountId}:reorder-handle`)}
+                                        reorderHandle={renderHandle(`${TEST_ID}:member:${rowId}:reorder-handle`)}
                                         showDivider={index < orderedMembers.length - 1}
                                     />
                                 )}</EntityFlatReorderRow>
@@ -859,19 +940,29 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                 ) : null}
             </ItemGroup>
 
-            {props.gatewayUsage ? (
-                <PoolGatewaySection
-                    testID={`${TEST_ID}:gateway`}
-                    usage={props.gatewayUsage}
-                    poolTitle={label}
-                    serviceLabel={props.serviceLabel}
-                    nativeAgentTitles={(props.agentDefaults?.choices ?? []).map((choice) => choice.title)}
-                    presentTarget={props.presentGatewayTarget}
-                    onOpenGateway={props.onOpenGateway}
-                />
-            ) : null}
 
             {memberCount > 0 ? <ItemGroup title={t('connectedServicesPool.behaviorTitle')}>
+                {props.poolSettings?.filter((setting) => setting.pluginId === group.ref.service.pluginId
+                    && setting.serviceLocalIds.includes(group.ref.service.localId)).map((setting) => {
+                    const title = setting.title ?? tLoose(setting.titleKey);
+                    const disabled = !fallbackControlsEnabled || mutations.mutating;
+                    return <Item
+                        key={`${setting.pluginId}:${setting.id}`}
+                        testID={`${TEST_ID}:${setting.id}`}
+                        title={title}
+                        subtitle={setting.subtitle ?? tLoose(setting.subtitleKey)}
+                        disabled={disabled}
+                        rightElement={<Switch
+                            testID={`${TEST_ID}:${setting.id}:toggle`}
+                            value={group.policy[setting.policyKey] === true}
+                            onValueChange={disabled ? undefined : (next) => { void patchPolicy({ [setting.policyKey]: next }); }}
+                            disabled={disabled}
+                            accessibilityLabel={title}
+                            compact
+                        />}
+                        showChevron={false}
+                    />;
+                })}
                 <SegmentedChoiceItem<GroupStrategy>
                     testID={`${TEST_ID}:strategy`}
                     testIDPrefix={`${TEST_ID}:strategy`}
@@ -903,7 +994,9 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                     testID={`${TEST_ID}:soft-switch-threshold`}
                     fieldTestID={`${TEST_ID}:soft-switch-threshold:field`}
                     title={t('connectedServicesPool.switchEarlyTitle')}
-                    subtitle={t('connectedServicesPool.switchEarlyDescription')}
+                    subtitle={props.turnEndSwitchAgents?.length
+                        ? `${t('connectedServicesPool.switchEarlyDescription')} ${t('connectedServicesPool.switchEarlyTurnEndNote', { agents: props.turnEndSwitchAgents.join(', ') })}`
+                        : t('connectedServicesPool.switchEarlyDescription')}
                     disabled={!fallbackControlsEnabled}
                     kind="integer"
                     value={String(group.policy.softSwitchRemainingPercent)}
@@ -968,11 +1061,6 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                             testID={`${TEST_ID}:advanced:header`}
                             {...state.headerProps}
                             title={t('connectedServicesPool.advancedTitle')}
-                            // A leading caret would indent every row of the section (the group aligns titles
-                            // to its leading column), so the disclosure glyph trails the count.
-                            detail={t('connectedServicesPool.advancedCount', { count: ADVANCED_SETTING_COUNT })}
-                            rightElement={<ExpandableItemCaret expanded={state.expanded} />}
-                            showChevron={false}
                         />
                     )}
                 >
@@ -1002,14 +1090,13 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                 {SWITCH_ON_KEYS.map((key) => {
                                     const checked = group.policy.switchOn[key];
                                     return (
-                                        <Pressable
+                                        <HappierPressable
                                             key={key}
                                             testID={`${TEST_ID}:switch-on:${key}`}
                                             accessibilityRole="checkbox"
-                                            accessibilityState={{ checked, disabled: !fallbackControlsEnabled }}
+                                            checked={checked}
                                             accessibilityLabel={resolveSwitchOnLabel(key)}
                                             disabled={!fallbackControlsEnabled}
-                                            hitSlop={6}
                                             style={styles.check}
                                             onPress={() => { void patchPolicy({ switchOn: { ...group.policy.switchOn, [key]: !checked } }); }}
                                         >
@@ -1020,7 +1107,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                                                 color={checked ? theme.colors.text.primary : theme.colors.text.tertiary}
                                             />
                                             <Text style={styles.checkLabel}>{resolveSwitchOnLabel(key)}</Text>
-                                        </Pressable>
+                                        </HappierPressable>
                                     );
                                 })}
                             </View>
@@ -1040,33 +1127,6 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                             const minutes = parseBoundedInteger(draft, 1, Number.MAX_SAFE_INTEGER);
                             if (minutes === null) return String(Math.max(1, Math.round(group.policy.probeIfSnapshotOlderThanMs / 60_000)));
                             void patchPolicy({ probeIfSnapshotOlderThanMs: minutes * 60_000 });
-                        }}
-                    />
-                    <FieldValueItem
-                        testID={`${TEST_ID}:switches-per-turn`}
-                        fieldTestID={`${TEST_ID}:switches-per-turn:field`}
-                        title={t('connectedServicesPool.switchesPerTurnTitle')}
-                        subtitle={t('connectedServicesPool.switchLimitsDescription')}
-                        disabled={!fallbackControlsEnabled}
-                        kind="integer"
-                        value={String(group.policy.maxSwitchesPerTurn)}
-                        onCommit={(draft) => {
-                            const value = parseBoundedInteger(draft, 0, Number.MAX_SAFE_INTEGER);
-                            if (value === null) return String(group.policy.maxSwitchesPerTurn);
-                            void patchPolicy({ maxSwitchesPerTurn: value });
-                        }}
-                    />
-                    <FieldValueItem
-                        testID={`${TEST_ID}:switches-per-hour`}
-                        fieldTestID={`${TEST_ID}:switches-per-hour:field`}
-                        title={t('connectedServicesPool.switchesPerHourTitle')}
-                        disabled={!fallbackControlsEnabled}
-                        kind="integer"
-                        value={String(group.policy.maxSwitchesPerSessionHour)}
-                        onCommit={(draft) => {
-                            const value = parseBoundedInteger(draft, 0, Number.MAX_SAFE_INTEGER);
-                            if (value === null) return String(group.policy.maxSwitchesPerSessionHour);
-                            void patchPolicy({ maxSwitchesPerSessionHour: value });
                         }}
                     />
                     <DropdownMenu
@@ -1099,33 +1159,45 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
 
             {props.agentDefaults ? (
                 <ItemGroup title={t('connectedServicesPool.usedByTitle')}>
-                    {agentDefaultTitles.length > 0 ? agentDefaultTitles.map((title) => (
-                        <Item
-                            key={title}
-                            testID={`${TEST_ID}:used-by:${title}`}
-                            title={title}
-                            subtitle={t('connectedServicesPool.usedByDefault')}
-                            subtitleLeading={<Icon name="star" size={11} weight="fill" color={theme.colors.text.secondary} />}
-                            showChevron={false}
-                            mode="info"
-                        />
-                    )) : (
-                        <Item
-                            testID={`${TEST_ID}:used-by:none`}
-                            title={t('connectedServicesPool.usedByNone')}
-                            showChevron={false}
-                            mode="info"
-                        />
-                    )}
+                    {/* One row owns "which agents sign in through this pool by default", and its menu changes it. */}
+                    <Item
+                        testID={`${TEST_ID}:used-by`}
+                        title={agentDefaultTitles.length > 0 ? agentDefaultTitles.join(', ') : t('connectedServicesPool.usedByNone')}
+                        subtitle={agentDefaultTitles.length > 0 ? t('connectedServicesPool.usedByDefault') : undefined}
+                        rightElement={(
+                            <AgentDefaultMenuButton
+                                testID={`${TEST_ID}:default-for`}
+                                choices={props.agentDefaults.choices}
+                                onChange={props.agentDefaults.setDefault}
+                                disabledReason={props.agentDefaults.disabledReason}
+                            />
+                        )}
+                        rightElementOutsidePressable
+                        showChevron={false}
+                        mode="info"
+                    />
                 </ItemGroup>
             ) : null}
+
+            {props.gatewayUsage ? (
+                <PoolGatewaySection
+                    testID={`${TEST_ID}:gateway`}
+                    usage={props.gatewayUsage}
+                    onOpenGatewayDraft={props.onOpenGatewayDraft}
+                    poolTitle={label}
+                    serviceLabel={props.serviceLabel}
+                    nativeAgentTitles={(props.agentDefaults?.choices ?? []).map((choice) => choice.title)}
+                    presentTarget={props.presentGatewayTarget}
+                    onOpenGateway={props.onOpenGateway}
+                />
+            ) : null}
+
 
             {props.sharedWithTeamsAdministration}
 
             {/* The irreversible action closes the page, its consequence said once. */}
             <ItemGroup surface="none">
                 <View style={styles.exit}>
-                    {compact && props.onShareWithTeam ? <RoundButton testID={`${TEST_ID}:share`} size="small" display="inverted" title={t('teams.credentials.create.action')} onPress={props.onShareWithTeam} /> : null}
                     <RoundButton
                         testID={`${TEST_ID}:delete`}
                         size="small"

@@ -27,7 +27,11 @@ export async function prepareScmFileBytesExport(params: ScmFileBytesExportInput 
             dispose: () => removeHappierTempDirAsync(directory) });
         const manifestHash = await resolveTransferPayloadManifestHash(payloadSource);
         params.signal?.throwIfAborted();
-        const published = await params.lifecycle.publishTransferWhenReady({ transferId: `scm-file-read:${randomUUID()}`, payloadSource: { ...payloadSource, manifestHash } });
+        const published = await params.lifecycle.publishTransferWhenReady({
+            transferId: `scm-file-read:${randomUUID()}`,
+            payloadSource: { ...payloadSource, manifestHash },
+            requiresAdmittedEnvelope: true,
+        });
         if (params.signal?.aborted) {
             params.lifecycle.clearPublishedTransfer(published.transferId);
             params.signal.throwIfAborted();

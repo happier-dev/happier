@@ -1,22 +1,80 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from "zod/mini";
 import { minLength } from "zod/mini";
-import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataPublisherPreconditionV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { validateSessionTeamCredentialBindingIntentsInTx } from "@/app/teams/credentials/sessionBinding";
+import { inReadSnapshot } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { refreshTrackedSessionAccountBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
+import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import {
+    appendSessionTransitionDivider,
     applySessionAgentTransitionCutover,
     type ApplySessionAgentTransitionCutoverResult,
 } from "@/app/session/agentTransition/applySessionAgentTransitionCutover";
 import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { type Fastify } from "../../types";
+
+const dividerSchema = z.strictObject({
+    localId: z.string().check(z.minLength(1)),
+    content: SessionStoredMessageContentSchema,
+    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+});
+
+async function publishDividerWrite(
+    sessionId: string,
+    write: Extract<ApplySessionAgentTransitionCutoverResult, { ok: true }>["dividerWrite"],
+): Promise<void> {
+    // A same-localId re-append returns the existing sequence with nothing to
+    // publish: no new sequence, no cursor movement, no republication.
+    if (write?.didWrite) {
+        await Promise.all(write.recipientCursors.map(async ({ accountId, cursor }) => {
+            eventRouter.emitUpdate({
+                userId: accountId,
+                payload: buildNewMessageUpdate(
+                    { ...write.message, accountActor: null },
+                    sessionId,
+                    cursor,
+                    randomKeyNaked(12),
+                    { attentionImpact: write.attentionImpact },
+                ),
+                recipientFilter: { type: "all-interested-in-session", sessionId },
+            });
+        }));
+        await publishSessionReadyProjectionUpdate({
+            sessionId,
+            readyProjection: write.readyProjection,
+        });
+    } else if (write?.didUpdate) {
+        await Promise.all(write.recipientCursors.map(async ({ accountId, cursor }) => {
+            eventRouter.emitUpdate({
+                userId: accountId,
+                payload: buildMessageUpdatedUpdate(
+                    { ...write.message, accountActor: null },
+                    sessionId,
+                    cursor,
+                    randomKeyNaked(12),
+                    { attentionImpact: write.attentionImpact },
+                ),
+                recipientFilter: { type: "all-interested-in-session", sessionId },
+            });
+        }));
+    }
+    if (write) {
+        scheduleTrackedSessionBadgeRefresh({
+            badgeAttentionChanged: write.badgeAttentionChanged,
+            sessionId,
+        });
+    }
+}
 
 /**
  * The daemon-facing same-Session Agent transition cutover route.
@@ -45,12 +103,45 @@ export function registerSessionAgentTransitionRoute(
             metadataCiphertext: z.string().check(z.minLength(1)),
             expectedAgentStateVersion: z.number().check(z.int(), z.minimum(0)),
             agentStateCiphertext: z.null(),
+            usageTimingV1: z.optional(UsageSessionTimingV1Schema),
         }),
         z.strictObject({
             kind: z.literal("envelope_tuple_v1"),
             ownerPatch: SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
         }),
     ]);
+
+    // Check delivery for the still-running source through the same Home policy
+    // that owns Team slot binding. A refusal here precedes the daemon's Stop.
+    app.post("/v2/sessions/:sessionId/agent-transition/team-bindings/validate", {
+        preHandler: [createServerFeatureGatePreHandler("sessions.agentSwitching", env), app.authenticate],
+        schema: {
+            params: z.object({ sessionId: z.string() }),
+            body: z.strictObject({
+                v: z.literal(1),
+                bindings: lazyZodSchema(() => SessionTeamCredentialBindingIntentsV1Schema.check(minLength(1))),
+            }),
+            response: {
+                200: z.strictObject({ ok: z.literal(true) }),
+                404: z.strictObject({ error: z.literal("not_found") }),
+                403: SessionTeamCredentialBindingMutationRejectionV1Schema,
+                409: SessionTeamCredentialBindingMutationRejectionV1Schema,
+            },
+        },
+    }, async (request, reply) => {
+        const admitted = await inReadSnapshot(tx => validateSessionTeamCredentialBindingIntentsInTx(tx, {
+            sessionId: request.params.sessionId,
+            accountId: request.userId,
+            intents: request.body.bindings,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        }));
+        if (admitted.ok) return reply.code(200).send(admitted);
+        if (admitted.reason === "session_missing" || admitted.reason === "session_owner_mismatch") {
+            return reply.code(404).send({ error: "not_found" });
+        }
+        return reply.code(admitted.reason === 'team_seat_required' ? 403 : 409)
+            .send({ code: "session_team_credential_binding_rejected", reason: admitted.reason });
+    });
 
     app.post("/v2/sessions/:sessionId/agent-transition/cutover", {
         preHandler: [
@@ -62,10 +153,7 @@ export function registerSessionAgentTransitionRoute(
             body: z.strictObject({
                 v: z.literal(1),
                 currentView: currentViewSchema,
-                divider: z.strictObject({
-                    localId: z.string().check(z.minLength(1)),
-                    content: SessionStoredMessageContentSchema,
-                }),
+                divider: dividerSchema,
                 // The target Agent's Team slot bindings. The cutover is the
                 // transition's one Session switch mutation, so the witness the
                 // Home admits Team credential use through is written here, in the
@@ -132,6 +220,7 @@ export function registerSessionAgentTransitionRoute(
             divider: {
                 localId: request.body.divider.localId,
                 content: request.body.divider.content,
+                usageTimingV1: request.body.divider.usageTimingV1,
             },
             ...(request.body.teamCredentialBindings
                 ? {
@@ -189,52 +278,55 @@ export function registerSessionAgentTransitionRoute(
             });
         }
 
-        // A same-localId re-append returns the existing sequence with nothing to
-        // publish: no new sequence, no cursor movement, no republication.
-        const write = result.dividerWrite;
-        if (write?.didWrite) {
-            await Promise.all(write.recipientCursors.map(async ({ accountId, cursor }) => {
-                eventRouter.emitUpdate({
-                    userId: accountId,
-                    payload: buildNewMessageUpdate(
-                        { ...write.message, accountActor: null },
-                        sessionId,
-                        cursor,
-                        randomKeyNaked(12),
-                        { attentionImpact: write.attentionImpact },
-                    ),
-                    recipientFilter: { type: "all-interested-in-session", sessionId },
-                });
-            }));
-            await publishSessionReadyProjectionUpdate({
-                sessionId,
-                readyProjection: write.readyProjection,
-            });
-        } else if (write?.didUpdate) {
-            await Promise.all(write.recipientCursors.map(async ({ accountId, cursor }) => {
-                eventRouter.emitUpdate({
-                    userId: accountId,
-                    payload: buildMessageUpdatedUpdate(
-                        { ...write.message, accountActor: null },
-                        sessionId,
-                        cursor,
-                        randomKeyNaked(12),
-                        { attentionImpact: write.attentionImpact },
-                    ),
-                    recipientFilter: { type: "all-interested-in-session", sessionId },
-                });
-            }));
-        }
-        if (write) {
-            await refreshTrackedSessionAccountBadgePushes({
-                badgeAttentionChanged: write.badgeAttentionChanged,
-                sessionId,
-            });
-        }
+        await publishDividerWrite(sessionId, result.dividerWrite);
 
         return reply.send({
             success: true as const,
             dividerSeq: result.dividerSeq,
         });
     });
+
+    // Model transitions keep the current view and publish through the same
+    // reserved event owner with the running Session's admitted publisher.
+    app.post("/v2/sessions/:sessionId/agent-transition/cutover/route-model", {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.object({ sessionId: z.string() }),
+            body: z.strictObject({
+                v: z.literal(2),
+                publisher: SessionMetadataPublisherPreconditionV1Schema,
+                divider: dividerSchema,
+            }),
+            response: {
+                200: z.strictObject({ success: z.literal(true), dividerSeq: z.number().check(z.int(), z.nonnegative()) }),
+                400: z.strictObject({ error: z.literal("invalid-params") }),
+                403: z.strictObject({ error: z.enum(["forbidden", "session_publisher_authority_lost"]) }),
+                404: z.strictObject({ error: z.literal("session-not-found") }),
+                409: z.strictObject({ error: z.literal("local-id-conflict") }),
+                500: z.strictObject({ error: z.literal("internal") }),
+            },
+        },
+    }, async (request, reply) => {
+        const { sessionId } = request.params;
+        const written = await appendSessionTransitionDivider({
+            actorUserId: request.userId,
+            sessionId,
+            divider: request.body.divider,
+            transitionPublisher: request.body.publisher,
+        });
+        if (!written.ok) {
+            switch (written.error) {
+                case "invalid-params": return reply.code(400).send({ error: written.error });
+                case "forbidden": return reply.code(403).send({
+                    error: written.code === "session_publisher_authority_lost" ? written.code : written.error,
+                });
+                case "session-not-found": return reply.code(404).send({ error: written.error });
+                case "local-id-conflict": return reply.code(409).send({ error: written.error });
+                case "internal": return reply.code(500).send({ error: written.error });
+            }
+        }
+        await publishDividerWrite(sessionId, written.didWrite || written.didUpdate ? written : null);
+        return reply.send({ success: true as const, dividerSeq: written.message.seq });
+    });
+
 }

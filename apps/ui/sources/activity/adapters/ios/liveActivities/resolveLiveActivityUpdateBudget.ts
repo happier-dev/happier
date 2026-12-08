@@ -25,7 +25,7 @@ export type LiveActivityRuntimeDiagnostics = Readonly<{
 
 export type LiveActivityUpdateDecision = Readonly<{
     shouldApply: boolean;
-    reason: 'first_update' | 'budget_elapsed' | 'throttled';
+    reason: 'first_update' | 'interaction_changed' | 'budget_elapsed' | 'throttled';
     elapsedMs: number | null;
     minimumIntervalMs: number;
 }>;
@@ -90,6 +90,7 @@ export function shouldApplyLiveActivityUpdate(params: Readonly<{
     budget: LiveActivityUpdateBudget;
     lastAppliedAtMs: number | null | undefined;
     nowMs: number;
+    interactionChanged?: boolean;
 }>): boolean {
     return resolveLiveActivityUpdateDecision(params).shouldApply;
 }
@@ -98,6 +99,7 @@ export function resolveLiveActivityUpdateDecision(params: Readonly<{
     budget: LiveActivityUpdateBudget;
     lastAppliedAtMs: number | null | undefined;
     nowMs: number;
+    interactionChanged?: boolean;
 }>): LiveActivityUpdateDecision {
     if (typeof params.lastAppliedAtMs !== 'number') {
         return {
@@ -109,6 +111,14 @@ export function resolveLiveActivityUpdateDecision(params: Readonly<{
     }
 
     const elapsedMs = params.nowMs - params.lastAppliedAtMs;
+    if (params.interactionChanged) {
+        return {
+            shouldApply: true,
+            reason: 'interaction_changed',
+            elapsedMs,
+            minimumIntervalMs: params.budget.minimumIntervalMs,
+        };
+    }
     const shouldApply = elapsedMs >= params.budget.minimumIntervalMs;
     return {
         shouldApply,

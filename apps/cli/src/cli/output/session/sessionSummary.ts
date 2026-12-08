@@ -17,6 +17,15 @@ export function summarizeSessionRow(params: Readonly<{
     accountEncryptionMode: params.accountEncryptionMode,
     rawSession: params.row,
   });
+  return summarizeSessionRowWithMetadata({ credentials: params.credentials, row: params.row, metadata });
+}
+
+export function summarizeSessionRowWithMetadata(params: Readonly<{
+  credentials: StoredCredentials;
+  row: RawSessionListRow;
+  metadata: Record<string, unknown> | null;
+}>): SessionSummary {
+  const { metadata } = params;
   const permissionMode = resolvePermissionIntentFromSessionMetadata(metadata)?.intent;
   const systemMetadata = metadata === null ? null : readSystemSessionMetadataFromMetadata({ metadata });
   return projectSessionSummaryV1({ row: params.row, metadata, permissionMode,

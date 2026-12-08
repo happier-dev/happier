@@ -14,6 +14,7 @@ import {
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { admitTeamCredentialResourceTestRequestInTx } from './resourceTestBrokerAdmission';
 import { mintProviderBrokerRelayAuthorizationV2 } from '@/app/machines/peer/mediation/tunnel';
 import { createTeamCredentialResourceTestBrokerDispatcher } from '@/app/api/routes/providers/externalProviderBrokerDispatcher';
@@ -71,7 +72,6 @@ describe('Team credential resource-test broker admission', () => {
             memberGrants: { create: { teamMembershipId: actorMembership.id, deliveryMode: 'brokered' } },
         } });
         const application = {
-            agentTargetKey: 'codex',
             implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
             endpointTemplateId: 'openai-responses',
             protocol: 'openai-responses',
@@ -149,7 +149,19 @@ describe('Team credential resource-test broker admission', () => {
             new Date('2026-09-10T09:59:59.000Z'),
         )).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
 
-        const first = await admit();
+        // The Home-signed relay binding carries the start-time actor, target and source decision,
+        // so per-request admission re-decides none of them: no actor, Team or broker Machine reads.
+        const admissionReads: string[] = [];
+        const stopObserving = observeSqliteRequests({ before(observed) {
+            admissionReads.push(`${observed.model ?? 'raw'}.${observed.action}`);
+        } });
+        let first: Awaited<ReturnType<typeof admit>>;
+        try {
+            first = await admit();
+        } finally {
+            stopObserving();
+        }
+        expect(admissionReads.filter(read => /^(Team|TeamMembership|Machine|MachinePool|MachinePoolMember|AccountPasswordCredential|AccountIdentity)\.|^Account\.findUnique$|^raw\.executeRaw$/u.test(read)), admissionReads.join(',')).toEqual([]);
         expect(first).toMatchObject({
             ok: true,
             resourceRevision: 0,
@@ -248,10 +260,6 @@ describe('Team credential resource-test broker admission', () => {
                 evidence: [{ kind: 'home_method', methodId: 'email_password' }],
             },
         });
-        const {
-            verifiedCredentialEvidence: _restrictedEvidence,
-            ...restrictedBindingWithoutEvidence
-        } = restrictedRequest.binding;
         const restrictedAdmission = await inTx(tx => admitTeamCredentialResourceTestRequestInTx(tx, {
             authenticatedBrokerAccountId: custodian.id,
             request: restrictedRequest,
@@ -295,20 +303,15 @@ describe('Team credential resource-test broker admission', () => {
             request: dispatchRequest,
             signal: new AbortController().signal,
         };
-        await expect(dispatch(dispatchInput)).resolves.toEqual({ ok: false, error: 'broker_unavailable' });
+        await expect(dispatch(dispatchInput)).resolves.toEqual({
+            ok: false,
+            error: 'broker_unavailable',
+            failureDetail: { code: 'broker_unavailable', stage: 'feature' },
+        });
         await expect(dispatch({
             ...dispatchInput,
             verifiedCredentialEvidence: undefined,
         })).resolves.toEqual({ ok: false, error: 'policy_denied' });
-        await expect(inTx(tx => admitTeamCredentialResourceTestRequestInTx(tx, {
-            authenticatedBrokerAccountId: custodian.id,
-            request: signRequest({
-                ...restrictedBindingWithoutEvidence,
-                requestId: 'resource-test-restricted-absent',
-            }),
-            observedAt: new Date('2026-09-10T10:01:01.000Z'),
-            relayAuthorizationTrustRoots,
-        }))).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         for (const tamperedBinding of [
             { ...restrictedRequest.binding, teamId: 'wrong-team' },
             { ...restrictedRequest.binding, resourceId: 'wrong-resource' },
@@ -356,16 +359,6 @@ describe('Team credential resource-test broker admission', () => {
             ok: false,
             reasonCode: 'invalid_request',
         });
-        await db.accountPasswordCredential.delete({ where: { accountId: actor.id } });
-        await expect(inTx(tx => admitTeamCredentialResourceTestRequestInTx(tx, {
-            authenticatedBrokerAccountId: custodian.id,
-            request: {
-                ...restrictedRequest,
-                ...signRequest({ ...restrictedRequest.binding, requestId: 'resource-test-stale-evidence' }),
-            },
-            observedAt: new Date('2026-09-10T10:01:03.000Z'),
-            relayAuthorizationTrustRoots,
-        }))).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         await db.teamMembership.delete({ where: { id: (await db.teamMembership.findFirstOrThrow({
             where: { teamId: team.id, accountId: custodian.id },
             select: { id: true },
@@ -374,16 +367,14 @@ describe('Team credential resource-test broker admission', () => {
             where: { id: resource.id },
             data: { brokerMachineId: broker.id, brokerPoolId: null },
         });
+        // Testing is current custodian consent: a departed source owner and an
+        // unrelated Team member are refused before the Home signs any relay
+        // binding. Per-request admission trusts only that signature.
         await expect(dispatch({
             ...dispatchInput,
             actorAccountId: custodian.id,
             verifiedCredentialEvidence: undefined,
-        })).resolves.toEqual({ ok: false, error: 'broker_unavailable' });
-        await expect(admitRequest(signRequest({
-            ...restrictedBindingWithoutEvidence,
-            requestId: 'resource-test-departed-source-owner',
-            actorAccountId: custodian.id,
-        }), new Date('2026-09-10T10:01:04.000Z'))).resolves.toMatchObject({ ok: true });
+        })).resolves.toEqual({ ok: false, error: 'policy_denied' });
         const unrelated = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: unrelated.id, role: 'member' } });
         await expect(dispatch({
@@ -391,15 +382,19 @@ describe('Team credential resource-test broker admission', () => {
             actorAccountId: unrelated.id,
             verifiedCredentialEvidence: undefined,
         })).resolves.toEqual({ ok: false, error: 'policy_denied' });
-        await expect(admitRequest(signRequest({
-            ...restrictedBindingWithoutEvidence,
-            requestId: 'resource-test-unrelated-member',
-            actorAccountId: unrelated.id,
-        }), new Date('2026-09-10T10:01:05.000Z'))).resolves.toEqual({
-            ok: false,
-            reasonCode: 'operation_not_current',
-        });
-        expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(5);
+        // Cross-person negative: the actor's signed grant cannot be re-bound to the
+        // unrelated member, and another Account cannot present it as the broker.
+        await expect(admitRequest(
+            { ...restrictedRequest, binding: { ...restrictedRequest.binding, actorAccountId: unrelated.id } },
+            new Date('2026-09-10T10:01:05.000Z'),
+        )).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
+        await expect(inTx(tx => admitTeamCredentialResourceTestRequestInTx(tx, {
+            authenticatedBrokerAccountId: unrelated.id,
+            request: restrictedRequest,
+            observedAt: new Date('2026-09-10T10:01:05.000Z'),
+            relayAuthorizationTrustRoots,
+        }))).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
+        expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(4);
         await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: null } });
 
         await db.teamCredentialResource.update({ where: { id: resource.id }, data: { revision: 3 } });

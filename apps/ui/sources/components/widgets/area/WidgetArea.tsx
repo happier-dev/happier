@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { Platform, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_EMPTY_SLOT_METRICS, HAPPIER_ICON_BUTTON_SIZE, HAPPIER_PAGE_METRICS, HappierPageSectionContext, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
@@ -9,40 +10,47 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { findWidgetLayoutItemV1, flattenWidgetLayoutWidgetsV1, getWidgetLayoutItemIdV1, normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1, supportsWidgetGroupsV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetLayoutGroupV1, type WidgetLayoutItemV1, type WidgetPlacementV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { WidgetGroupFrame, type WidgetGroupChildPlacement } from '@/components/widgets/group/WidgetGroupFrame';
+import { WidgetGroupSubjectStateContext, WidgetGroupSubjectStateScope, useWidgetGroupSubjectState } from '@/components/widgets/group/widgetGroupSubjectState';
 import { WidgetGroupMenuButton } from '@/components/widgets/group/WidgetGroupMenuButton';
 import { WidgetGroupBar } from '@/components/widgets/group/WidgetGroupBar';
 import { readWidgetGroupTitle } from '@/components/widgets/group/widgetGroupTitle';
 import { buildWidgetGroupMembershipActions, describeWidgetGroup, describeWidgetGroupAmong, resolveWidgetGroupChildSizeLimit, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
 import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCarriedIdentity';
-import { describeWidgetGroupContext, readWidgetGroupFollowedValue, widgetGroupFollowSource, widgetGroupPinnedSource, widgetGroupSurfaceContext } from '@/components/widgets/group/widgetGroupInputs';
+import { useWidgetGroupHeaderReading, widgetGroupFollowSource, type WidgetGroupHeaderReading } from '@/components/widgets/group/widgetGroupInputs';
+import { useWidgetGroupCardSource, type WidgetGroupInputReadings } from '@/components/widgets/group/widgetGroupFollowedInputs';
 import { resolveWidgetGroupCells } from '@happier-dev/plugin-ui/components';
-import { resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataValuesMenuContext, resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
 import { resolveWidgetGroupPointerDestination, widgetGroupDropTarget, widgetLayoutCardDropTarget } from '@/components/widgets/group/widgetGroupDropTarget';
 import { WidgetGroupDropFeedback } from '@/components/widgets/group/WidgetGroupDropFeedback';
 import { WidgetGroupMembershipArrivalView, useWidgetGroupMembershipArrivals } from '@/components/widgets/group/widgetGroupMembershipArrival';
 import { useWidgetGroupMenu } from '@/components/widgets/group/useWidgetGroupMenu';
+import { WidgetGroupChildInputRepairContext } from '@/components/widgets/group/WidgetGroupChildInputRepairContext';
 import { randomUUID } from '@/platform/randomUUID';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWidgetMenuSurface } from '@/components/widgets/flow/WidgetFlowShell';
+import { useWidgetInstanceNetworkEditor } from '@/components/widgets/surface/useWidgetInstanceNetworkEditor';
+import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { readCoarsePrimaryPointer, useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
-import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
+import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ItemGroupColumn, ItemGroupColumns } from '@/components/ui/lists/ItemGroupColumns';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { WidgetAddSurface } from '@/components/widgets/add/WidgetAddSurface';
 import { useAccountWidgetAddSections, type AccountWidgetSurfaceLabels } from '@/components/widgets/add/accountWidgetAddSections';
 import { WidgetFrame, type WidgetFramePlacement } from '@/components/widgets/frame/WidgetFrame';
+import { WidgetAboutContext } from '@/components/widgets/InstalledWidgetSurface';
 import {
     buildWidgetDefinitionActions,
     buildWidgetFrameStyleActions,
@@ -50,24 +58,25 @@ import {
     buildWidgetMoveActions,
     buildWidgetSizeActions,
     orderWidgetMenu,
-    useWidgetMenuAlwaysShown,
     WIDGET_MENU_MAX_HEIGHT_PX,
 } from '@/components/widgets/frame/widgetFrameMenu';
 import { useWidgetAreaFrame } from '@/components/widgets/frame/useWidgetFrameStyle';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
-import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { WidgetFrameBodyActionsContext } from '@/components/widgets/frame/widgetFrameBodyActions';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyCaptionHeldContext, WidgetFrameBodyIdentityContext, WidgetFrameBodyMetaContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameValuesEntries, WidgetFrameBodyActionsContext } from '@/components/widgets/frame/widgetFrameBodyActions';
+import { useWidgetBodyLastHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { isWidgetFollowingSurfaceSlot, useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
-import type { WidgetBindingValueLabels } from '@/components/widgets/surface/useWidgetBindingValueLabels';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
-import { runAcknowledgedWidgetSetupCommand, widgetProvidedContext, type WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { runAcknowledgedWidgetSetupCommand, widgetGroupSurfaceContext, widgetProvidedContext, type WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
+import { isBuiltinWidgetSwitchedOff, readWidgetDescriptor, readWidgetFrameCaptionNamed, readWidgetFrameScopeSaidByPage, readWidgetFrameSourcePolicy, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
+import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { t } from '@/text';
-import { useIsNearViewport, type NearViewportSpan } from '@/components/widgets/nearViewport';
+import { PluginSurfaceFocusEligibilityProvider, usePluginSurfaceCurrentUiContextEligibility, usePluginSurfaceFocusEligibility, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -82,7 +91,8 @@ import type { EntityDropEffectV1, EntityDropAdmissionV1 } from '@happier-dev/pro
 import { useWidgetAreaLayout, type WidgetAreaLayout, type WidgetAreaPort, type WidgetAreaWriteOutcome } from './useWidgetAreaLayout';
 import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 
-type WidgetAreaWrite = WidgetAreaLayout<WidgetSurfaceContext>['write'];
+type WidgetAreaWrite = (operation: Parameters<WidgetAreaLayout<WidgetSurfaceContext>['write']>[0],
+    repairInputInSetup?: true) => Promise<WidgetAreaWriteOutcome>;
 
 /**
  * How an area lays its widgets out (lab `dashboards` dlayout Q8): a plugin page area is Home's
@@ -109,6 +119,8 @@ export type WidgetAreaProps = Readonly<{
     port: WidgetAreaPort | null;
     /** What the page fills on its own ("This page", "This project", "This checkout"). */
     context: WidgetSurfaceContext;
+    /** Host-local values for rendered bodies; editing, layout reads and writes keep the saved instance. */
+    bodyInputOverrides?: ReadonlyMap<string, WidgetInputBindingsV1> | undefined;
     /** Two Project areas/phone projection share the host's single acknowledged document read. */
     layout?: WidgetAreaLayout<WidgetSurfaceContext>;
     area?: 'main' | 'aside';
@@ -150,6 +162,8 @@ export type WidgetAreaProps = Readonly<{
          * not jump, and the heading above it already reads as it will.
          */
         holdsEmptyLineWhileLoading?: true;
+        /** The page draws the Home's one offline line above the area, so a read failed by that cause says nothing more. */
+        homeLineAbove?: true;
         /**
          * One Add that serves both areas of a dashboard (stacked and on a phone): the gallery offers the
          * areas, each with its own title, and adds into the chosen one through the same layout write.
@@ -218,7 +232,8 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
         || state.reasonCode === 'server_target_mismatch');
     const ready = state.status === 'ready' ? state : null;
     const readFailure = state.status === 'unavailable' ? state : ready?.readFailure;
-    const readFailureNotice = readFailure ? (
+    const homeUnavailable = useActiveHomeUnavailable();
+    const readFailureNotice = readFailure && !(props.dashboard?.homeLineAbove && homeUnavailable) ? (
         <DashboardAreaEdge active={!!props.dashboard}>
             <SurfaceStateCard
                 testID={`${props.testID}.${ready ? 'readFailed' : 'unavailable'}`}
@@ -245,7 +260,8 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
     // child. Other widgets keep the existing touch DnD route.
     const hasGroup = ready?.items.some(item => item.kind === 'group'
         && (props.area === undefined || (item.area ?? 'main') === props.area)) === true;
-    const canOrganize = canAdd && (hasGroup || (ready?.placements.length ?? 0) > 1 && (Platform.OS !== 'web' || readCoarsePrimaryPointer()));
+    const coarsePrimaryPointer = useCoarsePrimaryPointer();
+    const canOrganize = canAdd && (hasGroup || (ready?.placements.length ?? 0) > 1 && (Platform.OS !== 'web' || coarsePrimaryPointer));
     const viewer = useActiveServerAccountScope();
     const focused = useIsFocused();
     const current = ready !== null && focused && !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
@@ -265,11 +281,13 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
     } : null);
     useSessionSurfaceGeometryRefresh(drop.refresh);
     const layoutWrite = layout.write;
-    const write = React.useCallback(async (operation: Parameters<WidgetAreaWrite>[0]): Promise<WidgetAreaWriteOutcome> => {
+    const write = React.useCallback<WidgetAreaWrite>(async (operation, repairInputInSetup) => {
         const outcome = await layoutWrite(operation);
         const describe = (result: Exclude<WidgetAreaWriteOutcome, { kind: 'approvalPending' }>): AreaNotice | null =>
             result.kind === 'refused'
-                ? { kind: 'failed', ...('instanceId' in operation ? { instanceId: operation.instanceId } : {}), errorCode: result.errorCode, retry: () => write(operation) }
+                ? { kind: 'failed', ...('instanceId' in operation ? { instanceId: operation.instanceId } : {}), errorCode: result.errorCode,
+                    ...(repairInputInSetup && result.errorCode === 'widget_inputs_invalid'
+                        ? {} : { retry: () => write(operation, repairInputInSetup) }) }
                 : null;
         if (outcome.kind === 'approvalPending') {
             const pending = { write: layoutWrite, value: { kind: 'pending' as const, artifactId: outcome.artifactId,
@@ -279,19 +297,25 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
         } else setNotice({ write: layoutWrite, value: describe(outcome) });
         return outcome;
     }, [layoutWrite]);
-    const closeAdd = React.useCallback(() => setAddOpen(false), []);
     const changeOrganizing = React.useCallback((next: boolean) => {
         setOrganizing(next);
         drop.runtime.cancel('organize-changed');
     }, [setOrganizing, drop.runtime]);
-    useCurrentUiContextLocalCommands(current && canOrganize && ready ? [{
-        key: `${stableJsonStringify(ready.surface)}:${props.area ?? 'all'}:organize`,
+    const chromeKey = ready ? `${stableJsonStringify(ready.surface)}:${props.area ?? 'all'}` : props.testID;
+    const chromeCommands = useCurrentUiContextLocalCommands(current && ready ? [
+        ...(canOrganize ? [{
+        key: `${chromeKey}:organize`,
         title: `${t(organizing ? 'common.done' : 'entityDragDrop.organize.title')}: ${props.surfaceName}`,
         invoke: () => changeOrganizing(!organizing),
-    }] : []);
+        }] : []),
+        ...(canAdd ? [{ key: `${chromeKey}:add`, title: t('widgetAdd.areaAdd', { surface: props.surfaceName }),
+            invoke: (value?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => setAddOpen(typeof value === 'boolean' ? value : !addOpen) }] : []),
+        ...(addOpen ? [{ key: `${chromeKey}:close`, title: `${t('common.close')}: ${props.surfaceName}`, invoke: () => setAddOpen(false) }] : []),
+    ] : [], { unbound: 'local' });
+    const closeAdd = React.useCallback(() => { void chromeCommands.invoke(`${chromeKey}:close`); }, [chromeCommands, chromeKey]);
     const organizeControl = canOrganize ? <RoundButton size="small" display="secondary" testID={`${props.testID}.organize`}
         title={t(organizing ? 'common.done' : 'entityDragDrop.organize.title')}
-        onPress={() => changeOrganizing(!organizing)} /> : null;
+        onPress={() => { void chromeCommands.invoke(`${chromeKey}:organize`); }} /> : null;
 
     return (
         <View ref={drop.ref} onLayout={drop.onLayout} testID={props.testID} style={styles.area}>
@@ -314,7 +338,7 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
                                 selected={addOpen}
                                 expanded={addOpen}
                                 hasPopup="dialog"
-                                onPress={() => setAddOpen((open) => !open)}
+                                onPress={() => { void chromeCommands.invoke(`${chromeKey}:add`); }}
                             />
                         </View>
                     </View>
@@ -351,11 +375,11 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
                     layout="inline"
                     title={t('widgetAdd.areaEmptyTitle')}
                     reason={t('widgetAdd.areaEmptyReason')}
-                    {...(canAdd ? { action: { label: t('widgetAdd.areaEmptyAction'), onPress: () => setAddOpen(true), testID: `${props.testID}.emptyAdd` } } : {})}
+                    {...(canAdd ? { action: { label: t('widgetAdd.areaEmptyAction'), onPress: () => { void chromeCommands.invoke(`${chromeKey}:add`, true); }, testID: `${props.testID}.emptyAdd` } } : {})}
                 />
             ) : ready ? (
                 <WidgetAreaPlacements {...props} context={ready.context} surface={ready.surface} placements={ready.placements} items={ready.items} canEdit={ready.canEdit}
-                    isShared={ready.isShared} admittedViewer={ready.admittedViewer}
+                    isShared={ready.isShared} othersCanWrite={ready.othersCanWrite} admittedViewer={ready.admittedViewer}
                     isCurrent={ready.isCurrent}
                     isReadPending={ready.isReadPending}
                     current={current} organizing={organizing && canOrganize} admitWidgetMovement={movement.admit} write={write}
@@ -366,7 +390,8 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
             {props.display !== 'add' && ready?.readFailure ? readFailureNotice : null}
             {areaFailure && props.dashboard ? <SurfaceStateCard testID={`${props.testID}.writeFailed`} kind="error" size="line" layout="inline"
                 title={resolveActionExecutionErrorMessage({ errorCode: areaFailure.errorCode }, t('widgetAdd.areaWriteFailed'))}
-                diagnosticCode={areaFailure.errorCode} action={{ label: t('common.retry'), onPress: () => { void areaFailure.retry(); } }} /> : null}
+                diagnosticCode={areaFailure.errorCode}
+                {...(areaFailure.retry ? { action: { label: t('common.retry'), onPress: () => { void areaFailure.retry?.(); } } } : {})} /> : null}
             {props.display !== 'widgets' && props.dashboard && canAdd ? (
                 <View style={styles.header}>
                     {organizeControl}
@@ -380,7 +405,7 @@ function WidgetAreaWithLayout(props: WidgetAreaProps & Readonly<{ port: WidgetAr
                         accessibilityLabel={t('widgetAdd.areaAdd', { surface: props.surfaceName })}
                         disabled={!canAdd}
                         expanded={addOpen}
-                        onPress={() => setAddOpen((open) => !open)}
+                        onPress={() => { void chromeCommands.invoke(`${chromeKey}:add`); }}
                     />
                 </View>
                 </View>
@@ -433,7 +458,7 @@ function WidgetAreaHeader(props: Readonly<{ title: string; meta?: string | undef
 
 type AreaNotice =
     | Readonly<{ kind: 'pending'; artifactId: string; /** The card the write changes, when it is one (a remove, a resize). */ instanceId?: string }>
-    | Readonly<{ kind: 'failed'; instanceId?: string; errorCode: string; retry: () => Promise<WidgetAreaWriteOutcome> }>;
+    | Readonly<{ kind: 'failed'; instanceId?: string; errorCode: string; retry?: () => Promise<WidgetAreaWriteOutcome> }>;
 
 type PlacementsProps = WidgetAreaProps & Readonly<{
     failed: Extract<AreaNotice, { kind: 'failed' }> | null;
@@ -448,6 +473,8 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
     movementSourceItem?: WidgetLayoutItemV1 | undefined;
     canEdit: boolean;
     isShared: boolean;
+    /** From the same read: someone besides the owner can change this surface. */
+    othersCanWrite: boolean;
     admittedViewer: Extract<WidgetAreaLayout<WidgetSurfaceContext>['state'], { status: 'ready' }>['admittedViewer'];
     isCurrent: () => boolean;
     isReadPending: () => boolean;
@@ -461,7 +488,7 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
 type AreaWidget = Readonly<{ placement: WidgetPlacementV1; size: WidgetSizeV1 | undefined; descriptor: WidgetCandidate | null }>;
 
 function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
-    const runtime = useAppShellPluginUiProjection();
+    const runtime = useAppShellPluginUiProjectionCurrentness();
     const phone = useDeviceType() === 'phone';
     // The layout items (widgets and groups) in the host's projection: a Project column, or the phone's
     // merged order. A group goes where its first widget is placed.
@@ -494,15 +521,32 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
         const entry = byId.get(instanceId);
         return resolveWidgetInstanceTitle(entry?.placement.instance, entry?.descriptor);
     }, [byId]);
-    const renderWidget = (instanceId: string, index: number, count: number, column: (typeof columns)[number], parent?: WidgetAreaGroupChild) => {
+    // A group child draws plain inside its group. Its placement and group position keep their
+    // identity while the layout is unchanged, so the memoized item skips unrelated area renders.
+    const groupChildren = React.useRef(new Map<string, Readonly<{ source: WidgetPlacementV1; placement: WidgetPlacementV1; parent: WidgetAreaGroupChild }>>());
+    const retainGroupChild = (instanceId: string, source: WidgetPlacementV1, next: WidgetAreaGroupChild) => {
+        const prior = groupChildren.current.get(instanceId);
+        const parent = prior && prior.parent.group === next.group && prior.parent.index === next.index && prior.parent.wide === next.wide
+            && prior.parent.header === next.header
+            && retainIfEqual(prior.parent.labels, next.labels) === prior.parent.labels ? prior.parent : next;
+        if (prior && prior.source === source && prior.parent === parent) return prior;
+        const retained = { source, placement: prior?.source === source ? prior.placement : { ...source, frameStyle: 'plain' as const }, parent };
+        groupChildren.current.set(instanceId, retained);
+        return retained;
+    };
+    const { bodyInputOverrides, ...itemProps } = props;
+    const renderWidget = (instanceId: string, index: number, count: number, column: (typeof columns)[number], groupChild?: WidgetAreaGroupChild) => {
         const entry = byId.get(instanceId)!;
+        const child = groupChild ? retainGroupChild(instanceId, entry.placement, groupChild) : null;
+        const parent = child?.parent;
         return (
             <WidgetAreaItem
                 key={instanceId}
-                {...props}
+                {...itemProps}
+                bodyInputOverrides={bodyInputOverrides?.get(instanceId)}
                 failed={props.failed?.instanceId === instanceId ? props.failed : null}
                 pending={props.pendingInstanceId === instanceId}
-                placement={parent ? { ...entry.placement, frameStyle: 'plain' } : entry.placement}
+                placement={child ? child.placement : entry.placement}
                 descriptor={entry.descriptor}
                 size={entry.size}
                 area={column.area}
@@ -531,9 +575,9 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
             descriptors={item.children.map(child => byId.get(child.instance.id)?.descriptor ?? null)}
             operations={operations}
             childTitle={childTitle}
-            renderChild={(instanceId, placement, labels) => {
+            renderChild={(instanceId, placement, labels, header) => {
                 const at = item.children.findIndex(child => child.instance.id === instanceId);
-                return renderWidget(instanceId, at, item.children.length, columns[index]!, { group: item, index: at, wide: placement.wide || phone, labels });
+                return renderWidget(instanceId, at, item.children.length, columns[index]!, { group: item, index: at, wide: placement.wide || phone, labels, header });
             }}
         />
     ));
@@ -543,21 +587,26 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
     });
     if (props.geometry === 'column') {
         if (!props.columnLayout) return <View style={styles.column}>{rendered}</View>;
-        const split = Math.ceil(rendered.length / 2);
-        // Both partitions stay mounted at every width; only the shared primitive's cell width changes.
+        // Paired, the widgets read in rows (lab p-overview FIT: About beside Local changes, Checkouts beside
+        // Scripts), each row as tall as its taller widget. Every widget is its own cell of one wrapping grid,
+        // so it stays mounted at every width; only the shared primitive's cell width changes.
         return <ItemGroupColumns columns={2} activeColumns={props.columnLayout.columns}
             paddingHorizontal={0} paddingVertical={0} columnGap={props.columnLayout.gap} rowGap={12}>
-            <ItemGroupColumn><View style={styles.column}>{rendered.slice(0, split)}</View></ItemGroupColumn>
-            <ItemGroupColumn><View style={styles.column}>{rendered.slice(split)}</View></ItemGroupColumn>
+            {rendered.map(cell => <ItemGroupColumn key={cell.key}>{cell}</ItemGroupColumn>)}
         </ItemGroupColumns>;
     }
     return (
         <CardGrid testID={`${props.testID}.grid`} columns={2}>
             {items.map((item, index) => {
+                // Each card's footprint in both dimensions: a half group stacks its children, so it is as tall as their rows.
                 const size = item.kind === 'widget' ? byId.get(item.instance.id)?.size : undefined;
-                const full = item.kind === 'group' ? item.width === 'full'
-                    : !!size && getWidgetSizeFootprintV1(props.surface.owner.kind, size)?.columnSpan === 2;
-                return full ? <CardGridCell key={getWidgetLayoutItemIdV1(item)} span="row">{rendered[index]}</CardGridCell> : rendered[index];
+                const footprint = size ? getWidgetSizeFootprintV1(props.surface.owner.kind, size) : undefined;
+                const full = item.kind === 'group' ? item.width === 'full' : footprint?.columnSpan === 2;
+                const rows = item.kind === 'group'
+                    ? resolveWidgetGroupCells(props.surface.owner.kind, item.children.map(child => ({ id: child.instance.id, size: byId.get(child.instance.id)?.size })))
+                        .reduce((total, cell) => total + cell.rowSpan, 0)
+                    : footprint?.rowSpan;
+                return <CardGridCell key={getWidgetLayoutItemIdV1(item)} {...(full ? { span: 'row' as const } : {})} {...(rows ? { rows } : {})}>{rendered[index]}</CardGridCell>;
             })}
         </CardGrid>
     );
@@ -574,7 +623,7 @@ export function projectWidgetAreaItems(items: readonly WidgetLayoutItemV1[], pla
 }
 
 /** A child's place in its group, and whether its cell spans the group (room for the full follow phrase). */
-type WidgetAreaGroupChild = Readonly<{ group: WidgetLayoutGroupV1; index: number; wide: boolean; labels: WidgetBindingValueLabels }>;
+type WidgetAreaGroupChild = Readonly<{ group: WidgetLayoutGroupV1; index: number; wide: boolean; labels: WidgetGroupInputReadings; header: WidgetGroupHeaderReading }>;
 
 /** The area's group operations, each one semantic operation through the area's port. */
 function useWidgetAreaGroupOperations(write: WidgetAreaWrite, area: 'main' | 'aside' | undefined): WidgetGroupOperations {
@@ -599,10 +648,9 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     descriptors: readonly (WidgetCandidate | null)[];
     operations: WidgetGroupOperations;
     childTitle: (instanceId: string) => string;
-    renderChild: (instanceId: string, placement: WidgetGroupChildPlacement, labels: WidgetBindingValueLabels) => React.ReactNode;
+    renderChild: (instanceId: string, placement: WidgetGroupChildPlacement, labels: WidgetGroupInputReadings, header: WidgetGroupHeaderReading) => React.ReactNode;
 }>) {
     const { group, write } = props;
-    const hover = useRowActionHoverHost();
     const phone = useDeviceType() === 'phone';
     const testID = `${props.testID}.group.${group.id}`;
     const name = describeWidgetGroupAmong(props.items, group, props.childTitle);
@@ -614,10 +662,10 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
             if (outcome.kind === 'refused') throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
         } : undefined,
         setInputs: props.canEdit ? (bindings: WidgetInputBindingsV1) => runAcknowledgedWidgetSetupCommand(
-            () => write({ actionId: 'widgets.group.inputs.set', instanceId: group.id, bindings }), t('widgetAdd.saveFailed'),
+            () => write({ actionId: 'widgets.group.inputs.set', instanceId: group.id, bindings }, true), t('widgetAdd.saveFailed'),
         ) : undefined,
     });
-    const labels = menu.labels;
+    const labels = menu.readings;
     // The whole group lifts by its grip and is a drop target: into it, or beside it (lab wgdnd B).
     const carried = useWidgetCarriedIdentity({ kind: 'group', mark: WIDGET_GROUP_ICON, childCount: group.children.length });
     const drop = useSessionSurfaceEntityDrag(props.current && props.canEdit ? {
@@ -638,9 +686,16 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     // "add one" in the empty slot opens this area's Add aimed at the group.
     const slotAnchorRef = React.useRef<View | null>(null);
     const [slotAddOpen, setSlotAddOpen] = React.useState(false);
-    const source = describeWidgetGroupContext(group.context, labels);
+    const slotCommands = useCurrentUiContextLocalCommands(slotAddOpen ? [{ key: 'close', title: `${t('common.close')}: ${name}`,
+        description: `${testID}.slotAdd.close`, invoke: () => setSlotAddOpen(false) }] : [], { contextKey: `${testID}.slotAdd`, unbound: 'local' });
+    const title = props.organizing && props.canEdit ? null : menu.renameField ?? readWidgetGroupTitle(group) ?? null;
+    const header = useWidgetGroupHeaderReading(title !== null, group.context, labels);
+    // What its widgets follow is named in the header once, and so is that subject's state (O2, WAVE-ACCEPT-1118D).
+    const subject = useWidgetGroupSubjectState();
     return (
-        <View style={styles.cell} {...hover.hoverProps}>
+        <View style={styles.cell}>
+            <WidgetGroupChildInputRepairContext.Provider value={menu.childRepair}>
+            <WidgetGroupSubjectStateContext.Provider value={subject.lend}>
             <WidgetGroupFrame
                 testID={testID}
                 group={group}
@@ -650,27 +705,32 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
                 customizing={props.organizing}
                 {...(props.organizing && props.canEdit ? { bar: <WidgetGroupBar input={menu.menuInput} serverId={props.surface.serverId} onRename={menu.commitName} anchorRef={menu.anchorRef} grip={grip} testID={`${testID}.bar`} /> } : {})}
                 {...(props.canEdit ? { onAddToGroup: () => setSlotAddOpen(true), addAnchorRef: slotAnchorRef } : {})}
-                title={props.organizing && props.canEdit ? null : menu.renameField ?? readWidgetGroupTitle(group) ?? null}
-                source={source ? widgetGroupPinnedSource(source) : undefined}
-                menu={props.canEdit && !props.organizing ? <WidgetGroupMenuButton input={menu.menuInput} visible={hover.isHovered} anchorRef={menu.anchorRef} testID={`${testID}.menu`} /> : null}
+                title={title}
+                source={header?.source}
+                // A phone header keeps the short form beside the title; the full words would truncate the title.
+                meta={subject.state === null ? null : phone ? subject.state.compactText ?? subject.state.text : subject.state.text}
+                menu={props.canEdit && !props.organizing ? <WidgetGroupMenuButton input={menu.menuInput} anchorRef={menu.anchorRef} testID={`${testID}.menu`} /> : null}
                 accessibilityLabel={t('widgetFrame.groupA11y', { name })}
-                renderChild={(instanceId, placement) => props.renderChild(instanceId, placement, labels)}
+                renderChild={(instanceId, placement) => props.renderChild(instanceId, placement, labels, header)}
                 dropRef={drop.ref}
                 carriedStyle={carriedStyle}
                 onDropLayout={drop.onLayout}
                 dropFeedback={<WidgetGroupDropFeedback drag={drop} group={group} surface={props.surface} testID={`${testID}.drop`} />}
             />
+            </WidgetGroupSubjectStateContext.Provider>
+            </WidgetGroupChildInputRepairContext.Provider>
             {menu.overlays}
             {slotAddOpen ? (
                 <WidgetAreaAddPopover anchorRef={slotAnchorRef} surface={props.surface} {...(props.area ? { area: props.area } : {})} placements={props.placements}
                     context={props.context} surfaceName={props.surfaceName} groupId={group.id} write={write}
-                    onRequestClose={() => setSlotAddOpen(false)} testID={`${testID}.slotAdd`} />
+                    onRequestClose={() => { void slotCommands.invoke('close'); }} testID={`${testID}.slotAdd`} />
             ) : null}
         </View>
     );
 }
 
-const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps & Readonly<{
+const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<PlacementsProps, 'bodyInputOverrides'> & Readonly<{
+    bodyInputOverrides?: WidgetInputBindingsV1 | undefined;
     /** This card's own change is waiting for approval. */
     pending: boolean;
     placement: WidgetPlacementV1;
@@ -690,6 +750,11 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
 }>) {
     const { placement, surface, write, context, geometry } = props;
     const instance = placement.instance;
+    // A phone stacks a Project's Overview as one page, so each widget is a section of it, titled as one (owner P1 11-15).
+    const phone = useDeviceType() === 'phone';
+    const pageSection = surface.owner.kind === 'corePage' || (phone && surface.owner.kind === 'project');
+    // Those Overview sections stand apart by space alone (P1); a dashboard such as Usage keeps its rules (lab wgusage).
+    const separator = phone && surface.owner.kind === 'project' ? 'space' as const : 'rule' as const;
     const [localCollapsed, setLocalCollapsed] = React.useState(() => instance.definition.kind === 'builtin' && instance.definition.id === 'project_readme');
     const collapsed = props.disclosure?.collapsedByInstanceId[instance.id] ?? localCollapsed;
     const onCollapsedChange = (next: boolean) => props.disclosure
@@ -701,7 +766,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
     const caretShown = collapsible && (collapsed || !props.canEdit
         || (instance.definition.kind === 'builtin' && instance.definition.id === 'project_readme'));
     const testID = `${props.testID}.widget.${instance.id}`;
-    const runtime = useAppShellPluginUiProjection();
+    const runtime = useAppShellPluginUiProjectionCurrentness();
     const candidate = props.descriptor;
     const size = props.size;
     const widgetPresentation = React.useMemo(() => size ? { size, footprint: getWidgetSizeFootprintV1(surface.owner.kind, size)! } : undefined,
@@ -711,44 +776,33 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
     const frameStyle = props.parent ? 'plain' : frame.style;
     const providedContext = React.useMemo(() => widgetProvidedContext(context), [context]);
     const focused = useIsFocused();
-    const hover = useRowActionHoverHost();
     const tracker = useOptionalPluginUiScrollActivityTracker();
     const sectionRef = React.useRef<View | null>(null);
-    const latestMeasurement = React.useRef<Promise<NearViewportSpan | null> | null>(null);
-    const [span, setSpan] = React.useState<NearViewportSpan | null>(null);
-    const near = useIsNearViewport(tracker, span);
-    const [bodyHeight, setBodyHeight] = React.useState(0);
-    const active = props.current && focused && near;
-    const measure = React.useCallback(() => {
-        if (!tracker) return;
-        const node = sectionRef.current;
-        const measurement = tracker.measureSpan(node);
-        latestMeasurement.current = measurement;
-        void measurement.then(next => {
-            if (latestMeasurement.current !== measurement || sectionRef.current !== node) return;
-            setSpan(current => current?.top === next?.top && current?.height === next?.height ? current : next);
-        });
-    }, [tracker]);
-    React.useEffect(() => {
-        if (!tracker) return;
-        let revision = tracker.getLayoutRevision();
-        measure();
-        const unsubscribe = tracker.subscribe(() => {
-            const next = tracker.getLayoutRevision();
-            if (next === revision) return;
-            revision = next;
-            measure();
-        });
-        return () => { unsubscribe(); latestMeasurement.current = null; };
-    }, [measure, tracker, focused, instance.id]);
-    const onBodyLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const height = event.nativeEvent.layout.height;
-        setBodyHeight(current => current === height ? current : height);
-    }, []);
+    // Proximity admits the body once. Loaded content stays mounted on scroll return,
+    // and no longer subscribes to scroll eligibility after that admission.
+    const [opened, setOpened] = React.useState(false);
+    const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, focused, instance.id);
+    const demand = React.useContext(WidgetFrameDemandContext);
+    const demandBuiltinId = instance.definition.kind === 'builtin' ? instance.definition.id
+        : candidate?.authoredDefinition?.body.kind === 'builtin' ? candidate.authoredDefinition.body.id : undefined;
+    // Collapsed cards wait until expanded; admitted bodies retain their content
+    // under withdrawn presentation so expanding shows it at once.
+    if (near && !collapsed && !opened) setOpened(true);
+    const shown = props.current && focused && opened && !collapsed;
+    React.useLayoutEffect(() => demand?.place(instance.id, demandBuiltinId, measured ? shown : null),
+        [demand, instance.id, demandBuiltinId, measured, shown]);
+    const lastBodyHeight = useWidgetBodyLastHeight();
+    // A hidden retained page keeps the body and ⋯ it last showed (demand withdraws with presentation and
+    // with `shown`), so a hide tears nothing down and a show rebuilds nothing.
+    const active = usePresentedValue(props.current && focused && opened);
+    const chromeCurrent = usePresentedValue(props.current);
+    const focusEligible = usePluginSurfaceFocusEligibility();
+    const currentUiEligible = usePluginSurfaceCurrentUiContextEligibility();
+    const { onBodyLayout } = lastBodyHeight;
     const parent = props.parent;
     const groupContext = parent?.group.context;
     const groupLabels = parent?.labels;
-    const itemContext = React.useMemo(() => widgetGroupSurfaceContext(context, groupContext, groupLabels), [context, groupContext, groupLabels]);
+    const itemContext = React.useMemo(() => widgetGroupSurfaceContext(context, groupContext, groupLabels, surface.owner), [context, groupContext, groupLabels, surface.owner]);
     const followedLabel = useWidgetInstanceBindingLabel(instance, candidate, itemContext);
     // A Project page's header chip and a core page's filter bar (Usage) already name what their widgets
     // follow: "This checkout" or "This page" on each frame would repeat it on every card (lab p-overview
@@ -761,17 +815,32 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
     const shownTitle = resolveWidgetInstanceTitle(instance, candidate).trim().toLocaleLowerCase();
     const sourceName = namesOwnScope && instance.definition.kind === 'builtin' ? undefined
         : candidate?.pluginName && candidate.pluginName.trim().toLocaleLowerCase() === shownTitle ? undefined : candidate?.pluginName;
-    const followed = readWidgetGroupFollowedValue(instance, groupContext, groupLabels);
-    // A group with a header names the value it fills once; each widget that follows it does not say it again
-    // (nor does a binding label, which would read the same slot). An untitled group has no header to say it.
-    const groupNamesFollowed = followed !== null && parent !== undefined && readWidgetGroupTitle(parent.group) !== undefined;
+    const followed = useWidgetGroupCardSource(instance, candidate, context, surface.owner, groupContext, groupLabels, parent?.header);
+    const groupNamesFollowed = followed?.namedInHeader === true;
+    const roomy = parent?.wide === true;
+    const groupFollowSource = React.useMemo(
+        () => followed && !groupNamesFollowed ? widgetGroupFollowSource(followed.value, roomy) : undefined,
+        [followed, groupNamesFollowed, roomy],
+    );
     // The body may name what it shows; a followed group value still wins the source slot.
     const [bodyCaption, setBodyCaption] = React.useState<string | null>(null);
+    // A body that names nothing here releases the source line its definition holds (fix 19).
+    const [captionHeld, setCaptionHeld] = React.useState(true);
+    const sourcePolicy = readWidgetFrameSourcePolicy(instance.definition, surface.owner);
+    // Before the body mounts, the line is held only for a card its definition says will name something here; the body
+    // reads the same scope answer, so the held line and the card's words agree.
+    const usagePage = React.useContext(UsagePageCaptionFactsContext);
+    const scopeSaidByPage = readWidgetFrameScopeSaidByPage(instance.definition, instance.bindings, itemContext?.slots, usagePage);
+    const captionNamed = readWidgetFrameCaptionNamed(instance.definition, instance.bindings, scopeSaidByPage);
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
+    // An unnamed widget may take its name and mark from its body ("CPU", not the generic "Metric"); a given name wins.
+    const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
+    const lentIdentity = instance.displayName == null ? bodyIdentity : null;
     // A built-in withdrawn by its own switch keeps its place in the layout, undrawn (as on Home).
     const switchedOff = isBuiltinWidgetSwitchedOff(instance.definition, useAtmosphereMoments());
     // The body may also lend the entries that act on what it shows; the frame's ⋯ stays the one menu.
     const [bodyActions, setBodyActions] = React.useState<readonly ItemAction[] | null>(null);
+    const values = useWidgetFrameValuesEntries();
     const supportsGroups = supportsWidgetGroupsV1(surface.owner.kind);
 
     const saveInputs = React.useCallback((bindings: WidgetInstanceV1['bindings']) => runAcknowledgedWidgetSetupCommand(
@@ -782,18 +851,24 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
         instance, candidate, scope: surface, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
         ...(props.canEdit ? { setInputs: saveInputs } : {}), testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, scope: surface,
+    // An HTML widget's guest frame reaches only what its network choice allows; editors change it through this area's write.
+    const network = useWidgetInstanceNetworkEditor({ instance, candidate, scope: surface, admittedViewer: props.admittedViewer ?? undefined, anchorRef: edit.anchorRef, testID,
+        ...(props.canEdit ? { setNetwork: (value: UiSurfaceNetworkRequestV1) => runAcknowledgedWidgetSetupCommand(
+            () => write({ actionId: 'widgets.item.network.set', instanceId: instance.id, network: value }), t('sessionBoard.item.network.failed')) } : {}) });
+    const definition = useWidgetDefinitionFlows({ instance, scope: surface, title: resolveWidgetInstanceTitle(instance, candidate),
         admittedViewer: props.admittedViewer ?? undefined, isCurrent: props.isCurrent,
         providedContext: widgetProvidedContext(itemContext), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
-    useCurrentUiContextLocalCommands(props.current && focused && collapsible && !switchedOff ? [{
-        key: `${stableJsonStringify(surface)}:${instance.id}:disclosure`,
+    const disclosureKey = `${stableJsonStringify(surface)}:${instance.id}:disclosure`;
+    const disclosureCommands = useCurrentUiContextLocalCommands(props.current && focused && collapsible && !switchedOff ? [{
+        key: disclosureKey,
         title: `${t(collapsed ? 'projects.widgets.expand' : 'projects.widgets.collapse')}: ${title}`,
-        invoke: () => onCollapsedChange(!collapsed),
-    }] : []);
+        invoke: value => onCollapsedChange(typeof value === 'boolean' ? value : !collapsed),
+    }] : [], { unbound: 'local' });
+    const changeCollapsed = (next: boolean) => { void disclosureCommands.invoke(disclosureKey, next); };
     // Carried, the card keeps its mark and says its source and the size it keeps (lab wgdnd 1).
     const carried = useWidgetCarriedIdentity({ kind: 'widget', mark: candidate?.icon ?? 'squares-four',
-        source: groupNamesFollowed ? bodyCaption ?? undefined : followed ?? bodyCaption ?? bindingLabel ?? sourceName, size });
+        source: groupNamesFollowed ? bodyCaption ?? undefined : followed?.value ?? bodyCaption ?? bindingLabel ?? sourceName, size });
     // A readable copy can be mentioned; movement still admits edit permission at its Action owner.
     const drag = useSessionSurfaceEntityDrag(props.current ? {
         scope: surface, title, ...carried, isCurrent: () => props.current && findWidgetLayoutItemV1(props.layoutItems, instance.id) !== undefined,
@@ -824,7 +899,6 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
         } } : {}),
     });
 
-    const alwaysVisible = useWidgetMenuAlwaysShown();
     const menuSurface = useWidgetMenuSurface({ title, testID: `${testID}.menu` });
     const choices = resolveWidgetSizeChoicesV1(surface.owner.kind, candidate?.sizeDeclaration);
     const sizeLimit = parent ? resolveWidgetGroupChildSizeLimit({ group: parent.group, groupName: describeWidgetGroup(parent.group, props.childTitle),
@@ -835,29 +909,19 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
         onSet: size => { void write({ actionId: 'widgets.item.size.set', instanceId: instance.id, size }); },
         ...(sizeLimit ? { unavailable: sizeLimit } : {}),
     } : undefined;
-    const menu = props.current ? (
+    const menu = chromeCurrent ? (
         <View
             ref={edit.anchorRef}
             collapsable={false}
             testID={`${testID}.menu`}
         >
-            {/* The shared reveal owner: it fades, and shows itself while the ⋯ or grip has keyboard focus. */}
-            <RowActionRevealSlot revealed={alwaysVisible || hover.isHovered}>
+            {/* The frame shows the ⋯ and grip: a card always, a plain widget on hover or focus (WidgetFrame). */}
             <SessionSurfaceEntityDragHandle drag={drag} title={title} testID={`${testID}.move`}
-                renderTrigger={({ toggle, grip }) => <View style={styles.header}>
-                    {props.canEdit && props.organizing ? grip : null}
-                    <ItemRowActions
-                title={title}
-                compactThreshold={ALWAYS_OVERFLOW}
-                compactActionIds={[]}
-                overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
-                overflowTriggerTestID={`${testID}.menuTrigger`}
-                overflowTriggerAccessibilityLabel={`${t('widgetAdd.widgetOptions')}: ${title}`}
-                renderOverflowSurface={menuSurface}
-                onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
-                renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `${testID}.size`)}
-                actions={orderWidgetMenu({
+                renderTrigger={({ toggle, grip }) => {
+                // Group destinations walk the whole layout and fit each group: they are built only when the menu opens.
+                const menuParts = (groupActions: readonly ItemAction[]): Parameters<typeof orderWidgetMenu>[0] => ({
                     instance: buildWidgetInstanceActions({ ...(props.canEdit ? { editInputs: edit.editInputs, onRename: renaming.begin } : {}),
+                        ...(network.onNetwork ? { onNetwork: network.onNetwork } : {}),
                         onMention: () => { void mention({ kind: 'widget-area-instance', scope: { serverId: surface.serverId, accountId: surface.accountId }, ref: { surface, instanceId: instance.id } }, title); } }),
                     size: buildWidgetSizeActions(sizeControl),
                     frame: !props.canEdit || parent ? [] : buildWidgetFrameStyleActions({
@@ -880,38 +944,66 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
                                     ...(props.area ? { area: props.area } : {}) }); },
                             }),
                         })),
-                        ...(supportsGroups ? buildWidgetGroupMembershipActions({ instanceId: instance.id, size, items: props.layoutItems, area: props.area,
-                            childTitle: props.childTitle, operations: props.groupOperations }) : []),
+                        ...groupActions,
                     ] : [],
                     ...(props.canEdit && collapsible ? { collapse: [collapsed
-                        ? { id: 'expand', title: t('projects.widgets.expand'), icon: 'arrows-out' as const, onPress: () => onCollapsedChange(false) }
-                        : { id: 'collapse', title: t('projects.widgets.collapse'), icon: 'arrows-in' as const, onPress: () => onCollapsedChange(true) }] } : {}),
+                        ? { id: 'expand', title: t('projects.widgets.expand'), icon: 'arrows-out' as const, onPress: () => changeCollapsed(false) }
+                        : { id: 'collapse', title: t('projects.widgets.collapse'), icon: 'arrows-in' as const, onPress: () => changeCollapsed(true) }] } : {}),
                     definition: buildWidgetDefinitionActions({ onAbout: definition.about, ...(props.canEdit ? { onAddTo: definition.addTo } : {}) }),
-                    surface: props.canEdit ? bodyActions ?? [] : [],
+                    surface: [...values.actions, ...(props.canEdit ? bodyActions ?? [] : [])],
                     remove: props.canEdit ? [{ id: 'remove', title: t('common.remove'), icon: 'trash', destructive: true,
                         onPress: () => { void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
-                })}
+                });
+                return <View style={styles.header}>
+                    {props.canEdit && props.organizing ? grip : null}
+                    <ItemRowActions
+                currentUiContext
+                title={title}
+                compactThreshold={ALWAYS_OVERFLOW}
+                compactActionIds={[]}
+                overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
+                overflowTriggerTestID={`${testID}.menuTrigger`}
+                renderOverflowSurface={menuSurface}
+                onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
+                renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `${testID}.size`)}
+                actions={orderWidgetMenu(menuParts([]))}
+                openActions={props.canEdit && supportsGroups ? () => orderWidgetMenu(menuParts(buildWidgetGroupMembershipActions({ instanceId: instance.id,
+                    size, items: props.layoutItems, area: props.area, childTitle: props.childTitle, operations: props.groupOperations }))) : undefined}
                     />
-                </View>} />
-            </RowActionRevealSlot>
+                </View>;
+                }} />
         </View>
     ) : null;
 
+    const overrides = props.bodyInputOverrides;
+    const bodyInstance = React.useMemo(() => overrides
+        ? { ...instance, bindings: { ...instance.bindings, ...overrides } } : instance, [instance, overrides]);
     const body = React.useMemo(() => ({
         kind: 'content' as const,
-        // Release executable demand outside the host's admitted window while retaining its room.
+        // Host lifecycle can withdraw executable demand while retaining its room.
         children: active ? (
             // Fills the frame's body room so a state replacing the body sits balanced in the card.
+            <PluginSurfaceFocusEligibilityProvider active={focusEligible && !collapsed} presentationActive={!collapsed}
+                currentUiContextActive={currentUiEligible && !collapsed}>
             <View testID={`${testID}.bodyHeight`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
             <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
+            <WidgetFrameBodyCaptionHeldContext.Provider value={setCaptionHeld}>
             <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
+            <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
             <WidgetFrameBodyActionsContext.Provider value={setBodyActions}>
+            <HappierDataValuesMenuContext.Provider value={values.lend}>
+            <WidgetFrameInstanceIdContext.Provider value={instance.id}>
+            <UsageCardScopeSaidContext.Provider value={scopeSaidByPage}>
+            <WidgetAboutContext.Provider value={definition.about ?? null}>
+            {/* A header naming the followed value also says its state once (O2); this body then leaves it out. */}
+            <WidgetGroupSubjectStateScope instanceId={instance.id} follows={groupNamesFollowed}>
             <WidgetSurface
                 scope={surface}
                 admittedViewer={props.admittedViewer ?? undefined}
+                othersCanWrite={props.othersCanWrite}
                 isCurrent={props.isCurrent}
                 isReadPending={props.isReadPending}
-                instance={instance}
+                instance={bodyInstance}
                 descriptor={candidate}
                 providedContext={providedContext}
                 projectContext={context.projectContext}
@@ -923,49 +1015,62 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: PlacementsProps
                 {...(edit.onRepairInputs ? { onRepairInputs: edit.onRepairInputs } : {})}
                 testID={`${testID}.body`}
             />
+            </WidgetGroupSubjectStateScope>
+            </WidgetAboutContext.Provider>
+            </UsageCardScopeSaidContext.Provider>
+            </WidgetFrameInstanceIdContext.Provider>
+            </HappierDataValuesMenuContext.Provider>
             </WidgetFrameBodyActionsContext.Provider>
+            </WidgetFrameBodyIdentityContext.Provider>
             </WidgetFrameBodyMetaContext.Provider>
+            </WidgetFrameBodyCaptionHeldContext.Provider>
             </WidgetFrameBodyCaptionContext.Provider>
             </View>
-        ) : <View testID={`${testID}.deferred`} style={{ minHeight: bodyHeight }} />,
-    }), [active, bodyHeight, candidate, edit.onRepairInputs, instance, onBodyLayout, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.isCurrent, props.isReadPending]);
+            </PluginSurfaceFocusEligibilityProvider>
+        ) : <View testID={`${testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />,
+    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, scopeSaidByPage, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.othersCanWrite, props.isCurrent, props.isReadPending]);
 
     if (switchedOff) return null;
     return (
         <View ref={node => { sectionRef.current = node; drag.ref(node); }} collapsable={false}
-            onLayout={() => { measure(); drag.onLayout(); }} testID={testID} style={[styles.cell, carriedStyle]} {...hover.hoverProps}>
+            onLayout={() => { measure(); drag.onLayout(); }} testID={testID} style={[styles.cell, carriedStyle]}>
             <WidgetFrame
                 testID={`${testID}.frame`}
                 frameStyle={frameStyle}
                 placement={GEOMETRY_PLACEMENT[geometry]}
                 widgetPresentation={widgetPresentation}
-                mark={candidate?.icon ?? 'squares-four'}
-                title={renaming.field ?? title}
-                source={groupNamesFollowed
-                    ? bodyCaption ?? undefined
-                    : followed
-                        ? widgetGroupFollowSource(followed, parent?.wide === true)
-                        : bodyCaption ?? bindingLabel ?? sourceName ?? undefined}
+                mark={lentIdentity?.mark ?? candidate?.icon ?? 'squares-four'}
+                title={renaming.field ?? lentIdentity?.title ?? title}
+                source={sourcePolicy === 'none' ? undefined
+                    : groupNamesFollowed ? bodyCaption ?? undefined
+                        : groupFollowSource ?? bodyCaption ?? bindingLabel ?? sourceName ?? undefined}
+                sourceHeld={captionHeld && captionNamed && sourcePolicy === 'bodyCaption'}
+                pageSection={pageSection}
                 meta={bodyMeta}
                 grouped={parent !== undefined}
-                leadsArea={props.index === 0}
+                // Every column's first widget leads: paired, the row reads level, with no hairline on one side only.
+                leadsArea={props.index < (props.columnLayout?.columns ?? 1)}
+                separator={separator}
                 fill
                 // A core page's rows take their content height (A6/A7): no fixed viewport, size and width kept.
                 {...(surface.owner.kind === 'corePage' ? { bodyHeight: 'content' as const } : {})}
                 menu={menu}
+                livePicture={widgetCandidateHoldsHtml(candidate)}
                 {...(caretShown ? { disclosure: {
-                    collapsed, onCollapsedChange,
+                    collapsed, onCollapsedChange: changeCollapsed,
                     expandLabel: t('projects.widgets.expand'), collapseLabel: t('projects.widgets.collapse'),
                 } } : {})}
                 body={body}
                 // A change to this card that was refused stays on it, with Retry, until one succeeds.
                 // The reason is the one failure presenter's (the same copy an Add refusal gets); a code it does not map keeps the static line.
                 // A change that waits for someone's approval says so on the card it changes, as an add says Adding….
-                footer={props.failed ? { kind: 'refreshFailed', reason: resolveActionExecutionErrorMessage({ errorCode: props.failed.errorCode }, t('widgetAdd.areaWriteFailed')), onRetry: props.failed.retry }
+                footer={props.failed ? { kind: 'refreshFailed', reason: resolveActionExecutionErrorMessage({ errorCode: props.failed.errorCode }, t('widgetAdd.areaWriteFailed')),
+                    ...(props.failed.retry ? { onRetry: props.failed.retry } : {}) }
                     : props.pending ? { kind: 'pending', reason: t('widgetAdd.areaApprovalPending') } : null}
             />
             {edit.popover}
             {definition.panel}
+            {network.panel}
             <SessionSurfaceEntityTargetFeedback drag={drag} testID={testID} />
         </View>
     );

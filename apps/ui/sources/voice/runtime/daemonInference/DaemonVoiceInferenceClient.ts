@@ -5,15 +5,12 @@ import {
     DaemonVoiceInferenceModelsListResponseSchema,
     DaemonVoiceInferenceModelsRemoveResponseSchema,
     DaemonVoiceInferenceModelsStatusResponseSchema,
+    type DaemonVoiceInferenceInstallObservation,
     DaemonVoiceInferenceStatusResponseSchema,
-    DaemonVoiceInferenceTtsAbortResponseSchema,
-    DaemonVoiceInferenceTtsChunkResponseSchema,
-    DaemonVoiceInferenceTtsFinalizeResponseSchema,
     DaemonVoiceInferenceTtsStreamAckResponseSchema,
     DaemonVoiceInferenceTtsStreamCancelResponseSchema,
     DaemonVoiceInferenceTtsStreamNextResponseSchema,
     DaemonVoiceInferenceTtsStreamStartResponseSchema,
-    DaemonVoiceInferenceTtsSynthesizeResponseSchema,
     DaemonVoiceInferenceSttUploadAbortResponseSchema,
     DaemonVoiceInferenceSttUploadChunkResponseSchema,
     DaemonVoiceInferenceSttUploadFinalizeResponseSchema,
@@ -27,13 +24,14 @@ import {
     type DaemonVoiceInferenceModelStatus,
     type DaemonVoiceInferenceModelLicenseAcceptRequest,
     type DaemonVoiceInferenceStatusResponse,
-    type DaemonVoiceInferenceTtsSynthesizeResponse,
     type DaemonVoiceInferenceTtsStreamEvent,
     type DaemonVoiceInferenceSttTranscribeResponse,
     type DaemonVoiceInferenceSttStreamChunkResponse,
+    type DaemonVoiceInferenceSttStreamStartRequest,
     type DaemonVoiceInferenceNormalizationDecision,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
@@ -41,7 +39,7 @@ import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecision
 import type { LocalUploadSource } from '@/sync/runtime/files/localUploadSourceReader';
 import { openLocalUploadSourceReader } from '@/sync/runtime/files/localUploadSourceReader';
 import { createOrderedMachineRpcCaller, machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { downloadInChunks, uploadInChunks } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
+import { uploadInChunks } from '@/sync/domains/transfers/runtime/transferRuntime/carriers/chunkTransferClient';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     resolveVoiceHomeDaemonMachineId,
@@ -61,6 +59,7 @@ import {
     type DaemonSpeechStreamTransportChunkRequest,
 } from './DaemonSpeechStreamSender';
 import { createProductionDaemonSpeechStreamingSttTransport } from './DaemonSpeechStreamProductionTunnelTransport';
+import type { DaemonSpeechStreamControlTransport } from './DaemonSpeechStreamTunnelTransport';
 import { createDaemonVoiceInferenceClientError } from './daemonVoiceInferenceErrors';
 import { resolveDaemonStreamingSttJsonRpcCompatibilityAllowed } from './daemonVoiceInferenceConfig';
 import {
@@ -80,6 +79,7 @@ function throwIfErrorResponse<T extends Readonly<{
     ok: boolean;
     error?: string;
     errorCode?: string;
+    failureCause?: ActionFailureCauseV1;
 }>>(
     response: T,
 ): asserts response is Exclude<T, Readonly<{ ok: false }>> {
@@ -87,19 +87,9 @@ function throwIfErrorResponse<T extends Readonly<{
         throw createDaemonVoiceInferenceClientError(
             (response.errorCode ?? 'internal_error') as Parameters<typeof createDaemonVoiceInferenceClientError>[0],
             response.error ?? 'daemon_voice_inference_error',
+            response.failureCause,
         );
     }
-}
-
-function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
-    const totalSize = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-    const merged = new Uint8Array(totalSize);
-    let offset = 0;
-    for (const chunk of chunks) {
-        merged.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return merged;
 }
 
 function decodeBase64Bytes(value: string): Uint8Array {
@@ -148,6 +138,9 @@ export type DaemonVoiceInferenceClientDeps = Readonly<{
 export type DaemonVoiceInferenceStreamingSttTransportSelection = Readonly<{
     carrierAdapter: DaemonSpeechStreamCarrierAdapter;
     transport: DaemonSpeechStreamTransport;
+    createStreamTransport?: (control: DaemonSpeechStreamTransport & DaemonSpeechStreamControlTransport) => DaemonSpeechStreamTransport;
+    close?: () => Promise<void>;
+    closed?: boolean;
 }>;
 
 export type DaemonVoiceInferenceStreamingSttTransportFactoryInput = Readonly<{
@@ -155,7 +148,8 @@ export type DaemonVoiceInferenceStreamingSttTransportFactoryInput = Readonly<{
     machineTarget: DaemonVoiceInferenceMachineTarget;
     requestId: string;
     signal: AbortSignal | null;
-    compatibilityTransport: DaemonSpeechStreamTransport;
+    callSignal?: AbortSignal;
+    compatibilityTransport: DaemonSpeechStreamTransport & DaemonSpeechStreamControlTransport;
 }>;
 
 export type DaemonSegmentedTtsSegment = Readonly<{
@@ -196,6 +190,11 @@ export const VOICE_MODEL_INSTALL_RPC_TIMEOUT_MS = 30 * 60_000;
 
 export class DaemonVoiceInferenceClient {
     private readonly deps: DaemonVoiceInferenceClientDeps;
+    private streamingSttCall: Readonly<{
+        signal: AbortSignal;
+        machineId: string;
+        admission: ReturnType<DaemonVoiceInferenceClient['prepareStreamingSttTransport']>;
+    }> | null = null;
 
     constructor(deps?: Partial<DaemonVoiceInferenceClientDeps>) {
         this.deps = {
@@ -282,7 +281,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsListResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
                 signal,
                 payload: {},
             }),
@@ -295,15 +294,18 @@ export class DaemonVoiceInferenceClient {
         packIds?: readonly string[] | null,
         scope?: DaemonVoiceInferenceModelMachineScope,
         signal?: AbortSignal,
+        waitForInstallChange?: readonly DaemonVoiceInferenceInstallObservation[],
     ): Promise<readonly DaemonVoiceInferenceModelStatus[]> {
         const machineId = await this.resolveMachineId(scope);
         const response = parseSchema(
             DaemonVoiceInferenceModelsStatusResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
                 signal,
-                payload: packIds && packIds.length > 0 ? { packIds } : {},
+                ...(waitForInstallChange ? { timeoutMs: null } : {}),
+                payload: waitForInstallChange ? { waitForInstallChange }
+                    : packIds && packIds.length > 0 ? { packIds } : {},
             }),
         );
         throwIfErrorResponse(response);
@@ -320,7 +322,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsInstallResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
                 payload: { packId: params.packId },
                 // The declared deadline is what the daemon aborts the install on,
                 // so the ordinary short RPC default would kill a legitimate
@@ -343,7 +345,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT,
                 signal,
                 payload: input,
             }),
@@ -358,124 +360,12 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsRemoveResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE,
                 signal,
                 payload: { packId },
             }),
         );
         throwIfErrorResponse(response);
-    }
-
-    async synthesizeText(params: Readonly<{
-        sessionId?: string | null;
-        text: string;
-        packId: string | null;
-        voiceId: string | null;
-        speed: number | null;
-        output: DaemonVoiceInferenceAudioOutput;
-        signal?: AbortSignal | null;
-    }>): Promise<Readonly<{ bytes: Uint8Array; output: DaemonVoiceInferenceAudioOutput }>> {
-        const cleanupRpc = this.captureCleanupRpc();
-        const machineTarget = await this.resolveMachineTarget();
-        const requestId = this.deps.createRequestId();
-        const diagnostics = this.deps.resolveDiagnosticsCaptureContext({
-            sessionId: params.sessionId,
-            direction: 'tts_output',
-            durationMs: null,
-        });
-        const cancelRequest = async () => {
-            try {
-                await cleanupRpc({
-                    machineId: machineTarget.machineId,
-                    method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CANCEL,
-                    payload: { requestId },
-                });
-            } catch {
-                // best effort
-            }
-        };
-        const abortListener = () => {
-            void cancelRequest();
-        };
-        params.signal?.addEventListener('abort', abortListener, { once: true });
-
-        try {
-            const synthesizeResponse = parseSchema<DaemonVoiceInferenceTtsSynthesizeResponse>(
-                DaemonVoiceInferenceTtsSynthesizeResponseSchema,
-                await this.deps.machineRpcWithServerScope({
-                    machineId: machineTarget.machineId,
-                    method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE,
-                    payload: {
-                        requestId,
-                        text: params.text,
-                        packId: params.packId,
-                        voiceId: params.voiceId,
-                        speed: params.speed,
-                        output: params.output,
-                        ...(diagnostics ? { diagnostics } : {}),
-                    },
-                    // Thread the D12 abort signal so barge-in/cancel terminates the in-flight
-                    // synthesis RPC immediately; the explicit tts.cancel above remains the
-                    // daemon-side terminator.
-                    ...(params.signal ? { signal: params.signal } : {}),
-                }),
-            );
-            throwIfErrorResponse(synthesizeResponse);
-
-            const chunks: Uint8Array[] = [];
-            const downloadResult = await downloadInChunks({
-                init: async () => ({
-                    success: true,
-                    downloadId: synthesizeResponse.downloadId,
-                    chunkSizeBytes: synthesizeResponse.chunkSizeBytes,
-                    sizeBytes: synthesizeResponse.sizeBytes,
-                }),
-                readChunk: async ({ downloadId, index }) =>
-                    parseSchema(
-                        DaemonVoiceInferenceTtsChunkResponseSchema,
-                        await this.deps.machineRpcWithServerScope({
-                            machineId: machineTarget.machineId,
-                            method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_CHUNK,
-                            ...(params.signal ? { signal: params.signal } : {}),
-                            payload: { downloadId, index },
-                        }),
-                    ),
-                finalize: async ({ downloadId }) =>
-                    parseSchema(
-                        DaemonVoiceInferenceTtsFinalizeResponseSchema,
-                        await this.deps.machineRpcWithServerScope({
-                            machineId: machineTarget.machineId,
-                            method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_FINALIZE,
-                            ...(params.signal ? { signal: params.signal } : {}),
-                            payload: { downloadId },
-                        }),
-                    ),
-                abort: async ({ downloadId }) =>
-                    parseSchema(
-                        DaemonVoiceInferenceTtsAbortResponseSchema,
-                        await cleanupRpc({
-                            machineId: machineTarget.machineId,
-                            method: RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_ABORT,
-                            payload: { downloadId },
-                        }),
-                    ),
-                writeBytes: async (bytes) => {
-                    chunks.push(bytes);
-                },
-                signal: params.signal ?? null,
-            });
-
-            if (!downloadResult.ok) {
-                throw createDaemonVoiceInferenceClientError('download_failed', downloadResult.error);
-            }
-
-            return {
-                bytes: concatBytes(chunks),
-                output: synthesizeResponse.output,
-            };
-        } finally {
-            params.signal?.removeEventListener('abort', abortListener);
-        }
     }
 
     async startSegmentedTts(params: Readonly<{
@@ -496,6 +386,9 @@ export class DaemonVoiceInferenceClient {
             direction: 'tts_output',
             durationMs: null,
         });
+        if (daemonSpeechStreamDiagnostics.isLatencyObserved()) {
+            daemonSpeechStreamDiagnostics.recordLatency({ phase: 'tts_request_sent', requestId, sessionId: params.sessionId ?? null });
+        }
         const started = parseSchema(
             DaemonVoiceInferenceTtsStreamStartResponseSchema,
             await this.deps.machineRpcWithServerScope({
@@ -764,11 +657,35 @@ export class DaemonVoiceInferenceClient {
         packId: string | null;
         language: string | null;
         signal?: AbortSignal | null;
+        /** Capture admission lifetime shared by the utterances of one call. */
+        callSignal?: AbortSignal;
     }>): Promise<DaemonSpeechStreamSender> {
-        const cleanupRpc = this.captureCleanupRpc();
+        const callSignal = params.callSignal;
+        if (callSignal?.aborted) throw createDaemonVoiceInferenceClientError('cancelled');
         const machineTarget = await this.resolveMachineTarget();
-        const requestId = this.deps.createRequestId();
-        const rpcSignal = params.signal ?? null;
+        const compatibilityTransport = this.createStreamingSttControlTransport(machineTarget, params.signal ?? null);
+        const previous = this.streamingSttCall;
+        const reusableCall = callSignal && previous?.signal === callSignal && previous.machineId === machineTarget.machineId
+            ? previous : null;
+        const previousAdmission = reusableCall ? await reusableCall.admission : null;
+        let admission: ReturnType<DaemonVoiceInferenceClient['prepareStreamingSttTransport']>;
+        if (reusableCall && !previousAdmission?.selectedTransport?.closed) {
+            admission = reusableCall.admission;
+        } else {
+            // A changed Machine must not wait for an old grant or cleanup response.
+            // Retire that selection when its admission settles; its call signal
+            // still owns cancellation while the new target admits independently.
+            if (previous) void previous.admission.then(value => value.selectedTransport?.close?.()).catch(() => undefined);
+            admission = this.prepareStreamingSttTransport(params, machineTarget, compatibilityTransport);
+            if (callSignal) {
+                const call = { signal: callSignal, machineId: machineTarget.machineId, admission };
+                this.streamingSttCall = call;
+                void admission.catch(() => {
+                    if (this.streamingSttCall === call) this.streamingSttCall = null;
+                });
+            }
+        }
+        const { requestId, selectedTransport, transport } = await admission;
         const diagnostics = params.sessionId
             ? this.deps.resolveDiagnosticsCaptureContext({
                 sessionId: params.sessionId,
@@ -776,21 +693,46 @@ export class DaemonVoiceInferenceClient {
                 durationMs: null,
             })
             : undefined;
+        return createDaemonSpeechStreamSender({
+            requestId,
+            sessionId: params.sessionId,
+            packId: params.packId,
+            language: params.language,
+            ...(diagnostics ? { diagnostics } : {}),
+            carrierAdapter: selectedTransport?.carrierAdapter ?? createDaemonSpeechStreamRpcCompatibilityCarrierAdapter(),
+            transport: (callSignal ? selectedTransport?.createStreamTransport?.(compatibilityTransport) : undefined)
+                ?? selectedTransport?.transport ?? compatibilityTransport,
+            transportKind: transport,
+        });
+    }
+
+    private createStreamingSttControlTransport(machineTarget: DaemonVoiceInferenceMachineTarget, rpcSignal: AbortSignal | null) {
+        const cleanupRpc = this.captureCleanupRpc();
         const callChunk = createOrderedMachineRpcCaller(this.deps.machineRpcWithServerScope);
-        const compatibilityTransport: DaemonSpeechStreamTransport = {
+        // The start reply carries the stream key; its privacy is the Machine RPC
+        // owner's content decision for this exact call, reported with the reply.
+        const startWithContentMode = async (payload: DaemonVoiceInferenceSttStreamStartRequest) => {
+            let contentMode: 'plain' | 'e2ee' | null = null;
+            const response = parseSchema(
+                DaemonVoiceInferenceSttStreamStartResponseSchema,
+                await this.deps.machineRpcWithServerScope({
+                    machineId: machineTarget.machineId,
+                    method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START,
+                    payload,
+                    onContentMode: (mode) => { contentMode = mode; },
+                    // Capture retirement still needs this reply's stream key.
+                    // The controller cancels the admitted stream after start
+                    // settles; aborting the reply would strand that admission.
+                }),
+            );
+            return { response, contentMode };
+        };
+        const compatibilityTransport: DaemonSpeechStreamTransport & DaemonSpeechStreamControlTransport = {
             // Reuse packet coalescing under the compatibility consumer's existing
             // Base64 schema bound; capture callbacks need not each occupy a packet.
             maxPcm16ChunkBytes: Math.floor(DAEMON_VOICE_INFERENCE_STT_STREAM_CHUNK_BASE64_MAX_LENGTH / 4) * 3,
-            start: async (payload) =>
-                parseSchema(
-                    DaemonVoiceInferenceSttStreamStartResponseSchema,
-                    await this.deps.machineRpcWithServerScope({
-                        machineId: machineTarget.machineId,
-                        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START,
-                        payload,
-                        ...(rpcSignal ? { signal: rpcSignal } : {}),
-                    }),
-                ),
+            startWithContentMode,
+            start: async (payload) => (await startWithContentMode(payload)).response,
             chunk: async (payload) =>
                 this.sendCompatibilityStreamingSttChunk(machineTarget.machineId, payload, rpcSignal, callChunk),
             finish: async (payload) =>
@@ -820,11 +762,21 @@ export class DaemonVoiceInferenceClient {
                     : response;
             },
         };
+        return compatibilityTransport;
+    }
+
+    private async prepareStreamingSttTransport(
+        params: Readonly<{ sessionId?: string | null; signal?: AbortSignal | null; callSignal?: AbortSignal }>,
+        machineTarget: DaemonVoiceInferenceMachineTarget,
+        compatibilityTransport: DaemonSpeechStreamTransport & DaemonSpeechStreamControlTransport,
+    ) {
+        const requestId = this.deps.createRequestId();
         const selectedTransport = await this.deps.createStreamingSttTransport({
             sessionId: params.sessionId ?? null,
             machineTarget,
             requestId,
-            signal: rpcSignal,
+            signal: params.callSignal ?? params.signal ?? null,
+            ...(params.callSignal ? { callSignal: params.callSignal } : {}),
             compatibilityTransport,
         });
         if (!selectedTransport && !this.deps.allowStreamingSttJsonRpcCompatibility()) {
@@ -844,15 +796,7 @@ export class DaemonVoiceInferenceClient {
             machineId: machineTarget.machineId,
             transport,
         });
-        return createDaemonSpeechStreamSender({
-            requestId,
-            packId: params.packId,
-            language: params.language,
-            ...(diagnostics ? { diagnostics } : {}),
-            carrierAdapter: selectedTransport?.carrierAdapter ?? createDaemonSpeechStreamRpcCompatibilityCarrierAdapter(),
-            transport: selectedTransport?.transport ?? compatibilityTransport,
-            transportKind: transport,
-        });
+        return { requestId, selectedTransport, transport } as const;
     }
 
     private async sendCompatibilityStreamingSttChunk(

@@ -2,9 +2,11 @@ import * as React from 'react';
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { act } from 'react-test-renderer';
 import { storage } from '@/sync/domains/state/storageStore';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { removeServerProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -15,6 +17,8 @@ const routerMock = vi.hoisted(() => ({
   width: 390,
   current: null as ReturnType<typeof import('@/dev/testkit/mocks/router').createExpoRouterMock> | null,
 }));
+// The recycler is a renderer/platform boundary: this substitute draws every row it is given.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock());
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({
@@ -49,7 +53,12 @@ vi.mock('@/track/tracking', () => ({ tracking: null }));
 const initialState = storage.getState();
 
 describe('InboxView focused item on a phone', () => {
-  beforeEach(() => {
+  let previousServerId = '';
+  let homeId = '';
+  beforeEach(async () => {
+    // The Inbox belongs to a signed-in Home; a build without a default Home has none until one is added.
+    previousServerId = getActiveServerSnapshot().serverId;
+    homeId = (await upsertAndActivateServer({ serverUrl: 'https://inbox-focused-item.test' })).id;
     routerMock.width = 390;
     routerMock.current?.spies.replace.mockClear();
     routerMock.current?.resetParams();
@@ -63,9 +72,11 @@ describe('InboxView focused item on a phone', () => {
       },
     });
   });
-  afterEach(() => {
+  afterEach(async () => {
     standardCleanup();
     storage.setState(initialState, true);
+    if (previousServerId) await setActiveServerId(previousServerId);
+    await removeServerProfile(homeId);
   });
 
   it('opens a linked item on its own page, as a phone row does, instead of stopping at the list', async () => {
@@ -90,7 +101,7 @@ describe('InboxView focused item on a phone', () => {
 
   it('opens the full Inbox from its popover through the real workspace route body and renders its tabs', async () => {
     routerMock.width = 1200;
-    const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+    const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
     const { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
     const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
@@ -184,13 +195,14 @@ describe('InboxView focused item on a phone', () => {
 
   it('classifies a linked notice into Updates and retains that view when its owner resolves it', async () => {
     routerMock.width = 1200;
-    const { createUsageNoticeArtifactFixture } = await import('@/dev/testkit/fixtures/usageNoticeFixtures');
-    const notice = createUsageNoticeArtifactFixture();
-    storage.setState({ artifacts: { [notice.id]: notice } });
+    // A generic notice: an open usage notice has no row to classify, and its links open its own page.
+    const { createAccountNoticeArtifactFixture } = await import('@/dev/testkit/fixtures/usageNoticeFixtures');
+    const notice = createAccountNoticeArtifactFixture();
+    seedAdmittedArtifactRows([notice], storage);
     const { InboxView } = await import('./InboxView');
     const screen = await renderScreen(<InboxView focusedItem={{ kind: 'notice', serverId: getActiveServerSnapshot().serverId, id: notice.id }} />);
     expect(screen.findHostByTestId('inbox.view:updates')?.props.accessibilityState.selected).toBe(true);
-    await act(async () => storage.setState({ artifacts: {} }));
+    await act(async () => seedAdmittedArtifactRows([], storage));
     expect(screen.findHostByTestId('inbox.view:updates')?.props.accessibilityState.selected).toBe(true);
     await screen.update(<InboxView key="remounted" focusedItem={{ kind: 'notice', serverId: getActiveServerSnapshot().serverId, id: notice.id }} />);
     expect(screen.findHostByTestId('inbox.view:updates')?.props.accessibilityState.selected).toBe(true);

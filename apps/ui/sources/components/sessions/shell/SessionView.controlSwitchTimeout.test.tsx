@@ -3,7 +3,8 @@ import * as React from 'react';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act } from 'react-test-renderer';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema, SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -70,9 +71,9 @@ vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
   Octicons: 'Octicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () => (
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 0, bottom: 0, left: 0, right: 0 })
+));
 
 const themeColors = {
   text: '#000',
@@ -161,9 +162,22 @@ vi.mock('@/components/sessions/panes/useRegisterSessionPaneDriver', () => ({
 vi.mock('@/components/sessions/panes/url/useSessionPaneUrlSync', () => ({
   useSessionPaneUrlSync: () => {},
 }));
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-  ChatHeaderView: () => null,
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+  SessionPaneHeader: () => null,
 }));
+// The Session's control banner stands in the composer seat (owner 2026-11-11); its props are the control contract.
+const sessionChatFooterPropsSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/components/sessions/transcript/ChatFooter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/transcript/ChatFooter')>();
+  const React = await import('react');
+  return {
+    ...actual,
+    SessionChatFooter: (props: React.ComponentProps<typeof actual.SessionChatFooter>) => {
+      sessionChatFooterPropsSpy(props);
+      return React.createElement(actual.SessionChatFooter, props);
+    },
+  };
+});
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
   ChatList: (props: any) => {
     chatListPropsSpy(props);
@@ -179,9 +193,7 @@ vi.mock('@/components/ui/forms/Deferred', () => ({
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
   SessionHeaderActionMenu: () => null,
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-  VoiceSurface: () => null,
-}));
+
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
   AttachmentFilePicker: () => null,
 }));
@@ -334,12 +346,13 @@ describe('SessionView (control switch timeout)', () => {
   }
 
   function getChatListProps() {
-    const calls = chatListPropsSpy.mock.calls;
-    const chatListProps = calls[calls.length - 1]?.[0];
-    if (!chatListProps) {
-      throw new Error('Expected ChatList props to be captured');
+    // The control-switch contract is the Session control banner's (composer seat), no longer the transcript's.
+    const calls = sessionChatFooterPropsSpy.mock.calls;
+    const footerProps = calls[calls.length - 1]?.[0];
+    if (!footerProps) {
+      throw new Error('Expected SessionChatFooter props to be captured');
     }
-    return chatListProps;
+    return footerProps;
   }
 
   function getAgentInputProps() {
@@ -368,6 +381,19 @@ describe('SessionView (control switch timeout)', () => {
       throw new Error(`Expected WarningActionBanner props for ${testID}`);
     }
     return props;
+  }
+
+  function findStatusBadge(key: string) {
+    return getAgentInputProps().statusBadges?.find((item: { key?: string }) => item.key === key);
+  }
+
+  function getBannerHideAction(testID: string) {
+    const action = getWarningActionBannerPropsByTestId(testID).secondaryActions
+      ?.find((candidate: { testID?: string }) => candidate.testID === `${testID}-hide`);
+    if (!action) {
+      throw new Error(`Expected a Hide action on ${testID}`);
+    }
+    return action;
   }
 
   function getUsageLimitStatusBadge() {
@@ -432,6 +458,10 @@ describe('SessionView (control switch timeout)', () => {
     });
   }
 
+  beforeEach(() => {
+    sessionChatFooterPropsSpy.mockReset();
+  });
+
   beforeEach(async () => {
     (globalThis as { __DEV__?: boolean }).__DEV__ = false;
     resetSession();
@@ -488,6 +518,21 @@ describe('SessionView (control switch timeout)', () => {
 
     expect(getChatListProps().controlSwitchTo).toBeNull();
     expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'errors.failedToSwitchControl');
+  });
+
+  it('explains why the Account refused switching remote control', async () => {
+    const screen = await renderSessionView();
+    await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
+      actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.control.switch': { disabledSurfaces: ['ui'] } } }),
+    } }));
+    await act(async () => getChatListProps().onRequestSwitchToRemote());
+
+    await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(
+      'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+    ));
+    expect(getChatListProps().controlSwitchTo).toBeNull();
+    expect(switchReply).not.toHaveBeenCalled();
+    await screen.unmount();
   });
 
   it('cancels a retained hidden Session observation and permits switching again when presented', async () => {
@@ -618,15 +663,12 @@ describe('SessionView (control switch timeout)', () => {
 
     const screen = await renderSessionView();
 
+    // One message per state: the expanded banner speaks alone and carries its own Hide.
     expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
-    const expandedBadge = getUsageLimitStatusBadge();
-    expect(expandedBadge).toEqual(expect.objectContaining({
-      testID: 'session-usageLimit-status-badge',
-      onPress: expect.any(Function),
-    }));
+    expect(findStatusBadge('usage-limit-recovery')).toBeUndefined();
 
     await act(async () => {
-      expandedBadge.onPress();
+      getBannerHideAction('session-usageLimit-recovery').onPress();
     });
     await flushHookEffects({ cycles: 1, turns: 1 });
 
@@ -634,6 +676,7 @@ describe('SessionView (control switch timeout)', () => {
     const collapsedBadge = getUsageLimitStatusBadge();
     expect(collapsedBadge).toEqual(expect.objectContaining({
       testID: 'session-usageLimit-status-badge',
+      accessibilityState: { expanded: false },
       onPress: expect.any(Function),
     }));
 
@@ -643,11 +686,49 @@ describe('SessionView (control switch timeout)', () => {
     await flushHookEffects({ cycles: 1, turns: 1 });
 
     expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
+    expect(findStatusBadge('usage-limit-recovery')).toBeUndefined();
 
     await screen.unmount();
   });
 
-  it('shows stale runner banner and badge, collapses through the badge, and clears after successful restart', async () => {
+  it('says an outdated CLI as a status-row chip that opens its notice above the composer, never a transcript pill (owner 11-16)', async () => {
+    resetSession({
+      active: true,
+      metadata: { path: '/tmp', homeDir: '/tmp', host: 'test-home', machineId: 'm1', flavor: 'claude', version: '0.0.1' },
+    });
+
+    const screen = await renderSessionView();
+
+    expect(screen.findByTestId('session-view-cli-warning')).toBeNull();
+    expect(screen.findByTestId('session-cliVersion-notice')).toBeNull();
+    const chip = findStatusBadge('cli-version-outdated');
+    expect(chip).toEqual(expect.objectContaining({ testID: 'session-cliVersion-status-badge', tone: 'warning', onPress: expect.any(Function) }));
+
+    await act(async () => {
+      chip.onPress();
+    });
+    await flushHookEffects({ cycles: 1, turns: 1 });
+
+    expect(screen.findByTestId('session-cliVersion-notice')).toBeTruthy();
+    expect(findStatusBadge('cli-version-outdated')).toEqual(expect.objectContaining({ accessibilityState: { expanded: true } }));
+    // One presentation per state (owner 11-16 F3): Session Info's words and its command to copy.
+    const notice = getWarningActionBannerPropsByTestId('session-cliVersion-notice');
+    expect(notice.title).toBe('sessionPages.info.cliNoticeTitle');
+    expect(notice.body).toBe('sessionPages.info.cliNoticeReason');
+    // WarningActionBanner draws its primary action only with a label, handler and test id.
+    expect(notice).toEqual(expect.objectContaining({ actionLabel: 'common.copy', actionTestID: expect.any(String), onActionPress: expect.any(Function) }));
+
+    await act(async () => {
+      getBannerHideAction('session-cliVersion-notice').onPress();
+    });
+    await flushHookEffects({ cycles: 1, turns: 1 });
+    expect(screen.findByTestId('session-cliVersion-notice')).toBeNull();
+    expect(findStatusBadge('cli-version-outdated')).toBeTruthy();
+
+    await screen.unmount();
+  });
+
+  it('shows the stale runner banner or its badge, one at a time, and clears after successful restart', async () => {
     resetSession({
       active: true,
       metadata: buildStaleRunnerMetadata(),
@@ -661,6 +742,14 @@ describe('SessionView (control switch timeout)', () => {
     const screen = await renderSessionView();
 
     expect(screen.findByTestId('session-staleRunner-version')).toBeTruthy();
+    expect(findStatusBadge('stale-session-runner')).toBeUndefined();
+
+    await act(async () => {
+      getBannerHideAction('session-staleRunner-version').onPress();
+    });
+    await flushHookEffects({ cycles: 1, turns: 1 });
+
+    expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
     expect(getStaleRunnerStatusBadge()).toEqual(expect.objectContaining({
       key: 'stale-session-runner',
       testID: 'session-staleRunner-status-badge',
@@ -671,13 +760,7 @@ describe('SessionView (control switch timeout)', () => {
       getStaleRunnerStatusBadge().onPress();
     });
     await flushHookEffects({ cycles: 1, turns: 1 });
-
-    expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
-
-    await act(async () => {
-      getStaleRunnerStatusBadge().onPress();
-    });
-    await flushHookEffects({ cycles: 1, turns: 1 });
+    expect(findStatusBadge('stale-session-runner')).toBeUndefined();
 
     const staleRunnerBanner = getWarningActionBannerPropsByTestId('session-staleRunner-version');
     await act(async () => {
@@ -803,6 +886,13 @@ describe('SessionView (control switch timeout)', () => {
     });
 
     const screen = await renderSessionView();
+    // Badges stand in for collapsed banners only.
+    for (const bannerTestID of ['session-usageLimit-recovery', 'session-staleRunner-version']) {
+      await act(async () => {
+        getBannerHideAction(bannerTestID).onPress();
+      });
+      await flushHookEffects({ cycles: 1, turns: 1 });
+    }
     const badgeKeys = getAgentInputProps().statusBadges?.map((badge: { key: string }) => badge.key);
 
     expect(badgeKeys).toEqual(expect.arrayContaining(['usage-limit-recovery', 'stale-session-runner']));
@@ -816,7 +906,7 @@ describe('SessionView (control switch timeout)', () => {
     const futureResetAtMs = Date.now() + 60_000;
     sessionUsageLimitWaitResumeEnableSpy.mockResolvedValueOnce({
       ok: false,
-      error: 'temporary control failure',
+      errorCode: 'session_unreachable',
     });
     resetSession({
       latestTurnStatus: 'failed' as any,
@@ -838,33 +928,34 @@ describe('SessionView (control switch timeout)', () => {
     });
 
     const screen = await renderSessionView();
+    await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
+      usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' },
+    } }));
     if (disabled) {
       await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
         actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.usageLimit.waitResume.enable': { disabledSurfaces: ['ui'] } } }),
       } }));
     }
     expect(getWarningActionBannerProps().actionTestID).toBe('session-usageLimit-recovery-enable');
-    expect(getAgentInputProps().statusBadges).toContainEqual(expect.objectContaining({
-      key: 'usage-limit-recovery',
-      label: 'session.usageLimitRecovery.status.ready',
-    }));
 
     await act(async () => {
       await getWarningActionBannerProps().onActionPress();
     });
     await flushHookEffects({ cycles: 1, turns: 1 });
 
-    if (disabled) expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
-    else expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(expect.objectContaining({
-      // The recovery is armed for this exact failure (agent, turn, occurrence and reset).
-      sessionId: 's1', issueFingerprint: `usage-limit:unknown-agent:unknown-turn:1700000000000:${futureResetAtMs}`,
-    }));
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'errors.operationFailed', undefined);
+    if (disabled) {
+      expect(sessionUsageLimitWaitResumeEnableSpy).not.toHaveBeenCalled();
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.usageLimitRecovery.operationErrors.unsupported', undefined);
+    } else {
+      expect(sessionUsageLimitWaitResumeEnableSpy).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 's1',
+        issueFingerprint: `usage-limit:unknown-agent:unknown-turn:1700000000000:${futureResetAtMs}`,
+        // A true value would overwrite a newer Account preference at the runner.
+        remember: false,
+      }));
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.usageLimitRecovery.operationErrors.session_unreachable', undefined);
+    }
     expect(getWarningActionBannerProps().actionTestID).toBe('session-usageLimit-recovery-enable');
-    expect(getAgentInputProps().statusBadges).toContainEqual(expect.objectContaining({
-      key: 'usage-limit-recovery',
-      label: 'session.usageLimitRecovery.status.ready',
-    }));
 
     await screen.unmount();
   });
@@ -929,10 +1020,6 @@ describe('SessionView (control switch timeout)', () => {
     const screen = await renderSessionView();
 
     expect(getWarningActionBannerProps().actionTestID).toBe('session-usageLimit-recovery-enable');
-    expect(getAgentInputProps().statusBadges).toContainEqual(expect.objectContaining({
-      key: 'usage-limit-recovery',
-      label: 'session.usageLimitRecovery.status.ready',
-    }));
 
     await screen.unmount();
   });

@@ -15,7 +15,8 @@ import {
   type PluginTargetActivationFact,
   type PluginTargetActivationIntrospectionSnapshot,
 } from './targetActivationFacts';
-import type { PluginContributionIntrospectionCandidate } from './types';
+import type { PluginContributionIntrospectionCandidate, PluginContributionRuntimeFacts } from './types';
+import { isPluginAdmissionExclusion } from '../registry/normalize/admission';
 
 export type PluginCatalogEntryIntrospectionSnapshot = Readonly<{
   pluginId: PluginCatalogEntry['pluginId'];
@@ -33,37 +34,109 @@ export type PluginCatalogEntryIntrospectionSnapshot = Readonly<{
   diagnostics: PluginCatalogEntry['contributionIntrospection']['diagnostics'];
 }>;
 
-export function projectPluginCatalogEntrySnapshot(
+type CatalogPluginRuntimeIntrospection = {
+  factsByQualifiedId: Map<string, PluginContributionRuntimeFacts>;
+  runtimeDiagnostics: PluginDiagnosticRecordV1[];
+  additionalDiagnostics: PluginDiagnosticRecordV1[];
+};
+
+function indexCatalogRuntimeIntrospection(
+  runtimeSnapshot: PluginTargetActivationIntrospectionSnapshot | undefined,
+  additionalDiagnosticRecords: readonly PluginDiagnosticRecordV1[],
+): ReadonlyMap<string, CatalogPluginRuntimeIntrospection> {
+  const byPluginId = new Map<string, CatalogPluginRuntimeIntrospection>();
+  function forPlugin(pluginId: string): CatalogPluginRuntimeIntrospection {
+    const current = byPluginId.get(pluginId);
+    if (current) return current;
+    const slice: CatalogPluginRuntimeIntrospection = {
+      factsByQualifiedId: new Map(), runtimeDiagnostics: [], additionalDiagnostics: [],
+    };
+    byPluginId.set(pluginId, slice);
+    return slice;
+  }
+
+  for (const [qualifiedId, facts] of runtimeSnapshot?.runtimeFactsByQualifiedId ?? []) {
+    // buildPluginContributionIntrospectionQualifiedId puts the Plugin ID before the first slash.
+    const separator = qualifiedId.indexOf('/');
+    if (separator >= 0) forPlugin(qualifiedId.slice(0, separator)).factsByQualifiedId.set(qualifiedId, facts);
+  }
+  for (const diagnostic of runtimeSnapshot?.diagnosticRecords ?? []) {
+    forPlugin(diagnostic.plugin.id).runtimeDiagnostics.push(diagnostic);
+  }
+  for (const diagnostic of additionalDiagnosticRecords) {
+    forPlugin(diagnostic.plugin.id).additionalDiagnostics.push(diagnostic);
+  }
+  return byPluginId;
+}
+
+function projectCatalogEntryContributions(
   entry: PluginCatalogEntry,
-  runtimeSnapshot?: PluginTargetActivationIntrospectionSnapshot,
-  additionalDiagnosticRecords: readonly PluginDiagnosticRecordV1[] = [],
-): PluginCatalogEntryIntrospectionSnapshot {
-  const contributionRuntimeFacts = runtimeSnapshot
-    ? new Map([...runtimeSnapshot.runtimeFactsByQualifiedId].filter(([qualifiedId]) => (
-        qualifiedId.startsWith(`${entry.pluginId}/`)
-      )))
-    : undefined;
-  const runtimeDiagnostics = runtimeSnapshot?.diagnosticRecords.filter((diagnostic) => (
-    diagnostic.plugin.id === entry.pluginId
-  )) ?? [];
-  const entryAdditionalDiagnostics = additionalDiagnosticRecords.filter((diagnostic) => (
-    diagnostic.plugin.id === entry.pluginId
-  ));
-  const contributions = runtimeSnapshot || entryAdditionalDiagnostics.length > 0
+  runtimeGeneration: number | undefined,
+  runtime: CatalogPluginRuntimeIntrospection | undefined,
+  candidates?: readonly PluginContributionIntrospectionCandidate[],
+): PluginCatalogEntry['contributionIntrospection'] {
+  let contributionRuntimeFacts = runtime?.factsByQualifiedId;
+  if (!entry.enabled) {
+    const unavailableFacts = new Map(contributionRuntimeFacts);
+    const reason = entry.unavailableCode || entry.compatibility.status === 'load_error'
+      ? 'Plugin unavailable' : 'Plugin disabled';
+    for (const contribution of entry.contributionIntrospection.contributions) {
+      unavailableFacts.set(contribution.contribution.qualifiedId, {
+        registration: contribution.registration.requirement === 'required'
+          ? { requirement: 'required', state: 'unavailable', reason }
+          : { requirement: 'notRequired', state: 'notRequired' },
+        activation: contribution.registration.requirement === 'required'
+          ? { state: 'unavailable', reason }
+          : { state: 'notRequired' },
+        projection: { state: 'unavailable', reason },
+      });
+    }
+    contributionRuntimeFacts = unavailableFacts;
+  }
+  const runtimeDiagnostics = runtime?.runtimeDiagnostics ?? [];
+  const entryAdditionalDiagnostics = runtime?.additionalDiagnostics ?? [];
+  const unavailabilityDiagnostics = entry.unavailableCode && ![
+    ...entry.contributionIntrospection.diagnostics, ...runtimeDiagnostics, ...entryAdditionalDiagnostics,
+  ].some(({ data }) => (
+    data.code === 'plugin_runtime_capability_missing'
+    && typeof data.details === 'object' && data.details !== null && !Array.isArray(data.details)
+    && data.details.reason === entry.unavailableCode
+  ))
+    ? projectPluginCompatibilityDiagnostics({
+        diagnostics: [{
+          code: 'plugin_runtime_capability_missing',
+          message: 'Plugin unavailable',
+          details: { reason: entry.unavailableCode,
+            ...(entry.unavailableCause ? { failureCause: entry.unavailableCause } : {}),
+            ...(entry.unavailableRequestId ? { requestId: entry.unavailableRequestId } : {}),
+          },
+        }],
+        plugin: { id: entry.pluginId, version: entry.version, source: mapPluginSourceToDiagnosticSource(entry.source) },
+        defaultStage: 'normalization', host: 'daemon', platform: process.platform, occurredAtMs: 0,
+      })
+    : [];
+  return !entry.enabled || runtimeGeneration !== undefined || entryAdditionalDiagnostics.length > 0
     ? projectPluginContributionIntrospection({
-        generation: runtimeSnapshot?.generation ?? entry.contributionIntrospection.generation,
-        candidates: collectCatalogEntryCandidates(entry),
+        generation: runtimeGeneration ?? entry.contributionIntrospection.generation,
+        candidates: candidates ?? collectCatalogEntryCandidates(entry),
         diagnostics: [
           ...entry.contributionIntrospection.diagnostics.filter((diagnostic) => (
-            !runtimeSnapshot || diagnostic.stage !== 'activation'
+            runtimeGeneration === undefined || diagnostic.stage !== 'activation'
           )),
           ...runtimeDiagnostics,
           ...entryAdditionalDiagnostics,
+          ...unavailabilityDiagnostics,
         ],
         runtimeFactsByQualifiedId: contributionRuntimeFacts,
         progression: { merged: true },
       })
     : entry.contributionIntrospection;
+}
+
+function projectCatalogEntrySnapshot(
+  entry: PluginCatalogEntry,
+  contributions: PluginCatalogEntry['contributionIntrospection'],
+): PluginCatalogEntryIntrospectionSnapshot {
   return Object.freeze({
     pluginId: entry.pluginId,
     desiredGeneration: entry.desiredGeneration,
@@ -81,6 +154,32 @@ export function projectPluginCatalogEntrySnapshot(
   });
 }
 
+export function projectPluginCatalogEntrySnapshot(
+  entry: PluginCatalogEntry,
+  runtimeSnapshot?: PluginTargetActivationIntrospectionSnapshot,
+  additionalDiagnosticRecords: readonly PluginDiagnosticRecordV1[] = [],
+): PluginCatalogEntryIntrospectionSnapshot {
+  const runtime = runtimeSnapshot || additionalDiagnosticRecords.length > 0
+    ? indexCatalogRuntimeIntrospection(runtimeSnapshot, additionalDiagnosticRecords).get(entry.pluginId)
+    : undefined;
+  const contributions = projectCatalogEntryContributions(entry, runtimeSnapshot?.generation, runtime);
+  return projectCatalogEntrySnapshot(entry, contributions);
+}
+
+export type PluginCatalogEntrySummarySnapshot = Omit<PluginCatalogEntryIntrospectionSnapshot, 'contributions'>;
+
+/** The listing projection: the same entry without per-contribution introspection, which a plugin list never shows. */
+export function projectPluginCatalogEntrySummary(entry: PluginCatalogEntry): PluginCatalogEntrySummarySnapshot {
+  const { contributions: _contributions, ...summary } = projectPluginCatalogEntrySnapshot(entry);
+  return Object.freeze(summary);
+}
+
+export type PluginListDisplay = 'summary' | 'full';
+
+export function projectPluginListDisplay(entries: readonly PluginCatalogEntry[], display: PluginListDisplay) {
+  return display === 'summary' ? entries.map(projectPluginCatalogEntrySummary) : entries.map(entry => projectPluginCatalogEntrySnapshot(entry));
+}
+
 function projectAttributedCatalogDiagnostics(params: Readonly<{
   entries: readonly PluginCatalogEntry[];
   diagnosticsByPluginId: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
@@ -91,6 +190,7 @@ function projectAttributedCatalogDiagnostics(params: Readonly<{
   for (const pluginId of Object.keys(params.diagnosticsByPluginId).sort()) {
     const diagnostics = (params.diagnosticsByPluginId[pluginId] ?? []).filter((diagnostic) => (
       diagnostic.contribution !== undefined
+      || isPluginAdmissionExclusion(diagnostic)
     ));
     if (diagnostics.length === 0) continue;
     const entry = entriesByPluginId.get(pluginId);
@@ -147,23 +247,29 @@ function collectCatalogEntryCandidates(entry: PluginCatalogEntry): readonly Plug
   });
 }
 
-export function resolveInstalledCatalogTargetActivationSnapshot(params: Readonly<{
+type CatalogActivationInput = Readonly<{
   entries: readonly PluginCatalogEntry[];
   generation: number;
   targetActivationFacts: readonly PluginTargetActivationFact[];
   runtimeState: 'current' | 'disposed';
-}>): PluginTargetActivationIntrospectionSnapshot {
-  const candidates = params.entries.flatMap(collectCatalogEntryCandidates);
-  const candidatePluginIds = new Set(params.entries.map((entry) => entry.pluginId));
-  const relevantFacts = params.targetActivationFacts.filter((fact) => (
-    candidatePluginIds.has(fact.pluginId)
-  ));
+}>;
+
+function adaptCatalogEntryActivationFacts(
+  params: CatalogActivationInput,
+  candidates: readonly PluginContributionIntrospectionCandidate[],
+): PluginTargetActivationIntrospectionSnapshot {
   const plugins = params.entries.map((entry) => ({
     pluginId: entry.pluginId,
     pluginVersion: entry.version,
     source: mapPluginSourceToDiagnosticSource(entry.source),
   }));
-  return adaptTargetActivationFacts({ ...params, candidates, plugins, targetActivationFacts: relevantFacts });
+  return adaptTargetActivationFacts({ ...params, candidates, plugins });
+}
+
+export function resolveInstalledCatalogTargetActivationSnapshot(
+  params: CatalogActivationInput,
+): PluginTargetActivationIntrospectionSnapshot {
+  return adaptCatalogEntryActivationFacts(params, params.entries.flatMap(collectCatalogEntryCandidates));
 }
 
 export function joinPluginCatalogEntriesIntrospection(
@@ -171,14 +277,25 @@ export function joinPluginCatalogEntriesIntrospection(
   runtimeSnapshot?: PluginTargetActivationIntrospectionSnapshot,
   additionalDiagnosticRecords: readonly PluginDiagnosticRecordV1[] = [],
 ): readonly PluginCatalogEntry[] {
-  if (!runtimeSnapshot && additionalDiagnosticRecords.length === 0) return entries;
-  return entries.map((entry) => ({
+  return joinCatalogEntries(entries, runtimeSnapshot, additionalDiagnosticRecords);
+}
+
+function joinCatalogEntries(
+  entries: readonly PluginCatalogEntry[],
+  runtimeSnapshot: PluginTargetActivationIntrospectionSnapshot | undefined,
+  additionalDiagnosticRecords: readonly PluginDiagnosticRecordV1[],
+  candidatesByEntry?: readonly (readonly PluginContributionIntrospectionCandidate[])[],
+): readonly PluginCatalogEntry[] {
+  if (!runtimeSnapshot && additionalDiagnosticRecords.length === 0 && entries.every(entry => entry.enabled)) return entries;
+  const runtimeByPluginId = indexCatalogRuntimeIntrospection(runtimeSnapshot, additionalDiagnosticRecords);
+  return entries.map((entry, index) => ({
     ...entry,
-    contributionIntrospection: projectPluginCatalogEntrySnapshot(
+    contributionIntrospection: projectCatalogEntryContributions(
       entry,
-      runtimeSnapshot,
-      additionalDiagnosticRecords,
-    ).contributions,
+      runtimeSnapshot?.generation,
+      runtimeByPluginId.get(entry.pluginId),
+      candidatesByEntry?.[index],
+    ),
   }));
 }
 
@@ -194,7 +311,15 @@ export function joinInstalledCatalogRuntimeIntrospection(
   // A live registry derives this map on access. All rows in one synchronous
   // join consume the same fresh observation instead of rebuilding it per row.
   const currentRuntimes = runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById;
+  const diagnosticsByPluginId = runtimeRegistry?.pluginDiagnosticsByPluginId ?? {};
   const currentEntries = entries.map((entry) => {
+    const admissionDiagnostics = (diagnosticsByPluginId[entry.pluginId] ?? [])
+      .filter(isPluginAdmissionExclusion);
+    if (admissionDiagnostics.length > 0) {
+      return { ...entry, enabled: false, appliedGeneration: null,
+        compatibility: { status: 'load_error', diagnostics: admissionDiagnostics } as const,
+        diagnostics: [...entry.diagnostics, ...admissionDiagnostics] };
+    }
     const current = currentRuntimes?.get(entry.pluginId);
     const currentCatalogGeneration = current
       ? current.sourceCustody.kind === 'managed'
@@ -211,24 +336,30 @@ export function joinInstalledCatalogRuntimeIntrospection(
   });
   const attributedDiagnostics = projectAttributedCatalogDiagnostics({
     entries: currentEntries,
-    diagnosticsByPluginId: runtimeRegistry?.pluginDiagnosticsByPluginId ?? {},
+    diagnosticsByPluginId,
     occurredAtMs: Date.now(),
   });
   const targetActivationFacts = runtimeRegistry?.targetActivationFacts;
   if (runtimeRegistry?.generation === undefined || !targetActivationFacts) {
-    return joinPluginCatalogEntriesIntrospection(currentEntries, undefined, attributedDiagnostics);
+    return joinCatalogEntries(currentEntries, undefined, attributedDiagnostics);
   }
-  return joinPluginCatalogEntriesIntrospection(currentEntries, resolveInstalledCatalogTargetActivationSnapshot({
+  const candidatesByEntry = currentEntries.map(collectCatalogEntryCandidates);
+  const runtimeSnapshot = adaptCatalogEntryActivationFacts({
     entries: currentEntries,
     generation: runtimeRegistry.generation,
     targetActivationFacts,
     runtimeState: 'current',
-  }), attributedDiagnostics);
+  }, candidatesByEntry.flat());
+  return joinCatalogEntries(currentEntries, runtimeSnapshot, attributedDiagnostics, candidatesByEntry);
 }
 
 export function projectPluginCatalogEntriesSnapshot(
   entries: readonly PluginCatalogEntry[],
   runtimeSnapshot?: PluginTargetActivationIntrospectionSnapshot,
 ): readonly PluginCatalogEntryIntrospectionSnapshot[] {
-  return entries.map((entry) => projectPluginCatalogEntrySnapshot(entry, runtimeSnapshot));
+  if (!runtimeSnapshot) return entries.map(entry => projectPluginCatalogEntrySnapshot(entry));
+  const runtimeByPluginId = indexCatalogRuntimeIntrospection(runtimeSnapshot, []);
+  return entries.map(entry => projectCatalogEntrySnapshot(entry, projectCatalogEntryContributions(
+    entry, runtimeSnapshot.generation, runtimeByPluginId.get(entry.pluginId),
+  )));
 }

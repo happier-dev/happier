@@ -1,8 +1,8 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -60,6 +60,7 @@ function createTranscriptExecutor(params: Partial<TranscriptExecutorTestParams>)
   return createCliActionExecutor({
     token: 'token-1',
     sessionId: 'session-1',
+    getCurrentSessionMetadata: () => ({}),
     ctx: { encryptionKey, encryptionVariant: 'dataKey' },
     transcriptStore: createTranscriptStore({}),
     ...params,
@@ -67,9 +68,10 @@ function createTranscriptExecutor(params: Partial<TranscriptExecutorTestParams>)
 }
 
 describe('createCliActionExecutor transcript actions', () => {
-  it('releases a followed transcript through the canonical Action boundary for abort or iterator cleanup', async () => {
+  it('releases an explicitly unfollowed transcript exactly once through the Action boundary', async () => {
     const unsubscribe = vi.fn();
     const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 1000 });
+    onTestFinished(() => registry.dispose());
     const executor = createTranscriptExecutor({
       transcriptStore: createTranscriptStore({
         readAfter: async () => ({ items: [], nextCursor: 'tail', truncated: false }),
@@ -94,6 +96,7 @@ describe('createCliActionExecutor transcript actions', () => {
     }, context)).resolves.toEqual({
       ok: true,
       result: { ok: true, released: true },
+      automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
     });
     expect(unsubscribe).toHaveBeenCalledOnce();
 
@@ -103,6 +106,7 @@ describe('createCliActionExecutor transcript actions', () => {
     }, context)).resolves.toEqual({
       ok: true,
       result: { ok: true, released: false },
+      automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
     });
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
@@ -121,9 +125,11 @@ describe('createCliActionExecutor transcript actions', () => {
       truncated: false,
     }));
     const store = createTranscriptStore({ pageOlder, readAfter });
+    const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 1000 });
+    onTestFinished(() => registry.dispose());
     const executor = createTranscriptExecutor({
       transcriptStore: store,
-      transcriptFollowLeaseRegistry: createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 1000 }),
+      transcriptFollowLeaseRegistry: registry,
     });
 
     await expect(executor.execute('transcript.page', {
@@ -193,7 +199,7 @@ describe('createCliActionExecutor transcript actions', () => {
       _sessionId: string,
       _items: readonly TranscriptItem[],
     ) => ({ imported: 2, cursor: 'tail-import' }));
-    const executor = createCliActionExecutor({
+    const executor = createTranscriptExecutor({
       token: 'token-1',
       sessionId: 'session-1',
       mode: 'e2ee',
@@ -203,7 +209,7 @@ describe('createCliActionExecutor transcript actions', () => {
     } as TranscriptExecutorTestParams);
 
     const page = await executor.execute('transcript.page', {}, { surface: 'rpc', defaultSessionId: 'session-1' });
-    expect(page).toMatchObject({ ok: true });
+    expect(page, JSON.stringify(page)).toMatchObject({ ok: true });
     expect((page as { result: { items: readonly TranscriptItem[] } }).result.items.map((item) => item.content)).toEqual([
       plainContent,
       encryptedContent,
@@ -244,6 +250,7 @@ describe('createCliActionExecutor transcript actions', () => {
         errorCode: 'upgrade_required',
         message: 'Server upgrade required before transcript import.',
       },
+      automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
     });
 
     expect(writeTranscriptItems).toHaveBeenCalledOnce();
@@ -298,7 +305,7 @@ describe('createCliActionExecutor transcript actions', () => {
       _sessionId: string,
       _items: readonly TranscriptItem[],
     ) => ({ imported: 1, cursor: 'tail-import' }));
-    const executor = createCliActionExecutor({
+    const executor = createTranscriptExecutor({
       token: 'token-1',
       sessionId: 'session-1',
       mode: 'e2ee',
@@ -333,6 +340,7 @@ describe('createCliActionExecutor transcript actions', () => {
 
   it('tails session logs with offset and maxBytes bounds', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-session-log-tail-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const logPath = join(dir, 'session.log');
     await writeFile(logPath, '0123456789abcdef', 'utf8');
     const executor = createTranscriptExecutor({

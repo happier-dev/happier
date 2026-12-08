@@ -1,4 +1,5 @@
-import { ICON_REGISTRY, type IconName } from './iconRegistry.generated';
+import type { IconName } from './iconRegistry.generated';
+import { isKnownIconName } from './iconNames';
 
 /**
  * Narrow a free-form string to a glyph this app actually ships.
@@ -15,7 +16,5 @@ import { ICON_REGISTRY, type IconName } from './iconRegistry.generated';
  * must get the same answer to.
  */
 export function asIconName(value: string | null | undefined): IconName | undefined {
-    return typeof value === 'string' && Object.hasOwn(ICON_REGISTRY, value)
-        ? value as IconName
-        : undefined;
+    return isKnownIconName(value) ? value : undefined;
 }

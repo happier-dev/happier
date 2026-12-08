@@ -6,6 +6,7 @@ import type {
   BrowserAutomationFidelityV1,
   BrowserSemanticAdapterKindV1,
   BrowserActiveTargetV1,
+  BrowserInteractionResultV1,
 } from '@happier-dev/protocol';
 import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { ConfidentialSecretFillTarget } from '../../../surfaces/confidentialSecretFill';
@@ -26,6 +27,7 @@ export type BrowserAutomationAdapterExecuteResult = Readonly<{
   trustedInput: boolean;
   errorCode?: BrowserAutomationErrorCodeV1;
   resultSummary?: Readonly<Record<string, unknown>>;
+  interactionResult?: BrowserInteractionResultV1;
   diagnostics?: Readonly<Record<string, unknown>>;
   /** Acknowledged input drain/cleanup, not a promise to undo already-dispatched effects. */
   interruptionCompletion?: 'stopped' | 'uncertain';
@@ -40,6 +42,8 @@ export type BrowserAutomationAdapterExecutionContext = Readonly<{
 
 export type BrowserAutomationAdapter = Readonly<{
   adapterKind: BrowserSemanticAdapterKindV1;
+  /** Release physical viewer input when its existing custody owner closes or yields control. */
+  releaseInput?(view: Readonly<{ browserSessionId: string; viewId: string }>): Promise<void>;
   /**
    * The action kinds this adapter (i.e. this host/engine version) can actually perform. When
    * present, the daemon service

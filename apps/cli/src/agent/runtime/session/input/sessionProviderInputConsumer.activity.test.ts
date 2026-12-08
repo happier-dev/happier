@@ -58,14 +58,17 @@ describe('Session input live-work observation', () => {
   });
   it('does not retain a settlement anchor through a malformed idle observation', async () => {
     let tail = idleTail();
+    let tailReads = 0;
     const consumer = createSessionProviderInputConsumer({ messageQueue: new MessageQueue2<string>(() => 'mode'), session: {
       waitForMetadataUpdate: async () => false, getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
-      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }), readRuntimeActivitySnapshotTail: () => tail,
+      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
+      readRuntimeActivitySnapshotTail: () => { tailReads++; return tail; },
       readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 }),
     } });
     expect((await consumer.readLiveWork()).settledAt).toBe(1);
     tail = { ...tail, settlement: { ...tail.settlement!, committedProjection: { ...tail.settlement!.committedProjection, observedAt: NaN } } };
     expect((await consumer.readLiveWork()).settledAt).toBeUndefined();
+    expect(tailReads).toBe(2);
   });
   it('observes live host subagents, fails closed on malformed headlines, and releases the host subscription', async () => {
     const store = createHostSubagentStore({ maxListResults: 1 });
@@ -93,6 +96,7 @@ describe('Session input live-work observation', () => {
   it('requires fresh known Pending state and an exact committed idle tail', async () => {
     let tail = idleTail();
     let pendingCount = 0;
+    let pendingBlockedCount = 0;
     let known = false;
     const consumer = createSessionProviderInputConsumer({
       messageQueue: new MessageQueue2<string>(() => 'mode'),
@@ -100,7 +104,7 @@ describe('Session input live-work observation', () => {
         waitForMetadataUpdate: async () => false,
         readRuntimeActivitySnapshotTail: () => tail,
         readPendingQueueStateForLiveWork: async () => known
-          ? { known: true, pendingCount, pendingBlockedCount: pendingCount, pendingVersion: 1 }
+          ? { known: true, pendingCount, pendingBlockedCount, pendingVersion: 1 }
           : { known: false },
       },
     });
@@ -108,6 +112,10 @@ describe('Session input live-work observation', () => {
     known = true;
     pendingCount = 1;
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'active' });
+    // Held rows wait for their person (for example after Machine access was withdrawn), not for this runner.
+    pendingBlockedCount = 1;
+    await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });
+    pendingBlockedCount = 0;
     pendingCount = 0;
     await expect(consumer.readLiveWork()).resolves.toMatchObject({ session: 'settled', input: 'settled' });
     tail = { ...tail, custody: { identity: { mutationKey: 'runtime-activity:s1', admissionOrder: 2 },
@@ -189,6 +197,109 @@ describe('Session input live-work observation', () => {
 
 describe('Session input live-work notification stability', () => {
   afterEach(() => { vi.useRealTimers(); });
+  it.each([false, true])('publishes settlement when an observer saw an empty context preparation as active after the settled report (later invalidation: %s)', async (afterLaterInvalidation) => {
+    const controller = new AbortController();
+    const preparing = createDeferred<void>();
+    const context = createDeferred<null>();
+    let contextTakes = 0;
+    let observedContextGeneration = readSessionFollowWakeInvalidationGeneration();
+    const pending = { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 } as const;
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: new MessageQueue2<string>(() => 'mode'),
+      session: {
+        waitForMetadataUpdate: signal => new Promise<boolean>(resolve => {
+          signal?.addEventListener('abort', () => resolve(false), { once: true });
+        }),
+        getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
+        readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
+        readRuntimeActivitySnapshotTail: idleTail,
+        getPendingQueueState: () => pending,
+        readPendingQueueStateForLiveWork: async () => pending,
+        materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
+      },
+      takeContextOnlyInput: async () => {
+        observedContextGeneration = readSessionFollowWakeInvalidationGeneration();
+        contextTakes += 1;
+        if (afterLaterInvalidation && contextTakes === 1) return null;
+        preparing.resolve();
+        return await context.promise;
+      },
+      waitForContextOnlyInputChange: signal => waitForSessionFollowWakeInvalidation(observedContextGeneration, signal),
+    });
+    const reports: Array<ReturnType<typeof consumer.readLiveWork>> = [];
+    const unsubscribe = consumer.subscribeLiveWork(() => { reports.push(consumer.readLiveWork()); });
+    // The daemon has the runner's settled push before a content-free follow edge rereads it.
+    await expect(consumer.readLiveWork()).resolves.toMatchObject({ input: 'settled' });
+    const waiting = consumer.waitForNextInput({ abortSignal: controller.signal });
+    try {
+      if (afterLaterInvalidation) {
+        await vi.waitFor(() => expect(contextTakes).toBe(1));
+        publishSessionFollowWakeInvalidation();
+      }
+      await preparing.promise;
+      await expect(consumer.readLiveWork()).resolves.toMatchObject({ input: 'active' });
+      context.resolve(null);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      // Settlement must arrive by push, before another direct read can repair the observer.
+      expect((await Promise.all(reports)).map(report => report.input)).toEqual(['settled']);
+      await expect(consumer.readLiveWork()).resolves.toMatchObject({ input: 'settled' });
+    } finally {
+      context.resolve(null);
+      controller.abort();
+      await waiting;
+      unsubscribe();
+    }
+  });
+  it.each([
+    ['an empty take settles input', null, 'settled'],
+    ['a taken context item stays held work', { message: 'host context', mode: 'mode', isolate: true, hash: 'context' }, 'active'],
+  ] as const)('parks a context preparation behind held Pending rows: %s', async (_name, taken, input) => {
+    // Live W21-A-GUEST r2: a startup pass began a context take before Pending was known; a wake
+    // won the race, then the guest's two rows were held (blocked). Held rows keep every later
+    // pass off the context path, so no pass retains the settled take.
+    const controller = new AbortController();
+    const context = createDeferred<typeof taken>();
+    const preparing = createDeferred<void>();
+    const metadataWaiters = new Set<() => void>();
+    let pending: { known: true; pendingCount: number; pendingBlockedCount: number; pendingVersion: number } =
+      { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 };
+    const consumer = createSessionProviderInputConsumer({ messageQueue: new MessageQueue2<string>(() => 'mode'), session: {
+      waitForMetadataUpdate: signal => new Promise<boolean>(resolve => {
+        const wake = () => { metadataWaiters.delete(wake); resolve(true); };
+        metadataWaiters.add(wake);
+        signal?.addEventListener('abort', () => { metadataWaiters.delete(wake); resolve(false); }, { once: true });
+      }),
+      getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
+      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }), readRuntimeActivitySnapshotTail: idleTail,
+      getPendingQueueState: () => pending,
+      readPendingQueueStateForLiveWork: async () => pending,
+      hasPendingProviderInput: () => pending.pendingCount > 0,
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
+    }, takeContextOnlyInput: async () => {
+      preparing.resolve();
+      return await context.promise;
+    } });
+    const reports: Array<ReturnType<typeof consumer.readLiveWork>> = [];
+    const unsubscribe = consumer.subscribeLiveWork(() => { reports.push(consumer.readLiveWork()); });
+    const waiting = consumer.waitForNextInput({ abortSignal: controller.signal });
+    try {
+      await preparing.promise;
+      await expect(consumer.readLiveWork()).resolves.toMatchObject({ input: 'active' });
+      pending = { known: true, pendingCount: 2, pendingBlockedCount: 2, pendingVersion: 7 };
+      for (const wake of [...metadataWaiters]) wake();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      context.resolve(taken);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await expect(consumer.readLiveWork()).resolves.toMatchObject({ input });
+      // The daemon's access-loss end waits on pushes only: settlement must be pushed.
+      expect((await Promise.all(reports)).map(report => report.input).at(-1) ?? 'active').toBe(input);
+    } finally {
+      context.resolve(null);
+      controller.abort();
+      await waiting;
+      unsubscribe();
+    }
+  });
   it('keeps settled input parked across metadata wakes until its context source changes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(100);

@@ -1,21 +1,29 @@
+import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
+import type { readGithubManagedRepositoryHookSource } from '@happier-dev/plugins-scm-github/managed-repository-webhook';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
+import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { createDeploymentTargetRoleExecEnvironmentForHost } from '@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveActivationTargetRegistrationRights } from '../lifecycle/activation/targets';
-import { PluginActionConfirmationV2Schema, PluginActionConfirmationWhenV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
-import { PluginActionDangerLevelV2Schema } from '@happier-dev/protocol/plugins/actions/vocabulary';
-import { ActionOperationDeclarationV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginActionPresentUserGatePolicy, PluginSourceCustodyV1 } from '@happier-dev/protocol';
-import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { InputOption } from '@happier-dev/protocol/inputs';
-import { resolveInputTypeOptions, readInputFieldOptionsConstraint, validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { resolveInputTypeOptions, readInputFieldOptionsConstraint, readInputFieldSelectedValues, validateInputTypeValue, validateInputFieldValue } from '@happier-dev/protocol/inputs/runtime';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createRegistryInputTypeDeps } from './actions/createCommittedContributedActionDeps';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '../resolveExecutablePluginRuntimeRegistry';
 
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import type { ResolvedActionAdmittedTarget, ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import type { ContributionRuntimeRegistration } from '@/plugins/runtime/api/registrationRightsHost';
 import type { PluginTargetActivationFact } from '@/plugins/runtime/lifecycle/activation/facts';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -23,6 +31,7 @@ import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import {
     createTargetActionInvocationRegistry,
     type TargetActionDefinition,
+    type TargetActionInvocationRegistration,
 } from './targetActionRegistry';
 import {
     resolveCatalogTargetActionPolicy,
@@ -32,14 +41,13 @@ import type {
     ResolveTargetActionHostBinding,
     ResolveTargetActionHostPolicy,
 } from '../hostAccess/resolve';
-import { resolveManifestHostAccessRequests } from '../hostAccess/manifestRequests';
 import {
     evaluateTargetActionCatalogPolicy,
     resolveInvocationContributionPolicyFacts,
     resolveTargetActionAvailability,
     type TargetActionAuthorizationFacts,
 } from '../policy/evaluate';
-import type { BeginPluginInvocationDiagnosticScope, CreatePluginInvocationServices } from './services/types';
+import type { BeginPluginInvocationDiagnosticScope, CreatePluginInvocationServices, PluginInvocationServicesSeed } from './services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import {
     revalidateRegistryConnectedAccountActionFormInput,
@@ -53,12 +61,26 @@ import type {
     PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import type { ActionHandler, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import { PLUGIN_ACCOUNT_STORAGE_UNAVAILABLE_CODE } from '../context/storage';
+import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
+import { createAccountInvocationContext } from './createAccountInvocationContext';
+import { readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
+import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
+import { admitDeploymentTargetCredentialPrincipalForHost } from '@/deployments/targets/admitDeploymentTargetCredentialPrincipalForHost';
 import {
-    readPluginActionInputParser,
-    readPluginActionResultParser,
-} from '@happier-dev/plugin-sdk/host/registration';
+    DeploymentTargetCredentialPrincipalV1Schema,
+    DeploymentTargetInspectDraftInputV1Schema,
+    DeploymentTargetRoleInputSchemasV1,
+    type DeploymentTargetRoleV1,
+} from '@happier-dev/protocol/plugins/contributions/v2';
+import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
+import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
+import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
+import { readHostReviewedChildOperationV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -66,46 +88,27 @@ type TargetRegistration = Readonly<{
     registration: ContributionRuntimeRegistration;
 }>;
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function readStringArray(value: unknown): readonly string[] | null {
-    return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
-        ? Object.freeze([...value])
-        : null;
-}
-
-function readProjectedActionSurfaces(value: unknown): readonly string[] | null {
-    const parsed = ActionSurfaceSchema.safeParse(value);
-    if (!parsed.success) return null;
-    return Object.freeze(Object.entries(parsed.data).flatMap(([surface, enabled]) => (
-        enabled ? [surface] : []
-    )));
-}
-
-function readTargetDefinition(value: unknown): TargetActionDefinition {
-    if (!isRecord(value)) throw new Error('Target action definition is not an object');
-    const scopes = readStringArray(value.scopes);
-    const surfaces = readProjectedActionSurfaces(value.surfaces);
-    if (typeof value.id !== 'string' || !scopes || !surfaces) {
-        throw new Error(`Target action '${String(value.id)}' is missing canonical action metadata`);
-    }
+function readAdmittedTargetDefinition(target: ResolvedActionAdmittedTarget): TargetActionDefinition {
+    const declaration = target.declaration;
     return Object.freeze({
-        id: value.id,
-        dangerLevel: PluginActionDangerLevelV2Schema.parse(value.dangerLevel),
-        ...(value.confirmationWhen === undefined ? {} : { confirmationWhen: PluginActionConfirmationWhenV2Schema.parse(value.confirmationWhen) }),
-        scopes,
-        surfaces,
-        ...(value.confirmation === undefined
+        id: declaration.id,
+        dangerLevel: declaration.dangerLevel,
+        ...(declaration.readOnly === undefined ? {} : { readOnly: declaration.readOnly }),
+        ...(declaration.approvalScope === undefined ? {} : { approvalScope: declaration.approvalScope }),
+        ...(declaration.confirmationWhen === undefined ? {} : { confirmationWhen: declaration.confirmationWhen }),
+        ...(declaration.sessionTarget === undefined ? {} : { sessionTarget: declaration.sessionTarget }),
+        scopes: declaration.scopes,
+        surfaces: target.surfaces,
+        ...(declaration.dangerLevel === 'safe' || declaration.confirmation === undefined
             ? {}
-            : { confirmation: PluginActionConfirmationV2Schema.parse(value.confirmation) }),
-        ...(isRecord(value.inputSchema) ? { inputSchema: value.inputSchema } : {}),
-        ...(isRecord(value.outputSchema) ? { resultSchema: value.outputSchema } : {}),
-        ...(value.availability === undefined ? {} : { availability: value.availability }),
-        ...(value.operation === undefined
+            : { confirmation: declaration.confirmation }),
+        ...(declaration.inputSchema === undefined ? {} : { inputSchema: declaration.inputSchema }),
+        ...(declaration.resultSchema === undefined ? {} : { resultSchema: declaration.resultSchema }),
+        ...(declaration.availability === undefined ? {} : { availability: declaration.availability }),
+        ...(declaration.operation === undefined
             ? {}
-            : { operation: ActionOperationDeclarationV1Schema.parse(value.operation) }),
+            : { operation: declaration.operation }),
+        hostAccessRequests: target.hostAccessRequests,
     });
 }
 
@@ -114,36 +117,33 @@ function readTargetDefinition(value: unknown): TargetActionDefinition {
  * owner has selected the target realm. The target registry validates both
  * JSON input and result around this call.
  */
-function invokeCapturedActionHandler(
+async function invokeCapturedActionHandler(
     handler: Extract<ContributionRuntimeRegistration, Readonly<{ family: 'actions' }>>['value'],
     input: JsonValue,
     context: PluginInvocationContext,
     account = false,
-): ReturnType<ActionHandler> {
+    readAccountScope?: (signal: AbortSignal) => Promise<PluginAccountActionContext['accountScope']>,
+    decideCanvasEditProposal?: PluginAccountActionContext['services']['decideCanvasEditProposal'],
+): Promise<Awaited<ReturnType<ActionHandler>>> {
     if (!account) return Reflect.apply(handler, undefined, [input, context]);
-    const invocationContext = Object.freeze({
-        plugin: context.plugin, contribution: context.contribution, surface: context.surface,
-        invokedAtMs: context.invokedAtMs, signal: context.signal,
-        ...(context.caller ? { caller: context.caller } : {}),
-        services: Object.freeze({
-            storage: Object.freeze({ get account() {
-                const accountStorage = context.services.storage.account;
-                if (!accountStorage) throw new PluginError({ code: PLUGIN_ACCOUNT_STORAGE_UNAVAILABLE_CODE, message: 'Account storage is unavailable' });
-                return accountStorage;
-            } }),
-            actions: Object.freeze({ execute: context.services.actions.execute,
-                executeAdmittedTargetedOperation: context.services.actions.executeAdmittedTargetedOperation }),
-            targetedContributions: context.services.targetedContributions,
-        }),
-    }) satisfies PluginAccountActionContext;
-    return Reflect.apply(handler, undefined, [input, invocationContext]);
+    return Reflect.apply(handler, undefined, [input, createAccountInvocationContext(context,
+        await readAccountScope?.(context.signal), decideCanvasEditProposal)]);
 }
 
 export function buildTargetActionInvocationRegistry(params: Readonly<{
     contributes: ResolvedContributionRegistry;
+    admitContributedSessionReadSet?: Parameters<typeof createTargetActionInvocationRegistry>[0]['admitContributedSessionReadSet'];
+    resourceSessionHomeServerId?: string;
     executionRealm?: 'account';
+    bindNativeDaemonAction?(identity: Readonly<{ pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1 }>):
+        TargetActionInvocationRegistration['handler'] | undefined;
+    /** Authenticated scope captured by the Account runtime; absent is unavailable. */
+    readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
+    bindCanvasEditDecision?(context: ActionExecutorContext): PluginAccountActionContext['services']['decideCanvasEditProposal'];
     /** The same runtime-owned Resource reader used by Action options discovery. */
-    readRuntimeRegistry?(): Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'> | null;
+    readRuntimeRegistry?(): (Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'>
+        & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>) | null;
+    ensureEnvironmentServices?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     readCurrentPluginOccurrenceId?(pluginId: string): PluginRuntimeOccurrenceId | null;
     readCurrentPluginSourceCustody?(pluginId: string): PluginSourceCustodyV1 | null;
     /** Resolved runtime-owned dispatch-time caller provenance lookup. */
@@ -162,12 +162,16 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     resolveHostBinding: ResolveTargetActionHostBinding;
     resolveHostPolicy: ResolveTargetActionHostPolicy;
     createServices: CreatePluginInvocationServices;
-    readCurrentTargetedDeclarations?(pluginId: string, signal?: AbortSignal): Promise<readonly import('@happier-dev/plugin-sdk/host/registration').TargetedContributionManifestDeclaration[]>;
-    prepareInvocationServices?(input: Readonly<{ pluginId: string; localId: string }>): Promise<void>;
+    readCurrentTargetedDeclarations?(pluginId: string, signal?: AbortSignal,
+        resolveMachine?: PluginInvocationServicesSeed['resolveAccountSourceMachine']): Promise<import('@happier-dev/cli-common/plugins/registration').TargetedContributionManifestSnapshot>;
+    createAccountSourceMachineResolver?(seed: PluginInvocationServicesSeed): PluginInvocationServicesSeed['resolveAccountSourceMachine'];
+    prepareInvocationServices?(input: Readonly<{ pluginId: string; localId: string; family?: 'actions' | 'deploymentTargets' }>): Promise<void>;
     beginDiagnosticScope?: BeginPluginInvocationDiagnosticScope;
+    /** `purpose: 'result'` projects a successful result: credential material only, not declared operands. */
     redactDiagnosticText?: (
         scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
         value: string,
+        purpose?: 'result',
     ) => string;
     completeDiagnosticScope?: (
         scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
@@ -177,19 +181,34 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     actionFormConnectedAccounts?: Pick<
         ConnectedAccountPurposeBindingOwner,
         'resolveBindingIntent'
-    > & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>>;
+    > & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings' | 'resolveBindingIntentSelection'>>
+        & Partial<Pick<import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime, 'admitActionPurposeBindings'>>;
     /**
      * Canonical host-only source resolver for declared history-gap recovery
      * bindings. The target Action lifecycle remains the operation owner.
      */
     resolveAutomationEventHistoryGapSource?: ResolveRegistryCurrentAutomationEventHistoryGapSource;
+    bindAutomationEventWatcherRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindAutomationEventWatcherRead'];
     resolveOptionalAccess?: ResolveRegistryConnectedAccountOptionalAccess;
+    /** Captured invocation custody, never ambient daemon credential fallback. */
+    readDeploymentTargetRoleAdmissionHost?(context: import('@happier-dev/protocol').ActionExecutorContext):
+        Promise<DeploymentTargetRoleAdmissionHost | null>;
+    resolveEnvironmentApprovalScope?: import('@happier-dev/protocol').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
+    readMachineLocalDatabaseAgentLevel: Parameters<typeof createTargetActionInvocationRegistry>[0]['readMachineLocalDatabaseAgentLevel'];
 }>) {
     const expectedActions = params.contributes.activationTargets.flatMap((target) => (
         deriveActivationTargetRegistrationRights(target).flatMap((right) => right.family === 'actions'
             ? [{ pluginId: target.pluginId, localId: right.localId }]
             : [])
     ));
+    // Native apply descriptors carry opaque bearer placeholders. Treat their
+    // declared operands as confidential even when a plugin omits input hints.
+    const nativeCredentialApplyKeys = new Set((params.contributes.machineProvisioners ?? []).flatMap((entry) => {
+        const localId = entry.definition.nativeCredentialDelivery?.apply;
+        return localId ? [buildQualifiedPluginContributionKey(createPluginContributionIdentity({
+            pluginId: entry.pluginId, localId,
+        }))] : [];
+    }));
     const readActions = () => {
         const targetActivationFacts = params.readTargetActivationFacts?.()
             ?? params.targetActivationFacts;
@@ -197,23 +216,27 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             throw new Error('Target action registry requires current activation facts');
         }
         const expectedActionKeys = new Set<string>();
+        const activePluginIds = new Set<string>();
+        const activeActionFactByKey = new Map<string, PluginTargetActivationFact>();
         for (const fact of targetActivationFacts) {
             if (fact.status !== 'active') continue;
+            activePluginIds.add(fact.pluginId);
             for (const required of fact.required) {
                 if (required.family === 'actions') expectedActionKeys.add(`${fact.pluginId}\u0000${required.localId}`);
+            }
+            for (const bound of fact.bound) {
+                if (bound.family === 'actions') {
+                    const key = `${fact.pluginId}\u0000${bound.localId}`;
+                    if (!activeActionFactByKey.has(key)) activeActionFactByKey.set(key, fact);
+                }
             }
         }
         const actions = params.targetRegistrations.flatMap((entry) => {
             if (entry.registration.family !== 'actions') return [];
             const capturedHandler = entry.registration.value;
-            const hasActivePluginGeneration = targetActivationFacts.some((fact) => (
-                fact.pluginId === entry.pluginId && fact.status === 'active'
-            ));
-            const activationFact = targetActivationFacts.find((fact) => (
-                fact.pluginId === entry.pluginId
-                && fact.status === 'active'
-                && fact.bound.some((bound) => bound.family === 'actions' && bound.localId === entry.registration.localId)
-            ));
+            const actionLookupKey = `${entry.pluginId}\u0000${entry.registration.localId}`;
+            const hasActivePluginGeneration = activePluginIds.has(entry.pluginId);
+            const activationFact = activeActionFactByKey.get(actionLookupKey);
             if (!activationFact) {
                 // Cold activation deliberately retains diagnostics and may
                 // retain a captured registration while the plugin is dormant
@@ -225,19 +248,11 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 if (!hasActivePluginGeneration) return [];
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' is not backed by an active occurrence fact`);
             }
-            const manifest = params.contributes.activationTargets.find((target) => target.pluginId === entry.pluginId)?.manifest;
-            const actionDefinition = manifest?.contributes.actions.find((action) => (
-                action.id === entry.registration.localId
-            ));
-            if (!manifest || !actionDefinition) {
-                throw new Error(`Target action registration '${entry.pluginId}/actions/${entry.registration.localId}' has no matching manifest action`);
-            }
             const actionIdentity = createPluginContributionIdentity({
                 pluginId: entry.pluginId,
                 localId: entry.registration.localId,
             });
-            const actionRegistryKey = buildQualifiedPluginContributionKey(actionIdentity);
-            const resolvedAction = params.contributes.actionsById?.get(actionRegistryKey);
+            const resolvedAction = readResolvedActionContribution(params.contributes, actionIdentity);
             if (
                 !resolvedAction
                 || resolvedAction.pluginId !== entry.pluginId
@@ -245,14 +260,24 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             ) {
                 throw new Error(`Target action registration '${entry.pluginId}/actions/${entry.registration.localId}' has no matching resolved Action projection`);
             }
-            const hostAccessIds = readStringArray(actionDefinition.hostAccess);
+            const admittedTarget = resolvedAction.admittedTarget;
+            if (!admittedTarget) {
+                throw new Error(`Target action registration '${entry.pluginId}/actions/${entry.registration.localId}' has no admitted manifest action`);
+            }
+            const actionDefinition = admittedTarget.declaration;
             const inputParser = readPluginActionInputParser(capturedHandler);
             const resultParser = readPluginActionResultParser(capturedHandler);
+            const observeRead = readPluginActionReadObserver(capturedHandler);
             const occurrenceId = params.readCurrentPluginOccurrenceId?.(entry.pluginId);
             const sourceCustody = params.readCurrentPluginSourceCustody?.(entry.pluginId);
+            const secretInputPaths = [
+                ...readActionSecretInputPaths(actionDefinition, {}, { includeInactive: true }),
+                ...(nativeCredentialApplyKeys.has(buildQualifiedPluginContributionKey(actionIdentity))
+                    ? ['bindings', 'ownedBindings'] : []),
+            ];
             const secretInputLabels = Object.fromEntries((actionDefinition.inputHints?.fields ?? [])
                 .filter(field => field.widget === 'secret')
-                .map(field => [field.path, typeof field.title === 'string' ? field.title : field.title.fallback]));
+                .map(field => [field.path, resolvePluginLocalizedStringV2Text(field.title)]));
             if (occurrenceId == null || occurrenceId !== entry.occurrenceId || sourceCustody == null) {
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' lacks host-stamped occurrence or source custody`);
             }
@@ -264,29 +289,28 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 occurrenceId,
                 sourceCustody,
                 localId: entry.registration.localId,
+                ...(admittedTarget.declaration.execution.target === 'account' ? { accountActionDeclaration: admittedTarget.declaration } : {}),
                 definition: {
-                    ...readTargetDefinition(resolvedAction.definition),
-                    secretInputPaths: (actionDefinition.inputHints?.fields ?? [])
-                        .filter(field => field.widget === 'secret').map(field => field.path),
+                    ...readAdmittedTargetDefinition(admittedTarget),
+                    secretInputPaths,
                     ...(Object.keys(secretInputLabels).length ? { secretInputLabels } : {}),
-                    hostAccessRequests: resolveManifestHostAccessRequests({
-                        manifest,
-                        pluginId: entry.pluginId,
-                        contribution: {
-                            family: 'actions',
-                            localId: entry.registration.localId,
-                        },
-                        ...(hostAccessIds ? { requestIds: hostAccessIds } : {}),
-                    }),
                 },
                 ...(inputParser === undefined ? {} : { inputParser }),
                 ...(resultParser === undefined ? {} : { resultParser }),
-                handler: (input: JsonValue, context: PluginInvocationContext) => invokeCapturedActionHandler(
+                ...(observeRead === undefined ? {} : { observeRead: (async (input, invalidate, context) =>
+                    Reflect.apply(observeRead, undefined, [input, invalidate, actionDefinition.execution.target === 'account'
+                        ? createAccountInvocationContext(context, await params.readAccountScope?.(context.signal)) : context])) satisfies NonNullable<TargetActionInvocationRegistration['observeRead']> }),
+                handler: (actionDefinition.execution.target === 'daemon' ? params.bindNativeDaemonAction?.({
+                    pluginId: entry.pluginId, localId: entry.registration.localId, sourceCustody,
+                }) : undefined) ?? ((input, context, admitted) => invokeCapturedActionHandler(
                     capturedHandler,
                     input,
                     context,
                     actionDefinition.execution.target === 'account',
-                ),
+                    params.readAccountScope,
+                    actionDefinition.execution.target === 'account' && admitted
+                        ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
+                )),
             }];
         });
         const missing = expectedActionKeys.values().next().value;
@@ -300,73 +324,59 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
         pluginId: string,
         localId: string,
     ): ResolvedTargetAction | null => {
-        const actionRegistryKey = buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId, localId }));
-        const resolvedAction = params.contributes.actionsById?.get(actionRegistryKey);
-        let catalogAction: Readonly<{
-            definition: TargetActionDefinition;
-            occurrenceId: string;
-            sourceCustody: PluginSourceCustodyV1;
-        }> | undefined;
-        if (resolvedAction) {
-            // Discovery consumes admitted declarations. Daemon handlers activate
-            // on invocation; client handlers belong to the answering UI.
-            const manifest = params.contributes.activationTargets.find((target) => target.pluginId === pluginId)?.manifest;
-            const declaration = manifest?.contributes.actions.find((action) => action.id === localId);
-            const occurrenceId = params.readCurrentPluginOccurrenceId?.(pluginId);
-            const sourceCustody = params.readCurrentPluginSourceCustody?.(pluginId);
-            if (
-                !manifest || !declaration || declaration.execution.target !== resolvedAction.definition.execution?.target
-                || (params.executionRealm === 'account' && declaration.execution.target !== 'account')
-                || (params.executionRealm !== 'account' && declaration.execution.target === 'account')
-                || resolvedAction.pluginId !== pluginId || resolvedAction.definition.id !== localId
-                || occurrenceId == null || sourceCustody == null
-            ) return null;
-            const activationFacts = params.readTargetActivationFacts?.() ?? params.targetActivationFacts;
-            // No fact is a cold declaration; an explicit inactive fact for this
-            // occurrence still suppresses a daemon contribution.
-            if (declaration.execution.target === 'daemon' && activationFacts?.some(fact =>
-                fact.pluginId === pluginId && fact.occurrenceId === occurrenceId && fact.status !== 'active')) return null;
-            catalogAction = {
-                occurrenceId,
-                sourceCustody,
-                definition: {
-                    ...readTargetDefinition(resolvedAction.definition),
-                    hostAccessRequests: resolveManifestHostAccessRequests({
-                        manifest,
-                        pluginId,
-                        contribution: { family: 'actions', localId },
-                        requestIds: declaration.hostAccess,
-                    }),
-                },
-            };
-        }
-        if (!catalogAction?.sourceCustody) return null;
+        const resolvedAction = readResolvedActionContribution(params.contributes,
+            createPluginContributionIdentity({ pluginId, localId }));
+        const target = resolvedAction?.admittedTarget;
+        if (!resolvedAction || !target) return null;
+        // Discovery consumes the same admitted declaration as invocation;
+        // source/occurrence and all live policy are still read for this call.
+        const declaration = target.declaration;
+        const occurrenceId = params.readCurrentPluginOccurrenceId?.(pluginId);
+        const sourceCustody = params.readCurrentPluginSourceCustody?.(pluginId);
+        if (
+            declaration.execution.target !== resolvedAction.definition.execution?.target
+            || (params.executionRealm === 'account' && declaration.execution.target !== 'account')
+            || (params.executionRealm !== 'account' && declaration.execution.target === 'account')
+            || resolvedAction.pluginId !== pluginId || resolvedAction.definition.id !== localId
+            || occurrenceId == null || sourceCustody == null
+        ) return null;
+        const activationFacts = params.readTargetActivationFacts?.() ?? params.targetActivationFacts;
+        // No fact is a cold declaration; an explicit inactive fact for this
+        // occurrence still suppresses a daemon contribution.
+        if (declaration.execution.target === 'daemon' && activationFacts?.some(fact =>
+            fact.pluginId === pluginId && fact.occurrenceId === occurrenceId && fact.status !== 'active')) return null;
         const availability = resolveTargetActionAvailability({
-            availability: catalogAction.definition.availability ?? undefined,
+            availability: declaration.availability ?? undefined,
             facts: resolveInvocationContributionPolicyFacts(),
         });
         return resolveCatalogTargetActionPolicy({
             pluginId,
             localId,
-            occurrenceId: catalogAction.occurrenceId,
-            sourceCustody: catalogAction.sourceCustody,
-            dangerLevel: catalogAction.definition.dangerLevel,
-            ...(catalogAction.definition.confirmationWhen === undefined ? {} : { confirmationWhen: catalogAction.definition.confirmationWhen }),
-            scopes: catalogAction.definition.scopes,
-            surfaces: catalogAction.definition.surfaces,
-            hostAccessRequests: catalogAction.definition.hostAccessRequests ?? [],
+            occurrenceId,
+            sourceCustody,
+            dangerLevel: declaration.dangerLevel,
+            ...(declaration.confirmationWhen === undefined ? {} : { confirmationWhen: declaration.confirmationWhen }),
+            scopes: declaration.scopes,
+            surfaces: target.surfaces,
+            hostAccessRequests: target.hostAccessRequests,
             ...(availability === undefined ? {} : { availability }),
-            ...(catalogAction.definition.confirmation === undefined
+            ...(declaration.dangerLevel === 'safe' || declaration.confirmation === undefined
                 ? {}
-                : { confirmation: catalogAction.definition.confirmation }),
+                : { confirmation: declaration.confirmation }),
             resolveHostPolicy: params.resolveHostPolicy,
         });
     };
 
-    return createTargetActionInvocationRegistry({
+    const options = {
         actions: readActions(),
+        executionRealm: params.executionRealm,
+        subjectKinds: params.contributes.subjectKinds ?? [],
         expectedActions,
         readActions,
+        ...(params.admitContributedSessionReadSet ? { admitContributedSessionReadSet: params.admitContributedSessionReadSet } : {}),
+        ...(params.resourceSessionHomeServerId ? { resourceSessionHomeServerId: params.resourceSessionHomeServerId } : {}),
+        ...(params.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope } : {}),
+        readMachineLocalDatabaseAgentLevel: params.readMachineLocalDatabaseAgentLevel,
         evaluateCatalogPolicy: ({ pluginId, localId }) => {
             const action = resolveCatalogAction(pluginId, localId);
             if (!action) {
@@ -386,9 +396,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             : {}),
         resolveAuthorizationFacts: params.resolveAuthorizationFacts,
         resolveHostBinding: params.resolveHostBinding,
-        createServices: params.readCurrentTargetedDeclarations ? (seed, ...args) => params.createServices({ ...seed,
-            readCurrentTargetedDeclarations: signal => params.readCurrentTargetedDeclarations!(seed.plugin.id, signal),
-        }, ...args) : params.createServices,
+        createServices: (seed, ...args) => {
+            const resolveAccountSourceMachine = params.createAccountSourceMachineResolver?.(seed);
+            return params.createServices({ ...seed,
+                ...(resolveAccountSourceMachine ? { resolveAccountSourceMachine } : {}),
+                ...(params.readCurrentTargetedDeclarations ? { readCurrentTargetedDeclarations: (signal?: AbortSignal) =>
+                    params.readCurrentTargetedDeclarations!(seed.plugin.id, signal, resolveAccountSourceMachine) } : {}),
+            }, ...args);
+        },
         ...(params.prepareInvocationServices ? { prepareInvocationServices: params.prepareInvocationServices } : {}),
         ...(params.beginDiagnosticScope
             ? { beginDiagnosticScope: params.beginDiagnosticScope }
@@ -413,11 +428,196 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             : {}),
         revalidateActionFormInput: async (input) => {
             const identity = createPluginContributionIdentity({ pluginId: input.pluginId, localId: input.localId });
-            const definition = params.contributes.actionsById?.get(buildQualifiedPluginContributionKey(identity))?.definition;
+            const contribution = readResolvedActionContribution(params.contributes, identity);
+            const definition = contribution?.definition;
+            const roles = contribution?.admittedTarget?.deploymentTargetRoles;
+            let admittedPurposeTarget: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeBindingTargetV1 | undefined;
+            let admittedTeamPrincipal: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }> | undefined;
+            let admittedPlatformOperation: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }> | undefined;
+            let admittedPurposeRuntime: ReturnType<typeof import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').createDaemonConnectedAccountPurposeBindingRuntime> | undefined;
+            let deploymentSource: PluginInvocationServicesSeed['deploymentSource'];
+            let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
+            if (input.brokeredGrant) {
+                const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
+                const expectedBrokeredRef = {
+                    teamId: input.brokeredGrant.teamId,
+                    selection: {
+                        source: 'team_resource' as const,
+                        resourceId: input.brokeredGrant.resourceId,
+                        deliveryMode: 'brokered' as const,
+                    },
+                };
+                for (const binding of definition?.connectedAccountPurposeBindings ?? []) {
+                    const rawValue = readInputPath(input.input, binding.path);
+                    if (rawValue !== undefined
+                        || binding.purpose === input.brokeredGrant.purpose.purpose
+                        || (binding.path === 'credentialRef' && Boolean(roles?.length))) {
+                        if (!sameStrictJsonValue(rawValue, expectedBrokeredRef)) {
+                            throw new PluginError({
+                                code: 'deployment_access_denied',
+                                message: 'Brokered credential reference does not match admitted Team grant',
+                            });
+                        }
+                    }
+                }
+                if (roles?.length) {
+                    const isRoleName = (role: string): role is DeploymentTargetRoleV1 =>
+                        Object.prototype.hasOwnProperty.call(DeploymentTargetRoleInputSchemasV1, role);
+                    const matchesAnyRole = roles.some(binding => {
+                        if (!isRoleName(binding.role)) return false;
+                        const schema = DeploymentTargetRoleInputSchemasV1[binding.role];
+                        if (binding.role === 'inspect' || binding.role === 'link' || binding.role.includes('.')) {
+                            const project = (targetSchema: { shape: Record<string, unknown>; safeParse(v: unknown): { success: boolean } }) => {
+                                if (!input.input || typeof input.input !== 'object' || Array.isArray(input.input)) return false;
+                                const selected = Object.fromEntries(Object.keys(targetSchema.shape)
+                                    .filter(key => Object.prototype.hasOwnProperty.call(input.input, key))
+                                    .map(key => [key, Reflect.get(input.input as object, key)]));
+                                return targetSchema.safeParse(selected).success;
+                            };
+                            return project(schema) || (binding.role === 'inspect' && project(DeploymentTargetInspectDraftInputV1Schema));
+                        }
+                        return schema.safeParse(input.input).success;
+                    });
+                    if (!matchesAnyRole) return unavailable('deployment_invalid');
+                }
+                if (readInputPath(input.input, 'credentialPrincipal') !== undefined) {
+                    const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
+                    const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                    if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
+                    const admitted = admitDeploymentTargetCredentialPrincipalForHost({
+                        credentialPrincipal: principal.data,
+                        credentialRef: credentialRef.data,
+                    }, '');
+                    // The executed Action and leased purpose come from the Home-signed brokeredGrant.
+                    // Enforce Team, resource, and delivery-mode equality against the request principal
+                    // and adopt the signed grant's purpose directly without re-deriving linked/unlinked rules.
+                    if (admitted.kind !== 'team'
+                        || admitted.teamId !== input.brokeredGrant.teamId
+                        || admitted.selection.deliveryMode !== 'brokered'
+                        || admitted.selection.resourceId !== input.brokeredGrant.resourceId) {
+                        throw new PluginError({
+                            code: 'deployment_access_denied',
+                            message: 'Brokered credential principal does not match admitted Team grant',
+                        });
+                    }
+                    admittedTeamPrincipal = { ...admitted, purpose: input.brokeredGrant.purpose };
+                }
+                if (!input.isCurrent()) return unavailable('plugin_action_generation_retired');
+                // Validate input-type schemas and static choices on the custodian without
+                // calling plugin-authored dynamic options resources (which lack the broker
+                // lease and were already validated on the initiator before broker open).
+                const runtime = params.readRuntimeRegistry?.() ?? { contributes: params.contributes };
+                const inputTypeDeps = createRegistryInputTypeDeps(runtime);
+                const context = {
+                ...(input.approvalContext ?? {}),
+                signal: input.signal,
+                ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
+            };
+                for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input)) {
+                    if (!field.inputType) continue;
+                    const value = readInputPath(input.input, field.path);
+                    if (value === undefined) continue;
+                    const selected = StrictJsonValueSchema.safeParse(value);
+                    if (!selected.success) return { status: 'invalid', code: 'input_type_value_invalid', message: 'Input value is invalid' };
+                    const type = 'hostType' in field.inputType ? undefined : await inputTypeDeps.resolveInputType(field.inputType, context);
+                    if (type === null) return { status: 'unavailable', code: 'input_type_unavailable', message: 'Input type is unavailable' };
+                    const custodianType = type && type.definition.options?.resource !== undefined
+                        ? { ...type, definition: { ...type.definition, options: undefined } }
+                        : type;
+                    const validation = validateInputFieldValue({ field, value: selected.data, type: custodianType, options: undefined });
+                    if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
+                    input.signal.throwIfAborted();
+                    if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
+                }
+                return admittedTeamPrincipal
+                    ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal }
+                    : null;
+            } else if (roles?.length) {
+                const unavailable = (code = 'deployment_target_role_unavailable') => ({ status: 'unavailable' as const, code, message: code });
+                const context = { ...input.approvalContext, signal: input.signal };
+                const host = await params.readDeploymentTargetRoleAdmissionHost?.(context);
+                if (!host) return unavailable();
+                const qualifiedActionId = buildQualifiedPluginContributionKey(identity);
+                const purposeAuthorization = resolveRegistryConnectedAccountActionCredentialPurposeAuthorization({ registry: params.contributes,
+                    qualifiedActionId, fieldPath: 'credentialRef', requireSelect: false,
+                    ...(params.resolveOptionalAccess ? { resolveOptionalAccess: params.resolveOptionalAccess } : {}) });
+                const executionTarget = contribution?.admittedTarget?.declaration.execution.target;
+                if (executionTarget !== 'account' && executionTarget !== 'daemon') return unavailable();
+                try {
+                    const admitted = await admitDeploymentTargetRoleForHost({ pluginId: input.pluginId, localId: input.localId,
+                        bindings: roles, executionTarget, input: input.input, context, purposeAuthorization }, host);
+                    if (admitted.input.credentialPrincipal.kind === 'account') {
+                        const target = admitted.input.credentialPrincipal.target;
+                        if (target.kind === 'hosted') return unavailable('deployment_target_role_unavailable');
+                        admittedPurposeTarget = target;
+                    }
+                    else {
+                        admittedTeamPrincipal = admitted.input.credentialPrincipal;
+                        if (admitted.receipt) admittedPlatformOperation = { kind: 'platform_operation', deploymentId: admitted.receipt.deployment.id,
+                            environmentId: admitted.receipt.deployment.environmentId, operationId: admitted.receipt.deployment.actionOperationId };
+                        else if ('acceptedReceipt' in admitted && admitted.acceptedReceipt) admittedPlatformOperation = { kind: 'platform_operation',
+                            deploymentId: admitted.acceptedReceipt.deploymentId, environmentId: admitted.acceptedReceipt.environmentId,
+                            operationId: admitted.acceptedReceipt.operationId };
+                    }
+                    admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
+                    if (admittedTeamPrincipal && !admittedPurposeRuntime) return unavailable();
+                    if (executionTarget === 'daemon' && params.ensureEnvironmentServices) {
+                        managedWorkloads = createDeploymentTargetRoleWorkloadBindingForHost({ admission: admitted, host, context,
+                            ensureEnvironmentServices: params.ensureEnvironmentServices,
+                            readOwner: () => params.readRuntimeRegistry?.()?.projectManagedServices });
+                    }
+                    const runtime = admitted.executionEnvironment && admitted.workloadControl
+                        ? { executionEnvironment: admitted.executionEnvironment, workloadControl: admitted.workloadControl } : undefined;
+                    if (executionTarget === 'daemon' && admitted.receipt && (runtime || admitted.role === 'uploadDeploy'
+                        && readHostReviewedChildOperationV1(context, formatQualifiedPluginActionId(identity), input.input))) {
+                        const receipt = admitted.receipt;
+                        deploymentSource = { identity: { environmentId: admitted.environment.environment.id, deploymentId: receipt.deployment.id },
+                            admit: createDeploymentTargetRoleSourceAdmissionForHost({ ...admitted, receipt }, host, context),
+                            onUploadPhase: context.invocationServices?.deploymentUploadPhase,
+                            ...(runtime ? { createExecEnv: (source, signal, retainCleanup) => createDeploymentTargetRoleExecEnvironmentForHost({
+                                admission: { ...admitted, receipt, ...runtime }, host, context, source, signal, retainCleanup,
+                                readOwner: () => params.readRuntimeRegistry?.()?.projectManagedServices,
+                            }) } : {}) };
+                    }
+                } catch (error) {
+                    if (input.signal.aborted) throw error;
+                    if (isPluginError(error)) throw error;
+                    if (error instanceof Error && 'code' in error && typeof error.code === 'string') return unavailable(error.code);
+                    throw error;
+                }
+                if (!input.isCurrent()) return unavailable('plugin_action_generation_retired');
+            } else if (readInputPath(input.input, 'credentialPrincipal') !== undefined
+                && definition?.connectedAccountPurposeBindings?.some(binding => binding.path === 'credentialRef')) {
+                const unavailable = (code: string) => ({ status: 'unavailable' as const, code, message: code });
+                const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(readInputPath(input.input, 'credentialPrincipal'));
+                const credentialRef = ConnectedAccountActionFormSelectionV1Schema.safeParse(readInputPath(input.input, 'credentialRef'));
+                if (!principal.success || !credentialRef.success) return unavailable('deployment_invalid');
+                const host = await params.readDeploymentTargetRoleAdmissionHost?.({ ...input.approvalContext, signal: input.signal });
+                if (!host) return unavailable('deployment_target_role_unavailable');
+                try {
+                    const admitted = admitDeploymentTargetCredentialPrincipalForHost({
+                        credentialPrincipal: principal.data, credentialRef: credentialRef.data,
+                    }, host.credentialOwnerAccountId);
+                    if (admitted.kind === 'account') admittedPurposeTarget = admitted.target;
+                    else admittedTeamPrincipal = admitted;
+                    admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
+                    if (admittedTeamPrincipal && !admittedPurposeRuntime) return unavailable('deployment_target_role_unavailable');
+                } catch (error) {
+                    if (input.signal.aborted) throw error;
+                    if (isPluginError(error)) throw error;
+                    if (error instanceof Error && 'code' in error && typeof error.code === 'string') return unavailable(error.code);
+                    throw error;
+                }
+                if (!input.isCurrent()) return unavailable('plugin_action_generation_retired');
+            }
             const runtime = params.readRuntimeRegistry?.() ?? { contributes: params.contributes };
             const inputTypeDeps = createRegistryInputTypeDeps(runtime);
-            const context = { signal: input.signal, ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}) };
-            for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input, { includeHidden: true })) {
+            const context = {
+                ...(input.approvalContext ?? {}),
+                signal: input.signal,
+                ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
+            };
+            for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input)) {
                 if (!field.inputType) continue;
                 const value = readInputPath(input.input, field.path);
                 if (value === undefined) continue;
@@ -427,22 +627,34 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 if (type === null) return { status: 'unavailable', code: 'input_type_unavailable', message: 'Input type is unavailable' };
                 let options: readonly InputOption[] | undefined;
                 if (type && readInputFieldOptionsConstraint(field, type).kind === 'dynamic') {
-                    const resolved = await resolveInputTypeOptions({ deps: inputTypeDeps, ctx: context, identity: field.inputType,
-                        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-                        readFailure: result => {
-                            const parsed = ActionExecuteFailureSchema.safeParse(result);
-                            return parsed.success ? parsed.data : null;
-                        },
-                    });
-                    if (!resolved.ok) return { status: 'unavailable', code: resolved.errorCode, message: 'Input choices are unavailable' };
-                    options = resolved.result;
+                    const pages: InputOption[] = [];
+                    let cursor: string | undefined;
+                    do {
+                        const resolved = await resolveInputTypeOptions({ deps: inputTypeDeps, ctx: context, identity: field.inputType,
+                            query: { draftInput: isRecord(input.input) ? input.input : undefined, fieldPath: field.path, ...(cursor === undefined ? {} : { cursor }) },
+                            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                            readFailure: result => {
+                                const parsed = ActionExecuteFailureSchema.safeParse(result);
+                                return parsed.success ? parsed.data : null;
+                            },
+                        });
+                        if (!resolved.ok) return { status: 'unavailable', code: resolved.errorCode, message: 'Input choices are unavailable' };
+                        pages.push(...resolved.result);
+                        cursor = resolved.nextCursor;
+                        // A selected value may live beyond the first provider page. Stop once
+                        // all selections are admitted; static field narrowing is applied below.
+                        if (readInputFieldSelectedValues(field, selected.data).every(value =>
+                            validateInputTypeValue(type, value, pages).status === 'valid')) break;
+                    } while (cursor !== undefined);
+                    options = pages;
                 }
                 const validation = validateInputFieldValue({ field, value: selected.data, type, options });
                 if (validation.status !== 'valid') return { status: validation.status, code: validation.reasonCode, message: 'Input value is invalid' };
                 input.signal.throwIfAborted();
                 if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
             }
-            return await revalidateRegistryConnectedAccountActionFormInput({
+            const admittedPurposeBindings = new Map<string, import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations').AdmittedRegistryConnectedAccountActionBinding>();
+            const revalidation = await revalidateRegistryConnectedAccountActionFormInput({
                 registry: params.contributes,
                 qualifiedActionId: buildQualifiedPluginContributionKey(
                     createPluginContributionIdentity({
@@ -451,18 +663,41 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
+                ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
+                ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
                     ? { resolveOptionalAccess: params.resolveOptionalAccess }
                     : {}),
-                ...(params.actionFormConnectedAccounts
-                    ? { actionFormConnectedAccounts: params.actionFormConnectedAccounts }
+                ...((admittedPurposeRuntime ?? params.actionFormConnectedAccounts)
+                    ? { actionFormConnectedAccounts: admittedPurposeRuntime ?? params.actionFormConnectedAccounts }
                     : {}),
+                admittedBindings: admittedPurposeBindings,
                 signal: input.signal,
                 isCurrent: input.isCurrent,
             });
+            if (revalidation) return revalidation;
+            return admittedPurposeTarget || admittedTeamPrincipal || managedWorkloads || admittedPurposeBindings.size > 0
+                ? { status: 'admitted' as const,
+                    ...(admittedPurposeTarget ? { connectedAccountPurposeTarget: admittedPurposeTarget } : {}),
+                    ...(admittedTeamPrincipal ? { connectedAccountTeamPrincipal: admittedTeamPrincipal } : {}),
+                    ...(admittedPurposeRuntime ? { connectedAccountPurposeRuntime: admittedPurposeRuntime } : {}),
+                    ...(admittedPurposeBindings.size > 0 ? { connectedAccountPurposeBindings: admittedPurposeBindings } : {}),
+                    ...(admittedPlatformOperation ? { connectedAccountPlatformOperation: admittedPlatformOperation } : {}),
+                    ...(deploymentSource ? { deploymentSource } : {}),
+                    ...(managedWorkloads ? { managedWorkloads } : {}) } : null;
         },
         bindConnectedAccountActionOperation: async (input) => {
-            const snapshot = await resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
+            const actionFormConnectedAccounts = input.admittedPurposeRuntime ?? params.actionFormConnectedAccounts;
+            const selectedPurposes = input.approvalContext?.invocationServices?.connectedAccountPurposeBindingSelection;
+            const captured = selectedPurposes ? captureConnectedAccountInvocationPurposeBinding({
+                ...selectedPurposes, identity: { pluginId: input.pluginId, localId: input.localId },
+                operationId: input.approvalContext?.externalActionExecutionAuthorization?.binding.requestId ?? input.correlationId,
+                isCurrent: input.isCurrent,
+            }) : undefined;
+            const snapshot: Awaited<ReturnType<typeof resolveRegistryConnectedAccountActionPurposeBindingSnapshot>> = captured ? {
+                purposes: captured.purposes, bindings: captured.purposeBindings.bindings,
+                ...(captured.purposeBindings.teamResourceSelections ? { teamResourceSelections: captured.purposeBindings.teamResourceSelections } : {}),
+            } : await resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
                 registry: params.contributes,
                 qualifiedActionId: buildQualifiedPluginContributionKey(
                     createPluginContributionIdentity({
@@ -471,12 +706,13 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
+                ...(input.admittedPurposeTarget ? { admittedPurposeTarget: input.admittedPurposeTarget } : {}),
+                ...(input.admittedTeamPrincipal ? { admittedTeamPrincipal: input.admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
                     ? { resolveOptionalAccess: params.resolveOptionalAccess }
                     : {}),
-                ...(params.actionFormConnectedAccounts
-                    ? { actionFormConnectedAccounts: params.actionFormConnectedAccounts }
-                    : {}),
+                ...(actionFormConnectedAccounts ? { actionFormConnectedAccounts } : {}),
+                ...(input.admittedPurposeBindings ? { admittedBindings: input.admittedPurposeBindings } : {}),
                 ...(params.resolveAutomationEventHistoryGapSource
                     ? {
                         resolveAutomationEventHistoryGapSource:
@@ -488,17 +724,79 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             });
             if ('status' in snapshot) return snapshot;
             if (snapshot.purposes.length === 0) return null;
-            if (!params.actionFormConnectedAccounts?.activatePurposeBindings) {
+            if (snapshot.teamResourceSelections?.length) {
+                const [selected] = snapshot.teamResourceSelections;
+                if (input.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId
+                    && input.localId === GITHUB_EVENT_SETUP_ACTIONS_V1.deploymentReview
+                    && selected?.selection.deliveryMode === 'brokered') {
+                    // Placement is owned by the requested Machine. The local handler runs
+                    // one separately admitted repository lookup on the credential custodian.
+                    return { dispose() {} };
+                }
+                if (input.pluginId === GITHUB_BROKER_WATCHER_V1.service.pluginId
+                    && input.localId === GITHUB_BROKER_WATCHER_V1.attemptActionId) {
+                    const adapter = selected?.selection.deliveryMode === 'brokered'
+                        ? params.bindAutomationEventWatcherRead?.({ caller: input.caller, selected, input: input.input })
+                        : undefined;
+                    return adapter ? { watcherHttpAdapter: adapter, dispose() {} }
+                        : { status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
+                            message: 'The Team credential requires its current Automation Event watcher' };
+                }
+                let context = input.approvalContext;
+                const action = { pluginId: input.pluginId, localId: input.localId };
+                const actionId = formatQualifiedPluginActionId(action);
+                if (context?.externalActionExecutionAuthorization?.binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+                    && !readHostAdmittedReviewedChildV1(context)) {
+                    const reviewed = readHostReviewedChildOperationV1(context, actionId, input.input);
+                    if (reviewed) {
+                        // Spend the registry's existing exact Action admission; the
+                        // issuer supplies its private signed child transport proof.
+                        const projected = await invokeHostReviewedChildV1({ parent: reviewed.parent, context,
+                            child: { action, role: 'action_invoke', input: input.input },
+                            admittedReview: { action, role: 'action_invoke', surface: context.surface ?? 'plugin' },
+                            execute: async (_input, childContext) => ({ context: childContext }) });
+                        if ('context' in projected) context = projected.context;
+                    }
+                }
+                const authorization = context?.externalActionExecutionAuthorization;
+                const resolveRequestHeaders = createExternalActionRequesterServerRequestHeaders(context);
+                const expectedRequesterAccountId = input.approvalContext?.runtimeAccountId;
+                if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
+                    || (expectedRequesterAccountId !== undefined && authorization.binding.accountId !== expectedRequesterAccountId)) {
+                    return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
+                        message: 'The selected Team credential requires an admitted Action' });
+                }
+                const admission = await actionFormConnectedAccounts.admitActionPurposeBindings({
+                    subject: { kind: 'action_operation', operationId: authorization.binding.requestId,
+                        actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: input.localId }),
+                        pluginVersion: input.pluginVersion, consumer: { pluginId: input.pluginId, localId: input.localId },
+                        isCurrent: input.isCurrent },
+                    purposes: snapshot.purposes, bindings: snapshot.bindings,
+                    teamResourceSelections: snapshot.teamResourceSelections, signal: input.signal,
+                    ...(snapshot.bindingSelections ? { bindingSelections: snapshot.bindingSelections } : {}),
+                    ...(input.recordOperationCredentialUse ? { recordOperationCredentialUse: input.recordOperationCredentialUse } : {}),
+                    resolveRequestHeaders,
+                });
+                if (admission.kind === 'brokered') return Object.freeze({ executeBrokeredAction: admission.execute, dispose() {} });
+                return Object.freeze({ exactPurposeBindingSubjectId: admission.lease.subjectId,
+                    ...(input.admittedPurposeRuntime ? { connectedAccountsOwner: input.admittedPurposeRuntime.owner } : {}),
+                    dispose: () => admission.lease.dispose() });
+            }
+            if (!actionFormConnectedAccounts?.activatePurposeBindings) {
                 return Object.freeze({
                     status: 'unavailable' as const,
                     code: 'plugin_action_form_connected_account_options_unavailable',
                     message: 'Connected Account operation binding is unavailable for this Action',
                 });
             }
-            const lease = params.actionFormConnectedAccounts.activatePurposeBindings({
+            if (snapshot.directMaterialOrigins?.length && !input.admittedPlatformOperation) {
+                return Object.freeze({ status: 'unavailable' as const, code: 'deployment_target_role_unavailable',
+                    message: 'The platform Action has no admitted Deployment receipt' });
+            }
+            const lease = actionFormConnectedAccounts.activatePurposeBindings({
                 subject: {
-                    kind: 'operation',
-                    operationId: input.correlationId,
+                    ...(snapshot.directMaterialOrigins?.length && input.admittedPlatformOperation
+                        ? input.admittedPlatformOperation : { kind: 'operation' as const, operationId: input.correlationId }),
                     consumer: {
                         pluginId: input.pluginId,
                         localId: input.localId,
@@ -507,6 +805,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 },
                 purposes: snapshot.purposes,
                 bindings: snapshot.bindings,
+                ...(snapshot.directMaterialOrigins ? { directMaterialOrigins: snapshot.directMaterialOrigins } : {}),
+                ...(snapshot.bindingSelections ? { bindingSelections: snapshot.bindingSelections } : {}),
                 ...(input.recordOperationCredentialUse ? { recordOperationCredentialUse: input.recordOperationCredentialUse } : {}),
             });
             if (!input.isCurrent()) {
@@ -519,8 +819,73 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             }
             return Object.freeze({
                 exactPurposeBindingSubjectId: lease.subjectId,
+                ...(input.admittedPurposeRuntime ? { connectedAccountsOwner: input.admittedPurposeRuntime.owner } : {}),
                 dispose: () => lease.dispose(),
             });
         },
-    });
+    } satisfies Parameters<typeof createTargetActionInvocationRegistry>[0];
+    const invocations = createTargetActionInvocationRegistry(options);
+    return {
+        ...invocations,
+        async writeManagedGithubRepositoryHook(input: Readonly<{
+            request: ManagedPluginWebhookRequestV1;
+            source: NonNullable<ReturnType<typeof readGithubManagedRepositoryHookSource>>;
+            event: 'push' | 'pull_request';
+            machineId: string;
+            signal: AbortSignal;
+        }>): Promise<ManagedPluginWebhookResultV1> {
+            const unavailable = { kind: 'unavailable', code: 'target_unavailable' } as const;
+            if (params.executionRealm === 'account') return unavailable;
+            const { pluginId, repository: localId } = GITHUB_EVENT_SETUP_ACTIONS_V1;
+            const { request, signal, source } = input;
+            await params.prepareInvocationServices?.({ pluginId, localId });
+            const action = resolveCatalogAction(pluginId, localId);
+            const registration = readActions().find(candidate => candidate.pluginId === pluginId && candidate.localId === localId);
+            const materialization = params.resolveCurrentPluginMaterializationRef?.(pluginId);
+            if (!action || !registration || !materialization || materialization.machineId !== input.machineId
+                || materialization.materializationId !== request.materializationId) return unavailable;
+            const isCurrent = () => !signal.aborted && params.readCurrentPluginOccurrenceId?.(pluginId) === registration.occurrenceId;
+            const bound = await params.resolveHostBinding(action, {
+                surface: 'plugin', hostAccessRequests: registration.definition.hostAccessRequests ?? [], signal,
+            });
+            // Reuse the repository Action's exact purpose selection and configured HTTP port.
+            // Neither the Action input nor its execution receives the Home signing verifier.
+            const selectedInput = { repository: source.repositoryId, credentialRef: source.credentialRef };
+            const bindPurpose: NonNullable<Parameters<typeof createTargetActionInvocationRegistry>[0]['bindConnectedAccountActionOperation']> = options.bindConnectedAccountActionOperation;
+            const purpose = await bindPurpose({
+                pluginId, localId, pluginVersion: registration.pluginVersion, input: selectedInput,
+                correlationId: request.operationId, signal, isCurrent,
+            });
+            if (purpose && 'status' in purpose) return { kind: 'unavailable', code: purpose.code };
+            if (!purpose?.exactPurposeBindingSubjectId) {
+                purpose?.dispose();
+                return { kind: 'unavailable', code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired };
+            }
+            const diagnostic = { pluginId, occurrenceId: registration.occurrenceId, correlationId: request.operationId };
+            try {
+                if (!bound || !isCurrent()) return unavailable;
+                const { writeGithubManagedRepositoryWebhook } = await import('@happier-dev/plugins-scm-github/managed-repository-webhook');
+                if (!isCurrent()) return unavailable;
+                if (request.kind === 'register') {
+                    params.beginDiagnosticScope?.(diagnostic, signal, { signingSecret: request.signingSecret }, ['signingSecret']);
+                }
+                const services = options.createServices({
+                    plugin: { id: pluginId, version: registration.pluginVersion },
+                    contribution: { id: localId, qualifiedId: action.qualifiedId },
+                    occurrenceId: registration.occurrenceId, sourceCustody: registration.sourceCustody,
+                    correlationId: request.operationId, surface: 'plugin', signal, isOccurrenceCurrent: () => !signal.aborted,
+                }, { ...bound.serviceBinding, exactPurposeBindingSubjectId: purpose.exactPurposeBindingSubjectId });
+                return await writeGithubManagedRepositoryWebhook({
+                    plugin: { id: pluginId, version: registration.pluginVersion }, requestId: request.operationId,
+                    invokedAtMs: Date.now(), signal, services,
+                }, request.kind === 'register'
+                    ? { kind: 'register', ...source, publicUrl: request.publicUrl,
+                        signingSecret: request.signingSecret, includePullRequests: input.event === 'pull_request' }
+                    : { kind: request.kind, ...source, hookId: request.hookId });
+            } finally {
+                purpose.dispose();
+                if (request.kind === 'register') params.completeDiagnosticScope?.(diagnostic);
+            }
+        },
+    };
 }

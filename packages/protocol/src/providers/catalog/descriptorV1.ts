@@ -1,10 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderLocalIdSchema } from '../ids.js';
 import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
-import { PROVIDER_CATALOG_LIMITS_V1 } from './limits.js';
 
 /**
  * The catalog wire formats Happier bundles an implementation for. This list
@@ -16,8 +15,6 @@ import { PROVIDER_CATALOG_LIMITS_V1 } from './limits.js';
 export const BUNDLED_PROVIDER_CATALOG_PARSERS_V1 = Object.freeze([
   'openai-models',
   'anthropic-models',
-  'ollama-tags',
-  'lmstudio-native-models',
 ] as const);
 
 export const BundledProviderCatalogParserV1Schema = lazyZodSchema(() => z.enum(
@@ -67,22 +64,13 @@ export function readBundledProviderCatalogParserFactV1<T>(
   return isBundledProviderCatalogParserV1(parser) ? factsByParser[parser] : null;
 }
 
-const BUNDLED_PROVIDER_CATALOG_PARSER_REPORTS_MODEL_LOAD_STATE_V1 = Object.freeze({
-  'openai-models': false,
-  'anthropic-models': false,
-  'ollama-tags': false,
-  'lmstudio-native-models': true,
-} as const satisfies Record<BundledProviderCatalogParserV1, boolean>);
-
 export const ProviderCatalogProbeV1Schema = lazyZodSchema(() => z.strictObject({
   endpointTemplateId: ProviderLocalIdSchema,
   path: ProviderOriginRelativePathSchema,
   parser: ProviderCatalogParserV1Schema,
   /**
    * Declares that this probe's catalog format reports per-model load state.
-   * Bundled formats carry that fact centrally; a contributed format states it
-   * here so model loading is decided by the format's behavior rather than by
-   * whether the host happens to bundle it.
+   * The declaring Provider owns this fact independently of parser identity.
    */
   reportsModelLoadState: z.optional(z.boolean()),
 }));
@@ -101,18 +89,12 @@ export type ProviderCatalogSourceRegistryVersionV1 = z.infer<
 
 /**
  * Canonical owner for "does this catalog probe report model load state".
- * An explicit declaration wins; otherwise the bundled fact answers, and an
- * unknown contributed format reports `false` rather than being guessed.
+ * Only an explicit declaration reports load state; an absent fact stays false.
  */
 export function providerCatalogProbeReportsModelLoadStateV1(
   probe: Readonly<{ parser: ProviderCatalogParserV1; reportsModelLoadState?: boolean }>,
 ): boolean {
-  return probe.reportsModelLoadState
-    ?? readBundledProviderCatalogParserFactV1(
-      BUNDLED_PROVIDER_CATALOG_PARSER_REPORTS_MODEL_LOAD_STATE_V1,
-      probe.parser,
-    )
-    ?? false;
+  return probe.reportsModelLoadState === true;
 }
 
 export const ProviderCatalogMembershipPolicyV1Schema = lazyZodSchema(() => z.enum([
@@ -130,20 +112,20 @@ const ManualCatalogSchema = lazyZodSchema(() => z.strictObject({
 const StaticCatalogSchema = lazyZodSchema(() => z.strictObject({
   source: z.literal('static'),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
-  staticModels: z.array(ProviderModelDescriptorV1Schema).check(z.minLength(1), z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxModelsPerConnection)),
+  staticModels: z.array(ProviderModelDescriptorV1Schema).check(z.minLength(1)),
 }));
 const ProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
   source: z.literal('probe'),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
-  probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1), z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxCatalogProbes)),
+  probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1)),
   sourceRegistryVersion: z.optional(ProviderCatalogSourceRegistryVersionV1Schema),
 }));
 const StaticProbeCatalogSchema = lazyZodSchema(() => z.strictObject({
   source: z.literal('static+probe'),
   manualModelPolicy: z.enum(['allowed', 'catalog-only']),
   membershipPolicy: z.optional(ProviderCatalogMembershipPolicyV1Schema),
-  staticModels: z.array(ProviderModelDescriptorV1Schema).check(z.minLength(1), z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxModelsPerConnection)),
-  probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1), z.maxLength(PROVIDER_CATALOG_LIMITS_V1.maxCatalogProbes)),
+  staticModels: z.array(ProviderModelDescriptorV1Schema).check(z.minLength(1)),
+  probes: z.array(ProviderCatalogProbeV1Schema).check(z.minLength(1)),
   sourceRegistryVersion: z.optional(ProviderCatalogSourceRegistryVersionV1Schema),
 }));
 

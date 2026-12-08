@@ -1,4 +1,7 @@
+import { projectBorrowedPoolQuotaMeter } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import type { PredictiveSoftSwitchCapability } from '../accountGroups/switching/predictiveSoftSwitchPolicy';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
 
 import {
@@ -9,6 +12,9 @@ import {
     updateQualifiedConnectedAccountGroupMemberV4,
     updateQualifiedConnectedAccountGroupRuntimeStateV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
+import type { TeamCredentialQuotaReader } from '@/providers/broker/teamCredentialQuotaClient';
+import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../accountGroups/quotas/projection';
+import type { ConnectedServiceAuthGroupMemberRuntimeState } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import {
     ConnectedServiceAuthGroupSwitchCoordinator,
     InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
@@ -38,7 +44,7 @@ import type { ConnectedServiceQuotaRecoveryCreditConsumeResult } from '../quotas
 
 type QualifiedConnectedAccountAuthGroupApi = Readonly<{
     readGroup: typeof readQualifiedConnectedAccountGroupV4;
-    listAccounts: typeof listQualifiedConnectedAccountsV4;
+    listAccounts: (params: Parameters<typeof listQualifiedConnectedAccountsV4>[0]) => ReturnType<typeof listQualifiedConnectedAccountsV4>;
     setActiveAccount:
         typeof setQualifiedConnectedAccountGroupActiveAccountV4;
     updateRuntimeState:
@@ -123,9 +129,15 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         token: string;
         accountScope?: ConnectedServiceAuthGroupAccountScope;
         isCurrent?: (signal?: AbortSignal) => Promise<boolean>;
-        quotaFreshnessMs: number;
         nowMs: () => number;
+        resolveRequiredModelIds?: (input: Readonly<{ serviceId: QualifiedConnectedAccountServiceRef; groupId: string }>) => ReadonlyArray<string>;
         accountUsageStore?: AccountUsageStoreForAuthGroupSwitchState;
+        readTeamCredentialQuota?: TeamCredentialQuotaReader;
+        hydrateQuotaSnapshotsForGroup?: (input: Readonly<{
+            signal?: AbortSignal;
+            group: QualifiedConnectedAccountGroupV4;
+            profiles: readonly QualifiedConnectedAccountProfileV4[];
+        }>) => Promise<void>;
         probeQuotaSnapshotsForGroup?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileIds: ReadonlyArray<string>; reason: string;
@@ -143,6 +155,9 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 QualifiedConnectedAccountServiceRef
             >,
         ) => Promise<ConnectedServiceAuthGroupGenerationApplyResult>;
+        resolvePredictiveSoftSwitchMode?: (
+            input: ConnectedServiceAuthGroupGenerationApplyInput<QualifiedConnectedAccountServiceRef>,
+        ) => Promise<PredictiveSoftSwitchCapability>;
         prepareCandidateForSwitch?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef;
@@ -167,7 +182,9 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         signal?.throwIfAborted();
     };
     const buildState = (input: Parameters<typeof buildQualifiedConnectedAccountAuthGroupSwitchState>[0]) => {
-        const state = buildQualifiedConnectedAccountAuthGroupSwitchState(input);
+        const state = { ...buildQualifiedConnectedAccountAuthGroupSwitchState(input),
+            requiredModelIds: params.resolveRequiredModelIds?.({ serviceId: input.group.ref.service, groupId: input.group.ref.groupId }),
+        };
         const usage = params.accountUsageStore ? buildConnectedServiceAuthGroupSwitchStateFromAccountUsage({
             group: buildQualifiedConnectedAccountAuthGroupAccountUsageView(input.group), accountUsageStore: params.accountUsageStore,
         }) : null;
@@ -177,10 +194,37 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         ])) };
     };
 
+    const readBorrowedQuota = async (
+        group: QualifiedConnectedAccountGroupV4,
+        input: Readonly<{ signal?: AbortSignal; plainBorrowedQuotaOnly?: true }>,
+    ) => {
+        const quota = new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>();
+        const read = params.readTeamCredentialQuota;
+        if (!read) return quota;
+        const resourceIds = new Set(group.members.flatMap(member =>
+            member.enabled && !isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.teamCredential.resourceId] : []));
+        await Promise.all([...resourceIds].map(async resourceId => {
+            const result = await read({ resourceId, signal: input.signal, includeFreshness: true,
+                ...(input.plainBorrowedQuotaOnly ? { plainQuotaOnly: true } : {}),
+            });
+            if (!result.ok) return;
+            const runtimeState = result.freshness ? buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+                ...result.freshness,
+                meters: result.windows.map(projectBorrowedPoolQuotaMeter),
+            }) : {};
+            quota.set(resourceId, { ...runtimeState, borrowedQuota: {
+                windows: result.windows, ...(result.freshness ? { freshness: result.freshness } : {}),
+            } });
+        }));
+        return quota;
+    };
+
     const loadState = async (input: Readonly<{
         signal?: AbortSignal;
         serviceId: QualifiedConnectedAccountServiceRef;
         groupId: string;
+        observationOnly?: boolean;
+        plainBorrowedQuotaOnly?: true;
     }>) => {
         const service =
             QualifiedConnectedAccountServiceRefSchema.parse(
@@ -199,30 +243,30 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         }
         assertExactGroup(group, service, input.groupId);
         await assertCurrent(input.signal);
-        const listed = await api.listAccounts({
-            signal: input.signal,
-            token: params.token,
-            service,
-        });
-        assertExactAccountList(service, listed);
-        await assertCurrent(input.signal);
-        const accountIds = new Set(
-            listed.accounts.map((profile) => profile.ref.accountId),
-        );
-        if (
-            group.members.some(
-                (member) => !accountIds.has(
-                    member.connectedAccountId,
-                ),
-            )
-        ) {
-            throw new Error(
-                'qualified_connected_account_group_member_missing',
-            );
+        const ownedMembers = group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4);
+        const includeBorrowedForSelectionRead = input.observationOnly === true;
+        if (!includeBorrowedForSelectionRead && group.activeTeamCredentialMemberKey) {
+            throw new Error('qualified_connected_account_group_member_missing');
         }
+        let profiles: readonly QualifiedConnectedAccountProfileV4[] = [];
+        if (!includeBorrowedForSelectionRead || ownedMembers.length > 0) {
+            const listed = await api.listAccounts({
+                signal: input.signal, token: params.token, service, requestPurpose: 'connected-accounts:auth-group',
+            });
+            assertExactAccountList(service, listed);
+            await assertCurrent(input.signal);
+            const accountIds = new Set(listed.accounts.map(profile => profile.ref.accountId));
+            if (ownedMembers.some(member => !accountIds.has(member.connectedAccountId))) {
+                throw new Error('qualified_connected_account_group_member_missing');
+            }
+            profiles = listed.accounts;
+        }
+        const [borrowedQuotaByResourceId] = await Promise.all([
+            includeBorrowedForSelectionRead ? readBorrowedQuota(group, input) : undefined,
+            profiles.length > 0 ? params.hydrateQuotaSnapshotsForGroup?.({ signal: input.signal, group, profiles }) : undefined,
+        ]);
         return buildState({
-            group,
-            profiles: listed.accounts,
+            group, profiles, includeBorrowedForSelectionRead, borrowedQuotaByResourceId,
         });
     };
 
@@ -233,7 +277,6 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 QualifiedConnectedAccountServiceRef
             >(),
         nowMs: params.nowMs,
-        quotaFreshnessMs: params.quotaFreshnessMs,
         loadState,
         probeQuotaSnapshotsForGroup: params.probeQuotaSnapshotsForGroup,
         consumeAvailableRecoveryCreditForProfile: params.consumeAvailableRecoveryCreditForProfile,
@@ -255,7 +298,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             }
             await assertCurrent(input.signal);
             // Mutation admission ends cancellation; committed group/application custody settles below.
-            const group = await api.setActiveAccount({
+            let group = await api.setActiveAccount({
                 token: params.token,
                 mutation: {
                     group: {
@@ -279,10 +322,26 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 },
             });
             assertExactGroup(group, service, input.groupId);
+            // Persist the exclusion first; only disable after the daemon selected a usable replacement.
+            // The server's priority fallback remains available for manual/older-client disables.
+            if (api.updateMember) {
+                for (const member of group.members) {
+                    if (!member.enabled || member.connectedAccountId === group.activeConnectedAccountId
+                        || member.state.autoDisabledReason !== 'model_not_entitled') continue;
+                    await assertCurrent();
+                    group = await api.updateMember({ token: params.token, mutation: {
+                        group: { service, groupId: input.groupId }, connectedAccountId: member.connectedAccountId,
+                        expectedGeneration: group.generation, expectedIncarnation: group.incarnation,
+                        expectedRuntimeStateRevision: group.runtimeStateRevision, enabled: false, state: member.state,
+                    } });
+                    assertExactGroup(group, service, input.groupId);
+                }
+            }
             await assertCurrent();
             const listed = await api.listAccounts({
                 token: params.token,
                 service,
+                requestPurpose: 'connected-accounts:auth-group',
             });
             assertExactAccountList(service, listed);
             await assertCurrent();
@@ -298,6 +357,8 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             }
             : {}),
         recordObservedFailureState: async (input) => {
+            // Unknown provider-started member attribution must never stamp the current Account.
+            if (input.observedProfileId === null) return;
             const service =
                 QualifiedConnectedAccountServiceRefSchema.parse(
                     input.serviceId,
@@ -311,6 +372,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 QualifiedConnectedAccountGroupV4,
                 Readonly<{
                     expectedIncarnation: string;
+                    observedMemberIsInactive: boolean;
                     runtimeState: Readonly<{
                         memberStates: ReadonlyArray<Readonly<{
                             connectedAccountId: string;
@@ -355,6 +417,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                     const observedAtMs = params.nowMs();
                     return {
                         expectedIncarnation: group.incarnation,
+                        observedMemberIsInactive: group.activeConnectedAccountId !== observedAccountId,
                         runtimeState: {
                             memberStates: [{
                                 connectedAccountId:
@@ -399,33 +462,18 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                     expectedGeneration,
                     expectedIncarnation,
                     expectedRuntimeStateRevision,
+                    observedMemberIsInactive,
                     runtimeState,
                 }) => {
                     await assertCurrent();
-                    const observedState = runtimeState.memberStates.find(
-                        (candidate) => candidate.connectedAccountId
-                            === observedAccountId,
-                    )?.state;
-                    if (
-                        observedState?.autoDisabledReason
-                            === 'model_not_entitled'
-                        && api.updateMember
-                    ) {
-                        return await api.updateMember({
-                            token: params.token,
-                            mutation: {
-                                group: { service: serviceId, groupId },
-                                connectedAccountId: observedAccountId,
-                                expectedGeneration:
-                                    expectedGeneration,
-                                expectedIncarnation:
-                                    expectedIncarnation,
-                                expectedRuntimeStateRevision:
-                                    expectedRuntimeStateRevision,
-                                enabled: false,
-                                state: observedState,
-                            },
-                        });
+                    const observedState = runtimeState.memberStates.find(member => member.connectedAccountId === observedAccountId)?.state;
+                    // The CAS basis proves disabling an already inactive member cannot select a replacement.
+                    if (observedMemberIsInactive && observedState?.autoDisabledReason === 'model_not_entitled' && api.updateMember) {
+                        return await api.updateMember({ token: params.token, mutation: {
+                            group: { service: serviceId, groupId }, connectedAccountId: observedAccountId,
+                            expectedGeneration, expectedIncarnation, expectedRuntimeStateRevision,
+                            enabled: false, state: observedState,
+                        } });
                     }
                     return await api.updateRuntimeState({
                         token: params.token,
@@ -442,6 +490,9 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
             });
         },
         applyGeneration: async (input) => { await assertCurrent(); return await params.applyGeneration(input); },
+        ...(params.resolvePredictiveSoftSwitchMode
+            ? { resolvePredictiveSoftSwitchMode: params.resolvePredictiveSoftSwitchMode }
+            : {}),
         resolveGenerationConflict:
             resolveQualifiedGroupGenerationConflict,
         ...(params.emitEvent

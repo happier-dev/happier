@@ -3,7 +3,7 @@ import {
     type SessionStateFieldWriteValue,
     type SessionStateMetadataWriteResult,
 } from '@happier-dev/agents';
-import type { SessionMetadata, SessionStateCapabilitiesV1, SessionStateFieldId } from '@happier-dev/protocol';
+import type { SessionMetadata, SessionStateCapabilitiesV1, SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
 
 import type { Metadata } from '@happier-dev/session-core/state';
 import { createUiSessionStateMetadataUpdatePort } from './metadataUpdatePort';
@@ -17,18 +17,23 @@ const UI_SESSION_STATE_CAPABILITIES: SessionStateCapabilitiesV1 = {
         context: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         memoryEnabled: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         voicePreference: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+        templateDraftRef: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+        templateInstance: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+        approvalProfileId: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     },
     display: {
         statusReason: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+        statusProgress: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         title: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
         bot: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+        botFace: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     },
     view: {
         transcriptToolCalls: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     },
 };
 
-export type UiSessionStateMetadataUpdater = (metadata: Metadata) => Metadata;
+export type UiSessionStateMetadataUpdater = (metadata: Metadata, metadataRevision?: number) => Metadata;
 export type UiSessionStateMetadataPreprocess = (metadata: Metadata) => Metadata;
 export type UiSessionStateMetadataPostprocess = (metadata: Metadata) => Metadata;
 export type UiSessionStateWriteResult = SessionStateMetadataWriteResult;
@@ -37,7 +42,6 @@ export function createUiSessionStateEngine(params: Readonly<{
 	    updateSessionMetadataWithRetry: (
 	        sessionId: string,
 	        updater: UiSessionStateMetadataUpdater,
-	        opts?: Readonly<{ maxAttempts?: number }>,
 	    ) => Promise<unknown>;
 	    metadataPreprocess?: UiSessionStateMetadataPreprocess;
 	    metadataPostprocess?: UiSessionStateMetadataPostprocess;
@@ -56,11 +60,11 @@ export function createUiSessionStateEngine(params: Readonly<{
 	                update: (sessionId, updater, opts) =>
 	                    basePort.update(
 	                        sessionId,
-	                        (metadata) => {
+	                        (metadata, metadataRevision) => {
 	                            const preparedMetadata = metadataPreprocess
 	                                ? metadataPreprocess(metadata as Metadata)
 	                                : metadata as Metadata;
-	                            return metadataPostprocess(updater(preparedMetadata) as Metadata) as SessionMetadata;
+	                            return metadataPostprocess(updater(preparedMetadata, metadataRevision) as Metadata) as SessionMetadata;
 	                        },
 	                        opts,
 	                    ),
@@ -70,7 +74,7 @@ export function createUiSessionStateEngine(params: Readonly<{
 	                    update: (sessionId, updater, opts) =>
 	                        basePort.update(
 	                            sessionId,
-	                            (metadata) => updater(metadataPreprocess(metadata as Metadata)) as SessionMetadata,
+	                            (metadata, metadataRevision) => updater(metadataPreprocess(metadata as Metadata), metadataRevision) as SessionMetadata,
 	                            opts,
 	                        ),
 	                }
@@ -83,14 +87,14 @@ export async function writeUiSessionStateField<F extends SessionStateFieldId>(pa
     fieldId: F;
     value: SessionStateFieldWriteValue<F>;
     metadataReason: string;
+    expectedMetadataRevision?: number;
+    expectedValue?: SessionStateFieldValue<F> | null;
 	    updateSessionMetadataWithRetry: (
 	        sessionId: string,
 	        updater: UiSessionStateMetadataUpdater,
-	        opts?: Readonly<{ maxAttempts?: number }>,
 	    ) => Promise<unknown>;
 	    metadataPreprocess?: UiSessionStateMetadataPreprocess;
 	    metadataPostprocess?: UiSessionStateMetadataPostprocess;
-    maxAttempts?: number;
 }>): Promise<UiSessionStateWriteResult> {
 	    const engine = createUiSessionStateEngine({
 	        updateSessionMetadataWithRetry: params.updateSessionMetadataWithRetry,
@@ -104,7 +108,8 @@ export async function writeUiSessionStateField<F extends SessionStateFieldId>(pa
         value: params.value,
         reason: 'user-mutation',
         metadataReason: params.metadataReason,
-        ...(typeof params.maxAttempts === 'number' ? { maxAttempts: params.maxAttempts } : {}),
+        expectedMetadataRevision: params.expectedMetadataRevision,
+        expectedValue: params.expectedValue,
         mirrorToProvider: false,
     });
 }

@@ -1,219 +1,308 @@
-import { t } from '@/text';
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol';
+import { AccountRecoveryRotationRequestV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { renderScreen, standardCleanup, createDeferred } from '@/dev/testkit';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
+import { encodeBase64 } from '@/encryption/base64';
+import sodium from '@/encryption/libsodium.lib';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
-
-import { AccountSecuritySettingsScreen } from './AccountSecuritySettingsScreen';
-import { accountSecurityProjectionScopeKey, readAccountSecurityProjection, resetAccountSecurityProjectionStoreForTests } from './accountSecurityProjectionStore';
-
-const AccountScopeContext = React.createContext({ serverId: 'home-a', accountId: 'account-a' });
-
-type PublishedProjection = AccountSecurityGetResponseV1;
-
-const boundary = vi.hoisted(() => ({
-    credentials: { token: 'account-a' } as Record<string, unknown>,
-    projection: null as PublishedProjection | null,
-    /** While true, the section has not answered yet (its read is still in flight). */
-    pending: false,
-    profileAccountId: null as string | null,
-    read: vi.fn(),
-    createClient: vi.fn(),
-}));
-const modal = vi.hoisted(() => ({
-    alert: vi.fn(),
-    show: vi.fn(() => 'modal-id'),
-}));
-
-vi.mock('expo-router', async () => {
-    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: {} }).module;
-});
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ credentials: { ...boundary.credentials, token: React.useContext(AccountScopeContext).accountId }, refreshFromActiveServer: vi.fn() }),
-}));
-vi.mock('@/utils/auth/parseToken', () => ({ parseToken: (token: string) => token }));
-vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
-    useActiveServerSnapshot: () => {
-        const { serverId } = React.useContext(AccountScopeContext);
-        return { serverId, serverUrl: `https://${serverId}.test` };
-    },
-}));
-vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit/mocks/storage')).createStorageModuleStub({
-    useProfile: () => {
-        const { accountId } = React.useContext(AccountScopeContext);
-        return { id: boundary.profileAccountId ?? accountId };
-    },
-}));
-vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-    useServerCredentialAccountScopeResolution: () => ({ kind: 'bound', scope: React.useContext(AccountScopeContext) }),
-}));
-vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>()),
-    captureActiveServerAccountScopeCurrentness: () => ({
-        isCurrent: () => true,
-        onRetire: () => ({ dispose: () => undefined }),
+const modal = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn<() => Promise<boolean>>(), show: vi.fn((_config: unknown) => 'modal-id') }));
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const phone = vi.hoisted(() => ({ platform: 'web', authenticate: vi.fn<() => Promise<{ success: boolean }>>() }));
+vi.mock('expo-local-authentication', () => ({ authenticateAsync: phone.authenticate }));
+installSettingsViewCommonModuleMocks({ storage: 'real', router: async () =>
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: navigation.push } }).module,
+    modal: async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module,
+    reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+        Platform: { get OS() { return phone.platform; } },
     }),
-}));
-vi.mock('./accountSecurityActionClient', () => ({
-    createAccountSecurityActionClient: boundary.createClient,
-}));
-vi.mock('./openAccountSecurityForHome', () => ({
-    ACCOUNT_SECURITY_EMAIL_PASSWORD_CONNECT_INTENT: 'email_password_connect',
-    openAccountSecurityForHome: vi.fn(async () => true),
-}));
-vi.mock('./AccountEmailPasswordSection', () => ({
-    AccountEmailPasswordSection: (props: Readonly<{ onProjection?: (value: PublishedProjection | null) => void }>) => {
-        React.useEffect(() => {
-            if (boundary.pending) return;
-            props.onProjection?.(boundary.projection);
-        }, [props]);
-        return React.createElement('AccountEmailPasswordSection', { testID: 'account-security-section' });
-    },
-}));
-vi.mock('./AccountEncryptionSettingsSection', () => ({ AccountEncryptionSettingsSection: () => null }));
-vi.mock('./AccountSessionSecuritySection', () => ({ AccountSessionSecuritySection: () => null }));
-vi.mock('@/components/settings/SettingsCatalogOverviewGroup', () => ({ SettingsCatalogPageChildren: () => null }));
-vi.mock('@/modal', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/modal')>()),
-    Modal: { alert: modal.alert, show: modal.show },
-}));
-vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+});
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { AccountSecuritySettingsScreen } = await import('./AccountSecuritySettingsScreen');
+const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
+const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
+const { getCurrentAuth } = await import('@/auth/context/currentAuth');
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let restoreExecutor: (() => void) | undefined;
+let homeId: string;
+let credentials: AuthCredentials;
+const serverIdentityId = 'srv_security_recovery_key_test';
 
-beforeEach(() => {
-    resetAccountSecurityProjectionStoreForTests();
-    boundary.credentials = { token: 'account-a' };
-    boundary.projection = null;
-    boundary.pending = false;
-    boundary.profileAccountId = null;
-    boundary.read.mockReset();
-    // No second reader may exist for this projection: any call is a defect.
-    boundary.read.mockImplementation(async () => { throw new Error('unexpected_second_projection_read'); });
-    boundary.createClient.mockReset();
-    boundary.createClient.mockImplementation(() => ({ read: boundary.read }));
-    modal.alert.mockReset();
-    modal.show.mockReset().mockReturnValue('modal-id');
+beforeEach(async () => {
+    installHomeGovernanceBoundaries(homes);
+    restoreExecutor = await installRealActionExecutorModuleLoader();
+    resetAccountSecurityProjectionStoreForTests(); modal.alert.mockClear(); modal.show.mockClear();
+    modal.confirm.mockReset();
+    navigation.push.mockClear();
+    phone.platform = 'web';
+    phone.authenticate.mockReset();
+});
+afterEach(async () => {
+    standardCleanup(); await connection?.dispose(); connection = undefined;
+    restoreExecutor?.(); await homes.reset();
 });
 
-afterEach(() => standardCleanup());
+function projection(mode: 'plain' | 'e2ee' = 'e2ee', email: string | null = 'person@example.test') {
+    return AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: mode, nativeEmail: email,
+        password: email ? { status: 'enrolled', revision: 3 } : { status: 'not_enrolled', revision: null } });
+}
+function accountCredentials(accountId: string, localSecret = false): AuthCredentials {
+    const token = createAccountTokenForTests(accountId);
+    if (localSecret) return { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+    const pair = sodium.crypto_box_seed_keypair(new Uint8Array(32).fill(7));
+    return { token, encryption: { publicKey: encodeBase64(pair.publicKey), machineKey: encodeBase64(pair.privateKey) } };
+}
+async function prepare(options: Readonly<{ mode?: 'plain' | 'e2ee'; email?: string | null; localSecret?: boolean }> = {}) {
+    const mode = options.mode ?? 'e2ee';
+    credentials = mode === 'plain' ? { token: createAccountTokenForTests('account-a') } : accountCredentials('account-a', options.localSecret);
+    homeId = await homes.addHome({ name: 'Security Home', serverUrl: 'https://security-recovery-key.example.test', accountId: 'account-a',
+        credentials, serverIdentityId, accountEncryptionMode: mode });
+    homes.answer(homeId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    homes.answer(homeId, '/v1/account/security', { body: projection(mode, options.email === undefined ? 'person@example.test' : options.email) });
+    connection = await restoreServerAccountForTest({ serverUrl: 'https://security-recovery-key.example.test', credentials, serverIdentityId,
+        request: homes.request, additionalRequestOrigins: ['https://security-recovery-key-b.example.test'] });
+}
+async function renderSecurity() {
+    return renderScreen(<AuthProvider initialCredentials={credentials}><AccountSecuritySettingsScreen /></AuthProvider>);
+}
 
-it('reads the Account Security projection exactly once through its one mounted owner', async () => {
-    boundary.projection = {
-        v: 1,
-        encryptionMode: 'e2ee',
-        terminalPresentUserPolicy: 'allowed',
-        nativeEmail: 'person@example.test',
-        password: { status: 'enrolled', revision: 3 },
-    };
-
-    const screen = await renderScreen(<AccountSecuritySettingsScreen />);
-
+it('reads the security projection once through the real mounted reader', async () => {
+    await prepare();
+    const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-    expect(boundary.read).not.toHaveBeenCalled();
+    expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
 });
 
-it('explains an unavailable recovery key instead of leaving the row inert', async () => {
-    boundary.credentials = { token: 'account-a', encryption: { publicKey: 'pk', machineKey: 'mk' } };
-    boundary.projection = {
-        v: 1,
-        encryptionMode: 'e2ee',
-        terminalPresentUserPolicy: 'allowed',
-        nativeEmail: null,
-        password: { status: 'not_enrolled', revision: null },
-    };
+it('re-links a predecessor content credential through the exact Home and Account', async () => {
+    await prepare();
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-security-relink')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-security-relink');
+    expect(navigation.push).toHaveBeenCalledWith({ pathname: '/restore/show-qr', params: {
+        serverId: serverIdentityId, repairAccountId: 'account-a',
+    } });
+    expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
+});
 
-    const screen = await renderScreen(<AccountSecuritySettingsScreen />);
+it('keeps the re-link action off a device with recovery custody', async () => {
+    await prepare({ localSecret: true });
+    const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    expect(screen.findByTestId('settings-account-security-relink')).toBeNull();
+});
 
+it('opens existing password enrollment from the passwordless Recovery key row', async () => {
+    await prepare({ email: null });
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     await screen.pressByTestIdAsync('settings-account-recovery-key');
-
+    expect(screen.findByTestId('settings-account-password-enroll-email')).not.toBeNull();
     expect(modal.show).not.toHaveBeenCalled();
-    expect(modal.alert).toHaveBeenCalledTimes(1);
 });
 
-it('opens the recovery-key unlock host for an E2EE Account that still has a sign-in email', async () => {
-    boundary.credentials = { token: 'account-a', encryption: { publicKey: 'pk', machineKey: 'mk' } };
-    boundary.projection = {
-        v: 1,
-        encryptionMode: 'e2ee',
-        terminalPresentUserPolicy: 'allowed',
-        nativeEmail: 'person@example.test',
-        password: { status: 'enrolled', revision: 2 },
-    };
-
-    const screen = await renderScreen(<AccountSecuritySettingsScreen />);
+it.each([false, true])('opens password unlock for an E2EE Account with local recovery key = %s', async (localSecret) => {
+    await prepare({ localSecret });
+    const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
-
     await screen.pressByTestIdAsync('settings-account-recovery-key');
-
-    expect(modal.alert).not.toHaveBeenCalled();
-    expect(modal.show).toHaveBeenCalledTimes(1);
+    expect(modal.alert).not.toHaveBeenCalled(); expect(modal.show).toHaveBeenCalledTimes(1);
+    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { email: 'person@example.test' } });
 });
 
-it('withdraws the recovery-key row when the canonical projection becomes unavailable', async () => {
-    boundary.projection = null;
+it.each([false, true])('opens a passwordless local key only after confirmation = %s', async (confirmed) => {
+    await prepare({ email: null, localSecret: true });
+    const confirmation = createDeferred<boolean>();
+    modal.confirm.mockReturnValueOnce(confirmation.promise);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    expect(modal.show).not.toHaveBeenCalled();
+    expect(modal.confirm).toHaveBeenCalledOnce();
+    await act(async () => { confirmation.resolve(confirmed); });
+    expect(modal.show).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+});
 
-    const screen = await renderScreen(<AccountSecuritySettingsScreen />);
-    await vi.waitFor(() => expect(screen.findByTestId('account-security-section')).not.toBeNull());
+it.each([false, true])('opens a phone-held passwordless key only after phone unlock success = %s', async (success) => {
+    await prepare({ email: null, localSecret: true });
+    phone.platform = 'ios';
+    const unlock = createDeferred<{ success: boolean }>();
+    phone.authenticate.mockReturnValueOnce(unlock.promise);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    expect(modal.show).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(phone.authenticate).toHaveBeenCalledOnce());
+    expect(modal.confirm).not.toHaveBeenCalled();
+    await act(async () => { unlock.resolve({ success }); });
+    expect(modal.show).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
+});
 
+it('keeps a password option for a Home with a phone-held key', async () => {
+    await prepare({ localSecret: true });
+    phone.platform = 'android';
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({
+        props: { email: 'person@example.test', unlockWithPhone: expect.any(Function) },
+    });
+    expect(phone.authenticate).not.toHaveBeenCalled();
+});
+
+it('marks a plain Account recovery key as not applicable', async () => {
+    await prepare({ mode: 'plain' });
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key-not-applicable')).not.toBeNull());
+    expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
+});
+
+it('reports unavailable recovery facts when their initial HTTP read fails', async () => {
+    await prepare(); homes.answer(homeId, '/v1/account/security', { status: 503, body: { error: 'unavailable' } });
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key-unavailable')).not.toBeNull());
     expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
     expect(screen.findByTestId('settings-account-recovery-key-not-applicable')).toBeNull();
-    // The row says what it could not read, not a sentence borrowed from Home discovery.
-    const unavailable = screen.findAll((node) => node.props?.testID === 'settings-account-recovery-key-unavailable' && 'subtitle' in node.props)[0];
-    expect(unavailable?.props.subtitle).toBe(t('settingsAccount.nativePassword.securityFactUnavailable'));
 });
 
-it('preserves a known E2EE recovery action when its projection refresh fails', async () => {
-    await readAccountSecurityProjection(accountSecurityProjectionScopeKey('home-a', 'account-a'), async () => ({
-        v: 1, encryptionMode: 'e2ee', terminalPresentUserPolicy: 'allowed', nativeEmail: 'person@example.test', password: { status: 'enrolled', revision: 2 },
-    }));
-    boundary.projection = null;
-    const screen = await renderScreen(<AccountSecuritySettingsScreen />);
+it('preserves a known E2EE recovery action when its next HTTP read fails', async () => {
+    await prepare();
+    const first = await renderSecurity();
+    await vi.waitFor(() => expect(first.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    await first.unmount(); homes.answer(homeId, '/v1/account/security', { status: 503, body: { error: 'unavailable' } });
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(2));
     expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull();
-    expect(screen.findByTestId('settings-account-recovery-key-not-applicable')).toBeNull();
 });
 
-it('does not carry the previous Account recovery action into a pending new scope', async () => {
-    boundary.projection = { v: 1, encryptionMode: 'e2ee', terminalPresentUserPolicy: 'allowed', nativeEmail: 'old@example.test', password: { status: 'enrolled', revision: 2 } };
-    const screen = await renderScreen(<AccountScopeContext.Provider value={{ serverId: 'home-a', accountId: 'account-a' }}>
-        <AccountSecuritySettingsScreen />
-    </AccountScopeContext.Provider>);
-    expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull();
-
-    boundary.pending = true;
-    await screen.update(<AccountScopeContext.Provider value={{ serverId: 'home-b', accountId: 'account-b' }}>
-        <AccountSecuritySettingsScreen />
-    </AccountScopeContext.Provider>);
-    expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
-    expect(screen.findByTestId('settings-account-recovery-key-loading')).not.toBeNull();
+it('holds a busy recovery-key placeholder while its real HTTP projection is pending', async () => {
+    await prepare(); const pending = createDeferred<void>();
+    homes.answer(homeId, '/v1/account/security', { body: projection(), respondAfter: pending.promise });
+    try {
+        const screen = await renderSecurity();
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(1));
+        expect(screen.findHostByTestId('settings-account-recovery-key-loading')?.props.accessibilityState).toEqual({ busy: true });
+        expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
+        pending.resolve(); await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    } finally { pending.resolve(); }
 });
 
-it('holds the recovery-key place while the projection is still loading, so nothing inserts later', async () => {
-    boundary.pending = true;
-
-    const screen = await renderScreen(<AccountSecuritySettingsScreen />);
-    await vi.waitFor(() => expect(screen.findByTestId('account-security-section')).not.toBeNull());
-
-    // Held by a quiet placeholder row announced as busy, not a "Loading…" value.
-    expect(screen.findHostByTestId('settings-account-recovery-key-loading')?.props.accessibilityState).toEqual({ busy: true });
-    expect(screen.getTextContent()).not.toContain('common.loading');
-    expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
+it.each(['account', 'home'] as const)('withdraws the previous recovery action while a new %s projection resolves', async change => {
+    await prepare(); const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    const pending = createDeferred<void>();
+    const nextCredentials = accountCredentials('account-b');
+    const nextHome = change === 'account' ? homeId : await homes.addHome({ name: 'Other Security Home',
+        serverUrl: 'https://security-recovery-key-b.example.test', accountId: 'account-b', credentials: nextCredentials,
+        accountEncryptionMode: 'e2ee', active: false });
+    homes.answer(nextHome, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(nextCredentials) });
+    homes.answer(nextHome, '/v1/account/security', { body: projection(), respondAfter: pending.promise });
+    try {
+        await act(async () => {
+            if (change === 'account') await homes.switchAccount(homeId, 'account-b', nextCredentials);
+            else await setActiveServerAndSwitch({ serverId: nextHome, refreshAuth: async () => { await getCurrentAuth()?.refreshFromActiveServer(); } });
+        });
+        await vi.waitFor(() => expect(getCurrentAuth()?.credentials?.token).toBe(createAccountTokenForTests('account-b')));
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(2));
+        expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
+        expect(screen.findByTestId('settings-account-recovery-key-loading')).not.toBeNull();
+        pending.resolve(); await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    } finally { pending.resolve(); }
 });
 
-it('uses the bound credential Account while the previous profile is still visible', async () => {
-    boundary.projection = { v: 1, encryptionMode: 'e2ee', terminalPresentUserPolicy: 'allowed', nativeEmail: 'old@example.test', password: { status: 'enrolled', revision: 2 } };
-    const screen = await renderScreen(<AccountScopeContext.Provider value={{ serverId: 'home-a', accountId: 'account-a' }}>
-        <AccountSecuritySettingsScreen />
-    </AccountScopeContext.Provider>);
-    expect(screen.findByTestId('settings-account-recovery-key') !== null).toBe(true);
+it('offers rotation only after admitted projection and waits for explicit opt-in before preparing a candidate', async () => {
+    await prepare({ localSecret: true });
+    const rotationPath = '/v1/account/encryption/recovery/rotation';
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection(), recoveryKeyRotation: 'available' } });
+    modal.confirm.mockResolvedValueOnce(false);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+    expect(homes.requestsFor(rotationPath)).toHaveLength(0);
+    expect(modal.show).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
+    expect(modal.confirm).toHaveBeenCalledOnce();
+    expect(homes.requestsFor(rotationPath)).toHaveLength(0);
+    expect(modal.show).not.toHaveBeenCalled();
+});
 
-    boundary.pending = true;
-    boundary.profileAccountId = 'account-a';
-    await screen.update(<AccountScopeContext.Provider value={{ serverId: 'home-a', accountId: 'account-b' }}>
-        <AccountSecuritySettingsScreen />
-    </AccountScopeContext.Provider>);
-    expect(screen.findByTestId('settings-account-recovery-key') === null).toBe(true);
-    expect(screen.findByTestId('settings-account-recovery-key-loading') !== null).toBe(true);
+
+it.each([
+    { reply: 'confirmed' },
+    { reply: 'lost' },
+    { reply: 'stale' },
+])('prepares under the current Home and commits once after the new backup is saved with a $reply reply', async ({ reply }) => {
+    await prepare({ email: null, localSecret: true });
+    const path = '/v1/account/encryption/recovery/rotation';
+    const oldSecret = new Uint8Array(32).fill(7);
+    const locator = deriveAccountSigningPublicKey(oldSecret);
+    const oldRoot = deriveAccountContentRootV2(oldSecret);
+    const oldRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(oldRoot));
+    const prepared = {
+        status: 'ready', homeId: serverIdentityId, accountId: 'account-a', locator: encodeBase64(locator, 'base64url'),
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(oldSecret)), 'base64url'),
+        xWingDraft11Pk: encodeBase64(oldRecipient.publicKey, 'base64url'), passwordRevision: null, historyCapsule: null,
+        bindingDigest: computeAccountRecoveryHistoryDigestV1(oldRoot),
+    };
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection('e2ee', null), recoveryKeyRotation: 'available' } });
+    homes.answer(homeId, `POST ${path}`, { select: input => {
+        const request = AccountRecoveryRotationRequestV1Schema.parse(input);
+        switch (request.operation) {
+            case 'read': return { body: prepared };
+            case 'challenge': return { body: { status: 'challenge', challenge: {
+                challengeId: 'rotation_saved_key_challenge', nonce: 'bm9uY2U',
+                audience: { origin: 'https://security-recovery-key.example.test', serverIdentityId },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            } } };
+            case 'commit':
+                if (reply === 'lost') return { dispatchThenFail: true };
+                if (reply === 'stale') return { status: 409, body: { error: 'stale_binding' } };
+                return { body: { status: 'rotated' } };
+        }
+    } });
+    modal.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
+        .toEqual(['read', 'challenge']);
+    const backup = modal.show.mock.calls[0]?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
+    const parsed = parseRecoveryKey(backup.props.secret);
+    expect(parsed).toMatchObject({ ok: true, locator });
+    if (!parsed.ok) throw new Error('Expected the new tagged backup');
+    expect(parsed.bytes).not.toEqual(oldSecret);
+    const priorCredentials = getCurrentAuth()?.credentials;
+    await act(async () => await backup.props.onSaved());
+    await act(async () => await backup.props.onSaved());
+    expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation))
+        .toEqual(['read', 'challenge', 'commit']);
+    if (reply === 'stale') {
+        expect(modal.alert).toHaveBeenCalledWith(
+            'common.error',
+            'settingsAccount.rotateRecoveryKeyBackupStale',
+        );
+        expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
+    } else if (reply === 'lost') {
+        expect(modal.alert).toHaveBeenCalled();
+        expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
+    } else {
+        await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toBeNull());
+    }
 });

@@ -1,0 +1,241 @@
+import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
+import { MachineSetupPlanResultV1Schema } from '../../machines/managed/actionsV1.js';
+import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
+import { resolveApprovalSurface } from '../actionApprovalSurface.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { getActionSpec } from '../actionSpecs.js';
+import { resolveProfiledActionsSettingsV1 } from '../approvalProfiles.js';
+import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { readActionApprovalScopeAdmissionV1, type ActionApprovalScopeAdmissionV1 } from './approvalScope.js';
+import type { ActionHomeEquivalence, PreparedCoreAdmission } from './coreInvocation.js';
+import type { ActionSettingsActionId } from '../actionSettings.js';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure, ActionExecuteResult, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1, HostReviewedChildInvocationV1 } from './types.js';
+import { invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostReviewedChildOperationV1, retainHostReviewedChildCredentialScopeAdmissionV1, type HostReviewedChildPolicyV1 } from './deploymentRoleChild.js';
+import { HostReviewedChildrenPlanV1Schema, readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentDomainDnsVerifyActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+
+/** Stored review facts are closed; they never create a host invocation port. */
+export function readHostReviewedChildrenPlanV1(value: unknown): HostReviewedChildrenPlanV1 | undefined {
+  const parsed = HostReviewedChildrenPlanV1Schema.safeParse(value);
+  return parsed.success && parsed.data.children.length > 0 ? parsed.data : undefined;
+}
+/** Resolve demanded child policy once at the parent's natural preparation boundary. */
+export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlanV1['children'][number],
+  context: ActionExecutorContext, approvalScope?: ActionApprovalPolicyScopeV1, reviewAdmitted = false,
+): (HostReviewedChildPolicyV1 & Readonly<{ requiredActionIds: readonly string[] }>) | null {
+  const settings = context.actionsSettings;
+  const surface = resolveApprovalSurface(context);
+  if (!settings || surface.kind === 'ambiguous') return null;
+  // Explicit child preferences are read on the same profiled settings the router decides on.
+  const profiled = resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
+    actionId: typeof child.action === 'string' ? child.action : formatQualifiedPluginActionId(child.action),
+    boundProfile: context.approvalProfile ?? null,
+    approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived,
+    context,
+  }).settings;
+  const candidateIds: readonly ActionSettingsActionId[] = typeof child.action === 'string'
+    ? [child.action] : ['action.invoke', formatQualifiedPluginActionId(child.action)];
+  return { action: child.action, role: child.role, surface: surface.surface,
+    requiredActionIds: candidateIds.filter(id => {
+      const routing = typeof child.action === 'string'
+      ? resolveActionApprovalRouting({ actionId: child.action, spec: getActionSpec(child.action),
+        input: child.input === undefined ? child.scopeInput : child.input,
+        context: { ...context, bypassApprovals: false }, settings, reviewAdmitted,
+        // Fresh preparation reads child preferences. An admitted parent
+        // already answers that policy through the same review owner.
+        ...(context.bypassApprovals === true ? { defaultUiConfirmation: false,
+          requiredByPolicy: readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true } : {}),
+        ...(approvalScope ? { approvalScope } : {}) })
+      : resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: id, spec: getActionSpec('action.invoke'),
+        input: child.input === undefined ? child.scopeInput : child.input,
+        context: { ...context, bypassApprovals: false }, settings, reviewAdmitted,
+        requiredByPolicy: readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true,
+        ...(approvalScope ? { approvalScope } : {}) });
+      return routing.required || routing.uiConfirmationRequired === true;
+    }) };
+}
+
+/** Prepare demanded effects once; prepared dispatch retains this exact admission. */
+export async function prepareHostReviewedChildrenV1(params: Readonly<{
+  actionId: ActionId; input: unknown; context: ActionExecutorContext; deps: ActionExecutorDeps;
+  prepared?: HostReviewedChildrenPreparationV1;
+  declaredChildren?: HostReviewedChildrenPlanV1['children'];
+  /** The root's exact confirmation answers its internal child policy once. */
+  reviewAdmitted?: boolean;
+  approvalScopeAdmission?: ActionApprovalScopeAdmissionV1;
+  existing?: PreparedCoreAdmission; approvalReplay: boolean; isSameHome: ActionHomeEquivalence;
+  executeChild(actionId: ActionId, input: unknown, context: ActionExecutorContext): Promise<ActionExecuteResult>;
+  admitCredentialScope(actionId: ActionId, context: ActionExecutorContext, input: unknown): Promise<ActionExecuteFailure | null>;
+}>): Promise<Readonly<{ plan?: HostReviewedChildrenPlanV1; policies?: readonly HostReviewedChildPolicyV1[];
+  input?: HostReviewedChildrenPreparationV1['input'];
+  executeAdmittedAction?: HostReviewedChildrenPreparationV1['executeAdmittedAction'];
+  prepareExecutionContext?: HostReviewedChildrenPreparationV1['prepareExecutionContext'];
+  approvalPreview?: HostReviewedChildrenPreparationV1['approvalPreview'];
+  deciderRequirement?: HostReviewedChildrenPreparationV1['deciderRequirement'];
+  nativeConfirmationSubject?: HostReviewedChildrenPreparationV1['nativeConfirmationSubject'];
+  admittedReviewedChild?: true;
+  requiredByPolicy?: true;
+  reviewRequired: boolean }> | ActionExecuteResult> {
+  const { actionId, context, deps, existing } = params;
+  if (existing) return { plan: existing.hostReviewedChildren, policies: existing.hostReviewedChildPolicies,
+    ...(existing.prepareExecutionContext ? { prepareExecutionContext: existing.prepareExecutionContext } : {}),
+    ...(existing.admittedReviewedChild ? { admittedReviewedChild: true } : {}),
+    ...(existing.executeAdmittedAction ? { executeAdmittedAction: existing.executeAdmittedAction } : {}), reviewRequired: false };
+  const parent = () => ({ actionId, input: projectNativeJsonValueForTransport(params.input) as Record<string, import('../../json/strictJsonValue.js').JsonValue> });
+  let parentScopeAdmission: Promise<ActionApprovalScopeAdmissionV1 | ActionExecuteFailure> | undefined;
+  const readParentScopeAdmission = () => {
+    // Ordinary admission already owns this fact. Explicit Artifact creation
+    // needs it only when a demanded child inherits the parent's scope.
+    return params.approvalScopeAdmission ?? (parentScopeAdmission ??= readActionApprovalScopeAdmissionV1({ actionId,
+      spec: getActionSpec(actionId), input: params.input, context, deps,
+      phase: params.approvalReplay ? 'replay' : 'prepare', isSameHome: params.isSameHome }));
+  };
+  const hostSettings = deps.readActionsSettings?.(context) ?? context.actionsSettings;
+  const policyContext = hostSettings && hostSettings !== context.actionsSettings
+    ? { ...context, actionsSettings: hostSettings } : context;
+  const invokePreparationChild = async (child: HostReviewedChildInvocationV1) => {
+    const scope = await readParentScopeAdmission();
+    if ('ok' in scope) return scope;
+    const policy = prepareHostReviewedChildPolicyV1(child, policyContext, scope.approvalScope);
+    return invokeHostReviewedChildV1({ parent: parent(), context, child,
+      // Explicit Require still enters ordinary review without an accepted parent.
+      ...(policy && policy.requiredActionIds.length === 0 ? { admittedReview: policy } : {}),
+      execute: (input, context, childId) => params.executeChild(childId, input, context) });
+  };
+  const admitChildCredentialScope = async (child: HostReviewedChildInvocationV1) => {
+    const admitted = await invokeHostReviewedChildV1({ parent: parent(), context, child,
+      execute: async (input, context, childId) => {
+        const failure = await params.admitCredentialScope(childId, context, input);
+        return failure ?? { ok: true as const, result: null };
+      } });
+    return admitted.ok ? null : admitted;
+  };
+  const reviewedChild = readHostReviewedChildOperationV1(context, actionId, params.input);
+  const admittedLeaf = readHostAdmittedReviewedChildV1(context);
+  // The exact admitted child consumes its original closed plan, not another preparation or review.
+  const admittedChild = isHostAdmittedReviewedChildPolicyV1(reviewedChild, actionId, params.input)
+    || admittedLeaf?.actionId === actionId && sameStrictJsonValue(admittedLeaf.input, params.input);
+  // Create retains its exact-head person requirement. Configure retains its
+  // demanded bindings writer after the destination proof and backup save.
+  if (admittedChild && actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+    && actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1)
+    return { admittedReviewedChild: true, reviewRequired: false };
+  // A private-schema host original is still original work.
+  const machineRuntimeDemand = reviewedChild ? null
+    : getActionSpec(actionId).machineRuntimeDemandForInput?.(params.input, context);
+  const prepared = params.prepared ?? (actionId === 'template.instantiate' && deps.prepareBotTemplateInstantiation
+    ? await deps.prepareBotTemplateInstantiation({ input: params.input,
+      invokeChild: invokePreparationChild,
+      context: { ...context, runActionOperation: context.runActionOperation ?? deps.runActionOperation } })
+    : actionId === 'template.release' && deps.prepareBotTemplateRelease
+      ? await deps.prepareBotTemplateRelease({ input: params.input, context })
+    : actionId === 'template.updates.apply' && deps.prepareBotTemplateUpdate
+      ? await deps.prepareBotTemplateUpdate({ input: params.input,
+        invokeChild: invokePreparationChild,
+        context: { ...context, runActionOperation: context.runActionOperation ?? deps.runActionOperation } })
+    : await deps.prepareHostReviewedChildren?.({ actionId, input: params.input, context, invokeChild: invokePreparationChild,
+      ...(params.approvalReplay ? { approvalReplay: true as const } : {}),
+      ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}) }));
+  if (prepared && 'ok' in prepared) return prepared;
+  let approvalPreview = prepared?.approvalPreview;
+  const spawn = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    ? admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewActionInputV2Schema.parse(params.input)) : undefined;
+  const projectFiles: Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'> | undefined = spawn
+    ? await (deps.prepareSessionSpawnProjectFilesReview?.(spawn, context) ?? { children: sessionProjectFilesOpenChildrenV1(spawn) })
+    : undefined;
+  const setup = spawn?.machineSetupPlanInput;
+  if (setup) {
+    if (!deps.machineSetupPlan) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    const result = await deps.machineSetupPlan({ input: { ...setup, mode: 'effects' }, context, signal: context.signal });
+    const failure = readActionFailureEnvelope(result);
+    if (failure) return failure;
+    const plan = MachineSetupPlanResultV1Schema.safeParse(result);
+    if (!plan.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    approvalPreview = projectNativeJsonValueForTransport({
+      ...(approvalPreview === undefined ? {} : { preparation: approvalPreview }), machineSetup: plan.data,
+    });
+  }
+  const declarations = prepared || projectFiles || params.declaredChildren ? {
+    children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...(params.declaredChildren ?? [])],
+  } : undefined;
+  const plan = declarations ? readHostReviewedChildrenPlanV1(declarations) : undefined;
+  if (declarations && declarations.children.length > 0 && !plan) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+  const witness = context.presentUserApproval;
+  const retained = params.approvalReplay || witness?.actionId === actionId
+    ? context.approvedActionReplay?.hostReviewedChildren : undefined;
+  // Private replay already claimed the exact accepted Artifact decision. It
+  // covers this retained plan without turning automation into person consent.
+  const reviewAccepted = Boolean(plan && retained && sameStrictJsonValue(plan, retained)
+    && (params.approvalReplay || context.approvedActionReplay && witness
+      && witness.artifactId === context.approvedActionReplay.artifactId && witness.actionId === actionId
+      && witness.requestId === context.actionRequestId && witness.decidingAccountId
+      && witness.inputDigest === computeActionInputApprovalDigestV1(actionId, params.input)));
+  if (retained && !reviewAccepted || params.approvalReplay && plan && !reviewAccepted) {
+    if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
+      const before = readReviewedDeploymentDomainRemovalsV1(retained);
+      const after = readReviewedDeploymentDomainRemovalsV1(plan);
+      const changed = [...new Set([
+        ...before.filter(({ child }) => !after.some(item => sameStrictJsonValue(item.child, child))).map(item => item.hostname),
+        ...after.filter(({ child }) => !before.some(item => sameStrictJsonValue(item.child, child))).map(item => item.hostname),
+      ])];
+      if (changed.length) {
+        const remedy = `The Domain removal in this Delete changed for ${changed.join(', ')}. Open a fresh Delete review.`;
+        return { ok: false, errorCode: 'approval_stale', error: remedy, effectAttempted: false,
+          details: { requiredFact: 'deploymentActionResult', remedy } };
+      }
+    }
+    return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+  }
+  const policies: HostReviewedChildPolicyV1[] = [];
+  for (const child of plan?.children ?? []) {
+    const qualifiedId = typeof child.action === 'string' ? null : formatQualifiedPluginActionId(child.action);
+    const definition = qualifiedId && isDeploymentDomainDnsVerifyActionIdV1(actionId)
+      ? deps.listContributedActionDefinitions?.({ id: qualifiedId }).find(candidate => candidate.id === qualifiedId)
+      : undefined;
+    // The read root cannot acquire credentials for a selected writer. Author-declared
+    // semantics come from the canonical contribution projection, never Action ids.
+    if (isDeploymentDomainDnsVerifyActionIdV1(actionId)) {
+      const effect = typeof child.action === 'string' ? getActionSpec(child.action).sideEffectClass : definition?.sideEffectClass;
+      if (effect !== 'read' && effect !== 'none')
+        return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    }
+    // Concrete demanded effects are admitted before any parent effect or Ask.
+    // Dynamic operands remain at their existing dispatch-time target boundary.
+    if (child.input !== undefined) {
+      const failure = await admitChildCredentialScope({ action: child.action, role: child.role, input: child.input });
+      if (failure) return failure;
+    }
+    const childId = typeof child.action === 'string' ? child.action : 'action.invoke';
+    const operand = child.input === undefined ? child.scopeInput : child.input;
+    const input = typeof child.action === 'string' ? operand : { action: child.action, input: operand };
+    const consumesReview = params.approvalReplay && reviewAccepted;
+    const scope = consumesReview ? undefined : operand === undefined ? await readParentScopeAdmission()
+      : await readActionApprovalScopeAdmissionV1({ actionId: childId, spec: getActionSpec(childId), input,
+      context, deps, phase: 'prepare', isSameHome: params.isSameHome });
+    if (scope && 'ok' in scope) return scope;
+    const surface = resolveApprovalSurface(context);
+    const policy = consumesReview && surface.kind !== 'ambiguous'
+      ? { action: child.action, role: child.role, surface: surface.surface }
+      : prepareHostReviewedChildPolicyV1(child, policyContext, scope?.approvalScope, params.reviewAdmitted);
+    if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
+  }
+  const personReviewRequired = prepared?.requiredByPolicy === true && !reviewAccepted && params.reviewAdmitted !== true;
+  const prepareProjectFilesExecution = projectFiles?.prepareExecutionContext;
+  const prepareExecutionContext = prepareProjectFilesExecution ? async (execution: ActionExecutorContext) =>
+    prepareProjectFilesExecution(await prepared?.prepareExecutionContext?.(execution) ?? execution) : prepared?.prepareExecutionContext;
+  return { ...(plan ? { plan, policies } : {}),
+    ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
+    ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
+    ...(prepared?.deciderRequirement && !reviewAccepted ? { deciderRequirement: prepared.deciderRequirement } : {}),
+    ...(prepared?.input === undefined ? {} : { input: prepared.input }),
+    ...(prepareExecutionContext ? { prepareExecutionContext } : {}),
+    ...(approvalPreview === undefined ? {} : { approvalPreview }),
+    ...(prepared?.nativeConfirmationSubject === undefined ? {} : { nativeConfirmationSubject: prepared.nativeConfirmationSubject }),
+    ...(prepared?.executeAdmittedAction ? { executeAdmittedAction: prepared.executeAdmittedAction } : {}),
+    reviewRequired: personReviewRequired || !reviewAccepted && policies.some(policy => (policy.requiredActionIds?.length ?? 0) > 0) };
+}

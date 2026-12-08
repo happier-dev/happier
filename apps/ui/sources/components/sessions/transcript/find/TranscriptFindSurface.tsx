@@ -4,16 +4,19 @@ import type { FindController } from '@happier-dev/plugin-ui/presentation';
 import { resolveHistoricalAgentIdAtSeq, type Message } from '@happier-dev/session-core/messages';
 
 import { FindBar } from '@/components/ui/find/FindBar';
-import { FindBarPlacement, useFindBarPresence, useFindBarPresentation } from '@/components/ui/find/FindBarPlacement';
+import { FindBarPlacement, useFindBarPresence, useFindBarPresentation, findBarBandFromLayout } from '@/components/ui/find/FindBarPlacement';
 import { useFindSurfaceFocusReturn } from '@/components/ui/find/useFindSurfaceFocusReturn';
+import { useFindComposerSlotReplacing } from '@/components/ui/find/FindComposerSlot';
 import { ChatFindSeedHost } from '@/components/appShell/panes/fileFindSeedHost';
-import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { allSignals, usePluginSurfaceFocusEligibilitySignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { useFindSurfaceRegistration } from '@/keyboard/KeyboardShortcutProvider';
+import { isFindSurfaceTarget } from '@/keyboard/findSurfaceTarget';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
-import { collectStructuredMessageReviewRunIds, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
+import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
 import { useWorkflowRunForToolUseId, resolveWorkflowRunHeadlineForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
 import type { WorkflowRunDetailState } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionTranscriptSource } from '../source/types';
@@ -31,7 +34,6 @@ type Props = Readonly<{
     source: SessionTranscriptSource;
     sessionId: string;
     serverId: string | null;
-    focused: boolean;
     viewportRef: React.RefObject<React.ElementRef<typeof View> | null>;
     /** Canonical list items before viewport windowing, including collapsed groups. */
     items: readonly ChatTranscriptListItem[];
@@ -55,26 +57,34 @@ type Props = Readonly<{
 export function TranscriptFindSurface(props: Props) {
     const { model } = props;
     const open = React.useSyncExternalStore(model.subscribe, () => model.getSnapshot().open, () => false);
-    const eligible = usePluginSurfaceFocusEligibility() && props.focused;
+    // Find belongs to the focused Session screen. Eligibility is followed by subscription (registration) and
+    // read when acting, so neither this surface nor the list it wraps renders when focus moves.
+    const eligibility = usePluginSurfaceFocusEligibilitySignal();
+    const screenFocus = useSessionScreenFocusSignal();
+    const eligible = React.useMemo(() => allSignals(eligibility, screenFocus), [eligibility, screenFocus]);
     const input = React.useRef<TextInput | null>(null);
     const [inputFocused, setInputFocused] = React.useState(false);
     const focusReturn = useFindSurfaceFocusReturn();
-    const containsFocus = () => {
-        if (!eligible) return false;
-        if (Platform.OS !== 'web') return true;
+    const composerReplaced = useFindComposerSlotReplacing();
+    const containsTarget = (target: unknown) => {
+        if (!eligible.get() || Platform.OS !== 'web') return false;
+        // On phones the bar moves into the composer slot, outside this viewport.
+        if (isFindSurfaceTarget(input.current as unknown as HTMLElement | null, target)) return true;
         const viewport = props.viewportRef.current as unknown as HTMLElement | null;
-        const target = typeof document === 'undefined' ? null : document.activeElement;
-        if (!viewport || !target) return false;
-        if (viewport.contains(target)) return true;
+        if (isFindSurfaceTarget(viewport, target)) return true;
         // Composer is a sibling of the transcript, not an independently findable pane.
-        const session = viewport.closest('[data-testid^="session-view-retained-surface:"]');
-        const composer = target.closest('[data-testid="agent-input-composer"]');
-        return Boolean(session && composer && session.contains(composer));
+        const session = viewport?.closest('[data-testid^="session-view-retained-surface:"]');
+        return isFindSurfaceTarget(session?.querySelector('[data-testid="agent-input-composer"]'), target);
     };
+    const containsFocus = () => eligible.get() && (Platform.OS !== 'web'
+        || containsTarget(typeof document === 'undefined' ? null : document.activeElement));
     const close = () => {
         model.close(); setInputFocused(false);
-        focusReturn.restore();
     };
+    React.useEffect(() => {
+        // The phone slot must commit the composer's visibility before DOM focus can return.
+        if (!open && !composerReplaced) focusReturn.restore();
+    }, [open, composerReplaced, focusReturn.restore]);
     const controller: FindController = {
         get query() { return model.query; }, get options() { return model.options; },
         get status() { return model.status; }, get capabilities() { return model.capabilities; },
@@ -84,11 +94,11 @@ export function TranscriptFindSurface(props: Props) {
         focusReturn.capture(model.getSnapshot().open);
         model.open(); input.current?.focus();
     };
-    useFindSurfaceRegistration(eligible ? {
+    useFindSurfaceRegistration({
         surfaceId: `transcript:${props.serverId ?? ''}:${props.sessionId}`,
-        containsFocus, open: openFind, isOpen: () => open, isInputFocused: () => inputFocused,
+        containsFocus, containsTarget, open: openFind, isOpen: () => open, isInputFocused: () => inputFocused,
         controller,
-    } : null);
+    }, eligible);
     const [measuredClearance, setMeasuredClearance] = React.useState(0);
     const clearance = open ? measuredClearance : 0;
     const onClearanceChange = props.onClearanceChange;
@@ -99,7 +109,7 @@ export function TranscriptFindSurface(props: Props) {
         onClearanceChange?.(clearance);
         // Header growth preserves the old visible position. Re-seat through the same jump
         // owner after publishing the new band, rather than leaving the first result covered.
-        if (changed && clearance > 0 && eligible) void model.revealCurrent();
+        if (changed && clearance > 0 && eligible.get()) void model.revealCurrent();
     }, [clearance, onClearanceChange, model, eligible]);
     // The bar stays through its exit; the model is already closed and focus already returned.
     const presence = useFindBarPresence(open);
@@ -107,7 +117,7 @@ export function TranscriptFindSurface(props: Props) {
         {props.children}
         {presence.present ? <TranscriptFindActive {...props} visible={open} controller={controller} inputRef={input} onClearance={setMeasuredClearance}
             onInputFocus={() => setInputFocused(true)} onInputBlur={() => setInputFocused(false)} /> : null}
-        {props.serverId ? <ChatFindSeedHost sessionId={props.sessionId} serverId={props.serverId} active={eligible}>
+        {props.serverId ? <ChatFindSeedHost sessionId={props.sessionId} serverId={props.serverId} eligible={eligibility}>
             {({ findSeed, consumeFindSeed }) => <TranscriptFindSeed model={model} seed={findSeed} consume={consumeFindSeed} open={openFind} />}
         </ChatFindSeedHost> : null}
     </TranscriptFindProvider>;
@@ -179,13 +189,15 @@ function TranscriptFindActive(props: Props & Readonly<{
     const workflowMessages = React.useMemo(() => messages.filter((message): message is Extract<Message, {kind:'tool-call'}> =>
         props.source.kind === 'app' && message.kind === 'tool-call'
         && resolveWorkflowRunHeadlineForToolUseId(metadata, message.tool.id) !== null), [messages, metadata, props.source.kind]);
-    const reviewRunIds = React.useMemo(() => collectStructuredMessageReviewRunIds(messages, {
+    const reviewRunTargets = React.useMemo(() => collectStructuredMessageReviewRunTargets(messages, {
         canNavigate: props.source.navigate !== null, debugInformationEnabled,
     }), [messages, props.source.navigate, debugInformationEnabled]);
+    const reviewRunIds = React.useMemo(() => reviewRunTargets.map(target => target.runId), [reviewRunTargets]);
+    const reviewIdsByRunId = React.useMemo(() => Object.fromEntries(reviewRunTargets.map(target => [target.runId, target.reviewId])), [reviewRunTargets]);
     // Full transcript cards share their already-loaded scoped comments. Find never
     // creates an ambient Account read or starts a second review-loading path.
     const reviewSnapshots = useReviewRunsComments({ scope: accountScope, sessionId: props.sessionId,
-        runIds: reviewRunIds, enabled: false });
+        runIds: reviewRunIds, reviewIdsByRunId, enabled: false });
     const reviewComments = React.useMemo(() => new Map(reviewRunIds.map((id, index) => [id, reviewSnapshots[index]])),
         [reviewRunIds, reviewSnapshots]);
     const readReviewComments = React.useCallback((runId: string) => reviewComments.get(runId), [reviewComments]);
@@ -217,9 +229,10 @@ function TranscriptFindActive(props: Props & Readonly<{
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,
         hasPendingText: workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')
-            || reviewRunIds.some((id) => !reviewComments.get(id) || ['idle', 'loading'].includes(reviewComments.get(id)!.status)),
+            || reviewRunIds.some((id) => !reviewComments.get(id) || ['idle', 'loading'].includes(reviewComments.get(id)!.status)
+                || reviewComments.get(id)?.cursor != null),
         hasUnreadableText: workflowMessages.some((message) => workflowDetails.get(message.id)?.state === 'missing')
-            || reviewRunIds.some((id) => reviewComments.get(id)?.status === 'failed'),
+            || reviewRunIds.some((id) => reviewComments.get(id)?.status === 'failed' || reviewComments.get(id)?.loadMoreFailed === true),
     }), [messages, history, displayContexts, workflowDetails, workflowMessages, reviewRunIds, reviewComments]);
     const visible = props.visible;
     React.useLayoutEffect(() => {
@@ -231,8 +244,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     const onClearance = props.onClearance;
     // The capsule floats over the transcript: its bottom edge plus one gutter is the band content keeps clear.
     const measureClearance = React.useCallback((event: LayoutChangeEvent) => {
-        const { y, height } = event.nativeEvent.layout;
-        onClearance(Math.ceil(y + height + TRANSCRIPT_TOP_GUTTER_PX));
+        onClearance(findBarBandFromLayout(event.nativeEvent.layout, TRANSCRIPT_TOP_GUTTER_PX));
     }, [onClearance]);
     React.useEffect(() => { if (phone) onClearance(0); }, [onClearance, phone]);
     React.useEffect(() => () => onClearance(0), [onClearance]);

@@ -1,3 +1,4 @@
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -61,6 +62,7 @@ async function prepareOpenCodeAgentSupervisionFixture(input: Readonly<{
         ...OPENCODE_PLUGIN_MANIFEST,
         id: input.pluginId,
         engines: input.engines,
+        hostAccess: { required: [], optional: [] },
     };
     await mkdir(join(sourceRootPath, '.happier-plugin'), {
         recursive: true,
@@ -445,6 +447,7 @@ async function prepareOllamaProviderSupervisionFixture() {
     }, {
         connectedAccounts: {} as never,
         managedServices: {
+            ...createUnavailableManagedServices(),
             dependencies: {} as never,
             supervise: async (spec) => {
                 managedSpec = spec;
@@ -629,7 +632,7 @@ describe('runner managed-server supervision authorization', () => {
         })).toBeNull();
     });
 
-    it('authorizes a direct retained Agent binding from its exact occurrenceId', async () => {
+    it('authorizes a retained Agent tool without a HostAccess declaration', async () => {
         const fixture = await prepareOpenCodeAgentSupervisionFixture({
             pluginId: 'acme.opencode-supervision',
             manifestAuthority: 'external',

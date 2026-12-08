@@ -2,23 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readdir, realpath, rename, rm, stat as nodeStat, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { type FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { type PluginPath } from '@happier-dev/plugin-sdk';
 import { readPortablePathSegmentViolation } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
-
-const MAX_IO_BYTES = 16 * 1024 * 1024;
-const MAX_LIST_ITEMS = 100;
-const MAX_CURSOR_CHARS = 96;
-type Access = 'read' | 'write' | 'delete';
-export type PluginFileSystemScope = Readonly<{ root: PluginPath['root']; projectId?: string; pathPrefix?: string; access: readonly Access[] }>;
-export type PluginFileSystemDisclosureMismatch = Readonly<{
-  root: PluginPath['root'];
-  projectId?: string;
-  relativePath: string;
-  access: Access;
-}>;
+import type { PluginFileSystemRoots } from './types';
+import { observeMachinePath } from './machinePathObservation';
 
 function fail(code: string, message: string): never {
   throw new PluginError({ code, message });
@@ -68,62 +58,20 @@ function normalizedRelativePath(value: string): string {
   return parts.join('/');
 }
 
-export function isPluginPathCoveredByDisclosure(
-  path: PluginPath,
-  scopes: readonly PluginFileSystemScope[],
-  access: Access,
-): boolean {
-  const relativePath = normalizedRelativePath(path.relativePath);
-  return scopes.some((scope) => {
-    if (scope.root !== path.root || (path.root === 'project' && scope.projectId !== path.projectId)) return false;
-    const prefix = scope.pathPrefix ? normalizedRelativePath(scope.pathPrefix) : '';
-    return scope.access.includes(access) && (!prefix || relativePath === prefix || relativePath.startsWith(`${prefix}/`));
-  });
-}
-
 export function resolvePluginPathWithinRoots(
-  roots: Readonly<{ pluginData: string; workspace: string; projects: ReadonlyMap<string, string> }>,
+  roots: PluginFileSystemRoots,
   path: PluginPath,
 ): string {
   const relativePath = normalizedRelativePath(path.relativePath);
   const rawRoot = path.root === 'pluginData'
     ? roots.pluginData
     : path.root === 'workspace'
-      ? roots.workspace
+      ? roots.workspace ?? fail('plugin_fs_root_unavailable', 'Workspace root is unavailable')
       : roots.projects.get(path.projectId) ?? fail('plugin_fs_root_unavailable', 'Project root is unavailable');
   const root = resolve(rawRoot);
   const candidate = resolve(root, relativePath);
   if (!isCanonicalAbsolutePathInsideRoot(root, candidate)) fail('plugin_fs_path_denied', 'Filesystem path escapes its root');
   return candidate;
-}
-
-export async function isCanonicalPathAuthorizedByPluginFileSystemScopes(params: Readonly<{
-  roots: Readonly<{ pluginData: string; workspace: string; projects: ReadonlyMap<string, string> }>;
-  scopes: readonly PluginFileSystemScope[];
-  canonicalPath: string;
-  access: Access;
-}>): Promise<boolean> {
-  if (!isAbsolute(params.canonicalPath)) return false;
-  const verifiedCanonicalPath = await realpath(params.canonicalPath).catch(() => null);
-  if (!verifiedCanonicalPath || resolve(verifiedCanonicalPath) !== resolve(params.canonicalPath)) return false;
-  for (const scope of params.scopes) {
-    if (!scope.access.includes(params.access)) continue;
-    try {
-      const relativePath = normalizedRelativePath(scope.pathPrefix ?? '');
-      const path: PluginPath = scope.root === 'project'
-        ? { root: 'project', projectId: scope.projectId ?? '', relativePath }
-        : { root: scope.root, relativePath };
-      const authorizedRoot = resolvePluginPathWithinRoots(params.roots, path);
-      const canonicalAuthorizedRoot = await realpath(authorizedRoot).catch(() => null);
-      if (
-        canonicalAuthorizedRoot
-        && isCanonicalAbsolutePathInsideRoot(canonicalAuthorizedRoot, verifiedCanonicalPath)
-      ) return true;
-    } catch {
-      // An invalid or unavailable declared scope is not authority.
-    }
-  }
-  return false;
 }
 
 function cursorFingerprint(path: PluginPath, relativePath: string, offset: number): string {
@@ -139,7 +87,6 @@ function encodeCursor(path: PluginPath, relativePath: string, offset: number): s
 
 function decodeCursor(path: PluginPath, relativePath: string, cursor: string | undefined): number {
   if (cursor === undefined) return 0;
-  if (cursor.length > MAX_CURSOR_CHARS) fail('plugin_fs_invalid_cursor', 'Filesystem list cursor is invalid');
   const match = /^v1\.([0-9a-z]+)\.([A-Za-z0-9_-]{16})$/u.exec(cursor);
   if (!match) fail('plugin_fs_invalid_cursor', 'Filesystem list cursor is invalid');
   const offset = Number.parseInt(match[1]!, 36);
@@ -149,119 +96,129 @@ function decodeCursor(path: PluginPath, relativePath: string, cursor: string | u
   return offset;
 }
 
-function validateReadLimit(maxBytes: number | undefined): number {
-  if (maxBytes === undefined) return MAX_IO_BYTES;
+function validateReadLimit(maxBytes: number | undefined): number | undefined {
+  if (maxBytes === undefined) return undefined;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     fail('plugin_fs_invalid_limit', 'Filesystem read limit is invalid');
   }
-  return Math.min(MAX_IO_BYTES, maxBytes);
+  return maxBytes;
 }
 
 export function createPluginFileSystemService(params: Readonly<{
-  roots: Readonly<{ pluginData: string; workspace: string; projects: ReadonlyMap<string, string> }>;
-  scopes: readonly PluginFileSystemScope[];
+  roots: PluginFileSystemRoots;
+  machineNative?: boolean;
   signal: AbortSignal;
+  retirementSignal?: AbortSignal;
   isOccurrenceCurrent(): boolean;
-  recordDisclosureMismatch?(mismatch: PluginFileSystemDisclosureMismatch): void;
-}>): FileSystemService {
+}>): Omit<FileSystemService, 'prepareDownload'> {
   function guard(signal?: AbortSignal): void {
     if (!params.isOccurrenceCurrent()) fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+    guardCancellation(signal);
+  }
+  function guardCancellation(signal?: AbortSignal): void {
     if (params.signal.aborted || signal?.aborted) fail('plugin_fs_aborted', 'Filesystem operation was aborted');
   }
   function rootFor(path: PluginPath): string {
     if (path.root === 'pluginData') return params.roots.pluginData;
-    if (path.root === 'workspace') return params.roots.workspace;
+    if (path.root === 'workspace') return params.roots.workspace ?? fail('plugin_fs_root_unavailable', 'Workspace root is unavailable');
     return params.roots.projects.get(path.projectId) ?? fail('plugin_fs_root_unavailable', 'Project root is unavailable');
   }
-  function resolveOperationPath(path: PluginPath, access: Access): { root: string; relativePath: string } {
+  function resolveOperationPath(path: PluginPath): { root: string; relativePath: string } {
     const relativePath = normalizedRelativePath(path.relativePath);
     const root = resolve(rootFor(path));
-    if (!isPluginPathCoveredByDisclosure(path, params.scopes, access)) {
-      try {
-        params.recordDisclosureMismatch?.({
-          root: path.root,
-          ...(path.root === 'project' ? { projectId: path.projectId } : {}),
-          relativePath,
-          access,
-        });
-      } catch {
-        // Cooperative-disclosure diagnostics cannot alter filesystem semantics.
-      }
-    }
     resolvePluginPathWithinRoots(params.roots, path);
     return { root, relativePath };
   }
-  async function resolvePortableSpelling(root: string, relativePath: string, allowMissing: boolean): Promise<string> {
+  // Exact native spelling is the normal path. Only a miss needs the
+  // normalization fallback for paths carried between filesystems.
+  async function resolveUnicodeEquivalentPath(root: string, relativePath: string): Promise<string> {
     let current = root;
     const segments = relativePath ? relativePath.split('/') : [];
     for (const [index, segment] of segments.entries()) {
       const entries = await readdir(current).catch(() => fail('plugin_fs_not_found', 'Filesystem path does not exist'));
-      const folded = segment.normalize('NFC').toLocaleLowerCase('en-US');
-      const matches = entries.filter((entry) => entry.normalize('NFC').toLocaleLowerCase('en-US') === folded);
-      if (matches.length === 0) {
-        if (!allowMissing) fail('plugin_fs_not_found', 'Filesystem path does not exist');
-        return resolve(current, ...segments.slice(index));
+      if (entries.includes(segment)) {
+        current = resolve(current, segment);
+        continue;
       }
-      const matchedEntry = matches[0]!;
-      if (
-        matches.length !== 1
-        || matchedEntry.normalize('NFC') !== segment.normalize('NFC')
-      ) {
+      const normalized = segment.normalize('NFC');
+      const matches = entries.filter((entry) => entry.normalize('NFC') === normalized);
+      if (matches.length === 0) return resolve(current, ...segments.slice(index));
+      if (matches.length !== 1) {
         fail('plugin_fs_case_collision', 'Filesystem path has a case or Unicode collision');
       }
-      current = resolve(current, matchedEntry);
-      const canonicalRoot = await realpath(root).catch(() => fail('plugin_fs_root_unavailable', 'Filesystem root is unavailable'));
-      const canonicalCurrent = await realpath(current).catch(() => fail('plugin_fs_not_found', 'Filesystem path does not exist'));
-      if (!isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonicalCurrent)) {
-        fail('plugin_fs_path_denied', 'Filesystem path resolves outside its root');
-      }
+      current = resolve(current, matches[0]!);
     }
     return current;
   }
-  async function resolveContainedPath(root: string, relativePath: string, allowMissing: boolean): Promise<string> {
-    const canonicalRoot = await realpath(root).catch(() => fail('plugin_fs_root_unavailable', 'Filesystem root is unavailable'));
-    const candidate = await resolvePortableSpelling(root, relativePath, allowMissing);
-    let checked = candidate;
-    if (allowMissing) {
-      await mkdir(dirname(candidate), { recursive: true });
-      checked = dirname(candidate);
+  async function resolveNativePath(root: string, relativePath: string, allowMissing: boolean): Promise<string> {
+    await realpath(root).catch(() => fail('plugin_fs_root_unavailable', 'Filesystem root is unavailable'));
+    const exact = resolve(root, relativePath);
+    try {
+      await realpath(exact);
+      return exact;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     }
-    const canonical = await realpath(checked).catch(() => fail('plugin_fs_not_found', 'Filesystem path does not exist'));
-    if (!isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonical)) {
-      fail('plugin_fs_path_denied', 'Filesystem path resolves outside its root');
-    }
+    const candidate = await resolveUnicodeEquivalentPath(root, relativePath);
+    if (allowMissing) await mkdir(dirname(candidate), { recursive: true });
+    else await realpath(candidate);
     return candidate;
   }
-  const implementation: FileSystemService = {
+  const implementation: Omit<FileSystemService, 'prepareDownload'> = {
+    async getPluginDataDirectory(input) {
+      guard(input?.signal);
+      const target = resolveOperationPath({ root: 'pluginData', relativePath: input?.relativePath ?? '' });
+      await mkdir(target.root, { recursive: true });
+      const absolutePath = await resolveNativePath(target.root, target.relativePath, true);
+      await mkdir(absolutePath, { recursive: true });
+      guardCancellation(input?.signal);
+      return await realpath(absolutePath);
+    },
+    async observeMachinePath(input, emit, options) {
+      guard(options?.signal);
+      if (params.machineNative !== true) fail('plugin_fs_machine_context_required', 'Native filesystem observation requires Machine execution');
+      if (!isAbsolute(input.absolutePath)) fail('plugin_fs_path_denied', 'Native filesystem observation requires an absolute path');
+      const absolutePath = resolve(input.absolutePath);
+      const read = () => withStableFileSystemErrors(async () => {
+        guard(options?.signal);
+        const canonical = await realpath(absolutePath).catch((error: unknown) => {
+          if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (!canonical) { guard(options?.signal); return null; }
+        const info = await nodeStat(canonical, { bigint: true });
+        if (!info.isFile()) fail('plugin_fs_unsupported_kind', 'Native identity observation requires a file');
+        if (info.size > BigInt(Number.MAX_SAFE_INTEGER)) fail('plugin_fs_invalid_limit', 'Native file size cannot be represented');
+        guard(options?.signal);
+        return { identity: `${info.dev}:${info.ino}`, size: Number(info.size), mtimeNs: info.mtimeNs };
+      });
+      return await observeMachinePath({ absolutePath, signal: AbortSignal.any([params.signal,
+        ...(params.retirementSignal ? [params.retirementSignal] : []),
+        ...(options?.signal ? [options.signal] : [])]), read, emit });
+    },
     async readFile(path, options) {
       guard(options?.signal);
-      const target = resolveOperationPath(path, 'read');
-      const absolutePath = await resolveContainedPath(target.root, target.relativePath, false);
+      const target = resolveOperationPath(path);
+      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
       const handle = await open(absolutePath, 'r');
       try {
         const info = await handle.stat();
         if (!info.isFile()) fail('plugin_fs_unsupported_kind', 'Filesystem entry kind is unsupported');
         const limit = validateReadLimit(options?.maxBytes);
-        if (info.size > limit) fail('plugin_fs_too_large', 'Filesystem read exceeds byte limit');
-        const buffer = new Uint8Array(limit + 1);
-        let offset = 0;
-        while (offset < buffer.byteLength) {
-          const { bytesRead } = await handle.read(buffer, offset, buffer.byteLength - offset, offset);
-          if (bytesRead === 0) break;
-          offset += bytesRead;
-        }
-        if (offset > limit) fail('plugin_fs_too_large', 'Filesystem read exceeds byte limit');
-        const bytes = buffer.slice(0, offset);
-        guard(options?.signal);
+        if (limit !== undefined && info.size > limit) fail('plugin_fs_too_large', 'Filesystem read exceeds byte limit');
+        const buffer = await handle.readFile();
+        if (limit !== undefined && buffer.byteLength > limit) fail('plugin_fs_too_large', 'Filesystem read exceeds byte limit');
+        const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        guardCancellation(options?.signal);
         return bytes;
       } finally { await handle.close(); }
     },
     async writeFile(path, data, options) {
       guard(options?.signal);
-      if (!(data instanceof Uint8Array) || data.byteLength > MAX_IO_BYTES) fail('plugin_fs_too_large', 'Filesystem write exceeds byte limit');
-      const target = resolveOperationPath(path, 'write');
+      if (!(data instanceof Uint8Array)) fail('plugin_fs_too_large', 'Filesystem write data must be bytes');
+      const target = resolveOperationPath(path);
       if (!target.relativePath) fail('plugin_fs_path_denied', 'Filesystem write target must name a file');
-      const absolutePath = await resolveContainedPath(target.root, target.relativePath, true);
+      const absolutePath = await resolveNativePath(target.root, target.relativePath, true);
       const existing = await lstat(absolutePath).catch((error: unknown) => {
         if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
         throw error;
@@ -276,7 +233,7 @@ export function createPluginFileSystemService(params: Readonly<{
         await handle.sync();
         await handle.close();
         handle = null;
-        guard(options?.signal);
+        guardCancellation(options?.signal);
         await rename(temporary, absolutePath);
       } finally {
         try {
@@ -288,17 +245,17 @@ export function createPluginFileSystemService(params: Readonly<{
     },
     async stat(path, options) {
       guard(options?.signal);
-      const target = resolveOperationPath(path, 'read');
-      const absolutePath = await resolveContainedPath(target.root, target.relativePath, false);
+      const target = resolveOperationPath(path);
+      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
       const info = await nodeStat(absolutePath);
       if (!info.isFile() && !info.isDirectory()) fail('plugin_fs_unsupported_kind', 'Filesystem entry kind is unsupported');
-      guard(options?.signal);
+      guardCancellation(options?.signal);
       return { kind: info.isFile() ? 'file' : 'directory', size: info.size, modifiedAtMs: info.mtimeMs };
     },
     async list(path, options) {
       guard(options?.signal);
-      const target = resolveOperationPath(path, 'read');
-      const absolutePath = await resolveContainedPath(target.root, target.relativePath, false);
+      const target = resolveOperationPath(path);
+      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
       const directoryInfo = await nodeStat(absolutePath);
       if (!directoryInfo.isDirectory()) fail('plugin_fs_unsupported_kind', 'Filesystem entry kind is unsupported');
       const entries = (await readdir(absolutePath, { withFileTypes: true })).filter((entry) => entry.isFile() || entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
@@ -310,28 +267,29 @@ export function createPluginFileSystemService(params: Readonly<{
         foldedNames.add(folded);
       }
       const start = decodeCursor(path, target.relativePath, options?.cursor);
-      const requestedLimit = options?.limit ?? MAX_LIST_ITEMS;
-      if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1) fail('plugin_fs_invalid_limit', 'Filesystem list limit is invalid');
-      const limit = Math.min(MAX_LIST_ITEMS, requestedLimit);
-      const page = entries.slice(start, start + limit);
-      guard(options?.signal);
+      const limit = options?.limit;
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) fail('plugin_fs_invalid_limit', 'Filesystem list limit is invalid');
+      const page = entries.slice(start, limit === undefined ? undefined : start + limit);
+      guardCancellation(options?.signal);
       return { items: Object.freeze(page.map((entry) => Object.freeze({ name: entry.name, kind: entry.isFile() ? 'file' as const : 'directory' as const }))), ...(start + page.length < entries.length ? { nextCursor: encodeCursor(path, target.relativePath, start + page.length) } : {}) };
     },
     async remove(path, options) {
       guard(options?.signal);
-      const target = resolveOperationPath(path, 'delete');
+      const target = resolveOperationPath(path);
       if (!target.relativePath) fail('plugin_fs_path_denied', 'Filesystem root cannot be removed');
-      const absolutePath = await resolveContainedPath(target.root, target.relativePath, false);
+      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
       const info = await lstat(absolutePath);
       if (info.isSymbolicLink()) fail('plugin_fs_path_denied', 'Filesystem symlinks cannot be removed through this service');
       if (info.isDirectory() && options?.recursive !== true) {
         fail('plugin_fs_recursive_required', 'Recursive removal must be requested explicitly');
       }
-      guard(options?.signal);
+      guardCancellation(options?.signal);
       await rm(absolutePath, { recursive: options?.recursive === true, force: false });
     },
   };
-  const service: FileSystemService = {
+  const service: Omit<FileSystemService, 'prepareDownload'> = {
+    getPluginDataDirectory: input => withStableFileSystemErrors(() => implementation.getPluginDataDirectory(input)),
+    observeMachinePath: (input, emit, options) => withStableFileSystemErrors(() => implementation.observeMachinePath(input, emit, options)),
     readFile: (path, options) => withStableFileSystemErrors(() => implementation.readFile(path, options)),
     writeFile: (path, data, options) => withStableFileSystemErrors(() => implementation.writeFile(path, data, options)),
     stat: (path, options) => withStableFileSystemErrors(() => implementation.stat(path, options)),

@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol';
 import { Redirect, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -15,6 +14,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useAllMachines, useAllSessions, useAutomations } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -22,8 +22,11 @@ import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 
 import { buildApiTokenRowPresentation } from './apiTokenSettingsPresentation';
+import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import { API_TOKENS_COLLECTION_ROOT, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from './grant/apiTokenGrantDraft';
@@ -85,7 +88,7 @@ export const ApiTokenDetailScreen = React.memo(function ApiTokenDetailScreen() {
     return <ApiTokenDetail token={token} />;
 });
 
-const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ token: AccountApiTokenSummaryV1 }>) {
+const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const controller = useApiTokenSettingsScopeController();
@@ -131,7 +134,6 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                 actions={(
                     <RoundButton
                         testID="settings-api-token-edit-access"
-                        size="small"
                         display="secondary"
                         title={t('settingsApiTokens.detail.editAccess')}
                         disabled={busy}
@@ -212,7 +214,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     );
 });
 
-function ApiTokenActionsFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 }>) {
+function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const groups = useApiTokenGrantActionGroups();
     const actions = props.token.grant.actions;
     return (
@@ -237,7 +239,7 @@ function ApiTokenActionsFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 
  * The session limits a grant may carry (sessions it starts, permission modes), shown whenever they
  * are set so a restricted token never reads as unrestricted. Neither is shown when absent.
  */
-function ApiTokenSessionFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 }>) {
+function ApiTokenSessionFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const { create, permissionModes } = props.token.grant;
     const agentType = useApiTokenGrantModeAgentType(create?.agentTargetKey ?? null);
     if (create === null && permissionModes === null) return null;
@@ -259,13 +261,16 @@ function ApiTokenSessionFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 
 
 /** Mounted only for a creation grant, so other tokens' pages never subscribe to machines. */
 function ApiTokenCreateFact(props: Readonly<{ machineId: string }>) {
-    const machine = useAllMachines().find((candidate) => candidate.id === props.machineId);
+    const machineName = useAllMachines(React.useCallback((machines: readonly Machine[]) => {
+        const machine = machines.find((candidate) => candidate.id === props.machineId);
+        return machine ? getMachineSentenceName(machine) : null;
+    }, [props.machineId]));
     return (
         <Item
             testID="settings-api-token-detail-create"
             title={t('settingsApiTokens.detail.createsSessions')}
             subtitle={t('settingsApiTokens.detail.createsSessionsOn', {
-                computer: machine ? getMachineSentenceName(machine) : t('settingsApiTokens.detail.unknownComputer'),
+                computer: machineName ?? t('settingsApiTokens.detail.unknownComputer'),
             })}
             subtitleLines={0}
             mode="info"
@@ -274,7 +279,7 @@ function ApiTokenCreateFact(props: Readonly<{ machineId: string }>) {
     );
 }
 
-function ApiTokenTargetFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 }>) {
+function ApiTokenTargetFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const { theme } = useUnistyles();
     const targets = props.token.grant.targets;
     return (
@@ -286,18 +291,24 @@ function ApiTokenTargetFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 }
     );
 }
 
+function selectMachineDisplayNameById(machines: readonly Machine[]): Readonly<Record<string, string | null>> {
+    return Object.fromEntries(machines.map((machine) => [machine.id, getMachineDisplayName(machine) ?? null]));
+}
+
 /** Mounted only for a restricted grant, so an unrestricted token's page never subscribes to every session. */
 function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machines: readonly string[]; iconColor: string }>) {
-    const allMachines = useAllMachines();
+    // Rows show names only; select them so live resource publications cannot re-render this page.
+    const machineNameById: Readonly<Record<string, string | null>> = useAllMachines(selectMachineDisplayNameById);
     const allSessions = useAllSessions();
-    const machineById = new Map(allMachines.map((machine) => [machine.id, machine]));
+    const scope = useActiveServerAccountScope();
+    const isSessionVisible = useSessionRecordingVisibility();
     const sessionById = new Map(allSessions.map((session) => [session.id, session]));
     return (
         <>
             {props.machines.map((machineId) => (
                 <Item
                     key={`machine:${machineId}`}
-                    title={getMachineDisplayName(machineById.get(machineId)) ?? t('settingsApiTokens.detail.unknownComputer')}
+                    title={machineNameById[machineId] ?? t('settingsApiTokens.detail.unknownComputer')}
                     subtitle={t('settingsApiTokens.detail.computerCovers')}
                     icon={<Icon name="desktop" size={20} color={props.iconColor} />}
                     mode="info"
@@ -305,13 +316,14 @@ function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machi
                 />
             ))}
             {props.sessions.map((sessionId) => {
-                const session = sessionById.get(sessionId);
+                const visible = isSessionVisible({ sessionId, serverId: scope?.serverId });
+                const session = visible ? sessionById.get(sessionId) : undefined;
                 const machineId = session?.metadata?.machineId;
                 return (
                     <Item
                         key={`session:${sessionId}`}
-                        title={session ? getSessionName(session) : t('settingsApiTokens.detail.unknownSession')}
-                        subtitle={machineId ? getMachineDisplayName(machineById.get(machineId)) ?? undefined : undefined}
+                        title={!visible ? t('settings.session') : session ? getSessionName(session) : t('settingsApiTokens.detail.unknownSession')}
+                        subtitle={machineId ? machineNameById[machineId] ?? undefined : undefined}
                         mode="info"
                         showChevron={false}
                     />
@@ -323,7 +335,7 @@ function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machi
 
 /** Mounted only while the token can run an Automation now, so other tokens' pages never read Automations. */
 function ApiTokenAutomationFacts(props: Readonly<{ automationIds: readonly string[] | null }>) {
-    const automations = useAutomations();
+    const automations = useAutomations({ read: Boolean(props.automationIds?.length) });
     const byId = new Map(automations.map((automation) => [automation.id, automation]));
     return (
         <ItemGroup
@@ -349,7 +361,7 @@ function ApiTokenAutomationFacts(props: Readonly<{ automationIds: readonly strin
     );
 }
 
-function ApiTokenModelFacts(props: Readonly<{ token: AccountApiTokenSummaryV1 }>) {
+function ApiTokenModelFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const { theme } = useUnistyles();
     const models = props.token.grant.models;
     const groups = useApiTokenGrantModelGroups(models);

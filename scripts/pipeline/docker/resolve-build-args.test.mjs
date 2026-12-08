@@ -51,6 +51,12 @@ test('resolveOptionalDockerBuildArgs includes POSTHOG_API_KEY and POSTHOG_HOST w
   ]);
 });
 
+test('hosted web builds retain the public RevenueCat Stripe configuration', () => {
+  assert.deepEqual(resolveOptionalDockerBuildArgs({ REVENUE_CAT_STRIPE: 'public-stripe-key' }), [
+    '--build-arg', 'REVENUE_CAT_STRIPE=public-stripe-key',
+  ]);
+});
+
 test('resolveOptionalDockerBuildArgs includes EXPO_PUBLIC_HAPPIER_SERVER_URL when set', () => {
   assert.deepEqual(resolveOptionalDockerBuildArgs({ EXPO_PUBLIC_HAPPIER_SERVER_URL: 'https://api.happier.dev' }), [
     '--build-arg',
@@ -65,5 +71,12 @@ test('resolveOptionalDockerBuildArgs maps legacy server-url aliases to EXPO_PUBL
   }), [
     '--build-arg',
     'EXPO_PUBLIC_HAPPIER_SERVER_URL=https://legacy-happy.example.test',
+  ]);
+});
+
+test('resolveOptionalDockerBuildArgs forwards the baked profile unchanged', () => {
+  const profile = JSON.stringify({ home: { url: 'https://home.example.test' }, personalHome: { value: 'offer' } });
+  assert.deepEqual(resolveOptionalDockerBuildArgs({ EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: profile }), [
+    '--build-arg', `EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON=${profile}`,
   ]);
 });

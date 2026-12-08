@@ -1,5 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { parseAuthCredentials, TokenStorage } from '@/auth/storage/tokenStorage';
 import { isTerminalConnectWebPathname, parseTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY } from '@/utils/path/terminalConnectWebBootstrap';
 import {
@@ -17,6 +17,7 @@ import { activateStackRuntimeServer, readStackRuntimeServerUrl } from '@/sync/do
 import { invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { parseToken } from '@/utils/auth/parseToken';
 
 function resolveBootServerUrlFromTerminalConnectHash(): string | null {
     if (typeof window === 'undefined') return null;
@@ -41,35 +42,21 @@ function resolveBootServerUrlFromTerminalConnectHash(): string | null {
     }
 }
 
+/**
+ * The only decoder for the CLI's `servers/<id>/access.key` JSON, which both desktop hosts pass
+ * through unread. Keys the CLI marked historical are not active E2EE material on this device, so
+ * they, like a missing or invalid file, settle to ordinary sign-in.
+ */
 function parseDesktopBootCredentials(value: unknown): AuthCredentials | null {
-    if (!value || typeof value !== 'object') return null;
-    const record = value as Record<string, unknown>;
-    if (typeof record.token !== 'string' || record.token.trim().length === 0) return null;
-    const token = record.token;
-    if (Object.prototype.hasOwnProperty.call(record, 'secret')) {
-        return typeof record.secret === 'string' && record.secret.trim().length > 0
-            ? { token, secret: record.secret }
-            : null;
-    }
-    const encryption = record.encryption;
-    if (encryption == null) return { token };
-    if (typeof encryption !== 'object') return null;
-    const encryptionRecord = encryption as Record<string, unknown>;
-    if (
-        typeof encryptionRecord.publicKey === 'string'
-        && encryptionRecord.publicKey.trim().length > 0
-        && typeof encryptionRecord.machineKey === 'string'
-        && encryptionRecord.machineKey.trim().length > 0
-    ) {
-        return {
-            token,
-            encryption: {
-                publicKey: encryptionRecord.publicKey,
-                machineKey: encryptionRecord.machineKey,
-            },
-        };
-    }
-    return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const { secret, encryption, ...record } = value as Record<string, unknown>;
+    if (record.custody === 'historical') return null;
+    // Released CLIs write `null` for absent material (0.2 token-only: `encryption: null`).
+    return parseAuthCredentials({
+        ...record,
+        ...(secret !== null && secret !== undefined ? { secret } : {}),
+        ...(encryption !== null && encryption !== undefined ? { encryption } : {}),
+    });
 }
 
 function canUseStackDesktopBootCredentials(bootServerUrl?: string | null): boolean {
@@ -103,8 +90,16 @@ async function resolveBootCredentialAdoption(
     target: Readonly<{
         serverUrl: string;
         serverId?: string;
+        accountId?: string;
     }>,
 ): Promise<AuthCredentials | null> {
+    if (target.accountId) {
+        try {
+            if (parseToken(credentials.token) !== target.accountId) return null;
+        } catch {
+            return null;
+        }
+    }
     const classification =
         await TokenStorage
             .classifyPendingExternalAuthFirstKeyRejectedCredential({
@@ -173,18 +168,21 @@ async function resolveAndPersistStackDesktopBootCredentials(
         : await readRetainedBootCredentials();
 }
 
-export async function resolveBootCredentials(platformOs: string): Promise<AuthCredentials | null> {
-    const routineSelectionScope = resolveRoutineServerSelectionScope(platformOs, isDesktopHost());
-    const webServerOverride = platformOs === 'web'
+export async function resolveBootCredentials(platformOs: string, target?: Readonly<{
+    serverId: string;
+    accountId: string;
+}>): Promise<AuthCredentials | null> {
+    const routineSelectionScope = target ? 'tab' : resolveRoutineServerSelectionScope(platformOs, isDesktopHost());
+    const webServerOverride = platformOs === 'web' && !target
         ? readWebServerUrlOverrideFromLocation()
         : null;
     const stackRuntimeServerUrl = platformOs === 'web' ? readStackRuntimeServerUrl() : null;
 
     const explicitBootServerUrl = webServerOverride?.serverUrl
-        ?? (platformOs === 'web' ? resolveBootServerUrlFromTerminalConnectHash() : null);
-    const destinationServerId = platformOs === 'web' && !explicitBootServerUrl
+        ?? (platformOs === 'web' && !target ? resolveBootServerUrlFromTerminalConnectHash() : null);
+    const destinationServerId = target?.serverId ?? (platformOs === 'web' && !explicitBootServerUrl
         ? readWebDestinationServerIdFromLocation()
-        : null;
+        : null);
     const destinationServer = destinationServerId ? getServerProfileById(destinationServerId) : null;
     // An explicit destination cannot borrow an unrelated Home's credential or create a profile.
     if (destinationServerId && !destinationServer) return null;
@@ -199,7 +197,10 @@ export async function resolveBootCredentials(platformOs: string): Promise<AuthCr
             // modal owner with which to confirm and prove a new address before saving.
             return webServerOverride || destinationServerId ? null : await readRetainedBootCredentials();
         }
-        if (!await canAdoptBootServerCredentials(bootServerUrl, savedBootServer.id)) {
+        // A remembered address selects a Home; it is not a credential scope.
+        // Keep TokenStorage's identity/URL guard pinned to the saved authority.
+        const credentialServerUrl = savedBootServer.canonicalServerUrl ?? savedBootServer.serverUrl;
+        if (!await canAdoptBootServerCredentials(credentialServerUrl, savedBootServer.id)) {
             return webServerOverride || destinationServerId ? null : await readRetainedBootCredentials();
         }
         if (webServerOverride) {
@@ -208,20 +209,23 @@ export async function resolveBootCredentials(platformOs: string): Promise<AuthCr
             });
         }
         await setActiveServer({ serverId: savedBootServer.id, scope: routineSelectionScope });
-        const credentials = await TokenStorage.getCredentialsForServerUrl(bootServerUrl, {
+        const credentials = await TokenStorage.getCredentialsForServerUrl(credentialServerUrl, {
             serverId: savedBootServer.id,
         });
         if (credentials) {
             return await resolveBootCredentialAdoption(
                 credentials,
                 {
-                    serverUrl: bootServerUrl,
+                    serverUrl: credentialServerUrl,
                     serverId: savedBootServer.id,
+                    ...(target ? { accountId: target.accountId } : {}),
                 },
             );
         }
+        // A secondary restores only its saved Account. Native context cannot import a new bearer.
+        if (target) return null;
         return await resolveAndPersistStackDesktopBootCredentials({
-            serverUrl: bootServerUrl,
+            serverUrl: credentialServerUrl,
             serverId: savedBootServer.id,
         });
     }

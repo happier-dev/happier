@@ -4,10 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
-import { registerFileSystemHandlers } from './fileSystem';
+import { createFilesystemOwnerRpcContext, registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from './fileSystem.testkit';
+import { registerWriteFileHandler } from './fileSystem/writeFileHandler';
 import { writeFileForRpc } from './fileSystem/writeFileForRpc';
 import { executeFilesystemMutationAction, type FilesystemMutationDeps } from './fileSystem/pathMutationHandlers';
 import { FILESYSTEM_MUTATION_ACTION_IDS, FilesystemWriteFileInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -75,6 +78,41 @@ function mutationDeps(workingDirectory: string): FilesystemMutationDeps {
 }
 
 describe('qualified checkout filesystem admission', () => {
+  it('denies Account automation raw file writes while preserving present-person writes', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-raw-authority-'));
+    const path = join(workspace, 'authority-sentinel');
+    const mgr = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
+      // Home authentication/current Machine admission is the network boundary;
+      // receiving RPC, Action adapters and filesystem effects remain real.
+      authorizeRequest: async () => ({ ok: true }),
+    });
+    registerWriteFileHandler(mgr, { workingDirectory: workspace, accessPolicy: { kind: 'osUser' },
+      getAdditionalAllowedWriteDirs: () => [], mutationMachineId: 'machine' });
+    const write = (callerAuthority: 'present_user' | 'account_automation', content: string) => mgr.handleRequest({
+      method: `machine:${RPC_METHODS.WRITE_FILE}`, params: { path, content: Buffer.from(content).toString('base64') },
+      callerAuthority,
+      machineAdmission: { actorAccountId: 'actor', custodianAccountId: 'actor', machineId: 'machine',
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+    });
+    try {
+      await expect(write('present_user', 'person-admitted')).resolves.toMatchObject({ success: true });
+      expect(readFileSync(path, 'utf8')).toBe('person-admitted');
+      const response = await write('account_automation', 'automated-raw-overwrite');
+      expect({ response, contents: readFileSync(path, 'utf8') }).toMatchObject({
+        response: { errorCode: RPC_ERROR_CODES.FORBIDDEN }, contents: 'person-admitted',
+      });
+      await expect(mgr.invokeLocal(RPC_METHODS.WRITE_FILE, {
+        path, content: Buffer.from('local-automated-raw-overwrite').toString('base64'),
+      }, { localActionContext: { authority: 'account_automation' }, rpcContext: {
+        ...createFilesystemOwnerRpcContext(), callerAuthority: 'account_automation',
+        machineAdmission: { actorAccountId: 'actor', custodianAccountId: 'actor', machineId: 'machine',
+          installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+      } }))
+        .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      expect(readFileSync(path, 'utf8')).toBe('person-admitted');
+    } finally { rmSync(workspace, { recursive: true, force: true }); }
+  });
+
   it.each(['clone', '.dev/worktree/branch', 'copy-export'])('reads and mutates the admitted %s root rather than the daemon default', async (checkout) => {
     const workspace = mkdtempSync(join(tmpdir(), 'happier-qualified-checkout-'));
     const rootPath = join(workspace, checkout);
@@ -119,8 +157,8 @@ describe('qualified checkout filesystem admission', () => {
       await expect(mgr.invokeLocal('daemon.filesystem.createDirectory', { rootPath, path: '../escaped' })).resolves.toMatchObject({ success: false });
       await expect(mgr.invokeLocal('daemon.filesystem.rename', { rootPath, from: 'README', to: '../escaped', overwrite: false })).resolves.toMatchObject({ success: false });
       await expect(mgr.invokeLocal('daemon.filesystem.delete', { rootPath, path: join(workspace, 'outside'), recursive: false })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.readFile', { rootPath, path: 'outside-link' })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.writeFile', { rootPath, path: 'outside-link', content: bytes.toString('base64') })).resolves.toMatchObject({ success: false });
+      await expect(mgr.invokeLocal('daemon.filesystem.readFile', { rootPath, path: 'outside-link' })).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+      await expect(mgr.invokeLocal('daemon.filesystem.writeFile', { rootPath, path: 'outside-link', content: bytes.toString('base64') })).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
       await expect(mgr.invokeLocal('daemon.filesystem.copy', { rootPath, from: 'README', to: 'copied', recursive: false, overwrite: false })).resolves.toEqual({ success: true });
       expect(readFileSync(join(rootPath, 'copied'))).toEqual(bytes);
       await expect(mgr.invokeLocal('daemon.filesystem.copy', { rootPath, from: 'README', to: '../escaped', recursive: false, overwrite: false })).resolves.toMatchObject({ success: false });
@@ -545,14 +583,14 @@ describe('filesystem path mutations', () => {
     }
   });
 
-  it('statFile preserves high-precision mtime for snapshot revision consumers', async () => {
+  it.each([5, 7])('statFile hashes the bytes read and preserves high-precision mtime when stat reports %i bytes', async (size) => {
     const workspace = mkdtempSync(join(tmpdir(), 'happier-files-stat-'));
     try {
       writeFileSync(join(workspace, 'file.txt'), 'hello\n', 'utf8');
       const statMock = vi.fn(async () => ({
         isDirectory: () => false,
         isFile: () => true,
-        size: 5,
+        size,
         mtime: new Date(100),
         mtimeMs: 100.125,
       }));
@@ -561,7 +599,7 @@ describe('filesystem path mutations', () => {
         const original = await importOriginal<typeof import('fs/promises')>();
         return { ...original, stat: statMock };
       });
-      const { registerFileSystemHandlers: registerHandlersWithPreciseStat } = await import('./fileSystem');
+      const { registerOwnerFilesystemRpcHandlers: registerHandlersWithPreciseStat } = await import('./fileSystem.testkit');
       const mgr = createRpcHandlerManager();
       registerHandlersWithPreciseStat(mgr as unknown as RpcHandlerManager, workspace);
 
@@ -574,8 +612,49 @@ describe('filesystem path mutations', () => {
         kind: 'file',
         sizeBytes: 6,
         modifiedMs: 100.125,
-        contentHash: expect.any(String),
+        contentHash: createHash('sha256').update('hello\n').digest('hex'),
       });
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('statFile hashes a stable small file with a file-sized read buffer', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-files-stat-'));
+    const body = Buffer.from('hello');
+    const reads: { capacity: number; position: number | null }[] = [];
+    try {
+      writeFileSync(join(workspace, 'file.txt'), body);
+      vi.resetModules();
+      vi.doMock('fs/promises', async (importOriginal) => {
+        const original = await importOriginal<typeof import('fs/promises')>();
+        return { ...original, open: async (...args: Parameters<typeof original.open>) => {
+          const handle = await original.open(...args);
+          return {
+            stat: handle.stat.bind(handle),
+            close: handle.close.bind(handle),
+            read: async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+              reads.push({ capacity: buffer.byteLength, position });
+              return handle.read(buffer, offset, length, position);
+            },
+          };
+        } };
+      });
+      const { registerOwnerFilesystemRpcHandlers } = await import('./fileSystem.testkit');
+      const manager = createRpcHandlerManager();
+      registerOwnerFilesystemRpcHandlers(manager as unknown as RpcHandlerManager, workspace);
+      const statFile = manager.handlers.get(RPC_METHODS.STAT_FILE);
+      if (!statFile) throw new Error('expected statFile handler');
+
+      await expect(statFile({ path: 'file.txt', includeContentHash: true })).resolves.toMatchObject({
+        success: true, exists: true, sizeBytes: body.byteLength,
+        contentHash: createHash('sha256').update(body).digest('hex'),
+      });
+      // One byte of space beyond the observed size lets this read detect growth.
+      expect(reads).toEqual([
+        { capacity: body.byteLength + 1, position: 0 },
+        { capacity: body.byteLength + 1, position: body.byteLength },
+      ]);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }
@@ -652,6 +731,8 @@ describe('filesystem path mutations', () => {
         return { bytesRead: length };
       });
       const openMock = vi.fn(async () => ({
+        // The workspace source type-checks the opened handle before reading.
+        stat: vi.fn(async () => ({ isFile: () => true, isDirectory: () => false })),
         read: boundedRead,
         close: vi.fn(async () => undefined),
       }));
@@ -660,7 +741,7 @@ describe('filesystem path mutations', () => {
         const original = await importOriginal<typeof import('fs/promises')>();
         return { ...original, open: openMock };
       });
-      const { registerFileSystemHandlers: registerHandlersWithBoundedRead } = await import('./fileSystem');
+      const { registerOwnerFilesystemRpcHandlers: registerHandlersWithBoundedRead } = await import('./fileSystem.testkit');
       const mgr = createRpcHandlerManager();
       registerHandlersWithBoundedRead(mgr as unknown as RpcHandlerManager, workspace);
 

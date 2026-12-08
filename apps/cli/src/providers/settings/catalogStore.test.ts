@@ -21,14 +21,226 @@ import * as persistence from '@/persistence';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from './hydrate';
 import { logger } from '@/ui/logger';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
-import { runWithRequesterSessionCurrentnessCheckpoint } from "@/daemon/sessionEncryption/requesterCurrentness";
+
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+
+it.each(['available', 'census-unavailable'] as const)('authors a bundled Provider with the signed requester census: %s', async availability => {
+  const credentials = { token: 'provider-requester', encryption: null };
+  const base = 'https://provider-requester-home.invalid';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+    serverHttpBaseUrl: base, isCurrent: async () => true });
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'other-home-custodian', encryption: null });
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    expect(config?.headers?.Authorization).toBe('Bearer provider-requester');
+    if (url === `${base}/v1/account/encryption/currentness`) return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    expect(url).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+    return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+  });
+  const posted = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    if (url === `${base}${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']}`) {
+      if (config?.headers?.Authorization !== 'Bearer provider-requester') {
+        throw Object.assign(new Error('Wrong Home credentials'), { response: { status: 401, data: { errorCode: 'unauthorized' } } });
+      }
+      if (availability === 'census-unavailable') {
+        throw Object.assign(new Error('Private upstream detail'), { response: { status: 503,
+          data: { errorCode: 'database_connection_unavailable', requestId: 'provider-census-503' } } });
+      }
+      const reply = absentAccountPluginAvailabilityHttpResponse(url, body);
+      if (!reply) throw new Error('Missing fixture census response');
+      return reply;
+    }
+    expect(url).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+    const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+    expect(mutation.content).toMatchObject({ t: 'plain', v: { connections: [{ id: 'pc_requester_plugin_census' }] } });
+    return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+  });
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  const actionId = 'providers.connections.create_contribution';
+  const result = await executor.execute(actionId, { action: 'createContribution', connectionId: 'pc_requester_plugin_census',
+    contributionKey: 'happier.provider.openai/openai', displayName: null, savedSecretId: null, enable: false,
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId } });
+  if (availability === 'available') {
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', created: true } });
+  } else {
+    expect(result).toMatchObject({ ok: false, errorCode: 'plugin_account_census_failed', requestId: 'provider-census-503',
+      failureCause: { phase: 'plugins.account_census', errorCode: 'database_connection_unavailable', httpStatus: 503 } });
+    expect(JSON.stringify(result)).not.toContain('Private upstream detail');
+    expect(posted.mock.calls.some(([url]) => url.endsWith('/entity-rows/provider-connections'))).toBe(false);
+  }
+});
+
+it.each(['owner', 'other-account'] as const)('settles approved Provider authoring with a Saved Secret resource ID from %s', async account => {
+  const credentials = { token: 'requester-fixture', encryption: null };
+  const base = 'https://requester-home.invalid';
+  const scopeKey = resolveAccountSettingsScopeKey(credentials);
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+    serverHttpBaseUrl: base, isCurrent: async () => true });
+  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: 'machine-custodian' });
+  const id = 'saved-secret-from-list';
+  const ref = formatSharedSavedSecretRefV1(id);
+  let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  let revision = 7;
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const endpoint = new URL(String(url));
+    expect(endpoint.origin).toBe(base);
+    expect(config?.headers?.Authorization).toBe('Bearer requester-fixture');
+    if (endpoint.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (endpoint.pathname === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+      status: 'present', revision, content: { t: 'plain', v: catalog } } };
+    if (endpoint.pathname === '/v1/account/saved-secrets/resources') return { status: 200, data: {
+      resources: account === 'owner' ? [{ ref, source: 'shared_resource', relationship: 'owner', name: 'API key fixture',
+        kind: 'apiKey', ownerAccountId: 'requester', revision: 3, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] : [],
+    } };
+    throw new Error(`Unexpected Home read: ${endpoint.pathname}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(String(url)).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+    const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+    expect(mutation.referencedSavedSecretIds).toEqual([ref]);
+    expect(mutation.savedSecretRevisions).toEqual([{ resourceId: id, expectedRevision: 3 }]);
+    if (mutation.content?.t !== 'plain') throw new Error('Expected Plain Provider catalog');
+    catalog = mutation.content.v;
+    revision++;
+    return { status: 200, data: { status: 'updated', revision, cursor: revision } };
+  });
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base,
+    readDefinitions: async () => [{ contributionKey: 'happier.provider.deepseek/deepseek',
+      definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  const execute = (actionId: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(actionId, input, {
+    surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId },
+  });
+  const created = await execute('providers.connections.create_contribution', {
+    action: 'createContribution', connectionId: 'pc_secret', contributionKey: 'happier.provider.deepseek/deepseek',
+    displayName: null, savedSecretId: id, enable: false,
+  });
+  if (account === 'other-account') {
+    expect(created).toMatchObject({ ok: false, errorCode: 'provider_secret_unavailable',
+      details: { savedSecretReason: 'reference_unavailable' } });
+    expect(catalog.connections).toEqual([]);
+    return;
+  }
+  expect(created).toMatchObject({ ok: true, result: { status: 'success', created: true } });
+  const binding = (id: string) => catalog.secretBindingsByConnectionId[ProviderConnectionIdSchema.parse(id)]?.account;
+  expect(binding('pc_secret')).toEqual({ apiKey: ref });
+  const template = CustomProviderTemplateV1Schema.parse({
+    v: 1, name: 'Custom API', credential: { kind: 'apiKey', required: true,
+      transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+        destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+    endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://custom.invalid/v1',
+      capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+    catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+  });
+  expect(await execute('providers.connections.create_custom', {
+    action: 'createCustom', connectionId: 'pc_custom_secret', template, savedSecretId: id, enable: false,
+  })).toMatchObject({ ok: true, result: { status: 'success', created: true } });
+  expect(binding('pc_custom_secret')).toEqual({ apiKey: ref });
+  expect(await execute('providers.connections.secrets.bind', {
+    action: 'bindSecret', connectionId: 'pc_secret', credentialSlotId: 'apiKey', savedSecretId: id, scope: 'account',
+  })).toMatchObject({ ok: true });
+  expect(binding('pc_secret')).toEqual({ apiKey: ref });
+  const connection = catalog.connections.find(row => row.id === 'pc_secret');
+  if (!connection) throw new Error('Expected the committed Provider');
+  expect(await execute('providers.connections.update', {
+    action: 'update', connectionId: connection.id, expectedRevision: connection.revision,
+    displayName: 'Renamed DeepSeek', displayNameMode: 'custom',
+  })).toMatchObject({ ok: true, result: { status: 'success', connection: { displayName: 'Renamed DeepSeek' } } });
+  expect(binding('pc_secret')).toEqual({ apiKey: ref });
+});
+
+it('refuses a concurrent Account create without replay, then admits an explicit fresh create without losing the winner', async () => {
+  const credentials = { token: 'fix-c288-two-writer-fixture', encryption: null };
+  let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  let revision = 7;
+  let writes = 0;
+  let releaseWrites = () => {};
+  const writersReady = new Promise<void>(resolve => { releaseWrites = resolve; });
+  let boundaryError: unknown;
+  const server = createServer(async (request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    try {
+      if (request.url === '/v1/account/encryption/currentness') {
+        response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 4,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+      } else if (request.url === '/v1/account/entity-rows/provider-connections' && request.method === 'GET') {
+        response.end(JSON.stringify({ status: 'present', revision, content: { t: 'plain', v: catalog } }));
+      } else if (request.url === '/v1/account/entity-rows/provider-connections' && request.method === 'POST') {
+        let body = '';
+        for await (const chunk of request) body += String(chunk);
+        const mutation = ProviderConnectionsRowMutationV1Schema.parse(JSON.parse(body));
+        writes++;
+        // Hold the actual commit boundary until both independent writers have
+        // captured the same revision; reads used for admission are not this race.
+        if (writes === 2) releaseWrites();
+        if (writes <= 2) await writersReady;
+        if (mutation.expectedRevision !== revision) {
+          response.end(JSON.stringify({ status: 'conflict', revision }));
+        } else {
+          if (mutation.content?.t !== 'plain') throw new Error('Expected Plain catalog fixture');
+          catalog = mutation.content.v;
+          revision++;
+          response.end(JSON.stringify({ status: 'updated', revision, cursor: revision }));
+        }
+      } else throw new Error(`Unexpected two-writer boundary: ${request.method} ${request.url}`);
+    } catch (error) {
+      boundaryError = error;
+      response.statusCode = 500;
+      response.end(JSON.stringify({ error: 'invalid-fixture-request' }));
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const create = (suffix: string) => runWithServerHttpBaseUrl(base, async () => {
+      const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+      const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+        serverHttpBaseUrl: base, isCurrent: async () => true });
+      const execute = createCliAccountProviderActionExecuteV1({ credentials, operationContext, serverHttpBaseUrl: base,
+        readDefinitions: async () => [{ contributionKey: 'happier.provider.deepseek/deepseek',
+          definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' }] });
+      return execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
+        action: 'createContribution', connectionId: `pc_fix_c288_${suffix}`,
+        contributionKey: 'happier.provider.deepseek/deepseek', displayName: suffix, savedSecretId: null, enable: false,
+      }), { surface: 'cli' });
+    });
+    const results = await Promise.all(['first', 'second'].map(create));
+    expect(boundaryError).toBeUndefined();
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect(results.find(result => !result.ok)).toMatchObject({ ok: false, errorCode: 'provider_connection_changed',
+      details: { retryable: true, action: 'review_connection' } });
+    expect(catalog.connections).toHaveLength(1);
+    expect(revision).toBe(8);
+    expect(writes).toBe(2);
+    // The person can submit again after reviewing current state; the failed
+    // invocation itself never dispatches a second catalog mutation.
+    expect(await create(results[0]?.ok ? 'second' : 'first')).toMatchObject({ ok: true });
+    expect(catalog.connections.map(row => row.id).sort()).toEqual(['pc_fix_c288_first', 'pc_fix_c288_second']);
+    expect(revision).toBe(9);
+    expect(writes).toBe(3);
+  } finally {
+    releaseWrites();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
 
 it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'catalog-raced'] as const)(
   'approves a Gateway hub update through the real Account executor and HTTP catalog store: %s', async scenario => {
@@ -45,6 +257,13 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
         if (request.url === '/v1/account/encryption/currentness') {
           response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 4,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+        } else if (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+          expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+          let body = '';
+          for await (const chunk of request) body += String(chunk);
+          const reply = absentAccountPluginAvailabilityHttpResponse(`http://fixture.invalid${request.url}`, JSON.parse(body));
+          if (!reply) throw new Error('Missing Gateway fixture census response');
+          response.end(JSON.stringify(reply.data));
         } else if (request.url === '/v1/account/entity-rows/provider-connections' && request.method === 'GET') {
           response.end(JSON.stringify({ status: 'present', revision, content: { t: 'plain', v: catalog } }));
         } else if (request.url === '/v1/account/entity-rows/provider-connections' && request.method === 'POST') {
@@ -90,10 +309,10 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
             return { artifactId: 'gateway-hub-approval' };
           },
           approvalsGet: async () => approval && structuredClone(approval),
-          approvalsUpdate: async ({ request }) => {
+          approvalsUpdate: async ({ request, expectedStatus }) => {
             if (!approval) throw new Error('Missing Gateway approval');
             const next = ApprovalRequestV2Schema.parse(request);
-            const transition = decideApprovalRequestTransition(approval, next);
+            const transition = decideApprovalRequestTransition(approval, next, { expectedStatus });
             if (!transition.ok) return transition;
             approval = structuredClone(next);
             return { ok: true };
@@ -136,7 +355,7 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
         expect(boundaryError).toBeUndefined();
         const applied = scenario === 'unchanged' || scenario === 'catalog-edited-before-approval';
         expect(decided).toMatchObject({ ok: true, result: { execution: applied ? { ok: true }
-          : { ok: false, errorCode: scenario === 'connection-edited' ? 'provider_connection_changed' : 'provider_catalog_conflict' } } });
+          : { ok: false, errorCode: 'provider_connection_changed', details: { action: 'review_connection' } } } });
         const observed = await executor.execute('providers.connections.describe', { connectionId: created.id }, invocation);
         expect(observed).toMatchObject({ ok: true, result: { connections: [applied
           ? { connectionId: created.id, revision: 2, gatewayPlacement: { kind: 'machine', machineId: 'hub-machine' } }
@@ -293,12 +512,12 @@ it.each([4, 'absent'] as const)('refreshes demanded Provider authority while pre
   }
 });
 
-it.each(['readCatalogForMutation', 'readCatalog', 'prepare', 'refresh'] as const)('shares requester Home verification within %s and rechecks the next read', async method => {
+it.each(['readCatalogForMutation', 'readCatalog', 'prepare', 'refresh'] as const)('uses local requester authority for %s and refuses the next read after retirement', async method => {
   const f = await createProjectSessionRuntimeFixture();
   await f.bootstrap.ensureAccountSettingsCurrent();
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let profileReads = 0;
-  let profileReadsAtRow = 0;
+  let rowReads = 0;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') profileReads++;
@@ -306,7 +525,7 @@ it.each(['readCatalogForMutation', 'readCatalog', 'prepare', 'refresh'] as const
       mode: 'plain', version: 1, settingsVersion: 0,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === '/v1/account/entity-rows/provider-connections') {
-      if (profileReadsAtRow === 0) profileReadsAtRow = profileReads;
+      rowReads++;
       return { status: 200, data: {
         status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
     }
@@ -317,74 +536,99 @@ it.each(['readCatalogForMutation', 'readCatalog', 'prepare', 'refresh'] as const
   });
   const store = createCliProviderConnectionsStoreForOperation({ operationContext: f.bootstrap.savedSecretOperationContext });
   const expectedScopeKey = f.bootstrap.savedSecretOperationContext.readSnapshot()!.scopeKey!;
-  let admissionProfileReads = 0;
   const read = () => method === 'prepare' || method === 'refresh'
     ? (method === 'prepare' ? prepareProviderConnectionsCatalogForCli : refreshProviderConnectionsCatalogForCli)({
       expectedScopeKey,
       operationContext: f.bootstrap.savedSecretOperationContext,
     })
     : method === 'readCatalogForMutation' ? store.readCatalogForMutation()
-      : store.readCatalog({ onReadyBeforeCleanup: async () => { admissionProfileReads = profileReads; } });
+      : store.readCatalog();
   expect(await read()).toMatchObject({ status: 'ready' });
-  // Public preparation and its row reader prove the same requester fact.
-  // Count actual Home profile reads before the row, excluding optional history.
-  expect(profileReadsAtRow).toBe(1);
-  if (method === 'readCatalog' || method === 'readCatalogForMutation') {
-    expect(method === 'readCatalog' ? admissionProfileReads : profileReads).toBe(1);
-    // Post-cutover reads have no source/history maintenance preparation.
-    expect(profileReads).toBe(1);
-  }
-  f.retire();
+  // The captured requester owns its local lifetime; no remote Profile read
+  // reauthorizes the same admitted operation.
+  expect(profileReads).toBe(0);
+  const admittedRowReads = rowReads;
+  expect(admittedRowReads).toBeGreaterThan(0);
+  await f.bootstrap.dispose();
   if (method === 'prepare' || method === 'refresh') {
     await expect(read()).resolves.toMatchObject({ status: 'unavailable', reason: 'scope-retired' });
   } else {
     await expect(read()).rejects.toMatchObject({ code: 'scope-retired' });
   }
+  expect(rowReads).toBe(admittedRowReads);
+  expect(profileReads).toBe(0);
 });
 
-it.each([false, true])('requires fresh requester authority before history cleanup within a catalog read (revoked=%s)', async revoked => {
-  const f = await createProjectSessionRuntimeFixture();
-  await f.bootstrap.savedSecretOperationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: 0, catalog: {
-    status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-    cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' },
-  } });
+async function createRequesterWithRetainedProviderSource() {
+  let raw: Readonly<Record<string, unknown>> = {
+    providerSettingsV1: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, defaultsByAgentTargetKey: {} },
+  };
+  let version = 7;
+  const currentness = () => ({
+    mode: 'plain', version: 1, settingsVersion: version,
+    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+  });
+  const readSettings = (path: string) => {
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness() };
+    if (path === '/v2/account/settings') return { status: 200, data: { version, content: { t: 'plain', v: raw } } };
+    return undefined;
+  };
+  const fixture = await createProjectSessionRuntimeFixture({
+    readAdditionalHttpResponse: async url => readSettings(new URL(url).pathname),
+  });
+  return {
+    fixture,
+    read(path: string) {
+      if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 },
+      } };
+      return readSettings(path);
+    },
+    async replace(body: unknown) {
+      const mutation = AccountSettingsV2UpdateRequestSchema.parse(body);
+      expect(mutation.expectedVersion).toBe(version);
+      if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain settings update');
+      raw = mutation.content.v;
+      version++;
+      await fixture.channel.push('requester', currentness());
+      return { status: 200, data: { success: true, version } };
+    },
+  };
+}
+
+it.each([false, true])('requires a live requester before history cleanup within a catalog read (revoked=%s)', async revoked => {
+  const retained = await createRequesterWithRetainedProviderSource();
+  const { bootstrap } = retained.fixture;
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let writes = 0;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-      mode: 'plain', version: 1, settingsVersion: 0,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-      status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
       version: 6, contentKind: 'plain', byteLength: 100, createdAt: '2026-01-01T00:00:00.000Z' }] } };
     if (path === '/v2/account/settings/history/6') {
-      if (revoked) f.retire();
+      if (revoked) await bootstrap.dispose();
       return { status: 200, data: { version: 6, content: { t: 'plain', v: {
         providerSettingsV1: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, defaultsByAgentTargetKey: {} },
       } }, createdAt: '2026-01-01T00:00:00.000Z' } };
     }
-    const history = emptyAccountSettingsHistoryCaptureResponse(path);
-    return history ?? get(url, options);
+    return retained.read(path) ?? emptyAccountSettingsHistoryCaptureResponse(path) ?? get(url, options);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async url => {
-    expect(new URL(String(url)).pathname).toBe('/v2/account/settings/history/6/mutate');
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v2/account/settings') return retained.replace(body);
+    expect(path).toBe('/v2/account/settings/history/6/mutate');
     writes++;
     return { status: 200, data: { status: 'applied' } };
   });
-  const store = createCliProviderConnectionsStoreForOperation({ operationContext: f.bootstrap.savedSecretOperationContext });
+  const store = createCliProviderConnectionsStoreForOperation({ operationContext: bootstrap.savedSecretOperationContext });
   if (revoked) await expect(store.readCatalog()).rejects.toMatchObject({ code: 'scope-retired' });
   else expect(await store.readCatalog()).toMatchObject({ status: 'ready', cleanup: { status: 'complete' } });
   expect(writes).toBe(revoked ? 0 : 1);
 });
 
 it('keeps one history read checkpoint after public catalog readiness has returned', async () => {
-  const f = await createProjectSessionRuntimeFixture();
-  await f.bootstrap.savedSecretOperationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: 0, catalog: {
-    status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-    cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' },
-  } });
+  const retained = await createRequesterWithRetainedProviderSource();
+  const { savedSecretOperationContext: operationContext } = retained.fixture.bootstrap;
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let profileReads = 0;
   let historyReads = 0;
@@ -399,33 +643,31 @@ it('keeps one history read checkpoint after public catalog readiness has returne
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') profileReads++;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-      mode: 'plain', version: 1, settingsVersion: 0,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-      status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
     if (path === '/v2/account/settings/history') {
       historyReads++;
       if (historyReads === 1) await heldHistory;
       return { status: 200, data: { snapshots: [] } };
     }
-    const history = emptyAccountSettingsHistoryCaptureResponse(path);
-    return history ?? get(url, options);
+    return retained.read(path) ?? emptyAccountSettingsHistoryCaptureResponse(path) ?? get(url, options);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(new URL(String(url)).pathname).toBe('/v2/account/settings');
+    return retained.replace(body);
   });
   try {
     expect(await refreshProviderConnectionsCatalogForCli({
-      expectedScopeKey: f.bootstrap.savedSecretOperationContext.readSnapshot()!.scopeKey!,
-      operationContext: f.bootstrap.savedSecretOperationContext,
+      expectedScopeKey: operationContext.readSnapshot()!.scopeKey!,
+      operationContext,
     })).toMatchObject({ status: 'ready' });
     const beforeRemainingHistory = profileReads;
     releaseHistory();
     await historyFinished;
-    expect(historyReads).toBe(2);
+    expect(historyReads).toBe(1);
     expect(profileReads).toBe(beforeRemainingHistory);
   } finally { releaseHistory(); }
 });
 
-it.each([false, true])('rechecks requester authority before Provider source activation inside a read checkpoint (revoked=%s)', async revoked => {
+it.each([false, true])('refuses Provider source activation after requester disposal inside a read checkpoint (revoked=%s)', async revoked => {
   const raw = { providerSettingsV1: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, defaultsByAgentTargetKey: {} } };
   const f = await createProjectSessionRuntimeFixture({ accountSettings: raw });
   const get = vi.mocked(axios.get).getMockImplementation()!;
@@ -435,7 +677,7 @@ it.each([false, true])('rechecks requester authority before Provider source acti
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/entity-rows/provider-connections') { rowRead = true; return { status: 200, data: row }; }
-    if (path === '/v2/account/settings' && rowRead && revoked) f.retire();
+    if (path === '/v2/account/settings' && rowRead && revoked) await f.bootstrap.dispose();
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     const history = emptyAccountSettingsHistoryCaptureResponse(path);
     if (history) return history;
@@ -452,11 +694,11 @@ it.each([false, true])('rechecks requester authority before Provider source acti
     return { status: 409, data: { success: false, error: 'version-mismatch', currentVersion: 0,
       currentContent: { t: 'plain', v: raw } } };
   });
-  const result = await runWithRequesterSessionCurrentnessCheckpoint(async () => {
+  const result = await (async () => {
     expect(await f.bootstrap.isCurrent()).toBe(true);
     try { return await createCliProviderConnectionsStoreForOperation({ operationContext: f.bootstrap.savedSecretOperationContext }).readCatalog(); }
     catch (error) { if (!revoked) throw error; return null; }
-  });
+  })();
   expect(rowRead).toBe(true);
   if (revoked) {
     expect(writes).toBe(0);
@@ -563,13 +805,12 @@ it.each([['cold', false], ['cold', true], ['reobserve', false], ['joined-equal',
   if (mode === 'joined-equal') {
     expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({ cleanup: { status: 'complete' } });
   }
-  // One catalog read plus the history owner's two destination-authority checks.
-  // Cancelled history stops before the last authority check.
+  // History cleanup consumes the admitted catalog without re-reading its authority.
   // A later current-only read adds one row read, not another history census.
-  expect(rowReads).toBe(mode === 'late-reobserve' ? 4 : cancelCleanup ? 2 : 3);
+  expect(rowReads).toBe(mode === 'late-reobserve' ? 2 : 1);
 });
 
-it('refuses a model list from a credential retired after declaration admission without refreshing projections', async () => {
+it('refuses a custom model list from a credential retired after catalog admission without reading declarations or refreshing projections', async () => {
   const credentials = { token: 'provider-retiring-reader', encryption: null };
   const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 4,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
@@ -591,14 +832,15 @@ it('refuses a model list from a credential retired after declaration admission w
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-      status: 'present', revision: 7, content: { t: 'plain', v: catalog } } };
+    if (path === '/v1/account/entity-rows/provider-connections') {
+      retireAfterAdmission = true;
+      return { status: 200, data: { status: 'present', revision: 7, content: { t: 'plain', v: catalog } } };
+    }
     throw new Error(`Pure model read must not refresh Account projections: ${path}`);
   });
   const execute = createCliAccountProviderActionExecuteV1({ credentials, operationContext,
     serverHttpBaseUrl: 'https://retiring-provider-home.invalid', readDefinitions: async () => {
-      retireAfterAdmission = true;
-      return [];
+      throw new Error('Custom source must not load plugin declarations');
     } });
   await expect(execute(parseProviderActionRequestV1('providers.models.list', { connectionId: 'pc_reader' }),
     { surface: 'cli' })).rejects.toMatchObject({ code: 'scope-retired' });
@@ -677,7 +919,8 @@ it.each(['updated', 'uninitialized', 'conflict', 'rollback', 'outcome_unknown'] 
     return;
   }
   if (outcome !== 'updated' && outcome !== 'uninitialized') {
-    expect(result).toMatchObject({ ok: false, errorCode: `provider_catalog_${outcome}` });
+    expect(result).toMatchObject({ ok: false, errorCode: outcome === 'conflict' ? 'provider_connection_changed' : `provider_catalog_${outcome}`,
+      ...(outcome === 'conflict' ? { details: { retryable: true, action: 'review_connection' } } : {}) });
     expect(catalog.connections).toHaveLength(outcome === 'conflict' ? 0 : 1);
     return;
   }
@@ -764,6 +1007,32 @@ it.each(['empty', 'retained', 'personal'] as const)('uses personal-reference dem
   expect(resourceReads).toBe(0);
   expect(unrelatedProfileReads).toBe(sourceKind === 'personal' ? 1 : 0);
   expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe('unrelated-ambient-account');
+});
+
+it('uses the admitted Provider catalog mode for opening an absent row source while retaining its guarded activation', async () => {
+  const accountId = 'provider-migration-source';
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+  const reads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const path = new URL(String(input)).pathname;
+    reads.push(path);
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+      settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: { status: 'absent' } };
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+    return emptyAccountSettingsHistoryCaptureResponse(path) ?? { status: 404, data: {} };
+  });
+  const writes = vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+    expect(new URL(String(input)).pathname).toBe('/v1/account/entity-rows/provider-connections');
+    expect(ProviderConnectionsRowMutationV1Schema.parse(body)).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+    return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
+  });
+
+  expect(await createCliProviderConnectionsStore({ credentials }).readCatalog()).toMatchObject({ status: 'ready', revision: 1 });
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
 });
 
 it('opens keyless Plain Provider rows and refuses a late row from a retired Account lifetime', async () => {

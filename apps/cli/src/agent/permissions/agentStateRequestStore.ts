@@ -1,7 +1,10 @@
+import { z } from 'zod/mini';
+import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { AgentState } from '@/api/types';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
-import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind } from '@/agent/permissions/requestKind';
+import { HAPPIER_ACTION_REQUEST_SOURCE, SESSION_NEEDS_YOU_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind } from '@/agent/permissions/requestKind';
 import {
     applyAgentStateRequestPushNotifiedAt,
     clonePlainObjectToNullProto,
@@ -10,24 +13,25 @@ import {
 import { PermissionRequestPushNotifier } from '@/settings/notifications/permissionRequestPushNotifier';
 import type { PermissionRequestPushSender } from '@/agent/permissions/BasePermissionHandler';
 import { logger } from '@/ui/logger';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { deepEqual } from '@/utils/deterministicJson';
-import {
-    isAgentStateRequestCoveredByCompletedRequests,
-    resolveAgentStateRequestCoverageOptions,
-} from '@happier-dev/agents';
+import { bindToTranscriptSecretScope, redactAgentStatePermissionChoiceOffer, redactPermissionGrants, redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccountUserDecisionActorV1Schema, SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionIdempotencyKeyV1Schema, SessionPermissionSourceRefV1Schema, SessionPermissionSourceRevisionOrEpochV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import { readForegroundAgentRequestFollowEvent as readRequestFollowEvent } from './activeForegroundRequests';
 import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, projectSessionFollowRuleSharedSourceEvidenceV1, SessionFollowRuleSourceEvidenceV1Schema, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
-import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import type { AccountSettings, SessionPermissionApprovalReviewerClaimV1, SessionPermissionAccountUserDecisionActorV1, SessionPermissionExternalHumanDecisionActorV1 } from '@happier-dev/protocol';
+import type { AccountSettings, SessionPermissionApprovalReviewerClaimV1, SessionPermissionAccountUserDecisionActorV1, SessionPermissionExternalHumanDecisionActorV1, SessionTurnsProjectionV1 } from '@happier-dev/protocol';
 import {
     getSessionNotificationAgentDisplayName,
     getSessionNotificationTitle,
@@ -43,7 +47,7 @@ type AgentStateRequestEntry = NonNullable<AgentState['requests']>[string];
 type AgentStateCompletedEntry = NonNullable<AgentState['completedRequests']>[string];
 
 function readStoredQuestionClassification(entry: Readonly<Record<string, unknown>>) {
-    return { toolName: typeof entry.tool === 'string' ? entry.tool : '', lifetime: entry.lifetime,
+    return { toolName: typeof entry.tool === 'string' ? entry.tool : '', lifetime: entry.lifetime, questionV1: entry.questionV1,
         ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
         ...(typeof entry.source === 'string' ? { source: entry.source } : {}) };
 }
@@ -74,6 +78,7 @@ export type PermissionResponseClaim =
     | Readonly<{
         version: 1;
         origin: 'presentUser';
+        nativeChoice?: NativePermissionChoiceAnswerV1;
         actor: SessionPermissionAccountUserDecisionActorV1;
         /** Exact host turn for current stamped requests; absent only for released legacy rows. */
         turnId?: string;
@@ -83,6 +88,7 @@ export type PermissionResponseClaim =
     | Readonly<{
         version: 1;
         origin: 'remoteMediation';
+        nativeChoice?: NativePermissionChoiceAnswerV1;
         actor: SessionPermissionExternalHumanDecisionActorV1;
         mediatorPluginId: string;
         /** Exact host-stamped turn custody for this Session-scoped request key. */
@@ -116,10 +122,6 @@ export type PermissionResponseClaimSettlement =
     | Readonly<{ status: 'conflict' }>
     | Readonly<{ status: 'not_settled' }>;
 
-const PENDING_REQUEST_COVERAGE_OPTIONS = resolveAgentStateRequestCoverageOptions({
-    kind: 'localPermissionBridge',
-});
-
 export type AgentStateRequestResponseTarget = Readonly<{ kind: string } & Record<string, unknown>>;
 
 export type AgentStateResponseTargetDispatch = Readonly<{
@@ -139,21 +141,33 @@ export type AgentStateResponseTargetHandler = (
     dispatch: AgentStateResponseTargetDispatch,
 ) => boolean | void | PromiseLike<boolean | void>;
 export type AgentStateRequestStoreUnsubscribe = () => void;
+type RunPermissionRequestIdentity = NonNullable<ReturnType<typeof readRunScopedExecutionPermissionRequestIdentity>>;
+export type AgentStateResponseTargetRegistration = Readonly<{ application?: 'beforeCompletion' }>;
 
 /** Session-owned delivery registrations shared by permission store views. */
 export class AgentStateResponseTargetDispatcher {
-    private readonly handlers = new Map<string, AgentStateResponseTargetHandler>();
+    private readonly handlers = new Map<string, Readonly<{
+        handler: AgentStateResponseTargetHandler;
+        application?: 'beforeCompletion';
+    }>>();
 
-    register(kind: string, handler: AgentStateResponseTargetHandler): AgentStateRequestStoreUnsubscribe {
+    register(kind: string, handler: AgentStateResponseTargetHandler,
+        options?: AgentStateResponseTargetRegistration): AgentStateRequestStoreUnsubscribe {
         const normalizedKind = kind.trim();
         if (!normalizedKind) throw new Error('Response target handler kind must be a non-empty string');
         if (this.handlers.has(normalizedKind)) {
             throw new Error(`Response target handler already registered for kind ${normalizedKind}`);
         }
-        this.handlers.set(normalizedKind, handler);
+        const registration = { handler, ...options };
+        this.handlers.set(normalizedKind, registration);
         return () => {
-            if (this.handlers.get(normalizedKind) === handler) this.handlers.delete(normalizedKind);
+            if (this.handlers.get(normalizedKind) === registration) this.handlers.delete(normalizedKind);
         };
+    }
+
+    readBeforeCompletionHandler(kind: string): AgentStateResponseTargetHandler | null {
+        const registration = this.handlers.get(kind);
+        return registration?.application === 'beforeCompletion' ? registration.handler : null;
     }
 
     kinds(): IterableIterator<string> {
@@ -167,7 +181,7 @@ export class AgentStateResponseTargetDispatcher {
     dispatch(dispatch: AgentStateResponseTargetDispatch | null, logPrefix: string): Promise<boolean> | null {
         if (!dispatch) return null;
 
-        const handler = this.handlers.get(dispatch.responseTarget.kind);
+        const handler = this.handlers.get(dispatch.responseTarget.kind)?.handler;
         if (!handler) {
             logger.debug(
                 `${logPrefix} No response target handler registered for kind ${dispatch.responseTarget.kind} (non-fatal)`,
@@ -214,6 +228,8 @@ export type AgentStateOutstandingRequest = Readonly<{
     requestId: string;
     toolName: string;
     toolInput: unknown;
+    nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
@@ -232,12 +248,17 @@ export type AgentStateOutstandingRequest = Readonly<{
 
 type SessionLike = Readonly<{
     sessionId: string;
+    enqueueAgentMessageCommitted?: TranscriptSessionPort['enqueueAgentMessageCommitted'];
     updateAgentState: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
     updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
     getAgentStateSnapshot?: () => AgentState | null | undefined;
     getMetadataSnapshot?: () => unknown;
+    getActiveTurnStartedAtMs?: () => number | null;
+    subscribeToSessionConnectionState?: (listener: (state: Readonly<{ phase: string }>) => void) => () => void;
     getArchivedAtSnapshot?: () => number | null | undefined;
     onArchivedAtChange?: (listener: (archivedAt: number | null) => void) => () => void;
+    readSessionTurnsProjection?: () => Promise<SessionTurnsProjectionV1 | null>;
+    clearQuestionWaitTurn?: (sourceTurnIds: readonly string[]) => void | Promise<void>;
     getAgentStateResponseTargetDispatcher?: () => AgentStateResponseTargetDispatcher;
     captureSessionFollowRuleEvidence?: (event: FollowEventV1) => SessionFollowRuleSourceEvidenceV1 | null;
     notifySessionFollowRuleRequestCommitted?: (occurrence: Readonly<{
@@ -268,10 +289,13 @@ type AgentStateRequestPublication = Readonly<{
     requestId: string;
     toolName: string;
     toolInput: unknown;
+    nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     createdAt: number;
     mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1;
+    requesterAccountId?: string;
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
     kind?: string;
@@ -315,6 +339,7 @@ export type AgentStateRequestCompletion = Readonly<{
     status: string;
     answeredBy?: SessionQuestionHandlerV1;
     structuredAnswersV1?: StructuredQuestionAnswersV1;
+    answerDetails?: StructuredQuestionAnswerDetailsV1;
     decision?: string;
     reason?: string;
     mode?: string;
@@ -326,8 +351,13 @@ export type AgentStateRequestCompletion = Readonly<{
      * automatic decision cannot commit after its policy has changed.
      */
     isCurrent?: () => boolean;
+    expectedQuestionOccurrence?: AgentStateOutstandingRequest;
+    /** A direct response claims this pending occurrence in the terminal CAS. */
+    directResponse?: Readonly<{ occurrence: AgentStateOutstandingRequest; claim: PermissionResponseClaim }>;
     fallback?: Readonly<{
         toolName: string;
+        nativeChoices?: NativePermissionChoicesV1 | null;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
         currentHandler?: SessionQuestionHandlerV1;
         mcpTool?: ResolvedMcpToolIdentityV1;
@@ -375,6 +405,16 @@ function pendingIdentity(entry: unknown): unknown {
 }
 
 export class AgentStateRequestStore {
+    private readonly declaredRequestCoverage?: AgentStateRequestCoverageOptions;
+    private readonly runRequestListeners = new Set<(request: RunPermissionRequestIdentity) => void>();
+
+    private readonly pendingPublications = new Map<string, Readonly<{
+        request: AgentStateRequestEntry;
+        completedBeforePublication: AgentStateCompletedEntry | undefined;
+        retry: () => void;
+        cancel: () => void;
+    }>>();
+    private unsubscribePublicationReconnect: (() => void) | null = null;
     private appliedCompletionOwner: AgentStateRequestStore = this;
     private appliedCompletions = new Map<string, RetainedAppliedCompletion>();
     private target: AgentStateRequestPersistenceOwner;
@@ -401,11 +441,15 @@ export class AgentStateRequestStore {
         getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
         getSessionTitle?: (() => string | null) | null;
         getAgentDisplayName?: (() => string | null) | null;
+        requestCoverage?: AgentStateRequestCoverageOptions;
     }>) {
         if ((params.session ? 1 : 0) + (params.target ? 1 : 0) !== 1) {
             throw new Error('AgentStateRequestStore requires exactly one persistence target');
         }
         this.session = params.session ?? null;
+        this.declaredRequestCoverage = 'requestCoverage' in params
+            ? params.requestCoverage
+            : resolveCatalogAgentRequestCoverageOptions({ metadata: params.session?.getMetadataSnapshot?.() });
         this.target = params.target
             ? { ...params.target, settleRequests: async updater => { await params.target!.updateState(updater); } }
             : createSessionPersistenceTarget(params.session!);
@@ -429,6 +473,7 @@ export class AgentStateRequestStore {
     }
 
     updateSession(session: SessionLike): void {
+        this.cancelPendingPublications();
         const nextTarget = createSessionPersistenceTarget(session);
         if (nextTarget.scopeId !== this.target.scopeId) {
             this.retireAppliedCompletions();
@@ -459,6 +504,7 @@ export class AgentStateRequestStore {
     rebindPersistenceTargetFrom(next: unknown): boolean {
         if (!(next instanceof AgentStateRequestStore) || this.session || next.session
             || next.target.scopeId !== this.target.scopeId) return false;
+        this.cancelPendingPublications();
         this.target = next.target;
         return true;
     }
@@ -471,7 +517,7 @@ export class AgentStateRequestStore {
         this.unsubscribeArchiveState?.();
         const reconcile = () => {
             void this.reconcileSessionArchive().catch(error => {
-                logger.infoFile(`${this.logPrefix} Archived Session request withdrawal failed`, {
+                logger.infoFile(`${this.logPrefix} Session request withdrawal failed`, {
                     errorName: error instanceof Error ? error.name : typeof error,
                 });
             });
@@ -480,9 +526,19 @@ export class AgentStateRequestStore {
         reconcile();
     }
 
-    /** Archive is an explicit withdrawal, including when a retained host is first rebound. */
+    /** Rebind consumes Archive's retained Turn cancellation even after Unarchive. */
     async reconcileSessionArchive(): Promise<void> {
-        if (!this.isSessionArchived()) return;
+        if (!this.isSessionArchived()) {
+            const session = this.session;
+            if (!session?.readSessionTurnsProjection || !Object.values(this.target.readState()?.requests ?? {})
+                .some(request => typeof request.turnId === 'string' && isStoredQuestion(request))) return;
+            const projection = await session.readSessionTurnsProjection();
+            if (this.session !== session) return;
+            const cancelledTurnIds = new Set(projection?.turns.filter(turn => turn.status === 'cancelled').map(turn => turn.turnId));
+            if (cancelledTurnIds.size > 0) await this.cancelRequests({ cancelledTurnIds,
+                reason: 'Question turn cancelled', decision: 'abort', requestIds: [] });
+            return;
+        }
         if (this.archiveCleanup) return await this.archiveCleanup;
         const cleanup = this.cancelAllRequests({ reason: 'Session archived', decision: 'abort', requestIds: [] }).then(() => undefined);
         this.archiveCleanup = cleanup;
@@ -497,9 +553,10 @@ export class AgentStateRequestStore {
         previous.appliedCompletionOwner = this;
     }
 
-    captureRequestApplication(requestId: string): AgentStateRequestApplication | null {
+    captureRequestApplication(requestId: string, expected?: AgentStateOutstandingRequest): AgentStateRequestApplication | null {
         const pending = this.target.readState()?.requests?.[requestId];
         if (pending && this.isSessionArchived() && isStoredQuestion(pending)) return null;
+        if (expected && !matchesOutstandingRequestOccurrence(pending, expected)) return null;
         return pending ? { pending: structuredClone(pending) } : null;
     }
 
@@ -543,6 +600,7 @@ export class AgentStateRequestStore {
             this.appliedCompletions.delete(requestId);
             fact.settle(saved);
             if (saved) for (const row of fact.rows) {
+                this.emitRunRequestChange(row.requestId);
                 this.markPermissionRequestCompletedBestEffort(row.requestId);
                 this.dispatchResponseTargetBestEffort(this.readCompletedResponseTarget(row.requestId));
             }
@@ -613,6 +671,21 @@ export class AgentStateRequestStore {
         return outstanding;
     }
 
+    subscribeToRunRequestChanges(listener: (request: RunPermissionRequestIdentity) => void): () => void {
+        this.runRequestListeners.add(listener);
+        return () => { this.runRequestListeners.delete(listener); };
+    }
+
+    private emitRunRequestChange(requestId: string): void {
+        if (this.runRequestListeners.size === 0) return;
+        const request = readRunScopedExecutionPermissionRequestIdentity(requestId);
+        if (!request) return;
+        for (const listener of this.runRequestListeners) {
+            try { listener(request); }
+            catch (error) { logger.debug(`${this.logPrefix} Run request observer failed (non-fatal)`, error); }
+        }
+    }
+
     /** Pass-up changes the same live question, without settling its answer or waiters. */
     async changeQuestionHandler(params: AgentStateQuestionHandlerChange): Promise<boolean> {
         if (this.isSessionArchived()) return false;
@@ -629,16 +702,18 @@ export class AgentStateRequestStore {
                 || deepEqual(pending.currentHandler, nextHandler)
                 || isAgentStateRequestCoveredByCompletedRequests({ requestId: params.requestId,
                     request: pending, completedRequests: state.completedRequests,
-                    options: PENDING_REQUEST_COVERAGE_OPTIONS })) return state;
+                    options: this.declaredRequestCoverage })) return state;
             changed = { ...pending, currentHandler: nextHandler };
             const requests = cloneStringKeyedRecordToNullProto<AgentStateRequestEntry>(state.requests);
             requests[params.requestId] = changed;
             return { ...state, requests };
         }));
         if (!changed) return false;
-        if (nextHandler.kind === 'person') {
-            const pending = this.readOutstandingRequest(params.requestId);
-            if (pending) this.notifyPermissionRequestPushBestEffort({ permissionId: params.requestId,
+        const pending = this.readOutstandingRequest(params.requestId);
+        // The incumbent notifier sends Session handlers through source Follow
+        // admission and person handlers through the existing push owner.
+        if (pending?.createdAt === params.expectedCreatedAt && deepEqual(pending.currentHandler, nextHandler)) {
+            this.notifyPermissionRequestPushBestEffort({ permissionId: params.requestId,
                 toolName: pending.toolName, toolInput: pending.toolInput, createdAtMs: pending.createdAt });
         }
         return true;
@@ -788,7 +863,7 @@ export class AgentStateRequestStore {
 
         const completed = this.target.readState()?.completedRequests?.[params.requestId];
         const entry = clonePlainObjectToNullProto(completed);
-        if (!entry || typeof entry.tool !== 'string' || resolveAgentRequestKind(entry.tool) !== 'permission') {
+        if (!entry || typeof entry.tool !== 'string' || resolveAgentRequestKind(entry.tool, entry.kind, entry.questionV1) !== 'permission') {
             return { status: 'not_settled' };
         }
 
@@ -803,6 +878,7 @@ export class AgentStateRequestStore {
             origin: 'presentUser',
             actor: actor.data,
             ...(turnId.success ? { turnId: turnId.data } : {}),
+            ...(entry.nativeChoice !== undefined ? { nativeChoice: entry.nativeChoice } : {}),
             decision: entry.decision,
             scope: entry.decision === 'approved_for_session' ? 'session' : 'request',
         });
@@ -819,8 +895,9 @@ export class AgentStateRequestStore {
     registerResponseTargetHandler(
         kind: string,
         handler: AgentStateResponseTargetHandler,
+        options?: AgentStateResponseTargetRegistration,
     ): AgentStateRequestStoreUnsubscribe {
-        const unsubscribe = this.responseTargetDispatcher.register(kind, handler);
+        const unsubscribe = this.responseTargetDispatcher.register(kind, handler, options);
         this.replayCompletedResponseTargetsForHandler(kind.trim());
         return unsubscribe;
     }
@@ -832,7 +909,7 @@ export class AgentStateRequestStore {
         }
     }
 
-    private beginRequestPublication(params: AgentStateRequestPublication, preserveExisting = false): Readonly<{
+    private beginRequestPublication(params: AgentStateRequestPublication, preserveExisting = false, retainUntilReconnect = false): Readonly<{
         result: Promise<void> | void;
         notify: () => void;
     }> {
@@ -842,6 +919,21 @@ export class AgentStateRequestStore {
             }
         };
         assertActiveQuestion();
+        this.pendingPublications.get(params.requestId)?.cancel();
+        const target = this.target;
+        const replacedCompletion = target.readState()?.completedRequests?.[params.requestId];
+        const entryTemplate = Object.create(null) as AgentStateRequestEntry & { source?: string; permissionSuggestions?: readonly unknown[] };
+        entryTemplate.tool = params.toolName;
+        entryTemplate.kind = params.kind ?? resolveAgentRequestKind(params.toolName, undefined, params.questionV1);
+        entryTemplate.arguments = params.toolInput;
+        entryTemplate.createdAt = params.createdAt;
+        if (typeof params.source === 'string') entryTemplate.source = params.source;
+        if (params.requesterAccountId) entryTemplate.requesterAccountId = params.requesterAccountId;
+        applyAgentStateRequestMetadata(entryTemplate, params);
+        redactAgentStateRequestContent(entryTemplate);
+        const followEvent = readRequestFollowEvent(entryTemplate);
+        const evidence = !params.sidechainId && !readRunScopedExecutionPermissionRequestIdentity(params.requestId)
+            && followEvent ? this.session?.captureSessionFollowRuleEvidence?.(followEvent) : null;
         let shouldNotify = false;
         let didRunUpdater = false;
         let publishedRequest: AgentStateRequestEntry | null = null;
@@ -849,6 +941,8 @@ export class AgentStateRequestStore {
             if (!didRunUpdater || !shouldNotify) return;
             const current = this.target.readState()?.requests?.[params.requestId];
             if (!current || !publishedRequest || !isSameAgentStateRequestOccurrence(current, publishedRequest)) return;
+            this.emitRunRequestChange(params.requestId);
+            this.publishNativeEditTranscript(params.requestId, current);
             this.notifyPermissionRequestPushBestEffort({
                 permissionId: params.requestId,
                 toolName: params.toolName,
@@ -857,9 +951,14 @@ export class AgentStateRequestStore {
             });
         };
 
-        const result = this.target.updateState((currentState) => {
+        const updater = (currentState: AgentState, replay = false) => {
             assertActiveQuestion();
+            shouldNotify = false;
             didRunUpdater = true;
+            // A reconnect retries the original occurrence; it cannot erase a
+            // terminal answer that arrived after that publication was admitted.
+            if (replay && currentState.completedRequests?.[params.requestId]
+                && !deepEqual(currentState.completedRequests[params.requestId], replacedCompletion)) return currentState;
             // A transcript mirror has no new request tuple. It cannot replace
             // an owning producer's pending question or revive its completion.
             if (preserveExisting && (Object.hasOwn(currentState.requests ?? {}, params.requestId)
@@ -867,26 +966,15 @@ export class AgentStateRequestStore {
             const requests = cloneStringKeyedRecordToNullProto<AgentStateRequestEntry>(currentState.requests);
             const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
             const existingOutstanding = clonePlainObjectToNullProto(requests[params.requestId]);
-            const entry = Object.create(null) as AgentStateRequestEntry & { source?: string; permissionSuggestions?: readonly unknown[] };
-            entry.tool = params.toolName;
-            entry.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
-            entry.arguments = params.toolInput;
-            entry.createdAt = params.createdAt;
-            if (existingOutstanding && Object.prototype.hasOwnProperty.call(existingOutstanding, 'permissionResponseClaimV1')) {
+            const entry = Object.assign(Object.create(null), entryTemplate) as AgentStateRequestEntry;
+            const sameOccurrence = existingOutstanding && isSameAgentStateRequestOccurrence(existingOutstanding, entry);
+            if (sameOccurrence && Object.prototype.hasOwnProperty.call(existingOutstanding, 'permissionResponseClaimV1')) {
                 // A restarted handler can republish the same canonical
                 // outstanding request. Preserve even a malformed prior
                 // value so acquisition continues to fail closed rather
                 // than accidentally clearing a first-answer authority.
                 entry.permissionResponseClaimV1 = existingOutstanding.permissionResponseClaimV1;
             }
-            if (typeof params.source === 'string') {
-                entry.source = params.source;
-            }
-            if (Array.isArray(params.permissionSuggestions) && params.permissionSuggestions.length > 0) {
-                entry.permissionSuggestions = [...params.permissionSuggestions];
-            }
-            applyAgentStateRequestMetadata(entry, params);
-            const sameOccurrence = existingOutstanding && isSameAgentStateRequestOccurrence(existingOutstanding, entry);
             if (sameOccurrence) {
                 // Native notifier acceptance belongs to the original request,
                 // so a handler reload must not reopen its delivered alert.
@@ -900,8 +988,6 @@ export class AgentStateRequestStore {
                     entry[SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1] = existingOutstanding[SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1];
                 }
             } else if (!params.sidechainId && !readRunScopedExecutionPermissionRequestIdentity(params.requestId)) {
-                const event = readRequestFollowEvent(entry);
-                const evidence = event && this.session?.captureSessionFollowRuleEvidence?.(event);
                 // Session request state is shared with Session readers. Account-
                 // private project/tag evidence must remain at its private owner.
                 if (evidence) entry[SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1] = projectSessionFollowRuleSharedSourceEvidenceV1(evidence);
@@ -917,12 +1003,13 @@ export class AgentStateRequestStore {
                     if (retained.currentHandler) entry.currentHandler = retained.currentHandler;
                 }
             }
+            if (replay && existingOutstanding && !isSameAgentStateRequestOccurrence(existingOutstanding, entry)) return currentState;
             delete completedRequests[params.requestId];
             if (isAgentStateRequestCoveredByCompletedRequests({
                 requestId: params.requestId,
                 request: entry,
                 completedRequests,
-                options: PENDING_REQUEST_COVERAGE_OPTIONS,
+                options: this.declaredRequestCoverage,
             })) {
                 const coveredState: AgentState = {
                     ...currentState,
@@ -940,27 +1027,76 @@ export class AgentStateRequestStore {
                 completedRequests,
             };
             return typeof params.updateState === 'function' ? params.updateState(nextState) : nextState;
-        });
+        };
+        const result = retainUntilReconnect
+            ? this.publishRequestWithReconnectRetry(params.requestId, entryTemplate, replacedCompletion, updater, notify)
+            : target.updateState(updater);
         return { result, notify };
+    }
+
+    private publishRequestWithReconnectRetry(requestId: string, request: AgentStateRequestEntry,
+        completedBeforePublication: AgentStateCompletedEntry | undefined,
+        updater: (state: AgentState, replay: boolean) => AgentState, notify: () => void): Promise<void> | void {
+        const target = this.target;
+        let inFlight = false;
+        let retryRequested = false;
+        let attempted = false;
+        const retire = () => {
+            if (this.pendingPublications.get(requestId) !== publication) return;
+            this.pendingPublications.delete(requestId);
+            if (this.pendingPublications.size === 0) {
+                this.unsubscribePublicationReconnect?.();
+                this.unsubscribePublicationReconnect = null;
+            }
+        };
+        const attempt = (): Promise<void> | void => {
+            if (this.pendingPublications.get(requestId) !== publication) return;
+            if (inFlight) { retryRequested = true; return; }
+            inFlight = true;
+            const replay = attempted;
+            attempted = true;
+            const success = () => {
+                if (this.pendingPublications.get(requestId) !== publication) return;
+                retire();
+                notify();
+            };
+            const failed = (error: unknown) => {
+                logger.infoFile(`${this.logPrefix} Request publication deferred until reconnect`, {
+                    scopeId: target.scopeId, operation: 'publish_request', error: serializeAxiosErrorForLog(error),
+                });
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'session_archived') retire();
+            };
+            const finished = () => {
+                inFlight = false;
+                if (retryRequested) { retryRequested = false; void attempt(); }
+            };
+            try {
+                const result = target.updateState(state => this.pendingPublications.get(requestId) === publication ? updater(state, replay) : state);
+                if (isPromiseLike(result)) return Promise.resolve(result).then(success, failed).finally(finished);
+                success();
+            } catch (error) { failed(error); }
+            finished();
+        };
+        const publication = { request, completedBeforePublication, retry: () => { void attempt(); }, cancel: retire };
+        this.pendingPublications.set(requestId, publication);
+        this.unsubscribePublicationReconnect ??= this.session?.subscribeToSessionConnectionState?.(state => {
+            if (state.phase === 'online') for (const pending of this.pendingPublications.values()) pending.retry();
+        }) ?? null;
+        return attempt();
+    }
+
+    private cancelPendingPublications(): void {
+        for (const publication of this.pendingPublications.values()) publication.cancel();
     }
 
     private publishRequestBestEffort(params: AgentStateRequestPublication, preserveExisting: boolean): void {
         try {
-            const publication = this.beginRequestPublication(params, preserveExisting);
-            const { result } = publication;
-            if (isPromiseLike(result)) {
-                void Promise.resolve(result)
-                    .then(publication.notify)
-                    .catch((error) => {
-                        logger.debug(`${this.logPrefix} Failed to update agent state (publish_request) (non-fatal)`, error);
-                    });
-                return;
-            }
-
-            publication.notify();
+            this.beginRequestPublication(params, preserveExisting, true);
         } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'session_archived') throw error;
-            logger.debug(`${this.logPrefix} Failed to update agent state (publish_request) (non-fatal)`, error);
+            logger.infoFile(`${this.logPrefix} Request publication failed`, {
+                operation: 'publish_request', error: serializeAxiosErrorForLog(error),
+            });
         }
     }
 
@@ -984,6 +1120,36 @@ export class AgentStateRequestStore {
     }
 
     async completeRequest(params: AgentStateRequestCompletion): Promise<boolean> {
+        // The completed (or fallback) entry takes its stored form with the caller's own secrets (its hosted
+        // Session's or detached Run's), wherever the write runs.
+        const toStoredCompletedEntry = bindToTranscriptSecretScope(redactAgentStateRequestContent);
+        if (!params.applicationAcknowledged && !params.directResponse) {
+            const state = this.target.readState();
+            const responseTarget = readResponseTarget(state?.requests?.[params.requestId]?.responseTarget);
+            const apply = responseTarget && this.responseTargetDispatcher.readBeforeCompletionHandler(responseTarget.kind);
+            if (state && apply) {
+                const acknowledged = { ...params,
+                    extraCompletedFields: { ...params.extraCompletedFields, responseTarget: undefined } };
+                const retained = this.readAppliedCompletion(acknowledged);
+                if (retained) {
+                    if (!retained.matches) return false;
+                    await this.recoverAppliedCompletions();
+                    return await retained.acknowledgement;
+                }
+                const application = this.captureRequestApplication(params.requestId, params.expectedQuestionOccurrence);
+                const preview = this.buildRequestCompletion(state, params, new Set(), toStoredCompletedEntry);
+                if (!application || !preview.didCompleteRequest) return false;
+                if (preview.responseDispatch) {
+                    // This target owns the native application. Refusal leaves the same
+                    // outstanding occurrence answerable; only a positive ACK completes it.
+                    if (await apply(preview.responseDispatch) !== true) return false;
+                    return await this.completeRequest({ ...acknowledged, applicationAcknowledged: application });
+                }
+                // An explicit withdrawal cleared its answer target; there is no
+                // native answer to apply before the ordinary terminal write.
+            }
+        }
+        const publication = this.pendingPublications.get(params.requestId);
         if (params.applicationAcknowledged && !deepEqual(
             pendingIdentity(this.target.readState()?.requests?.[params.requestId]),
             pendingIdentity(params.applicationAcknowledged.pending),
@@ -993,7 +1159,7 @@ export class AgentStateRequestStore {
         if (this.session && params.applicationAcknowledged && !this.appliedCompletions.has(params.requestId)) {
             const currentState = this.target.readState();
             if (currentState) {
-                const preview = this.buildRequestCompletion(currentState, params, new Set());
+                const preview = this.buildRequestCompletion(currentState, params, new Set(), toStoredCompletedEntry);
                 if (preview.didCompleteRequest && currentState.requests?.[params.requestId]) {
                     let settle!: (saved: boolean) => void;
                     const acknowledgement = new Promise<boolean>((resolve) => { settle = resolve; });
@@ -1023,7 +1189,7 @@ export class AgentStateRequestStore {
                 didCompleteRequest = !!state.completedRequests?.[params.requestId] && !state.requests?.[params.requestId];
                 return { state };
             }
-            const next = this.buildRequestCompletion(currentState, params, completedRequestIds);
+            const next = this.buildRequestCompletion(currentState, params, completedRequestIds, toStoredCompletedEntry);
             didCompleteRequest = next.didCompleteRequest === true;
             return next;
         }, durableRetirement);
@@ -1031,15 +1197,18 @@ export class AgentStateRequestStore {
 
         if (appliedCompletion) return await appliedCompletion.acknowledgement;
         if (!didCompleteRequest) return false;
+        publication?.cancel();
         completedRequestIds.add(params.requestId);
         for (const requestId of completedRequestIds) {
+            this.emitRunRequestChange(requestId);
             this.markPermissionRequestCompletedBestEffort(requestId);
         }
         return true;
     }
 
     private buildRequestCompletion(currentState: AgentState, params: AgentStateRequestCompletion,
-        completedRequestIds: Set<string>): AgentStateUpdateWithResponseDispatch & { didCompleteRequest?: boolean } {
+        completedRequestIds: Set<string>, toStoredCompletedEntry: (entry: Record<string, unknown>) => void,
+    ): AgentStateUpdateWithResponseDispatch & { didCompleteRequest?: boolean } {
         let didCompleteRequest = false;
         const requests = cloneStringKeyedRecordToNullProto(currentState.requests);
         const existing = requests[params.requestId] as unknown;
@@ -1048,6 +1217,19 @@ export class AgentStateRequestStore {
             return { state: currentState };
         }
         const existingEntry = clonePlainObjectToNullProto(existing);
+        if (params.directResponse) {
+            const { occurrence, claim } = params.directResponse;
+            if (!existingEntry || readResponseTarget(existingEntry.responseTarget)
+                || !matchesOutstandingRequestOccurrence(existingEntry, occurrence)) return { state: currentState };
+            if (hasOpaquePermissionResponseClaim(existingEntry)) {
+                const storedClaim = readPermissionResponseClaim(existingEntry.permissionResponseClaimV1, 'stored');
+                if (!storedClaim || !permissionResponseClaimsEqual(storedClaim, claim)) return { state: currentState };
+            }
+        }
+        if (params.expectedQuestionOccurrence && !params.applicationAcknowledged
+            && !matchesOutstandingRequestOccurrence(existingEntry, params.expectedQuestionOccurrence)) {
+            return { state: currentState };
+        }
         if (this.isSessionArchived() && params.status !== 'canceled'
             && (existingEntry ? isStoredQuestion(existingEntry)
                 : params.fallback && isAgentStructuredQuestionRequest(params.fallback))) {
@@ -1096,7 +1278,7 @@ export class AgentStateRequestStore {
                     ? completedEntry.tool
                     : params.fallback?.toolName;
             if (toolName) {
-                completedEntry.kind = resolveAgentRequestKind(toolName);
+                completedEntry.kind = resolveAgentRequestKind(toolName, undefined, completedEntry.questionV1);
             }
         }
 
@@ -1104,6 +1286,7 @@ export class AgentStateRequestStore {
         completedEntry.status = params.status;
         if (params.answeredBy) completedEntry.answeredBy = SessionQuestionHandlerV1Schema.parse(params.answeredBy);
         if (params.structuredAnswersV1) completedEntry.structuredAnswersV1 = params.structuredAnswersV1;
+        if (params.answerDetails !== undefined) completedEntry.answerDetails = params.answerDetails;
         if (typeof params.decision === 'string') completedEntry.decision = params.decision;
         if (typeof params.reason === 'string' && params.reason.length > 0) completedEntry.reason = params.reason;
         if (typeof params.mode === 'string') completedEntry.mode = params.mode;
@@ -1117,14 +1300,17 @@ export class AgentStateRequestStore {
             const extra = clonePlainObjectToNullProto(params.extraCompletedFields) ?? Object.create(null);
             for (const [key, value] of Object.entries(extra)) {
                 if (!key) continue;
-                completedEntry[key] = value;
+                if (value === undefined) delete completedEntry[key];
+                else completedEntry[key] = value;
             }
         }
 
         removePermissionResponseClaim(completedEntry);
+        toStoredCompletedEntry(completedEntry);
 
         completedRequests[params.requestId] = completedEntry as AgentStateCompletedEntry;
         removeRequestsCoveredByCompletedEntry({
+            requestCoverage: this.declaredRequestCoverage,
             completedRequestId: params.requestId,
             completedEntry: completedEntry as AgentStateCompletedEntry,
             requests,
@@ -1201,8 +1387,11 @@ export class AgentStateRequestStore {
          */
         isCurrent?: () => boolean;
     }>): Promise<boolean> {
+        // The completed entry takes its stored form with the caller's own secrets, wherever the write runs.
+        const toStoredCompletedEntry = bindToTranscriptSecretScope(redactAgentStateRequestContent);
         const completedRequestIds = new Set<string>();
         let didRecordCompletedRequest = false;
+        const publication = this.pendingPublications.get(params.requestId);
         await this.updateAgentStateWithResponseDispatch(
             (currentState) => {
                 const requests = cloneStringKeyedRecordToNullProto(currentState.requests);
@@ -1250,12 +1439,15 @@ export class AgentStateRequestStore {
                     const mutableEntry = entry as Record<string, unknown>;
                     for (const [key, value] of Object.entries(extra)) {
                         if (!key) continue;
-                        mutableEntry[key] = value;
+                        if (value === undefined) delete mutableEntry[key];
+                        else mutableEntry[key] = value;
                     }
                 }
                 removePermissionResponseClaim(entry as Record<string, unknown>);
+                toStoredCompletedEntry(entry as Record<string, unknown>);
                 completedRequests[params.requestId] = entry;
                 removeRequestsCoveredByCompletedEntry({
+                    requestCoverage: this.declaredRequestCoverage,
                     completedRequestId: params.requestId,
                     completedEntry: entry,
                     requests,
@@ -1273,6 +1465,7 @@ export class AgentStateRequestStore {
             },
         );
         if (!didRecordCompletedRequest) return false;
+        publication?.cancel();
         completedRequestIds.add(params.requestId);
         for (const requestId of completedRequestIds) {
             this.markPermissionRequestCompletedBestEffort(requestId);
@@ -1287,7 +1480,18 @@ export class AgentStateRequestStore {
         decision?: string;
         requestIds: readonly string[];
     }>): Promise<readonly AgentStateRequestCancellation[]> {
-        return await this.cancelRequests(params);
+        const canceled = await this.cancelRequests(params);
+        if (!params.preserveQuestions && this.session?.clearQuestionWaitTurn) {
+            // The completed occurrence retains the exact source Turn after a host
+            // rejoin. Archive and explicit Stop use the same withdrawal result.
+            const turnIds = canceled.flatMap(({ completedRequest }) =>
+                completedRequest.source === SESSION_NEEDS_YOU_REQUEST_SOURCE
+                && typeof completedRequest.turnId === 'string'
+                && SessionQuestionContextV1Schema.safeParse(completedRequest.questionV1).data?.mode === 'wait'
+                    ? [completedRequest.turnId] : []);
+            await this.session.clearQuestionWaitTurn(turnIds);
+        }
+        return canceled;
     }
 
     async cancelRequestsByOwner(params: Readonly<{
@@ -1315,8 +1519,17 @@ export class AgentStateRequestStore {
         await this.cancelRequests(params);
     }
 
+    async cancelRunQuestions(runId: string): Promise<void> {
+        await this.cancelRequests({
+            scope: { runId },
+            reason: 'Execution run stopped',
+            decision: 'abort',
+            requestIds: [],
+        });
+    }
+
     private async cancelRequests(params: Readonly<{
-        scope?: 'foreground';
+        scope?: 'foreground' | Readonly<{ runId: string }>;
         preserveQuestions?: boolean;
         reason: string;
         decision?: string;
@@ -1324,9 +1537,38 @@ export class AgentStateRequestStore {
         pluginId?: string;
         turnId?: string;
         source?: string;
+        cancelledTurnIds?: ReadonlySet<string>;
         observedRetirement?: true;
     }>): Promise<readonly AgentStateRequestCancellation[]> {
         const completedRequestsById = new Map<string, AgentStateRequestCancellation>();
+        const isSelected = (id: string, entry: Readonly<Record<string, unknown>>) => {
+            if (params.cancelledTurnIds) return typeof entry.turnId === 'string'
+                && params.cancelledTurnIds.has(entry.turnId) && isStoredQuestion(entry);
+            if (params.scope === 'foreground' && readRunScopedExecutionPermissionRequestIdentity(id)) return false;
+            if (typeof params.scope === 'object') {
+                return readRunScopedExecutionPermissionRequestIdentity(id)?.runId === params.scope.runId && isStoredQuestion(entry);
+            }
+            if (params.preserveQuestions && isDurableAgentStructuredQuestionRequest(readStoredQuestionClassification(entry))) return false;
+            if (params.turnId && !isPermissionRequestOwnedByPluginTurn({
+                owner: normalizePermissionRequestOwner(entry.owner, 'stored'),
+                ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
+                ...(entry.lifetime === 'occurrence' ? { lifetime: entry.lifetime } : {}),
+            }, params.pluginId ?? '', params.turnId)) return false;
+            if (params.source !== undefined && entry.source !== params.source) return false;
+            return !params.pluginId || isPermissionRequestOwnedByPlugin(normalizePermissionRequestOwner(entry.owner, 'stored'), params.pluginId);
+        };
+        const selectedPublications = [...this.pendingPublications].filter(([id, publication]) => isSelected(id, publication.request));
+        // This runner is the only writer of its Session's requests: every request it
+        // publishes is either still a pending publication or already in its applied
+        // snapshot. With neither selecting anything, a whole-Session cancellation has
+        // nothing to retire, so Stop and "Send now" do not wait on a no-op Agent-state write.
+        const localRequests = this.target.readState()?.requests ?? {};
+        if (params.requestIds.length === 0 && selectedPublications.length === 0
+            && !Object.entries(localRequests).some(([id, request]) =>
+                isSelected(id, clonePlainObjectToNullProto(request) ?? Object.create(null)))) return [];
+        // An already observed local retirement withdraws publication before IO.
+        // Pre-effect cancellation keeps its ACK-before-retirement contract.
+        if (params.observedRetirement) for (const [, publication] of selectedPublications) publication.cancel();
         // Classify each selected current row, not an unrelated Session claim.
         // Both persistence owners preserve ACK-before-return; only ordinary
         // cancellations additionally retain a private restart recovery intent.
@@ -1341,26 +1583,21 @@ export class AgentStateRequestStore {
                     const completedRequests = cloneStringKeyedRecordToNullProto(currentState.completedRequests);
                     const now = Date.now();
 
-                    for (const [id, request] of Object.entries(pendingRequests)) {
-                        if (params.scope === 'foreground' && readRunScopedExecutionPermissionRequestIdentity(id)) continue;
-                        const entry = clonePlainObjectToNullProto(request) ?? Object.create(null);
-                        if (params.preserveQuestions && isDurableAgentStructuredQuestionRequest(readStoredQuestionClassification(entry))) continue;
-                        if (params.turnId && !isPermissionRequestOwnedByPluginTurn({
-                            owner: normalizePermissionRequestOwner(entry.owner, 'stored'),
-                            ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
-                            ...(entry.lifetime === 'occurrence' ? { lifetime: entry.lifetime } : {}),
-                        }, params.pluginId ?? '', params.turnId)) continue;
-                        if (params.observedRetirement && this.canJournalRequestRetirement(id, entry) !== durableRetirement) continue;
-                        if (params.source !== undefined && entry.source !== params.source) continue;
-                        if (
-                            params.pluginId
-                            && !isPermissionRequestOwnedByPlugin(
-                                normalizePermissionRequestOwner(entry.owner, 'stored'),
-                                params.pluginId,
-                            )
-                        ) {
-                            continue;
+                    // A publication can reach Home without its ACK reaching this
+                    // snapshot. Preserve the retired occurrence in the existing
+                    // exact cancellation writer, without replacing newer answers.
+                    if (params.observedRetirement) for (const [id, publication] of selectedPublications) {
+                        if (!pendingRequests[id]
+                            && deepEqual(completedRequests[id], publication.completedBeforePublication)
+                            && this.canJournalRequestRetirement(id, publication.request) === durableRetirement) {
+                            pendingRequests[id] = publication.request;
                         }
+                    }
+
+                    for (const [id, request] of Object.entries(pendingRequests)) {
+                        const entry = clonePlainObjectToNullProto(request) ?? Object.create(null);
+                        if (!isSelected(id, entry)) continue;
+                        if (params.observedRetirement && this.canJournalRequestRetirement(id, entry) !== durableRetirement) continue;
                         delete pendingRequests[id];
                         entry.completedAt = now;
                         entry.status = 'canceled';
@@ -1378,29 +1615,13 @@ export class AgentStateRequestStore {
                     // persisted. A cancellation already written above (or by an
                     // earlier repeat) is the sole durable terminal result.
                     for (const id of params.requestIds) {
-                        if (params.scope === 'foreground' && readRunScopedExecutionPermissionRequestIdentity(id)) continue;
                         if (selectedRequests.has(id) || completedRequestsById.has(id)) continue;
                         const completed = completedRequests[id];
                         if (!completed) continue;
                         const entry = clonePlainObjectToNullProto(completed) ?? Object.create(null);
-                        if (params.preserveQuestions && isDurableAgentStructuredQuestionRequest(readStoredQuestionClassification(entry))) continue;
-                        if (params.turnId && !isPermissionRequestOwnedByPluginTurn({
-                            owner: normalizePermissionRequestOwner(entry.owner, 'stored'),
-                            ...(typeof entry.turnId === 'string' ? { turnId: entry.turnId } : {}),
-                            ...(entry.lifetime === 'occurrence' ? { lifetime: entry.lifetime } : {}),
-                        }, params.pluginId ?? '', params.turnId)) continue;
+                        if (!isSelected(id, entry)) continue;
                         if (params.observedRetirement && this.canJournalRequestRetirement(id, entry) !== durableRetirement) continue;
-                        if (params.source !== undefined && entry.source !== params.source) continue;
                         if (entry.status === 'canceled') continue;
-                        if (
-                            params.pluginId
-                            && !isPermissionRequestOwnedByPlugin(
-                                normalizePermissionRequestOwner(entry.owner, 'stored'),
-                                params.pluginId,
-                            )
-                        ) {
-                            continue;
-                        }
                         entry.completedAt = now;
                         entry.status = 'canceled';
                         entry.reason = params.reason;
@@ -1425,13 +1646,17 @@ export class AgentStateRequestStore {
             this.confirmAppliedCompletions();
         }
         for (const requestId of completedRequestsById.keys()) {
+            this.emitRunRequestChange(requestId);
             this.markPermissionRequestCompletedBestEffort(requestId);
             this.dispatchResponseTargetBestEffort(this.readCompletedResponseTarget(requestId));
         }
+        for (const [, publication] of selectedPublications) publication.cancel();
         return [...completedRequestsById.values()];
     }
 
     dispose(): void {
+        this.runRequestListeners.clear();
+        this.cancelPendingPublications();
         this.unsubscribeArchiveState?.();
         this.unsubscribeArchiveState = null;
         if (this.appliedCompletionOwner === this) this.retireAppliedCompletions();
@@ -1471,9 +1696,8 @@ export class AgentStateRequestStore {
             return;
         }
 
+        const existing = this.target.readState()?.requests?.[params.permissionId];
         try {
-            const snapshot = this.target.readState() ?? null;
-            const existing = snapshot?.requests?.[params.permissionId];
             const notifiedAt = typeof existing?.pushNotifiedAt === 'number' ? existing.pushNotifiedAt : null;
             if (typeof notifiedAt === 'number' && Number.isFinite(notifiedAt) && notifiedAt > 0) {
                 notifier.markAlreadyNotified(params.permissionId);
@@ -1488,12 +1712,18 @@ export class AgentStateRequestStore {
             permissionId: params.permissionId,
             toolName: params.toolName,
             toolInput: params.toolInput,
-            requestKind: resolveAgentRequestKind(params.toolName),
+            requestKind: resolveAgentRequestKind(params.toolName, existing?.kind, existing?.questionV1),
             ...(typeof params.createdAtMs === 'number' ? { createdAtMs: params.createdAtMs } : {}),
         });
     }
 
     markPermissionRequestCompletedBestEffort(permissionId: string): void {
+        const publication = this.pendingPublications.get(permissionId);
+        const completed = this.target.readState()?.completedRequests?.[permissionId];
+        if (publication && isSameAgentStateRequestOccurrence(publication.request, completed)) {
+            publication.cancel();
+        }
+        if (completed) this.publishNativeEditTranscript(permissionId, completed);
         if (this.target.markRequestCompleted) {
             try {
                 void Promise.resolve(this.target.markRequestCompleted(permissionId)).catch((error) => {
@@ -1504,10 +1734,44 @@ export class AgentStateRequestStore {
             }
         }
         try {
-            this.permissionRequestPushNotifier?.markCompleted(permissionId);
+            this.permissionRequestPushNotifier?.markCompleted(permissionId, () => {
+                const state = this.target.readState();
+                if (!state || this.isSessionArchived() || Object.keys(state.requests ?? {}).length > 0) return null;
+                return this.session?.getActiveTurnStartedAtMs?.() ?? null;
+            });
         } catch {
             // ignore
         }
+    }
+
+    private publishNativeEditTranscript(requestId: string, request: AgentStateRequestEntry | AgentStateCompletedEntry): void {
+        const session = this.session;
+        if (!session?.enqueueAgentMessageCommitted || request.sidechainId
+            || readRunScopedExecutionPermissionRequestIdentity(requestId)) return;
+        const { source, nativeChoices, turnId, createdAt, tool } = request;
+        if ((source !== NATIVE_TOOL_APPROVAL_REQUEST_SOURCE && source !== NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE)
+            || tool.toLowerCase() !== 'edit' || !nativeChoices || typeof createdAt !== 'number') return;
+        const operands: unknown = request.arguments;
+        if (!operands || typeof operands !== 'object' || !('filepath' in operands) || !('diff' in operands)
+            || typeof operands.filepath !== 'string' || typeof operands.diff !== 'string') return;
+
+        const completed = 'status' in request ? request : undefined;
+        const localId = `native-edit:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
+        const observationAt = completed?.completedAt ?? createdAt;
+        const body: ACPMessageData = completed
+            ? { type: 'tool-result', callId: requestId, id: localId, output: null, isError: completed.status !== 'approved',
+                permissions: { date: observationAt, result: completed.status, ...(completed.decision ? { decision: completed.decision } : {}) } }
+            : { type: 'tool-call', callId: requestId, id: localId, name: tool,
+                input: { filepath: operands.filepath, diff: operands.diff },
+                permission: { id: requestId, status: 'pending', source, ...(turnId ? { turnId } : {}), nativeChoices } };
+        // Transcript readers get the offered operands, never a copy of the private request entry.
+        void session.enqueueAgentMessageCommitted('happier', body, {
+            localId, createdAt: observationAt, provenance: { kind: 'non_dependent', source: 'background' },
+        }).then(result => {
+            if (!result.persisted) logger.debug(`${this.logPrefix} Native Edit transcript observation was not persisted`);
+        }, () => {
+            logger.debug(`${this.logPrefix} Native Edit transcript observation failed`);
+        });
     }
 
     /**
@@ -1618,6 +1882,14 @@ export class AgentStateRequestStore {
                 const policies = contribution?.sourceSessionId === session.sessionId
                     ? contribution.requests?.find(candidate => candidate.requestId === requestId)?.policies : undefined;
                 return { isCurrent, ...(request.turnId ? { turnId: request.turnId } : {}),
+                    ...(typeof request.createdAt === 'number' ? {
+                        liveActivityRequest: {
+                            sinceMs: request.createdAt,
+                            turnStartedAtMs: session.getActiveTurnStartedAtMs?.() ?? null,
+                            nativeChoices: request.nativeChoices,
+                            toolInput: request.arguments,
+                        },
+                    } : {}),
                     ...(policies ? { admittedRulePolicies: policies } : {}),
                     onNotifiedAt: (notifiedAtMs: number) => {
                         updateAgentStateBestEffort(
@@ -1656,6 +1928,8 @@ export class AgentStateRequestStore {
 }
 
 type AgentStateRequestMetadata = Readonly<{
+    nativeChoices?: NativePermissionChoicesV1 | null;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
     currentHandler?: SessionQuestionHandlerV1;
     source?: string;
@@ -1674,6 +1948,61 @@ type AgentStateUpdateWithResponseDispatch = Readonly<{
     responseDispatch?: AgentStateResponseTargetDispatch | null;
 }>;
 
+/**
+ * Committed Agent state stores request arguments through the transcript redactor while a local
+ * occurrence keeps the Agent's raw input, so arguments are compared in redacted form.
+ */
+export function isSameAgentStateRequestArguments(left: unknown, right: unknown): boolean {
+    return deepEqual(redactTranscriptSecrets(left), redactTranscriptSecrets(right));
+}
+
+/**
+ * A stored completed entry holds its grants (allowed tools, updated permissions, extra completion
+ * fields such as an exec-policy amendment) in their redacted stored form; a raw completion is
+ * compared after taking that same form.
+ */
+export function isSameAgentStateCompletedGrant(
+    stored: Readonly<Record<string, unknown>>,
+    completion: Readonly<{ allowedTools?: readonly string[]; updatedPermissions?: unknown; extraCompletedFields?: Readonly<Record<string, unknown>> | null }>,
+): boolean {
+    const extraKeys = Object.keys(completion.extraCompletedFields ?? {});
+    const storedForm = (source: Readonly<Record<string, unknown>>) => {
+        const record: Record<string, unknown> = Object.create(null);
+        for (const key of ['allowedTools', 'updatedPermissions', ...extraKeys]) record[key] = source[key];
+        redactAgentStateRequestContent(record);
+        return record;
+    };
+    return deepEqual(storedForm(stored), storedForm({ ...completion.extraCompletedFields,
+        allowedTools: completion.allowedTools, updatedPermissions: completion.updatedPermissions }));
+}
+
+/**
+ * The one stored form of a request or completed entry: its Agent-authored content (tool input,
+ * offer and question prose, and the command-derived grants a completion records: allowed tools,
+ * updated permissions and an exec-policy amendment, the same grant projection each native offer
+ * choice takes) passes the transcript redactor, while tool names, ids, keys and routing stay exact. Both stored and local occurrences take this form before
+ * they are compared. A session grant whose command held a secret is therefore not restored after a
+ * reload: the person sees the prompt again.
+ */
+function redactAgentStateRequestContent(entry: Record<string, unknown>): void {
+    if (entry.arguments !== undefined) entry.arguments = redactTranscriptSecrets(entry.arguments);
+    const grants = redactPermissionGrants(entry);
+    if (grants !== entry) Object.assign(entry, grants);
+    if (entry.nativeChoices) entry.nativeChoices = redactAgentStatePermissionChoiceOffer(entry.nativeChoices);
+    const question = entry.questionV1 as SessionQuestionContextV1 | undefined;
+    if (question) {
+        entry.questionV1 = {
+            ...question,
+            ...(question.assumption !== undefined ? { assumption: redactTranscriptSecrets(question.assumption) } : {}),
+            ...(question.reason !== undefined ? { reason: redactTranscriptSecrets(question.reason) } : {}),
+        } satisfies SessionQuestionContextV1;
+    }
+}
+
+function matchesOutstandingRequestOccurrence(current: unknown, expected: AgentStateOutstandingRequest): boolean {
+    return isSameAgentStateRequestOccurrence(current, { ...expected, tool: expected.toolName, arguments: expected.toolInput });
+}
+
 /** Compare occurrence custody across pending and completed request projections. */
 export function isSameAgentStateRequestOccurrence(left: unknown, right: unknown): boolean {
     const first = clonePlainObjectToNullProto(left);
@@ -1682,12 +2011,15 @@ export function isSameAgentStateRequestOccurrence(left: unknown, right: unknown)
     const identity = (record: Record<string, unknown>) => {
         // Retirement lifetime does not mint a new occurrence; older stored rows omit it.
         const { currentHandler: _currentHandler, lifetime: _lifetime, ...metadata } = readAgentStateRequestMetadata(record);
-        return {
+        // A local occurrence keeps raw input; both sides take the stored form before comparison.
+        const stored: Record<string, unknown> = {
             tool: record.tool, arguments: record.arguments, createdAt: record.createdAt,
             kind: typeof record.kind === 'string' ? record.kind
-                : resolveAgentRequestKind(typeof record.tool === 'string' ? record.tool : ''),
+                : resolveAgentRequestKind(typeof record.tool === 'string' ? record.tool : '', undefined, metadata.questionV1),
             ...metadata,
         };
+        redactAgentStateRequestContent(stored);
+        return stored;
     };
     // Completion timestamps, decisions and delivery markers are not occurrence
     // identity. Native-effect application retains its stronger pendingIdentity fence.
@@ -1698,6 +2030,8 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     const record = clonePlainObjectToNullProto(entry);
     if (!record) return {};
 
+    const nativeChoices = NativePermissionChoicesV1Schema.safeParse(record.nativeChoices);
+    const availability = z.array(NativePermissionChoiceAvailabilityV1Schema).safeParse(record.nativeChoiceAvailability);
     const responseTarget = readResponseTarget(record.responseTarget);
     const turnId = TurnIdSchema.safeParse(record.turnId);
     const permissionSuggestions = Array.isArray(record.permissionSuggestions)
@@ -1708,6 +2042,8 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     const question = SessionQuestionContextV1Schema.safeParse(record.questionV1);
     const handler = SessionQuestionHandlerV1Schema.safeParse(record.currentHandler);
     return {
+        ...(record.nativeChoices !== undefined ? { nativeChoices: nativeChoices.success ? nativeChoices.data : null } : {}),
+        ...(availability.success ? { nativeChoiceAvailability: availability.data } : {}),
         ...(question.success ? { questionV1: question.data } : {}),
         ...(handler.success ? { currentHandler: handler.data } : {}),
         ...(typeof record.source === 'string' ? { source: record.source } : {}),
@@ -1725,6 +2061,8 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
 function applyAgentStateRequestMetadata(
     entry: Record<string, unknown>,
     metadata: Readonly<{
+        nativeChoices?: NativePermissionChoicesV1 | null;
+        nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
         currentHandler?: SessionQuestionHandlerV1;
         turnId?: string;
@@ -1737,6 +2075,8 @@ function applyAgentStateRequestMetadata(
         mcpTool?: ResolvedMcpToolIdentityV1;
     }>,
 ): void {
+    if (metadata.nativeChoices !== undefined) entry.nativeChoices = metadata.nativeChoices;
+    if (metadata.nativeChoiceAvailability !== undefined) entry.nativeChoiceAvailability = metadata.nativeChoiceAvailability;
     const turnId = TurnIdSchema.safeParse(metadata.turnId);
     const question = SessionQuestionContextV1Schema.safeParse(metadata.questionV1);
     const handler = SessionQuestionHandlerV1Schema.safeParse(metadata.currentHandler);
@@ -1821,6 +2161,7 @@ function copyCompletedCoverageFields(
 }
 
 function removeRequestsCoveredByCompletedEntry(params: Readonly<{
+    requestCoverage?: AgentStateRequestCoverageOptions;
     completedRequestId: string;
     completedEntry: AgentStateCompletedEntry;
     requests: Record<string, AgentStateRequestEntry>;
@@ -1837,7 +2178,7 @@ function removeRequestsCoveredByCompletedEntry(params: Readonly<{
             requestId,
             request,
             completedRequests: completedRequestsForCoverage,
-            options: PENDING_REQUEST_COVERAGE_OPTIONS,
+            options: params.requestCoverage,
         })) {
             continue;
         }
@@ -1867,6 +2208,41 @@ function retainsPermissionGrant(entry: Record<string, unknown>): boolean {
         || typeof entry.updatedPermissions !== 'undefined';
 }
 
+/**
+ * Agent state is written whole on every change, so completed requests cannot be an unbounded
+ * log: a long agy session reached ~25 MB with ~7,000 approvals. Turn-tagged execution-run
+ * entries retire through `retireCompletedRequestsForTurn`; this covers every other entry. A
+ * plain permission decision already in `published` and settled before `settledBeforeMs` (the
+ * latest turn's end, or this runner's start) is history; a decision this write adds or changes
+ * is always delivered first. Grants, response claims, questions, response-target dispatches and
+ * ids outstanding again stay.
+ */
+export function retireCompletedRequestHistory(
+    state: AgentState,
+    params: Readonly<{ settledBeforeMs: number; published: AgentState | null | undefined }>,
+): AgentState {
+    const current = state.completedRequests;
+    if (!current) return state;
+    const published = params.published?.completedRequests;
+    let completedRequests: Record<string, AgentStateCompletedEntry> | null = null;
+    for (const [requestId, completed] of Object.entries(current)) {
+        const entry = clonePlainObjectToNullProto(completed);
+        if (!entry) continue;
+        const publishedEntry = published?.[requestId];
+        if (publishedEntry !== completed && !deepEqual(publishedEntry, completed)) continue;
+        if (typeof entry.completedAt !== 'number' || !(entry.completedAt < params.settledBeforeMs)) continue;
+        if (state.requests?.[requestId] !== undefined || entry.responseTarget) continue;
+        const kind = typeof entry.kind === 'string'
+            ? entry.kind
+            : resolveAgentRequestKind(typeof entry.tool === 'string' ? entry.tool : '');
+        if (kind !== 'permission' || isStoredQuestion(entry)) continue;
+        if (retainsPermissionGrant(entry) || hasOpaquePermissionResponseClaim(entry)) continue;
+        completedRequests ??= cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(current);
+        delete completedRequests[requestId];
+    }
+    return completedRequests ? { ...state, completedRequests } : state;
+}
+
 function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' = 'input'): PermissionResponseClaim | null {
     const record = clonePlainObjectToNullProto(value);
     if (!record || record.version !== 1 || typeof record.origin !== 'string') return null;
@@ -1882,13 +2258,16 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
             : null;
     }
 
+    const hasNativeChoice = record.nativeChoice !== undefined;
+    const nativeChoice = hasNativeChoice ? NativePermissionChoiceAnswerV1Schema.safeParse(record.nativeChoice) : null;
+    if (nativeChoice && !nativeChoice.success) return null;
     if (record.origin === 'presentUser') {
         const hasTurnId = Object.prototype.hasOwnProperty.call(record, 'turnId');
         if (source === 'input' && !hasExactlyKeys(
             record,
-            hasTurnId
+            [...(hasTurnId
                 ? ['version', 'origin', 'actor', 'turnId', 'decision', 'scope']
-                : ['version', 'origin', 'actor', 'decision', 'scope'],
+                : ['version', 'origin', 'actor', 'decision', 'scope']), ...(hasNativeChoice ? ['nativeChoice'] : [])],
         )) return null;
         const actor = (source === 'stored' ? createStoredReadSchema(SessionPermissionAccountUserDecisionActorV1Schema) : SessionPermissionAccountUserDecisionActorV1Schema).safeParse(record.actor);
         const turnId = hasTurnId ? TurnIdSchema.safeParse(record.turnId) : null;
@@ -1909,6 +2288,7 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
         return {
             version: 1,
             origin: 'presentUser',
+            ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
             actor: actor.data,
             ...(turnId?.success ? { turnId: turnId.data } : {}),
             decision: record.decision,
@@ -1928,6 +2308,7 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
         'idempotencyKey',
         'decision',
         'scope',
+        ...(hasNativeChoice ? ['nativeChoice'] : []),
     ])) return null;
     const actor = (source === 'stored' ? createStoredReadSchema(SessionPermissionExternalHumanDecisionActorV1Schema) : SessionPermissionExternalHumanDecisionActorV1Schema).safeParse(record.actor);
     const mediatorPluginId = PluginIdSchema.safeParse(record.mediatorPluginId);
@@ -1949,6 +2330,7 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
     return {
         version: 1,
         origin: 'remoteMediation',
+        ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
         actor: actor.data,
         mediatorPluginId: mediatorPluginId.data,
         turnId: turnId.data,
@@ -1977,11 +2359,13 @@ function permissionResponseClaimsEqual(
         return left.turnId === right.turnId;
     }
     if (left.origin === 'presentUser' && right.origin === 'presentUser') {
+        if (!deepEqual(left.nativeChoice, right.nativeChoice)) return false;
         return left.actor.accountId === right.actor.accountId
             && left.actor.relationship === right.actor.relationship
             && left.turnId === right.turnId;
     }
     if (left.origin !== 'remoteMediation' || right.origin !== 'remoteMediation') return false;
+    if (!deepEqual(left.nativeChoice, right.nativeChoice)) return false;
     return (
         left.actor.namespace === right.actor.namespace
         && left.actor.principalId === right.actor.principalId

@@ -3,7 +3,9 @@ import { dirname, join, resolve } from 'node:path';
 
 import { build } from 'esbuild';
 
-import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PLUGIN_UI_HOST_API_VERSION_V1, PluginUiArtifactsManifestV2Schema, computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
+import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
+import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 
 import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
 
@@ -82,6 +84,7 @@ async function collectHostedStaticFiles(
             }
             if (hasConventionalSourceEntry && nestedRelativePath === 'entry.ts') continue;
             if (hasConventionalSourceEntry && nestedRelativePath === 'assets/app.js') continue;
+            if (hasConventionalSourceEntry && nestedRelativePath === 'assets/app.css') continue;
             const bytes = await readFile(sourcePath);
             if (bytes.byteLength === 0) {
                 throw new PluginUiBuildError(
@@ -125,14 +128,33 @@ async function collectHostedStaticFiles(
                 entryPoints: [conventionalSourceEntry],
                 outfile: join(declaration.sourceRoot, 'assets/app.js'),
                 bundle: true,
-            platform: 'browser',
-            conditions: exportConditions ? [...exportConditions] : undefined,
-            plugins: resolveSourceImport ? [{ name: 'hosted-ui-source-inputs', setup(builder) {
-                builder.onResolve({ filter: /^[^./#]/u }, ({ path }) => {
-                    const sourcePath = resolveSourceImport(path);
-                    return sourcePath ? { path: sourcePath } : undefined;
-                });
-            } }] : undefined,
+                platform: 'browser',
+                alias: { 'react-native': 'react-native-web' },
+                resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
+                conditions: exportConditions ? [...exportConditions] : undefined,
+                plugins: [{
+                    name: 'hosted-ui-browser-resolution',
+                    setup(builder) {
+                        // The SVG web implementation shares a touchable mixin with native.
+                        // Its Android-only sound require still needs a target at bundle time.
+                        const svgTouchSoundNamespace = 'hosted-ui-svg-android-sound';
+                        builder.onResolve({ filter: /^\.\.\/fabric\/NativeSvgSoundModule(\.js)?$/ }, ({ path, importer }) => {
+                            if (!/[/\\]react-native-svg[/\\]lib[/\\](?:module|commonjs)[/\\]lib[/\\]SvgTouchableMixin\.js$/u.test(importer)) {
+                                return undefined;
+                            }
+                            return { path, namespace: svgTouchSoundNamespace };
+                        });
+                        builder.onLoad({ filter: /.*/, namespace: svgTouchSoundNamespace }, () => ({
+                            contents: 'export default undefined;',
+                        }));
+                        if (resolveSourceImport) {
+                            builder.onResolve({ filter: /^[^./#]/ }, ({ path }) => {
+                                const sourcePath = resolveSourceImport(path);
+                                return sourcePath ? { path: sourcePath } : undefined;
+                            });
+                        }
+                    },
+                }],
                 format: 'esm',
                 minify: true,
                 treeShaking: true,
@@ -154,17 +176,27 @@ async function collectHostedStaticFiles(
                 declaration.artifactId,
             );
         }
-        if (compiled.outputFiles.length !== 1) {
+        // esbuild emits imported library stylesheets as one sibling `app.css`;
+        // the author's index.html links it. Any other output shape is refused.
+        const scripts = compiled.outputFiles.filter((file) => file.path.endsWith('.js'));
+        const styles = compiled.outputFiles.filter((file) => file.path.endsWith('.css'));
+        if (scripts.length !== 1 || styles.length > 1 || scripts.length + styles.length !== compiled.outputFiles.length) {
             throw new PluginUiBuildError(
                 'hosted_static_output_graph_invalid',
-                `Hosted-static artifact "${declaration.artifactId}" source entry must emit one JavaScript file`,
+                `Hosted-static artifact "${declaration.artifactId}" source entry must emit one JavaScript file and at most one stylesheet`,
                 declaration.artifactId,
             );
         }
         files.push(Object.freeze({
-            bytes: new Uint8Array(compiled.outputFiles[0]!.contents),
+            bytes: new Uint8Array(scripts[0]!.contents),
             relativePath: `hosted-web/${declaration.artifactId}/assets/app.js`,
         }));
+        if (styles[0]) {
+            files.push(Object.freeze({
+                bytes: new Uint8Array(styles[0].contents),
+                relativePath: `hosted-web/${declaration.artifactId}/assets/app.css`,
+            }));
+        }
         files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
     }
     const expectedEntry = `hosted-web/${declaration.artifactId}/index.html`;
@@ -228,7 +260,8 @@ export async function buildUniversalPluginUiArtifacts(
             })] as const,
             digest: computePluginUiArtifactFileSetSha256DigestV1([file]),
             builtWith: Object.freeze({ bundler: 'esbuild' as const, version: artifact.esbuildVersion }),
-            executable: Object.freeze({ exports: artifact.exports }),
+            // Hosts admit the artifact only when they provide every module it left external.
+            executable: Object.freeze({ exports: artifact.exports, hostModules: artifact.externalSpecifiers }),
             hostUiApiRange: `^${PLUGIN_UI_HOST_API_VERSION_V1}`,
         });
     });

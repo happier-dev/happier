@@ -1,52 +1,32 @@
-const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 
-function encodeBytesBase64(bytes: Uint8Array): string {
-  let output = '';
-  for (let index = 0; index < bytes.length; index += 3) {
-    const a = bytes[index] ?? 0;
-    const b = bytes[index + 1] ?? 0;
-    const c = bytes[index + 2] ?? 0;
-    const combined = (a << 16) | (b << 8) | c;
-    output += BASE64[(combined >>> 18) & 63];
-    output += BASE64[(combined >>> 12) & 63];
-    output += index + 1 < bytes.length ? BASE64[(combined >>> 6) & 63] : '=';
-    output += index + 2 < bytes.length ? BASE64[combined & 63] : '=';
-  }
-  return output;
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+export function encodePcm16LeBytesBase64(bytes: Uint8Array): string {
+  return encodeBase64(bytes);
 }
 
-function decodeBytesBase64(value: string): Uint8Array {
+export function encodePcm16LeBase64(samples: Int16Array): string {
+  if (samples.length === 0) return '';
+  if (IS_LITTLE_ENDIAN) {
+    return encodePcm16LeBytesBase64(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
+  }
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let index = 0; index < samples.length; index += 1) view.setInt16(index * 2, samples[index]!, true);
+  return encodePcm16LeBytesBase64(bytes);
+}
+
+export function decodePcm16LeBase64(value: string): Int16Array {
   const normalized = value.trim();
   if (!normalized || normalized.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(normalized)) {
     throw Object.assign(new Error('invalid_pcm_base64'), { code: 'invalid_pcm_base64' });
   }
-  const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0;
-  const bytes = new Uint8Array((normalized.length / 4) * 3 - padding);
-  let offset = 0;
-  for (let index = 0; index < normalized.length; index += 4) {
-    const values = [0, 1, 2, 3].map((delta) => {
-      const character = normalized[index + delta]!;
-      return character === '=' ? 0 : BASE64.indexOf(character);
-    });
-    if (values.some((entry) => entry < 0)) throw Object.assign(new Error('invalid_pcm_base64'), { code: 'invalid_pcm_base64' });
-    const combined = (values[0]! << 18) | (values[1]! << 12) | (values[2]! << 6) | values[3]!;
-    if (offset < bytes.length) bytes[offset++] = (combined >>> 16) & 255;
-    if (offset < bytes.length) bytes[offset++] = (combined >>> 8) & 255;
-    if (offset < bytes.length) bytes[offset++] = combined & 255;
-  }
-  return bytes;
-}
-
-export function encodePcm16LeBase64(samples: Int16Array): string {
-  const bytes = new Uint8Array(samples.length * 2);
-  const view = new DataView(bytes.buffer);
-  for (let index = 0; index < samples.length; index += 1) view.setInt16(index * 2, samples[index]!, true);
-  return encodeBytesBase64(bytes);
-}
-
-export function decodePcm16LeBase64(value: string): Int16Array {
-  const bytes = decodeBytesBase64(value);
+  const bytes = decodeBase64(normalized);
   if (bytes.byteLength % 2 !== 0) throw Object.assign(new Error('invalid_pcm16_length'), { code: 'invalid_pcm16_length' });
+  if (IS_LITTLE_ENDIAN && (bytes.byteOffset & 1) === 0) {
+    return new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 1);
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const samples = new Int16Array(bytes.byteLength / 2);
   for (let index = 0; index < samples.length; index += 1) samples[index] = view.getInt16(index * 2, true);

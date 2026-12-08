@@ -58,10 +58,122 @@ function projectPersistedRows(rows: readonly Readonly<{ id: string; data: Record
 const runtimeMeta = { source: 'runtime', runtimeIssueCode: 'acp_turn_failed', runtimeIssueSource: 'agent_session_error' };
 
 describe('MessageView runtime failure rows', () => {
+    it.each([
+        ['opencode_provider_session_error', 'model_not_found'],
+        ['codex_request_failed', 'permission_denied'],
+        ['agent_session_error', 'permission_denied'],
+        ['codex_app_server_turn_failed', 'plan_invalid'],
+        ['team_credential', 'access_removed'],
+        ['acp_turn_failed', 'API_KEY_INVALID'],
+    ])('recovers the committed input for %s only on an explicit action', async (code, providerErrorCode) => {
+        const { MessageView } = await import('./MessageView');
+        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const credentialRefused = providerErrorCode === 'API_KEY_INVALID';
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: credentialRefused ? 'auth_error' : 'agent_session_error',
+            occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } : {}),
+            ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } : {}),
+            failureCause: credentialRefused
+                ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode, httpStatus: 400 }
+                : { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
+        const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: 'Provider failed' },
+            meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
+        const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
+            text: 'Keep my exact committed input' };
+        const queued: Message = { ...input, id: 'queued', seq: 2, localId: 'later', text: 'A different queued input' };
+        const source = { ...createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages: [input, queued, failure],
+            interaction: { canSendMessages: true, canApprovePermissions: true } }),
+            useSessionTurns: () => [{ turnId: 'accepted', status: 'failed' as const, startedAt: 1, updatedAt: 1_000,
+                lastRuntimeIssue: issue, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] } }],
+        };
+        let draft = '';
+        const submitted: string[] = [];
+        const openActionChip = vi.fn(() => true);
+        const unregister = registerSessionComposerPresentationTarget({ serverId: 'home-a', sessionId: 's1' }, {
+            readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: draft, references: [], attachments: [], layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true }, state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+            readRevision: () => 0, replace: text => { draft = text; return 1; },
+            // The mounted input is the UI boundary; its real submission owner is unchanged.
+            submitDraft: async options => { submitted.push(options?.inputTextOverride ?? draft); if (!options?.preserveDraft) draft = ''; return { ok: true, result: {} }; },
+            openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
+        });
+        try {
+            const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, source);
+            expect(draft).toBe('');
+            const modelNotFound = ['model_not_found', 'plan_invalid', 'access_removed'].includes(providerErrorCode);
+            const changeModel = screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-change-model');
+            expect(changeModel?.props.display).toBe(modelNotFound ? 'default' : undefined);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-retry')?.props.display).toBe(modelNotFound ? 'secondary' : 'default');
+            if (modelNotFound) {
+                await screen.pressByTestIdAsync('transcript-turn-failure-change-model');
+                expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+            }
+            draft = 'Also mention the CLI flag rename.';
+            await screen.pressByTestIdAsync('transcript-turn-failure-retry');
+            expect(draft).toBe('Also mention the CLI flag rename.');
+            submitted.length = 0;
+            await screen.pressByTestIdAsync('transcript-turn-failure-edit');
+            expect(draft).toBe('Also mention the CLI flag rename.\n' + input.text);
+            await screen.pressByTestIdAsync('transcript-turn-failure-retry');
+            expect(submitted).toEqual([input.text]);
+            expect(draft).toBe('Also mention the CLI flag rename.\n' + input.text);
+            expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+            const historical = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { ...source.useSessionTurns()[0]!, turnId: 'newer', updatedAt: 2_000, lastRuntimeIssue: { ...issue, occurredAt: 2_000 } }] });
+            expect(historical.findByTestId('transcript-turn-failure-retry')).toBeNull();
+            expect(historical.findByTestId('transcript-turn-failure-change-model')).toBeNull();
+            expect(historical.findByTestId('transcript-turn-failure-edit')).not.toBeNull();
+        } finally { await act(() => unregister()); }
+    });
     afterEach(async () => {
         await act(() => clearTranscriptJumpHighlight());
         vi.useRealTimers();
         standardCleanup();
+    });
+
+    it.each([false, true])('offers a capability recovery link only when the source can navigate (%s)', async navigationEnabled => {
+        const { MessageView } = await import('./MessageView');
+        const message: Message = { kind: 'agent-event', id: 'capability', localId: null, createdAt: 1,
+            event: { type: 'message', message: 'Linear could not start', capabilityNoticeV1: { v: 1, items: [
+                { kind: 'mcp_server', name: 'Linear', itemId: 'linear', code: 'missing_value_ref', detail: 'env:LINEAR_API_KEY' },
+            ] } } };
+        const source = createTestSessionTranscriptSource({ messages: [message], navigate: navigationEnabled ? vi.fn() : null,
+            interaction: { canSendMessages: true, canApprovePermissions: true } });
+        const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />, source);
+        expect(Boolean(screen.findHostByTestId('transcript-event-capability-notice-open'))).toBe(navigationEnabled);
+    });
+
+    it.each(['owner', 'shared-editor'] as const)('reads a typed Team failure as a runtime notice for a %s without owner metadata', async viewer => {
+        const { MessageView } = await import('./MessageView');
+        const preview = 'Shared Team credential refused the request';
+        const messages = projectPersistedRows([{ id: 'team-failure', data: { type: 'message', message: preview },
+            meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'team_credential', source: 'team_credential', occurredAt: 1_000, sanitizedPreview: preview,
+                teamCredential: { v: 1, resourceId: 'selected-resource', reasonCode: 'resource_forbidden' } } } }]);
+        const source = createTestSessionTranscriptSource({ sessionId: 's1', messages, metadata: null,
+            authorship: { viewerScope: { serverId: 'home', accountId: viewer === 'owner' ? 'B' : 'A' },
+                hasOtherNamedCollaborator: true },
+            interaction: { canSendMessages: true, canApprovePermissions: viewer === 'owner' } });
+        const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" />, source);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        const { MarkdownView } = await import('@/components/markdown/MarkdownView');
+        expect(screen.findAllByType(MarkdownView)).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('teams.credentials.sessionDeniedTitle');
+        expect(screen.getTextContent()).toContain('teams.credentials.forbidden');
+        expect(screen.getTextContent()).not.toContain('codex turn failed:');
+    });
+
+    it('offers a failure\'s verification link as a labelled action under the notice', async () => {
+        const { MessageView } = await import('./MessageView');
+        const url = 'https://accounts.google.com/signin/continue?plt=x';
+        const preview = 'Account verification required';
+        const messages = projectPersistedRows([{ id: 'verify-failure', data: { type: 'message', message: preview },
+            meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'acp_turn_failed', source: 'agent_status_error', occurredAt: 1_000, sanitizedPreview: preview,
+                usageLimit: { v: 1, quotaScope: 'account', recoverability: 'wait', resetAtMs: null, retryAfterMs: null,
+                    action: { kind: 'open_url', labelKey: 'verify_account', url } } } } }]);
+        const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" />);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe('message.eventActionVerifyAccount');
     });
 
     it('renders a persisted turn failure as an error event row, not as assistant prose', async () => {
@@ -80,6 +192,51 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain(FAILURE_TEXT);
         const { Icon } = await import('@/components/ui/icons/Icon');
         expect(screen.findAllByType(Icon).some(icon => icon.props.name === 'warning')).toBe(true);
+    });
+
+    it('keeps a typed failure\'s raw cause behind Details and says how many identical failures the row stands for', async () => {
+        // QA-SESSION-1109 D6: 11 identical "codex turn failed: Provider session failed" rows, no cause, no Details.
+        const { MessageView } = await import('./MessageView');
+        const { TranscriptRuntimeIssueRepeatCountsContext } = await import('./events/runtimeIssueRepeatProjection');
+        const preview = 'Provider session failed';
+        const messages = projectPersistedRows([{ id: 'session-failure', data: { type: 'message', message: `codex turn failed: ${preview}` },
+            meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'agent_session_error', source: 'agent_session_error', occurredAt: 1_000, sanitizedPreview: preview,
+                failureCause: { phase: 'turn', failureReason: 'unknown', requestId: 'req-42',
+                    carrierFailure: { closingSide: 'initiator', closingStage: 'local_http_head' } } } } }]);
+        const failure = messages[0]!;
+        const screen = await renderScreen(<TranscriptRuntimeIssueRepeatCountsContext.Provider value={{ [failure.id]: 11 }}>
+            <MessageView message={failure} metadata={null} sessionId="s1" />
+        </TranscriptRuntimeIssueRepeatCountsContext.Provider>);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('session.transcriptFailureRepeated');
+        expect(screen.findHostByTestId('transcript-event-runtime-issue-details-code')).toBeNull();
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+        const details = screen.findHostByTestId('transcript-event-runtime-issue-details-toggle.body');
+        expect(details).not.toBeNull();
+        expect(screen.getTextContent()).toContain('common.error');
+        expect(screen.getTextContent()).toContain('approvals.failureTechnicalLabels.phase');
+        expect(screen.getTextContent()).toContain('agent_session_error');
+        expect(screen.getTextContent()).toContain('approvals.failureTechnicalLabels.requestId');
+        expect(screen.getTextContent()).toContain('initiator');
+        expect(screen.getTextContent()).toContain('local_http_head');
+    });
+
+    it('leaves a start failure to the composer notice while it states it, and keeps the row once the Session recovers', async () => {
+        // CALM-1110: the same "couldn't start" cause read in a top banner and again as a transcript row.
+        const { MessageView } = await import('./MessageView');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_startup_model_reconciliation_failed',
+            source: 'agent_session_error', occurredAt: 2_000, sanitizedPreview: 'model rejected' } as const;
+        const messages = projectPersistedRows([{ id: 'start-failure', data: { type: 'message', message: 'model rejected' },
+            meta: { source: 'runtime', runtimeIssueV1: issue } }]);
+        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: 'home-a', active: false, lastRuntimeIssue: issue })]);
+        const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" serverId="home-a" />,
+            createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages }));
+        expect(screen.findByTestId('transcript-event-runtime-issue')).toBeNull();
+        await act(() => { storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: 'home-a', active: true, lastRuntimeIssue: issue })]); });
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
     });
 
     it('renders an input rejection the same way', async () => {

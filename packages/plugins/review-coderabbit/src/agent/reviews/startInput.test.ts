@@ -6,28 +6,32 @@ describe('normalizeCodeRabbitReviewStartInput', () => {
   it('falls back to CodeRabbit review defaults for partial review-start input', () => {
     const normalized = normalizeCodeRabbitReviewStartInput({
       intentInput: {
-        engineIds: [],
+        reviewers: [],
         instructions: '   ',
         changeType: 'committed',
         base: { kind: 'none' },
         permissionMode: 'read_only',
+        engines: { coderabbit: { gate: 'major' } },
       },
       fallbackInstructions: 'Review this change.',
     });
 
     expect(normalized).toMatchObject({
-      engineIds: ['coderabbit'],
+      reviewers: [{ kind: 'engine', engineId: 'coderabbit' }],
       instructions: 'Review this change.',
       changeType: 'committed',
       base: { kind: 'none' },
       permissionMode: 'read_only',
+      engines: { coderabbit: { gate: 'major' } },
     });
   });
 
-  it('keeps CodeRabbit as the only engine id for plugin-local execution', () => {
+  it.each(['roster', 'legacy'] as const)('preserves the admitted qualified reviewer and its invocation options (%s)', format => {
+    const reviewer = { kind: 'engine', engineId: 'agent:happier.review.coderabbit/coderabbit', options: { gate: 'major' } };
     const normalized = normalizeCodeRabbitReviewStartInput({
       intentInput: {
-        engineIds: ['deepsec'],
+        ...(format === 'roster' ? { reviewers: [reviewer] }
+          : { engineIds: [reviewer.engineId], engines: { [reviewer.engineId]: reviewer.options } }),
         instructions: 'Review this change.',
         changeType: 'uncommitted',
         base: { kind: 'none' },
@@ -35,6 +39,6 @@ describe('normalizeCodeRabbitReviewStartInput', () => {
       fallbackInstructions: 'fallback',
     });
 
-    expect(normalized.engineIds).toEqual(['coderabbit']);
+    expect(normalized.reviewers).toEqual([reviewer]);
   });
 });

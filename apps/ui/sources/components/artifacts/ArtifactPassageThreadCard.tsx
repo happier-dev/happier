@@ -1,29 +1,36 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierThreadMessage } from '@happier-dev/plugin-ui/components';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 
 import { DiscussionMessageContent } from '@/components/discussions/DiscussionMessageContent';
-import { resolveDiscussionMessageAuthorLabel } from '@/components/discussions/discussionTimelineProjection';
-import { Avatar } from '@/components/ui/avatar/Avatar';
+import { resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
-import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { useDiscussionRequesterApprovals, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { useDiscussionSessionAgentIdProjection, useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
+import { DiscussionSpeakerFace } from '@/components/discussions/DiscussionSpeakerFace';
+import { DiscussionWaitingApprovalCard } from '@/components/discussions/DiscussionWaitingApprovalCard';
+import { ApprovalRequesterThreadCard } from '@/components/approvals/ApprovalRequesterThreadCard';
+import { ArtifactPassageThreadReply } from './ArtifactPassageThreadReply';
 
 import type { ArtifactActionsClient } from './artifactActionsClient';
 import { ArtifactEditProposal, type AdmittedDocRead } from './ArtifactEditProposal';
 import { readDocPassageThreadQuote, type DocPassageMarginThread } from './docPassageMargin';
-
-const NO_SESSION_LABEL = () => null;
+import { HAPPIER_PRESS_FEEDBACK_V1, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import { artifactViewRoute } from './artifactBrowserModel';
+import { docProposalSelections } from './docProposalSelection';
 
 /**
  * One passage thread beside its passage in the Doc (C5 lab K1-A/R/ST): the passage it is about, the
- * comment that started it in the Discussion's own message anatomy, the latest reply as one line, and
+ * comment that started it in the Discussion's own message anatomy, the latest reply, and
  * the thread's suggested edit — its card while open, its one-line receipt (with Undo) once decided.
  * A passage that changed keeps its old quote and leads to the revision it was written against.
  */
@@ -42,6 +49,9 @@ export function ArtifactPassageThreadCard(
     onOpenHistory: (compareFromBodyVersion: number) => void;
     onReattach: () => void;
     onCancelReattach: () => void;
+    /** The Doc's body shows this thread's suggestion in place; its card then carries no diff. */
+    diffInBody?: boolean;
+    waitingApprovalId?: string | null;
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
@@ -81,24 +91,55 @@ export function ArtifactPassageThreadCard(
   // Who suggested the edit, named as the thread names them: an agent by its Session, a person by name.
   // A Workflow Run is neither; it can't be asked to redo, so it names no proposer to address.
   // An agent's message speaks as its Session (C7), in the latest-reply line as in the proposal title.
-  const producerSessionId = thread.proposal?.producerV1?.kind === 'agent' ? thread.proposal.producerV1.sessionId : null;
-  const replySessionId = latestReply?.producerV1?.kind === 'agent' ? latestReply.producerV1.sessionId : null;
   const serverId = root.messageRef.discussion.serverId;
-  const producerAddresses = React.useMemo(
-    () => [producerSessionId, replySessionId].flatMap((sessionId) => (sessionId ? [{ serverId, sessionId }] : [])),
-    [producerSessionId, replySessionId, serverId],
+  const speakerMessages = React.useMemo(
+    () => [root, ...thread.replies],
+    [root, thread.replies],
   );
-  const producerTitles = useSessionDisplayTitles(producerAddresses);
-  const producerTitle = producerSessionId ? (producerTitles[0] ?? null) : null;
-  const replyTitle = replySessionId ? (producerTitles[producerSessionId ? 1 : 0] ?? null) : null;
+  const proposalSelections = React.useMemo(() => docProposalSelections(speakerMessages), [speakerMessages]);
+  const speakerSessionIds = React.useMemo(
+    () => [
+      ...new Set(
+        speakerMessages.flatMap((message) =>
+          [...(message.producerV1?.kind === 'agent' ? [message.producerV1.sessionId] : []),
+            ...(message.content ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedSessionIds : [])],
+        ),
+      ),
+    ],
+    [speakerMessages],
+  );
+  const producerAddresses = React.useMemo(
+    () => speakerSessionIds.map((sessionId) => ({ serverId, sessionId })),
+    [serverId, speakerSessionIds],
+  );
+  const requesterApprovals = useDiscussionRequesterApprovals(root.messageRef.discussion, producerAddresses);
+  const producerTitles = useSessionDisplayNameProjections(producerAddresses, useDiscussionSessionLabelProjection());
+  const producerLabels = React.useMemo(
+    () => new Map(speakerSessionIds.map((sessionId, index) => [sessionId, producerTitles[index] ?? null])),
+    [producerTitles, speakerSessionIds],
+  );
+  const resolveSessionLabel = React.useCallback((sessionId: string) => producerLabels.get(sessionId) ?? null, [producerLabels]);
+  // An Agent's message wears its Agent's mark, as in the Discussion, never the face of the Account that runs it.
+  const producerAgentIds = useSessionDisplayNameProjections(producerAddresses, useDiscussionSessionAgentIdProjection());
+  const readAgentId = (message: DiscussionOpenedMessageV1) => message.producerV1?.kind === 'agent'
+    ? producerAgentIds[speakerSessionIds.indexOf(message.producerV1.sessionId)] ?? null : null;
+  const resolveSpeakerLabel = React.useCallback(
+    (message: DiscussionOpenedMessageV1) =>
+      resolveDiscussionMessageSpeakerLabel(message, {
+        account: resolveAccountLabel,
+        session: resolveSessionLabel,
+        workflowRun: () => null,
+      }),
+    [resolveSessionLabel, resolveAccountLabel],
+  );
   const proposer = React.useMemo(() => {
     const message = thread.proposal;
     if (!message) return null;
-    const accountLabel = resolveDiscussionMessageAuthorLabel(message);
-    if (message.producerV1?.kind === 'agent') return { label: producerTitle ?? accountLabel, mention: { sessionId: message.producerV1.sessionId } };
+    const speakerLabel = resolveSpeakerLabel(message);
+    if (message.producerV1?.kind === 'agent') return { label: speakerLabel, mention: { sessionId: message.producerV1.sessionId } };
     if (message.producerV1) return null;
-    return message.authorAccountId ? { label: accountLabel, mention: { accountId: message.authorAccountId } } : null;
-  }, [producerTitle, thread.proposal]);
+    return message.authorAccountId ? { label: speakerLabel, mention: { accountId: message.authorAccountId } } : null;
+  }, [resolveSpeakerLabel, thread.proposal]);
   const testID = `artifact:passage-thread:${thread.discussionId}`;
   const proposalContent =
     thread.proposal?.content &&
@@ -112,17 +153,17 @@ export function ArtifactPassageThreadCard(
       style={[
         styles.card,
         props.focused
-          ? { borderColor: theme.colors.state.active.border }
+          ? { borderColor: theme.colors.border.strong }
           : null,
       ]}
     >
       <View style={styles.quoteRow}>
-        <Pressable
+        <HappierPressable
           testID={`${testID}.focus`}
           accessibilityRole="button"
-          accessibilityState={{ selected: props.focused }}
+          selected={props.focused}
           onPress={props.onFocus}
-          style={styles.quotePress}
+          style={({ pressed }) => [styles.quotePress, pressed && { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle }]}
         >
           <Icon
             name="quotes"
@@ -142,16 +183,15 @@ export function ArtifactPassageThreadCard(
               {t('artifacts.browser.passage.changed')}
             </Text>
           ) : null}
-        </Pressable>
-        <Pressable
+        </HappierPressable>
+        <HappierPressable
           testID={`${testID}.open`}
           accessibilityRole="link"
           accessibilityLabel={t('artifacts.browser.passage.openConversation')}
-          hitSlop={8}
           onPress={props.onOpen}
           style={({ pressed }) => [
             styles.open,
-            pressed ? { opacity: 0.6 } : null,
+            pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacity } : null,
           ]}
         >
           <Icon
@@ -159,7 +199,7 @@ export function ArtifactPassageThreadCard(
             size={ICON_SIZE.xs}
             color={theme.colors.text.tertiary}
           />
-        </Pressable>
+        </HappierPressable>
       </View>
       {reattached ? (
         <Text testID={`${testID}.earlier`} variant="meta" numberOfLines={1} style={styles.earlier}>
@@ -169,26 +209,21 @@ export function ArtifactPassageThreadCard(
           })}
         </Text>
       ) : null}
-      <Pressable onPress={props.onFocus} accessible={false}>
+      <HappierPressable onPress={props.onFocus} tabIndex={-1}
+        style={({ pressed }) => pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null}>
       <HappierThreadMessage
         startsGroup
         space={theme.space}
         selectionColors={theme.colors.state.active}
         style={styles.message}
         face={
-          root.authorAccountId ? (
-            <Avatar
-              id={root.authorAccountId}
-              imageUrl={root.accountActor?.profile?.avatarUrl ?? null}
-              size={24}
-            />
-          ) : null
+          <DiscussionSpeakerFace message={root} serverId={serverId} viewerAccountId={props.viewerAccountId}
+            agentId={readAgentId(root)} size={24} markSize={ICON_SIZE.md} testID={(kind) => `${testID}.face-${kind}`} />
         }
         attribution={
           <>
             <Text style={styles.author}>
-              {resolveAccountLabel(root.authorAccountId ?? '') ??
-                resolveDiscussionMessageAuthorLabel(root)}
+              {resolveSpeakerLabel(root)}
             </Text>
             {root.createdAt > 0 ? (
               <Text style={styles.timestamp}>
@@ -199,33 +234,34 @@ export function ArtifactPassageThreadCard(
         }
       >
         <DiscussionMessageContent message={root} serverId={root.messageRef.discussion.serverId}
-          resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={NO_SESSION_LABEL} textStyle={styles.text} />
+          resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} textStyle={styles.text} />
       </HappierThreadMessage>
-      </Pressable>
+      </HappierPressable>
       {latestReply ? (
-        <Pressable
+        <HappierPressable
           testID={`${testID}.reply`}
           onPress={props.onOpen}
-          style={styles.replyRow}
+          style={({ pressed }) => [styles.replyRow, pressed && { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle }]}
         >
-          {latestReply.authorAccountId ? (
-            <Avatar
-              id={latestReply.authorAccountId}
-              imageUrl={latestReply.accountActor?.profile?.avatarUrl ?? null}
-              size={16}
-            />
-          ) : null}
-          <Text variant="meta" numberOfLines={1} style={styles.replyText}>
-            {t('artifacts.browser.passage.replied', {
-              name:
-                replyTitle ??
-                resolveAccountLabel(latestReply.authorAccountId ?? '') ??
-                resolveDiscussionMessageAuthorLabel(latestReply),
-              time: formatShortRelativeTime(latestReply.createdAt),
-            })}
-          </Text>
-        </Pressable>
+          <DiscussionSpeakerFace message={latestReply} serverId={serverId} viewerAccountId={props.viewerAccountId}
+            agentId={readAgentId(latestReply)} size={16} markSize={ICON_SIZE.sm} testID={(kind) => `${testID}.reply.face-${kind}`} />
+          <View style={styles.replyContent}>
+            <Text variant="meta" numberOfLines={1} style={styles.replyText}>
+              {t('artifacts.browser.passage.replied', {
+                name:
+                  resolveSpeakerLabel(latestReply),
+                time: formatShortRelativeTime(latestReply.createdAt),
+              })}
+            </Text>
+            <DiscussionMessageContent message={latestReply} serverId={serverId}
+              resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} textStyle={styles.text} />
+          </View>
+        </HappierPressable>
       ) : null}
+      {props.waitingApprovalId ? <DiscussionWaitingApprovalCard approvalId={props.waitingApprovalId} serverId={serverId}
+        returnHref={artifactViewRoute(thread.passage.ref.artifactId)} /> : null}
+      {requesterApprovals.map(approval => <ApprovalRequesterThreadCard key={approval.artifact.id} approval={approval}
+        serverId={serverId} returnHref={artifactViewRoute(thread.passage.ref.artifactId)} />)}
       {detached ? (
         <View testID={`${testID}.detached`} style={styles.notice}>
           <View style={styles.noticeLine}>
@@ -235,9 +271,7 @@ export function ArtifactPassageThreadCard(
             color={theme.colors.text.secondary}
           />
           <Text variant="meta" style={styles.noticeText}>
-            {t('artifacts.browser.passage.changedReason', {
-              n: thread.passage.revision.bodyVersion,
-            })}
+            {t('artifacts.browser.passage.changedReason')}
           </Text>
           </View>
           {props.attaching ? (
@@ -263,10 +297,10 @@ export function ArtifactPassageThreadCard(
                 size="small"
                 display="inverted"
                 title={t('artifacts.browser.passage.openRevision', {
-                  n: thread.passage.revision.bodyVersion,
+                  n: thread.quoteRevision.bodyVersion,
                 })}
                 textStyle={{ color: theme.colors.text.primary }}
-                onPress={() => props.onOpenHistory(thread.passage.revision.bodyVersion)}
+                onPress={() => props.onOpenHistory(thread.quoteRevision.bodyVersion)}
               />
               <RoundButton
                 testID={`${testID}.reattach`}
@@ -285,13 +319,32 @@ export function ArtifactPassageThreadCard(
           docRead={props.docRead}
           proposalRef={thread.proposal.messageRef ?? null}
           proposal={proposalContent}
+          selectedPassage={proposalSelections.get(thread.proposal.id)}
           disposition={thread.proposal.docEditProposalDispositionV1}
           viewerAccountId={props.viewerAccountId}
           resolveAccountLabel={resolveAccountLabel}
           proposer={proposer}
           namesProposer
+          diffInBody={props.diffInBody}
         />
       ) : null}
+      {/* The reply composer closes the thread: after the message, its outcome and any notice, never between them. */}
+      {props.focused ? <ArtifactPassageThreadReply serverId={serverId} discussionId={thread.discussionId}
+        resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} onOpen={props.onOpen} /> : null}
+    </View>
+  );
+}
+
+/**
+ * A thread card while the Doc's threads are still on their way (lab L8 ST loading): the card's own frame
+ * with three placeholder rows, so the comments column reads as coming rather than empty.
+ */
+export function ArtifactPassageThreadCardPlaceholder(): React.ReactElement {
+  const { theme } = useUnistyles();
+  return (
+    <View testID="artifact:comments.loading" style={styles.card}>
+      <SkeletonRows rows={3} accessibilityLabel={t('artifacts.browser.passage.threadsTitle')}
+        geometry={{ insetStart: 0, insetEnd: 0, glyphColumn: ICON_SIZE.sm, glyphSize: ICON_SIZE.sm, gap: theme.space.s10 }} />
     </View>
   );
 }
@@ -327,7 +380,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
     paddingLeft: theme.space.s32 + theme.space.s2,
   },
-  replyText: { flex: 1, minWidth: 0, color: theme.colors.text.secondary },
+  replyContent: { flex: 1, minWidth: 0 },
+  replyText: { color: theme.colors.text.secondary },
   noticeLine: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
   noticeActions: { flexDirection: 'row', alignSelf: 'flex-end', gap: theme.space.s8 },
   earlier: { color: theme.colors.text.tertiary },

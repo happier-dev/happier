@@ -19,7 +19,7 @@ describe('UI service placement Get through the Action front door', () => {
     home = await createPlainArtifactHomeFixture('https://service-placement.test', {
       handleRequest: async path => {
         if (path === '/v1/projects/execution/config/read') return new Response(JSON.stringify({ status: 'absent' }));
-        if (path === '/v1/machines?includeRevoked=true') return new Response(JSON.stringify([
+        if (path === '/v1/machines?includeRevoked=true&daemonStateScope=active') return new Response(JSON.stringify([
           createPlainMachineRowFixture({ id: 'source-machine', accountId: 'artifact-account' }),
           createPlainMachineRowFixture({ id: 'worker-machine', accountId: 'artifact-account' }),
         ]));

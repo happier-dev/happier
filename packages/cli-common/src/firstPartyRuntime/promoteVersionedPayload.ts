@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, rename, rm, stat } from 'node:fs/promises';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
@@ -12,6 +12,7 @@ import { syncInstalledPayloadPointer } from './syncInstalledPayloadPointer.js';
 import { readInstalledVersionMarkers, writeInstalledVersionMarker } from './versionMarkers.js';
 import { withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
 import { joinPathForPathShape } from '../path/pathShape.js';
+import { publishRuntimePayloadPermissions } from './runtimePayloadPermissions.js';
 
 export interface FirstPartyPayloadPromotionResult {
   currentVersionId: string;
@@ -76,6 +77,8 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
     : null;
   let legacyCurrentWasMoved = false;
 
+  await mkdir(layout.installRoot, { recursive: true, mode: 0o711 });
+  if (process.platform !== 'win32') await chmod(layout.installRoot, 0o711);
   await mkdir(layout.versionsDir, { recursive: true });
   await replaceRuntimePayloadTree({
     sourcePath: params.stagedPayloadPath,
@@ -84,6 +87,8 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
     sourcePathAlreadyFiltered: params.stagedPayloadAlreadyFiltered === true,
     existingDestinationPolicy: 'require-identical',
     onTempReady: async (tempPath) => {
+      // Acquired payloads may be read-only, including their existing ring marker.
+      if (process.platform !== 'win32') await publishRuntimePayloadPermissions(tempPath);
       await writeEmbeddedPublicReleaseRingMarker({
         payloadRoot: tempPath,
         releaseRing: layout.channel,

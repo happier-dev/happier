@@ -73,9 +73,9 @@ describe('BaseModal (web)', () => {
         const style = flattenStyleProp(container?.props?.style);
         expect(style.minHeight).toBe('100%');
         expect(style.justifyContent).toBe('flex-start');
-        // A command surface starts about an eighth down the window (lab `.am-card.pal`), never above the gap.
-        expect(style.paddingTop).toBe('max(48px, 12vh)');
-        expect(style.paddingBottom).toBe(24 * 2);
+        // Top-placed sheets share the lab's fixed 40 px offset.
+        expect(style.paddingTop).toBe('40px');
+        expect(style.paddingBottom).toBe(40);
         expect(style.boxSizing).toBe('border-box');
 
         // The content frame is the modal's motion frame (its children sit inside the card boundary).
@@ -83,6 +83,29 @@ describe('BaseModal (web)', () => {
         const contentStyle = flattenStyleProp(screen.root.findByType(OverlayMotionFrame).props.style);
         expect(contentStyle.flex).toBe(1);
         expect(contentStyle.alignItems).toBe('stretch');
+    });
+
+    it('steps a top-placed card opened over another one down, so the card beneath keeps its title in view (R6 D3, lab dt13)', async () => {
+        const { BaseModal } = await import('./BaseModal');
+        const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', topPlacementDepth: 1 });
+        const container = findNodeWithStyle(screen, (style) => style.minHeight === '100%');
+        expect(flattenStyleProp(container?.props?.style).paddingTop).toBe('calc(40px + 40px)');
+    });
+
+    // R3 D3: a flow that keeps its top edge on a computer (Deploy an app) is still a bottom sheet on a phone: a short
+    // step (a hand-off) sits on the bottom edge like every other step, never hanging from the top over the tab bar.
+    it('keeps a phone sheet on the bottom edge when the same flow asks for the top placement on wide screens', async () => {
+        const { BaseModal } = await import('./BaseModal');
+        const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', placement: 'bottom', topPlacementDepth: 1 });
+
+        const container = findNodeWithStyle(screen, (style) => style.minHeight === '100%' && style.display === 'flex');
+        expect(flattenStyleProp(container?.props?.style).justifyContent).toBe('flex-end');
+        // Desktop stacking must not reserve space above a bottom sheet: it pushes a tall sheet below the viewport.
+        expect(flattenStyleProp(container?.props?.style).paddingTop).toBe(0);
+        const { OverlayMotionFrame } = await import('@/components/ui/overlays/motion/overlayMotion');
+        const contentStyle = flattenStyleProp(screen.root.findByType(OverlayMotionFrame).props.style);
+        expect(contentStyle.flex).not.toBe(1);
+        expect(contentStyle.minHeight).not.toBe('100%');
     });
 
     it('renders a plain web dialog shell instead of react-native Modal', async () => {
@@ -151,19 +174,20 @@ describe('BaseModal (web)', () => {
         expect(screen.findAllByType('DialogOverlay' as any).length).toBe(0);
     });
 
-    it('uses a full-opacity themed blurred modal backdrop on web', async () => {
+    // Owner 2026-11-10 (follow 0.2): one scrim for popovers and sheets, a light frost under a very light dim.
+    it('uses the light frost and very light dim of the popover scrim on web', async () => {
         const { BaseModal } = await import('./BaseModal');
         const screen = await renderBaseModalScreen(BaseModal);
 
         const overlay = screen.findAll((node) => {
             const style = flattenStyleProp((node.props as any)?.style);
-            return style.backdropFilter === 'blur(min(var(--happier-glass-floating-blur, 2px), 2px))';
+            return style.backdropFilter === 'blur(min(var(--happier-glass-floating-blur, 3px), 3px))';
         })?.[0];
         const style = flattenStyleProp((overlay?.props as any)?.style);
 
-        expect(style.WebkitBackdropFilter).toBe('blur(min(var(--happier-glass-floating-blur, 2px), 2px))');
-        expect(style.backdropFilter).toBe('blur(min(var(--happier-glass-floating-blur, 2px), 2px))');
-        expect(style.backgroundColor).toBe('rgba(255, 255, 255, 0.52)');
+        expect(style.WebkitBackdropFilter).toBe('blur(min(var(--happier-glass-floating-blur, 3px), 3px))');
+        expect(style.backdropFilter).toBe('blur(min(var(--happier-glass-floating-blur, 3px), 3px))');
+        expect(style.backgroundColor).toBe('rgba(0, 0, 0, 0.08)');
         expect(style.opacity).toBeUndefined();
         expect(String(style.transition)).not.toContain('opacity');
     });

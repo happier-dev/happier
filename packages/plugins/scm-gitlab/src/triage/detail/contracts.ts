@@ -135,6 +135,11 @@ export const GitlabOverviewResultV1Schema = defineProtocolUnion([
 ]);
 export type GitlabOverviewResultV1 = ReturnType<typeof GitlabOverviewResultV1Schema.parse>;
 
+/** Transient native detail from the same exact item read; never a list projection. */
+export const GitlabOpeningDetailV1Schema = defineProtocolObject({
+  overview: GitlabOverviewResultV1Schema,
+}, { policy: 'closed' });
+
 /* --------------------------------------------------------------------- notes */
 
 export const GitlabNotesInputV1Schema = pagedPlaneInput;
@@ -378,6 +383,8 @@ const changedFileFields = {
   collapsed: GitlabBooleanSchema.optional(),
   tooLarge: GitlabBooleanSchema.optional(),
   truncated: defineProtocolLiteral(true).optional(),
+  /** Added and removed lines, only from a patch GitLab says is whole. */
+  lines: defineProtocolObject({ additions: CountSchema, deletions: CountSchema }, { policy: 'closed' }).optional(),
 };
 export const GitlabProjectedChangedFileRowV1Schema = defineProtocolObject(changedFileFields, { policy: 'closed' });
 
@@ -410,6 +417,8 @@ export const GitlabComparisonContinuationV1Schema = defineProtocolObject({
 export type GitlabComparisonContinuationV1 = ReturnType<typeof GitlabComparisonContinuationV1Schema.parse>;
 
 const GitlabComparisonEvidenceV1Schema = defineProtocolObject({
+  url: PathSchema.optional(),
+  title: LabelSchema.optional(),
   ...comparisonEndpointFields,
   locator: defineProtocolObject({ providerId: defineProtocolLiteral('gitlab'), repository: PathSchema,
     number: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' }),

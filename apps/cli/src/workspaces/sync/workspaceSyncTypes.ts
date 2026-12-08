@@ -1,7 +1,9 @@
 import { computeWorkspaceSyncPolicyDigest as computeCanonicalWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncConflictResolutionResultV1, WorkspaceSyncConflictResolutionV1, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, WorkspaceContentPolicyV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncConflictInspectRpcRequestV1, WorkspaceSyncConflictInspectRpcResultV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncRelationshipV1, WorkspaceSyncRelationshipsListRpcRequestV1, WorkspaceSyncRelationshipsListRpcResultV1, WorkspaceSyncStatusV1, HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceRootOwnershipHandle } from './workspaceSyncRootOwnership';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { WorkspaceSyncStatusWatchRequestV1, WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 export type {
@@ -30,16 +32,33 @@ export function computeWorkspaceSyncPolicyDigest(policy: Omit<WorkspaceContentPo
 export type WorkspaceSyncRelationshipPreparation = Readonly<{
   transient: true;
   targetBootstrap: 'use_existing' | 'materialize_from_source_workspace';
+  replaceRelationshipId?: string;
   targetReplacementApproval?: HandoffTargetReplacementApprovalV1;
   targetReplacementApprovalReceiptId?: string;
   targetReplacementApprovalActionInput?: unknown;
+  /** Present only for an admitted requester's remote TARGET; its prepare takes the signed path. */
+  requesterTarget?: WorkspaceSyncRequesterTarget;
 }>;
 
-/** Exact requester-admitted inputs consumed by the incumbent controller, never a new definition source. */
+/**
+ * An admitted requester's signed writer → target path for one relationship bootstrap,
+ * qualified by one TARGET preflight. In-process only, never serialized; it lives as long
+ * as the creation transaction that acquired it.
+ */
+export type WorkspaceSyncRequesterTarget = Readonly<{
+  /** The admitted ingress context the prepare carries. */
+  context: RpcHandlerContext;
+  admittedTarget?: Readonly<{ machineId: string; rootPath: string; targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'> }>;
+  /** Home-proven TARGET installation; both releases address it. */
+  physicalEndpoint?: MachineInstallationPublicIdentityV1;
+  /** The installed SOURCE writer's release context for that endpoint. */
+  cleanupContext: RpcHandlerContext;
+}>;
+
+/** Exact requester-admitted finite effect, including its physical endpoint selection. */
 export type WorkspaceSyncFlushExpectation = Readonly<{
   relationship: WorkspaceSyncRelationshipV1;
   workspaceRefs: readonly WorkspaceRefV1[];
-  assertCurrent(): Promise<void>;
 }>;
 
 /** A read-only participant in a root already fenced by a linked workspace. */
@@ -61,8 +80,8 @@ export interface ManagedWorkspaceSync {
   }> | null>;
   borrowSourceRootForCopy(operationId: string, workspaceRefId: string): Promise<WorkspaceSyncSourceRootLoan | null>;
   get(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null>;
-  list(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]>;
-  watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusWatchResultV1>;
+  list(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]>;
+  watchStatuses(request: WorkspaceSyncStatusWatchRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>): Promise<WorkspaceSyncStatusWatchResultV1>;
   subscribe(relationshipId: string, signal: AbortSignal): AsyncIterable<WorkspaceSyncStatusV1>;
   ensure(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal, preparation?: WorkspaceSyncRelationshipPreparation): Promise<WorkspaceSyncStatusV1>;
   copyOnce(input: WorkspaceSyncCopyOnceV1, signal?: AbortSignal, ownershipHandles?: readonly WorkspaceRootOwnershipHandle[]): Promise<WorkspaceSyncStatusV1>;
@@ -71,8 +90,8 @@ export interface ManagedWorkspaceSync {
   resume(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1>;
   terminate(relationshipId: string, signal?: AbortSignal): Promise<void>;
   listConflicts(request: WorkspaceSyncConflictPageRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictPageV1>;
-  listRelationships(request: WorkspaceSyncRelationshipsListRpcRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncRelationshipsListRpcResultV1>;
-  inspectConflict(request: WorkspaceSyncConflictInspectRpcRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictInspectRpcResultV1>;
+  listRelationships(request: WorkspaceSyncRelationshipsListRpcRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>, admittedDefinitions?: readonly WorkspaceSyncRelationshipV1[] | null): Promise<WorkspaceSyncRelationshipsListRpcResultV1>;
+  inspectConflict(request: WorkspaceSyncConflictInspectRpcRequestV1, signal?: AbortSignal, admittedRelationshipIds?: ReadonlySet<string>): Promise<WorkspaceSyncConflictInspectRpcResultV1>;
   resolveConflict(
     request: WorkspaceSyncConflictResolutionV1,
     signal: AbortSignal | undefined,

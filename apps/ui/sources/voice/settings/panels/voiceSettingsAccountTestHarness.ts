@@ -13,7 +13,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
-import { formatSavedSecretCatalogFingerprintV1, formatSavedSecretCatalogReferenceV1, SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSavedSecretCatalogReferenceV1, SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 
@@ -75,10 +75,9 @@ export async function withVoiceSettingsCredentialResource(account: VoiceSettings
     resourceId: string;
     machineId?: string;
     recipientContractDigest?: string;
-    approvedRecipientContractDigest?: string;
 }>): Promise<Settings> {
     const { applyAccountVoiceCredentialSourceSelection, createAccountVoiceCredentialBindingMutation,
-        resolveAccountVoiceCredentialApprovalDigest, resolveExactAccountVoiceCredentialSecretId } = await import('@/voice/credentials/accountVoiceCredential');
+        resolveExactAccountVoiceCredentialSecretId } = await import('@/voice/credentials/accountVoiceCredential');
     const slot = params.declaration.credentials?.slot;
     if (!slot) throw new Error('Expected a Voice credential slot');
     const expectedSettingsVersion = storage.getState().settingsVersion;
@@ -96,30 +95,24 @@ export async function withVoiceSettingsCredentialResource(account: VoiceSettings
             name: content.name, kind: content.kind, encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
     }));
-    const approvedRecipientContractDigest = params.approvedRecipientContractDigest
-        ?? resolveAccountVoiceCredentialApprovalDigest({ requiredRecipientContractDigest: params.recipientContractDigest,
-            savedSecret: { kind: 'shared_resource', fingerprint: formatSavedSecretCatalogFingerprintV1({
-                ref, source: 'shared_resource', revision: 1,
-            }) } });
     return applyAccountVoiceCredentialSourceSelection({
         settings: params.settings, connectedPurposes: account.purposes.value, currentDeclaration: params.declaration,
         mutation: { contribution, credentialSlotId: slot.id, expectedSettingsVersion,
-            selection: { kind: 'savedSecret' }, savedSecretMutation: createAccountVoiceCredentialBindingMutation({
+            selection: { kind: 'savedSecret' }, savedSecretMutation: { ...createAccountVoiceCredentialBindingMutation({
                 contribution, credentialSlotId: slot.id, machineId: params.machineId, secretId: ref,
                 expectedSecretId, expectedSecretUpdatedAt: existing?.updatedAt ?? null,
-                ...(approvedRecipientContractDigest ? { approvedRecipientContractDigest } : {}),
-            }) },
+            }) } },
     }).settings;
 }
 
 /** Real activation, Account credential admission, tools and human interactions;
  * only the vendor HTTPS transport is synthetic. */
-export function createElevenLabsSettingsRuntimeTestHarness() {
+export function createElevenLabsSettingsRuntimeTestHarness(options: Readonly<{ cold?: boolean }> = {}) {
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find((candidate) => candidate.declaration.id === 'realtime-elevenlabs');
     if (!entry) throw new Error('ElevenLabs runtime entry missing');
     const recipientContract = createBundledVoiceRecipientContract({ pluginId: entry.pluginId, declaration: entry.declaration });
     if (!recipientContract) throw new Error('ElevenLabs recipient contract missing');
-    const hostLease = createBundledConversationRuntimeHostLease();
+    const hostLease = options.cold ? null : createBundledConversationRuntimeHostLease();
     let scope: ReturnType<typeof createExternalVoiceProviderActivationScope> | null = null;
     let nextOccurrence = 0;
     let nextToolId = 0;
@@ -129,11 +122,11 @@ export function createElevenLabsSettingsRuntimeTestHarness() {
     });
     const fetch = vi.fn<RuntimeFetch>(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.origin !== 'https://api.elevenlabs.io' || init?.redirect !== 'error'
+        if (url.origin !== 'https://api.elevenlabs.io' || init?.redirect !== 'manual'
             || !new Headers(init.headers).get('xi-api-key')) throw new Error('Unexpected vendor HTTP authority');
         const method = init.method ?? 'GET';
         if (method === 'GET' && url.pathname === '/v1/convai/agents') return response({ agents: [], has_more: false, next_cursor: null });
-        if (method === 'GET' && url.pathname === '/v1/voices') return response({ voices: [{ voice_id: 'hpp4J3VqNfWAUOO0d1Us', name: 'Happier voice', category: 'premade' }] });
+        if (method === 'GET' && url.pathname === '/v2/voices') return response({ voices: [{ voice_id: 'hpp4J3VqNfWAUOO0d1Us', name: 'Happier voice', category: 'premade' }], has_more: false, next_page_token: null });
         if (method === 'GET' && url.pathname === '/v1/convai/tools') return response({ tools: [], has_more: false, next_cursor: null });
         if (method === 'POST' && url.pathname === '/v1/convai/tools') return response({ id: `tool_${++nextToolId}` });
         if (method === 'POST' && url.pathname === '/v1/convai/agents/create') {
@@ -169,12 +162,13 @@ export function createElevenLabsSettingsRuntimeTestHarness() {
                     }),
                 } },
             });
-            entry.activate(next.api);
+            const { loadBundledVoiceRuntimeActivate } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+            (await loadBundledVoiceRuntimeActivate(entry))(next.api);
             await next.commit();
             const previous = scope;
             scope = next;
             await previous?.unwind();
         },
-        async dispose() { await scope?.unwind(); hostLease.revoke(); },
+        async dispose() { await scope?.unwind(); hostLease?.revoke(); },
     };
 }

@@ -3,23 +3,55 @@ import { View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
+import { useMachineServiceWatch } from '@/components/machines/services/useMachineServiceWatch';
+import { machineServiceWatchChoices } from '@/components/machines/services/machineServicesPresentation';
 import { MachineCliGlyphs } from '@/components/sessions/new/components/MachineCliGlyphs';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { StatusDot } from '@/components/ui/status/StatusDot';
-import { SetupSteps, setupStepTestID, type SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
+import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
+import { projectReportedSteps } from '@/components/systemTasks/planChecklist/projectReportedSteps';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { hapticsSuccess } from '@/components/ui/theme/haptics';
 import { Typography } from '@/constants/Typography';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
+import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
+import { MachineArrivalHardening } from './MachineArrivalHardening';
+import type { MachineAddArrivalNext } from './useMachineAddFlow';
+
+/** A pushed way's page (lab add/sshp, phone-system-1109 p5-pair): its page header names the way and shows its lead. */
+export type MachineAddPageLead = Readonly<{ publish: (lead: string | null) => void }>;
+
+const MachineAddPageLeadContext = React.createContext<MachineAddPageLead | null>(null);
+
+/** Inside a pushed way's page the pane hands its lead to the page header instead of drawing its own. */
+export const MachineAddPageLeadProvider = MachineAddPageLeadContext.Provider;
+
+/** Whether the pane header draws itself (false on a pushed way's page, where the page header shows its lead). */
+export function useMachineAddPaneHeaderDrawn(): boolean {
+    return React.useContext(MachineAddPageLeadContext) === null;
+}
 
 /** The pane's title and one-paragraph lead (what this way does, in the person's words). */
 export function MachineAddPaneHeader(props: Readonly<{ title: string; lead: string; testID?: string }>) {
     const styles = stylesheet;
+    const page = React.useContext(MachineAddPageLeadContext);
+    const publish = page?.publish;
+    // Before paint, so the page header's description never arrives late and pushes the page down.
+    React.useLayoutEffect(() => {
+        if (!publish) return undefined;
+        publish(props.lead);
+        return () => publish(null);
+    }, [publish, props.lead]);
+    if (page) return null;
     return (
         <View testID={props.testID} style={styles.header}>
             <Text accessibilityRole="header" style={styles.title}>{props.title}</Text>
@@ -27,6 +59,9 @@ export function MachineAddPaneHeader(props: Readonly<{ title: string; lead: stri
         </View>
     );
 }
+
+/** The watch line's mark column: an icon's box, so the line's text starts where a row's text does after its icon. */
+const WATCH_MARK_PX = 16;
 
 function formatElapsed(ms: number): string {
     const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -36,35 +71,36 @@ function formatElapsed(ms: number): string {
 /** The elapsed time of a wait, ticking in its own leaf so nothing else re-renders each second. */
 function Elapsed(props: Readonly<{ sinceMs: number }>) {
     const styles = stylesheet;
-    const [now, setNow] = React.useState(() => Date.now());
-    React.useEffect(() => {
-        const id = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(id);
-    }, []);
-    return <Text style={styles.elapsed}>{formatElapsed(now - props.sinceMs)}</Text>;
+    const elapsed = useElapsedTime(props.sinceMs);
+    return <Text style={styles.elapsed}>{formatElapsed(elapsed * 1000)}</Text>;
 }
 
 /**
  * "Watching for devbox on Personal Home… 0:42": the one live line while the flow waits for a machine
- * to join (lab MX 1). The watch itself is the arrival owner's; this only says it is happening.
+ * to join (lab machine-pick n-2): a spinner in the mark column, the line, its elapsed time at the end and,
+ * when given, one quiet fact under it. The watch itself is the arrival owner's; this only says it is happening.
  */
 export const MachineWatchLine = React.memo(function MachineWatchLine(props: Readonly<{
     testID: string;
     subject: string;
     homeName: string;
     startedAtMs: number | null;
+    /** One quiet line under it: what can join and what the wait keeps ("your message stays in the composer"). */
+    detail?: string | null;
 }>) {
     const styles = stylesheet;
-    const { theme } = useUnistyles();
     return (
         <View testID={props.testID} style={styles.watch} accessibilityRole="text" accessibilityLiveRegion="polite">
-            <StatusDot color={theme.colors.status.connecting} isPulsing size={8} />
-            <Text style={styles.watchText}>
-                {t('addFlows.machineWatching', { subject: props.subject })}
-                <Text style={styles.watchHome}>{props.homeName}</Text>
-                {'…'}
-            </Text>
-            {props.startedAtMs !== null ? <Elapsed sinceMs={props.startedAtMs} /> : null}
+            <View style={styles.watchMark}><ActivitySpinner size={iconMatchedSpinnerSize(WATCH_MARK_PX)} /></View>
+            <View style={styles.watchCopy}>
+                <View style={styles.watchTitleRow}>
+                    <Text style={styles.watchText}>
+                        {`${t('addFlows.machineWatching', { subject: props.subject })}${props.homeName}…`}
+                    </Text>
+                    {props.startedAtMs !== null ? <Elapsed sinceMs={props.startedAtMs} /> : null}
+                </View>
+                {props.detail ? <Text testID={`${props.testID}.detail`} style={styles.watchDetail}>{props.detail}</Text> : null}
+            </View>
         </View>
     );
 });
@@ -93,25 +129,45 @@ export type MachineAddStep = Readonly<{
     elapsedMs: number | null;
 }>;
 
-/** A running setup's steps, as the system task reports them (lab MS "setting up", MS2 "running"). */
+/**
+ * A running setup's steps, as the system task reports them (lab MS "setting up", MS2 "running"). Over SSH the
+ * card opens with the server it is setting up and, on a phone, closes with the hold line (lab af-ssh Ip).
+ */
 export const MachineAddStepList = React.memo(function MachineAddStepList(props: Readonly<{
     testID: string;
     steps: readonly MachineAddStep[];
+    identity?: Readonly<{ title: string; subtitle: string }> | null;
+    hold?: string | null;
 }>) {
-    const steps = React.useMemo(() => props.steps.map((step): SetupStep => {
+    const steps = React.useMemo(() => projectReportedSteps(props.steps.map((step) => {
         const state = step.state === 'pending' ? 'upcoming' : step.state;
         return {
             key: step.id,
             title: step.label,
             state,
             ...(step.elapsedMs !== null && step.state !== 'pending' ? { meta: formatElapsed(step.elapsedMs) } : {}),
-            testID: setupStepTestID(props.testID, step.id, state),
         };
-    }), [props.steps, props.testID]);
+    })), [props.steps]);
     const styles = stylesheet;
+    const { theme } = useUnistyles();
     return (
         <View style={styles.steps}>
-            <SetupSteps variant="checklist" steps={steps} />
+            {props.identity ? (
+                <View testID={`${props.testID}.identity`} style={styles.identity}>
+                    <Icon name="hard-drives" size={22} color={theme.colors.text.secondary} />
+                    <View style={styles.cardCopy}>
+                        <Text style={styles.cardName} numberOfLines={1}>{props.identity.title}</Text>
+                        <Text style={styles.cardFact} numberOfLines={1}>{props.identity.subtitle}</Text>
+                    </View>
+                </View>
+            ) : null}
+            <PlanChecklistCard testID={props.testID} phase="execute" {...steps} />
+            {props.hold ? (
+                <View testID={`${props.testID}.hold`} style={styles.hold}>
+                    <Icon name="device-mobile" size={16} color={theme.colors.text.secondary} />
+                    <Text style={styles.holdText}>{props.hold}</Text>
+                </View>
+            ) : null}
         </View>
     );
 });
@@ -156,10 +212,43 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     serverId: string;
     name: string;
     facts: string;
+    /** Where continuing takes the person (the add flow decides from where they started); absent, Start a session. */
+    next?: MachineAddArrivalNext;
+    hardeningOffer?: React.ReactNode;
+    /**
+     * `flow`: inside a flow sheet (lab machine-pick n-3): the line is plain text, and Use and Add another are the
+     * sheet footer's, so the card draws no buttons of its own.
+     */
+    presentation?: 'page' | 'flow';
     onStartSession: () => void;
     onAddAnother: () => void;
 }>) {
     const styles = stylesheet;
+    const router = useRouter();
+    // The arrival line (ruling 08:07Z): what the first successful read of this Machine found, said here and nowhere else.
+    const { rows, firstInventoryCount } = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId, active: true });
+    const { discovery, discover } = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId });
+    React.useEffect(() => {
+        if (discovery.kind === 'idle') discover();
+    }, [discover, discovery.kind]);
+    const arrivalCount = React.useMemo(() => {
+        if (firstInventoryCount === null) return null;
+        if (discovery.kind === 'listed') {
+            const unwatched = machineServiceWatchChoices(discovery.candidates, rows ?? []).filter((choice) => !choice.watched).length;
+            const total = firstInventoryCount + unwatched;
+            if (total > 0 || discovery.failures.length === 0) return total;
+            return null;
+        }
+        if (discovery.kind === 'unavailable') {
+            return firstInventoryCount > 0 ? firstInventoryCount : null;
+        }
+        return firstInventoryCount > 0 ? firstInventoryCount : null;
+    }, [discovery, firstInventoryCount, rows]);
+    const next = props.next ?? 'session';
+    const { machineId, serverId, onStartSession } = props;
+    const openMachine = React.useCallback(() => {
+        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId } }) as never);
+    }, [machineId, router, serverId]);
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const ring = useSharedValue(reducedMotion ? 0 : 1);
@@ -168,39 +257,57 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
         if (!reducedMotion) ring.value = withTiming(0, { duration: 900 });
     }, [reducedMotion, ring]);
     const ringStyle = useAnimatedStyle(() => ({ opacity: ring.value * 0.6 }));
+    const inFlow = props.presentation === 'flow';
+    const foundServices = arrivalCount === null ? undefined : t('addFlows.machineFoundServices', { count: arrivalCount });
 
     return (
         <View testID={props.testID} style={styles.arrived}>
-            <SurfaceStateCard
+            {inFlow ? (
+                <View testID={`${props.testID}.line`} style={styles.flowLine} accessibilityRole="text" accessibilityLiveRegion="polite">
+                    <Text style={styles.flowTitle}>{t('addFlows.machineArrived', { machine: props.name })}</Text>
+                    {foundServices ? <Text style={styles.cardFact}>{foundServices}</Text> : null}
+                </View>
+            ) : <SurfaceStateCard
                 testID={`${props.testID}.line`}
                 kind="success"
                 size="line"
                 title={t('addFlows.machineArrived', { machine: props.name })}
+                reason={foundServices}
                 accessibilitySemantics="status"
-            />
+            />}
             <View style={styles.cardFrame}>
                 <Animated.View pointerEvents="none" style={[styles.ring, { borderColor: theme.colors.status.connected }, ringStyle]} />
                 <SurfaceCard testID={`${props.testID}.card`} padding="sm">
-                    <View style={styles.cardRow}>
-                        <Icon name="desktop" size={22} color={theme.colors.text.secondary} />
+                    <View style={[styles.cardRow, inFlow ? styles.flowCardRow : null]}>
+                        <Icon name="desktop" size={inFlow ? 18 : 22} color={theme.colors.text.secondary} />
                         <View style={styles.cardCopy}>
-                            <Text style={styles.cardName} numberOfLines={1}>{props.name}</Text>
-                            <View style={styles.cardFacts}>
-                                <StatusDot color={theme.colors.status.connected} size={6} />
-                                <Text style={styles.cardFact} numberOfLines={1}>{props.facts}</Text>
-                            </View>
+                            <Text style={inFlow ? styles.flowTitle : styles.cardName} numberOfLines={1}>{props.name}</Text>
+                            {/* The arrived Machine is online: its facts through the one inline Status (UI refinements 2026-11-15). */}
+                            <InlineStatus tone="success" label={props.facts} />
                         </View>
-                        <MachineCliGlyphs machineId={props.machineId} serverId={props.serverId} isOnline />
+                        {inFlow ? null : <MachineCliGlyphs machineId={props.machineId} serverId={props.serverId} isOnline />}
                     </View>
                 </SurfaceCard>
             </View>
-            <View style={styles.actions}>
-                <RoundButton
+            {props.hardeningOffer ?? <MachineArrivalHardening
+                key={JSON.stringify([serverId, machineId])}
+                testID={`${props.testID}.hardening`}
+                machineId={machineId}
+                serverId={serverId}
+                machineName={props.name}
+            />}
+            {inFlow ? null : <View style={styles.actions}>
+                {next === 'session' ? <RoundButton
                     testID={`${props.testID}.startSession`}
                     size="small"
                     title={t('addFlows.machineStartSession', { machine: props.name })}
-                    onPress={props.onStartSession}
-                />
+                    onPress={onStartSession}
+                /> : <RoundButton
+                    testID={`${props.testID}.continue`}
+                    size="small"
+                    title={t(next === 'picker' ? 'addFlows.machineUse' : 'addFlows.machineOpen', { machine: props.name })}
+                    onPress={next === 'picker' ? onStartSession : openMachine}
+                />}
                 <RoundButton
                     testID={`${props.testID}.addAnother`}
                     size="small"
@@ -209,7 +316,7 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
                     leading={<Icon name="plus" size={14} color={theme.colors.text.primary} />}
                     onPress={props.onAddAnother}
                 />
-            </View>
+            </View>}
         </View>
     );
 });
@@ -232,21 +339,35 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     watch: {
         flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s12,
+    },
+    // The spinner centred on the line's first row (the label role's line).
+    watchMark: {
+        width: WATCH_MARK_PX,
         alignItems: 'center',
-        gap: theme.space.s10,
-        paddingTop: theme.space.s12,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border.default,
+        minHeight: Typography.variant('label').lineHeight,
+        justifyContent: 'center',
+    },
+    watchCopy: {
+        flex: 1,
+        minWidth: 0,
+        gap: theme.space.s2,
+    },
+    watchTitleRow: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s12,
     },
     watchText: {
         flex: 1,
         minWidth: 0,
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
-    },
-    watchHome: {
-        ...Typography.default('semiBold'),
+        ...Typography.variant('label'),
         color: theme.colors.text.primary,
+    },
+    watchDetail: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
     },
     elapsed: {
         ...Typography.variant('meta'),
@@ -260,11 +381,45 @@ const stylesheet = StyleSheet.create((theme) => ({
         overflow: 'hidden',
         paddingHorizontal: theme.space.s12,
     },
+    identity: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s12,
+        paddingTop: theme.space.s12,
+        paddingBottom: theme.space.s4,
+    },
+    hold: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s10,
+        marginBottom: theme.space.s12,
+        padding: theme.space.s12,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    holdText: {
+        flex: 1,
+        minWidth: 0,
+        ...Typography.variant('body', 'medium'),
+        color: theme.colors.text.primary,
+    },
     arrived: {
         gap: theme.space.s12,
     },
     cardFrame: {
         position: 'relative',
+    },
+    // The line, then the machine a step further down than the rest of the arrival (lab n-3: 16 over 12).
+    flowLine: {
+        gap: theme.space.s4,
+        paddingBottom: theme.space.s4,
+    },
+    flowCardRow: {
+        gap: theme.space.s16,
+    },
+    flowTitle: {
+        ...Typography.variant('label'),
+        color: theme.colors.text.primary,
     },
     ring: {
         position: 'absolute',
@@ -288,11 +443,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     cardName: {
         ...Typography.variant('heading'),
         color: theme.colors.text.primary,
-    },
-    cardFacts: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s6,
     },
     cardFact: {
         ...Typography.variant('meta'),

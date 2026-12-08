@@ -16,6 +16,11 @@ import {
 } from './warmCacheAdapters';
 import { SessionListCacheEntryV1Schema, type SessionListCacheEntryV1 } from './warmCachePersistence';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { SessionRuntimeActivityProjectionSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { SessionEffectiveAccessV1Schema } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 function makeWindowRenderable(id: string, meaningfulActivityAt: number): SessionListRenderableSession {
@@ -213,7 +218,15 @@ describe('warmCacheAdapters', () => {
             ),
         );
 
-        expect(buildSessionListRenderableFromCacheEntry(cached).access).toEqual(access);
+        const effectiveAccessParse = vi.spyOn(SessionEffectiveAccessV1Schema, 'safeParse');
+        const restoredAccess = buildSessionListRenderableFromCacheEntry(cached).access;
+        const repeatedParses = effectiveAccessParse.mock.calls.length;
+        effectiveAccessParse.mockRestore();
+        expect(restoredAccess).toEqual(access);
+        expect(repeatedParses).toBe(0);
+        expect(SessionListCacheEntryV1Schema.safeParse({
+            ...cached, effectiveAccess: { ...cached.effectiveAccess, level: 'unknown' },
+        }).success).toBe(false);
 
         const unavailableCached = SessionListCacheEntryV1Schema.parse(
             buildSessionListCacheEntryFromRenderable(
@@ -227,6 +240,7 @@ describe('warmCacheAdapters', () => {
             accessLevel: undefined,
         });
         const legacyCached = buildSessionListCacheEntryFromRenderable(legacyRenderable);
+        expect(buildSessionListRenderableFromCacheEntry(SessionListCacheEntryV1Schema.parse(legacyCached)).access).toBeUndefined();
         const currentUnavailable = buildSessionListCacheEntryFromRenderable({
             ...legacyRenderable,
             access: null,
@@ -285,7 +299,12 @@ describe('warmCacheAdapters', () => {
             seq: 8, lastViewedSessionSeq: 0, hasUnreadMessages: true, viewer,
         });
         const cached = buildSessionListCacheEntryFromRenderable(renderable);
-        const restored = buildSessionListRenderableFromCacheEntry(SessionListCacheEntryV1Schema.parse(cached));
+        const admitted = SessionListCacheEntryV1Schema.parse(cached);
+        const viewerParse = vi.spyOn(createStoredReadSchema(SessionViewerProjectionV1Schema), 'safeParse');
+        const restored = buildSessionListRenderableFromCacheEntry(admitted);
+        const repeatedParses = viewerParse.mock.calls.length;
+        viewerParse.mockRestore();
+        expect(repeatedParses).toBe(0);
         expect(restored.viewer).toEqual(viewer);
         expect(restored.hasUnreadMessages).toBe(false);
         const changed = buildSessionListCacheEntryFromRenderable({ ...renderable, viewer: { ...viewer, relevance: { relevant: false, reasons: [] } } }, cached);
@@ -339,7 +358,7 @@ describe('warmCacheAdapters', () => {
 
     it('keeps the settled content fact across a cold restore so an own readable row never reads as locked', async () => {
         const { projectUiSessionAwareness } = await import('@/sync/domains/session/awareness/sessionAwareness');
-        const { isSessionAwarenessContentReadableV1 } = await import('@happier-dev/protocol');
+        const { isSessionAwarenessContentReadableV1} = await import('@happier-dev/protocol/sessions/awareness/availability');
         const roundtrip = (renderable: SessionListRenderableSession) => {
             const entry = SessionListCacheEntryV1Schema.parse(
                 JSON.parse(JSON.stringify(buildSessionListCacheEntryFromRenderable(renderable))),
@@ -942,7 +961,13 @@ describe('warmCacheAdapters', () => {
             pendingRequestObservedAt: 1_000,
             rollbackEligibleTurnStarts: [3, 9],
         }));
-        expect(buildSessionListRenderableFromCacheEntry(entry)).toEqual(expect.objectContaining({
+        const admitted = SessionListCacheEntryV1Schema.parse(JSON.parse(JSON.stringify(entry)));
+        const runtimeActivityParse = vi.spyOn(SessionRuntimeActivityProjectionSchema, 'safeParse');
+        const restored = buildSessionListRenderableFromCacheEntry(admitted);
+        const repeatedParses = runtimeActivityParse.mock.calls.length;
+        runtimeActivityParse.mockRestore();
+        expect(repeatedParses).toBe(0);
+        expect(restored).toEqual(expect.objectContaining({
             latestTurnStatus: 'failed',
             latestTurnStatusObservedAt: 1_200,
             lastRuntimeIssue: expect.objectContaining({ code: 'auth_error' }),
@@ -954,6 +979,19 @@ describe('warmCacheAdapters', () => {
             pendingRequestObservedAt: 1_000,
             rollbackEligibleTurnStarts: [3, 9],
         }));
+    });
+
+    it('restores an admitted guard notice without re-parsing it as shared Session metadata', () => {
+        const guardState = { kind: 'stopped', at: 250, rule: 'idle_sessions', idleMs: 200 } as const;
+        const entry = SessionListCacheEntryV1Schema.parse(
+            buildSessionListCacheEntryFromRenderable(createSessionListRenderableSessionFixture({ guardState })),
+        );
+        const sharedGuardParse = vi.spyOn(SessionGuardStateV1StoredSchema, 'safeParse');
+        const restored = buildSessionListRenderableFromCacheEntry(entry);
+        const repeatedParses = sharedGuardParse.mock.calls.length;
+        sharedGuardParse.mockRestore();
+        expect(restored.guardState).toEqual(guardState);
+        expect(repeatedParses).toBe(0);
     });
 
     it('does not hydrate placeholder session metadata from an empty warm-cache identity', () => {

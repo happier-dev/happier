@@ -7,11 +7,12 @@ import { storage } from '@/sync/domains/state/storage';
 import { EncryptionCache } from '@/sync/encryption/encryptionCache';
 import { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import { Encryption } from '@/sync/encryption/encryption';
-import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeferred, createMachineFixture } from '@/dev/testkit';
-import { buildMachineActivityPlaceholder, fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
+import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
+import { buildMachineActivityPlaceholder, readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
-import { encodeBase64 } from '@happier-dev/protocol';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -25,10 +26,54 @@ import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import { flushMachineActivityUpdates, handleEphemeralSocketUpdate, handleUpdateContainer } from './socket';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { subscribeActivityLocalNotifications } from '@/activity/notifications/runtime/activityLocalNotificationBus';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isAccountFollowConfigurationChangeRelevant, isSessionFollowAccountChangeRelevant } from '@/components/sessions/follow/sessionFollowAccountChange';
+import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
+import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
+import { isMachineOnlineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 
 const initialStorageState = storage.getState();
+describe('Machine work-summary socket facts', () => {
+    it('wakes summary demand only for a genuine work fact from its current Home', async () => {
+        const updates: unknown[] = [];
+        const release = subscribeMachineUpdates((serverId, machineIds, facts) => updates.push({ serverId, machineIds, facts }), { workSummary: true });
+        try {
+            await handleEphemeralSocketUpdate(buildEphemeralParams({ sourceServerId: 'home-b',
+                update: { type: 'machine-work-summary-changed', machineId: 'machine' } }));
+            await handleEphemeralSocketUpdate(buildEphemeralParams({ sourceServerId: 'home-a', shouldContinue: () => false,
+                update: { type: 'machine-work-summary-changed', machineId: 'machine' } }));
+            await handleEphemeralSocketUpdate(buildEphemeralParams({ sourceServerId: 'home-b',
+                update: { type: 'machine-activity', id: 'machine', active: true, activeAt: Date.now(), workSummaryChanged: true } }));
+            expect(updates).toEqual([{ serverId: 'home-b', machineIds: ['machine'], facts: { workSummaryChanged: true } }]);
+        } finally { release(); }
+    });
+});
 describe('committed usage source wake', () => {
+    it('keeps Follow configuration and corpus readers asleep for Usage while preserving relevant wakes', async () => {
+        let configurationReads = 0;
+        let corpusReads = 0;
+        let usageReads = 0;
+        const release = subscribeHomeAccountChange(event => {
+            if (isAccountFollowConfigurationChangeRelevant(event)) configurationReads += 1;
+            if (isSessionFollowAccountChangeRelevant(event)) corpusReads += 1;
+            if (event.usageQueryAffects === true) usageReads += 1;
+        });
+        try {
+            for (let index = 0; index < 20; index += 1) {
+                for (const update of [
+                    { type: 'usage', id: 'source', key: 'codex:model', tokens: { total: index + 1 }, cost: { total: 0 }, timestamp: index + 1 },
+                    { type: 'usage-sources-invalidated', machineId: 'machine', installationId: 'installation' },
+                ]) await handleEphemeralSocketUpdate(buildEphemeralParams({ sourceServerId: 'home-b', update }));
+            }
+            expect({ configurationReads, corpusReads, usageReads }).toEqual({ configurationReads: 0, corpusReads: 0, usageReads: 40 });
+            publishHomeAccountChange('home-b', [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] });
+            expect({ configurationReads, corpusReads }).toEqual({ configurationReads: 1, corpusReads: 1 });
+            publishHomeAccountChange('home-b', ['new-source'], { changeKinds: ['session'], sessionListQueryAffects: true });
+            expect({ configurationReads, corpusReads }).toEqual({ configurationReads: 1, corpusReads: 2 });
+            publishHomeAccountChange('home-b', undefined, { source: 'connected' });
+            expect({ configurationReads, corpusReads }).toEqual({ configurationReads: 2, corpusReads: 3 });
+        } finally { release(); }
+    });
     it('invalidates source readers after a content-free harvest settlement and rejects retired ingress', async () => {
         const homes: string[] = [];
         const release = subscribeHomeAccountChange(event => homes.push(event.serverId));
@@ -120,7 +165,6 @@ function buildBaseParams(overrides: Partial<Omit<Parameters<typeof handleUpdateC
         invalidateSessions: vi.fn(),
         invalidateArtifacts: vi.fn(),
         invalidateFriends: vi.fn(),
-        invalidateFriendRequests: vi.fn(),
         invalidateFeed: vi.fn(),
         invalidateAutomations: vi.fn(),
         invalidateTodos: vi.fn(),
@@ -286,6 +330,22 @@ function enableTranscriptStreamingCoalescingForTest(): void {
 describe('socket update handling: new-machine', () => {
     beforeEach(() => {
         storage.setState(initialStorageState, true);
+    });
+
+    it('keeps a new Home-owned Machine online while full census hydration is pending', async () => {
+        await handleUpdateContainer({ ...buildBaseParams({ encryption: null, readAccountMode: async () => 'plain' }),
+            updateData: { id: 'presence-hint', seq: 1, createdAt: 100_000, body: {
+                t: 'new-machine', machineId: 'presence-hint-machine', seq: 1,
+                metadata: '{}', metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                active: true, activeAt: 100_000, presenceProtocolVersion: 1,
+                createdAt: 100_000, updatedAt: 100_000,
+            } },
+        });
+        const machine = storage.getState().machines['presence-hint-machine'];
+        expect(machine).toBeDefined();
+        expect(isMachineOnlineV1(machine!, 160_001)).toBe(true);
+        expect(isMachineOnlineV1({ ...machine!, active: false }, 100_001)).toBe(false);
     });
 
     it('rejects a legacy Plain marker when the owning Account is E2EE', async () => {
@@ -485,7 +545,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const encryption = await Encryption.create(secret);
         const machineId = 'paired-owner';
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const access = { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage' as const,
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const keyBasis = { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 };
@@ -515,8 +575,8 @@ describe('socket update handling: update-machine (missing encryption)', () => {
             availability: { kind: 'locked', reason: 'encryption_material_unavailable' } });
         const heartbeatAt = machine.activeAt + 1;
         flushMachineActivityUpdates({ updates: new Map([[machineId, { id: machineId, active: true, activeAt: heartbeatAt }]]),
-            sourceServerId, applyMachines: (rows, options) => storage.getState().applyMachines(rows, false, options) });
-        expect(storage.getState().machines[machineId]?.activeAt).toBe(heartbeatAt);
+            sourceServerId });
+        expect(readMachineActivity(storage.getState().machines[machineId]!).activeAt).toBe(heartbeatAt);
         const updateData: ApiUpdateContainer = { id: 'paired-owner-hint', seq: 2, createdAt: machine.updatedAt + 1,
             body: hint === 'registration'
                 ? { ...machine, t: 'new-machine', machineId, dataEncryptionKey: envelope, metadata, daemonState }
@@ -527,8 +587,8 @@ describe('socket update handling: update-machine (missing encryption)', () => {
             request: async () => Response.json([{ ...machine, metadata, daemonState }]),
             getMachineSnapshot: () => storage.getState().machines,
             getExistingMachine: id => storage.getState().machines[id],
-            applyMachineDisplayEntries: rows => storage.getState().replaceMachineDisplays(rows),
-            applyMachines: (rows, replace) => storage.getState().applyMachines(rows, replace),
+            displayFirst: true,
+            applyMachines: (rows, replace, _publishedRows, warmDisplays) => storage.getState().applyMachines(rows, replace, { warmDisplays }),
         });
         const pending = refresh();
         try {
@@ -565,7 +625,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const secret = new Uint8Array(32).fill(17);
         const encryption = await Encryption.create(secret);
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const machineId = 'cold-hint';
         await encryption.initializeMachines(new Map([[machineId, key]]));
         const cipher = encryption.getMachineEncryption(machineId)!;
@@ -593,8 +653,8 @@ describe('socket update handling: update-machine (missing encryption)', () => {
             request: async () => Response.json([{ ...machine, metadata, daemonState }]),
             getMachineSnapshot: () => storage.getState().machines,
             getExistingMachine: id => storage.getState().machines[id],
-            applyMachineDisplayEntries: rows => storage.getState().replaceMachineDisplays(rows),
-            applyMachines: (rows, replace) => storage.getState().applyMachines(rows, replace),
+            displayFirst: true,
+            applyMachines: (rows, replace, _publishedRows, warmDisplays) => storage.getState().applyMachines(rows, replace, { warmDisplays }),
         });
         const hint = { id: 'newer-state-hint', seq: 2, createdAt: machine.updatedAt + 1,
             body: { t: 'update-machine' as const, machineId,
@@ -618,7 +678,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const machineId = 'cold-exact-read';
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use' as const,
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const keyBasis = { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 };
@@ -657,8 +717,8 @@ describe('socket update handling: update-machine (missing encryption)', () => {
     it('does not let a held old list undo a later current key hint at unchanged content versions', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const oldKey = new Uint8Array(32).fill(23);
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey), 'base64');
-        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(24)), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(24), { suite: 'legacy', purpose: 'machine' }), 'base64');
         encryption.captureMachineEncryptionContext('m-held', { dataEncryptionKey: oldEnvelope, expectedDataEncryptionKey: oldEnvelope });
         await encryption.initializeMachines(new Map([['m-held', oldKey]]));
         const machine = createMachineFixture({ id: 'm-held', dataEncryptionKey: oldEnvelope, metadataVersion: 1, daemonStateVersion: 0 });
@@ -705,9 +765,37 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         expect(storage.getState().machines[machine.id]).toBe(machine);
     });
 
-    it('still applies freshness fields before invalidating machines sync', async () => {
+    it('applies plaintext content pushes without invalidating the whole Machine census', async () => {
+        const fleet = Array.from({ length: 137 }, (_, index) => createMachineFixture({
+            id: `plain-${index}`, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        }));
+        storage.getState().applyMachines(fleet);
+        const unaffected = storage.getState().machines[fleet[1]!.id];
         const invalidateMachines = vi.fn();
-        const params = buildBaseParams({ invalidateMachines });
+        const params = buildBaseParams({ encryption: null, invalidateMachines, readAccountMode: async () => 'plain' });
+        for (let version = 2; version <= 21; version += 1) {
+            await handleUpdateContainer({ ...params, updateData: {
+                id: `plain-content-${version}`, seq: version, createdAt: version,
+                body: { t: 'update-machine', machineId: fleet[0]!.id,
+                    metadata: { version, value: encodePlainMachineStoredContent({ ...fleet[0]!.metadata!, host: `host-${version}` }) },
+                },
+            } });
+        }
+        expect(storage.getState().machines[fleet[0]!.id]).toMatchObject({
+            metadataVersion: 21, metadata: { host: 'host-21' }, availability: { kind: 'available' },
+        });
+        expect(storage.getState().machines[fleet[1]!.id]).toBe(unaffected);
+        expect(invalidateMachines).not.toHaveBeenCalled();
+    });
+
+    it.each(['unknown', 'encrypted', 'unopened-plain', 'locked-plain'] as const)('still applies freshness fields before invalidating machines sync for %s content', async (kind) => {
+        const invalidateMachines = vi.fn();
+        const params = buildBaseParams({ encryption: machineContextOwner, invalidateMachines });
+        if (kind !== 'unknown') storage.getState().applyMachines([createMachineFixture({
+            id: 'm_missing_enc', metadata: null, daemonState: null,
+            ...(kind === 'unopened-plain' || kind === 'locked-plain' ? { storageMode: 'plain' } : {}),
+            ...(kind === 'locked-plain' ? { availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } : {}),
+        })]);
 
         const updateData: ApiUpdateContainer = {
             id: 'u_machine_up_1',
@@ -718,7 +806,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
                 machineId: 'm_missing_enc',
                 active: true,
                 activeAt: 200,
-                metadata: { version: 2, value: 'cipher' },
+                ...(kind === 'unopened-plain' || kind === 'locked-plain' ? {} : { metadata: { version: 2, value: 'cipher' } }),
             },
         } as ApiUpdateContainer;
 
@@ -1157,6 +1245,7 @@ describe('socket update handling: transcript-stream-segment ephemerals', () => {
                 createdAt: 1_000,
                 body: {
                     t: 'new-message',
+                    delivery: 'full' as const,
                     sid: sessionId,
                     message: {
                         id: 'durable-message-1',
@@ -1269,32 +1358,68 @@ describe('flushMachineActivityUpdates', () => {
         storage.setState(initialStorageState, true);
     });
 
+    it('patches known liveness without reading content or republishing unrelated Machine inputs', () => {
+        const sourceServerId = getActiveServerSnapshot().serverId;
+        const now = Date.now();
+        storage.getState().applyMachines(Array.from({ length: 137 }, (_, index) =>
+            createMachineFixture({ id: `activity-${index}`, activeAt: now })), true, { sourceServerId });
+        const before = storage.getState();
+        const row = before.machines['activity-0'];
+        const metadata = row.metadata;
+        const metadataRead = vi.fn(() => metadata);
+        Object.defineProperty(row, 'metadata', { configurable: true, enumerable: true, get: metadataRead });
+        const notify = vi.fn();
+        const stop = storage.subscribe(notify);
+        try {
+            for (let index = 1; index <= 20; index++) flushMachineActivityUpdates({
+                updates: new Map([[row.id, { id: row.id, active: true, activeAt: now + index }]]),
+                sourceServerId,
+            });
+            expect(row.activeAt).toBe(now);
+            expect(readMachineActivity(row).activeAt).toBe(now + 20);
+            expect(storage.getState()).toBe(before);
+            expect(notify).not.toHaveBeenCalled();
+            expect(metadataRead).not.toHaveBeenCalled();
+        } finally { stop(); Object.defineProperty(row, 'metadata', { configurable: true, enumerable: true, writable: true, value: metadata }); }
+    });
+
     it('applies a placeholder machine so active status is not dropped', () => {
         const updates = new Map<string, { id: string; active: boolean; activeAt: number }>([
             ['m_unknown', { id: 'm_unknown', active: true, activeAt: 999 }],
         ]);
-        const applyMachines = vi.fn((machines: Machine[]) => storage.getState().applyMachines(machines));
-
-        flushMachineActivityUpdates({ updates, applyMachines });
-
-        expect(applyMachines).toHaveBeenCalledTimes(1);
+        flushMachineActivityUpdates({ updates });
         const machine = storage.getState().machines['m_unknown'] as Machine | undefined;
         expect(machine).toBeTruthy();
         expect(machine?.active).toBe(true);
         expect(machine?.activeAt).toBe(999);
     });
 
-    it('passes source server ids through to machine application', () => {
+    it('keeps same-id Machine content and liveness isolated between Homes and ignores older arrivals', () => {
+        const activeHome = getActiveServerSnapshot().serverId;
+        const otherHome = 'machine-activity-other-home';
+        const now = Date.now();
+        const one = createMachineFixture({ id: 'same-id', activeAt: now });
+        const other = createMachineFixture({ id: 'same-id', activeAt: now,
+            metadata: { ...one.metadata!, host: 'another computer' } });
+        storage.getState().applyMachines([one], true, { sourceServerId: activeHome });
+        storage.getState().applyMachines([other], true, { sourceServerId: otherHome });
+        for (const [active, activeAt] of [[true, now + 2], [false, now + 1]] as const) flushMachineActivityUpdates({
+            updates: new Map([['same-id', { id: 'same-id', active, activeAt }]]), sourceServerId: otherHome,
+        });
+        expect(storage.getState().machines['same-id']).toBe(one);
+        expect(one.activeAt).toBe(now);
+        const foreign = storage.getState().machineListByServerId[otherHome]![0];
+        expect(foreign).toMatchObject({ active: true, activeAt: now, metadata: { host: 'another computer' } });
+        expect(readMachineActivity(foreign).activeAt).toBe(now + 2);
+    });
+
+    it('publishes an unknown Machine only in its source Home', () => {
         const updates = new Map<string, { id: string; active: boolean; activeAt: number }>([
             ['m_scoped', { id: 'm_scoped', active: true, activeAt: 999 }],
         ]);
-        const applyMachines = vi.fn();
-
-        flushMachineActivityUpdates({ updates, applyMachines, sourceServerId: 'server-a' });
-
-        expect(applyMachines).toHaveBeenCalledWith(
-            [expect.objectContaining({ id: 'm_scoped' })],
-            { sourceServerId: 'server-a' },
-        );
+        flushMachineActivityUpdates({ updates, sourceServerId: 'server-a' });
+        expect(storage.getState().machineListByServerId['server-a']?.find(machine => machine.id === 'm_scoped'))
+            .toMatchObject({ id: 'm_scoped', active: true, activeAt: 999 });
+        expect(storage.getState().machines.m_scoped).toBeUndefined();
     });
 });

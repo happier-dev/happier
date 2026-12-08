@@ -1,0 +1,46 @@
+import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+
+export const TEAM_BILLING_CHECKOUT_PATH = '/v1/teams/:teamId/billing/checkout';
+
+export const TeamBillingCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
+  url: z.url().check(z.startsWith('https://')),
+}));
+
+export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  teamId: z.string().check(z.minLength(1)),
+  requestId: z.string().check(z.minLength(1)),
+  decision: z.enum(['approve', 'reject']),
+}));
+
+export const TeamSeatRequestDecisionResultV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: z.string().check(z.minLength(1)),
+  status: z.enum(['pending_confirmation', 'confirmed', 'cancelled']),
+}));
+
+export type TeamSeatRequestDecisionInputV1 = z.infer<typeof TeamSeatRequestDecisionInputV1Schema>;
+export type TeamSeatRequestDecisionResultV1 = z.infer<typeof TeamSeatRequestDecisionResultV1Schema>;
+
+export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
+  freeSeats: z.int().check(z.minimum(0)),
+  paidSeats: z.int().check(z.minimum(0)),
+  activeMemberCount: z.int().check(z.minimum(0)),
+  activeGuestCount: z.int().check(z.minimum(0)),
+  monthlyPrice: z.nullable(z.strictObject({
+    amountMinor: z.int().check(z.minimum(0)),
+    currency: z.string().check(z.minLength(1)),
+  })),
+  checkoutAvailable: z.boolean(),
+  autoApproveSeats: z.boolean(),
+  pendingRequests: z.array(z.strictObject({
+    id: z.string().check(z.minLength(1)),
+    accountId: z.string().check(z.minLength(1)),
+    profile: AccountDisplayProfileV1Schema,
+    requestedRole: z.enum(['owner', 'admin', 'member']),
+    status: z.enum(['pending_approval', 'pending_confirmation']),
+    createdAt: z.string().check(z.iso.datetime({ offset: true })),
+  })),
+}));
+export type TeamSeatsV1 = z.infer<typeof TeamSeatsV1Schema>;

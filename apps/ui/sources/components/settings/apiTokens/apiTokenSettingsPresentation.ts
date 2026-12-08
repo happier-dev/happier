@@ -6,7 +6,7 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/mode
 import { t, type TranslationKeyNoParams } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import type { ApiTokenSettingsErrorCode } from './apiTokenSettingsController';
+import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 
 export type ApiTokenListPresentation = 'skeleton' | 'list' | 'listWithRetry' | 'empty' | 'emptyWithRetry' | 'error';
 
@@ -61,7 +61,7 @@ export function resolveApiTokenStatusLabel(presentation: Pick<ApiTokenRowPresent
 }
 
 export type ApiTokenRowPresentation = Readonly<{
-    token: AccountApiTokenSummaryV1;
+    token: ApiTokenSettingsToken;
     displayPrefix: string;
     status: 'active' | 'expiring' | 'expired';
     /** Set while `expiring`. */
@@ -91,8 +91,8 @@ export function buildApiTokenRowPresentation(params: Readonly<{
     };
 }
 
-export function resolveApiTokenOperationErrorMessageKey(error: ApiTokenSettingsErrorCode | null): TranslationKeyNoParams {
-    if (error === 'unsupported') return 'settingsApiTokens.encryption.unsupported';
+export function resolveApiTokenOperationErrorMessageKey(error: unknown): TranslationKeyNoParams {
+    if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryption.unsupported';
     if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.encryption.notReady';
     if (error === 'api_token_encryption_stale') return 'settingsApiTokens.encryption.stale';
     if (error === 'api_token_id_conflict') return 'settingsApiTokens.encryption.idConflict';
@@ -114,7 +114,7 @@ export type ApiTokenAccessSummaryPart =
     | Readonly<{ kind: 'allActions' }>
     | Readonly<{ kind: 'actions'; names: readonly string[]; more: number }>
     | Readonly<{ kind: 'automations'; name: string | null; count: number }>
-    | Readonly<{ kind: 'targets'; sessions: number; machines: number }>
+    | Readonly<{ kind: 'targets'; sessions: number; machines: number; environments: number }>
     | Readonly<{ kind: 'approve' }>
     | Readonly<{ kind: 'models'; name: string | null; count: number }>
     | Readonly<{ kind: 'websites'; host: string | null; count: number }>
@@ -159,7 +159,14 @@ export function buildApiTokenAccessSummaryParts(params: Readonly<{
             count: grant.automationIds.length,
         });
     }
-    if (grant.targets !== null) parts.push({ kind: 'targets', sessions: grant.targets.sessions.length, machines: grant.targets.machines.length });
+    if (grant.targets !== null) {
+        parts.push({
+            kind: 'targets',
+            sessions: grant.targets.sessions.length,
+            machines: grant.targets.machines.length,
+            environments: grant.targets.environments?.length ?? 0,
+        });
+    }
     if (grant.approve) parts.push({ kind: 'approve' });
     if (grant.models !== null) {
         parts.push({
@@ -202,6 +209,7 @@ export function formatApiTokenAccessSummaryPart(part: ApiTokenAccessSummaryPart)
         case 'targets': return [
             part.sessions > 0 ? t('settingsApiTokens.summary.sessions', { count: part.sessions }) : null,
             part.machines > 0 ? t('settingsApiTokens.summary.computers', { count: part.machines }) : null,
+            part.environments > 0 ? t('settingsApiTokens.summary.environments', { count: part.environments }) : null,
         ].filter((value): value is string => value !== null).join(' · ');
         case 'approve': return t('settingsApiTokens.summary.approve');
         case 'models': return part.name ?? t('settingsApiTokens.summary.models', { count: part.count });

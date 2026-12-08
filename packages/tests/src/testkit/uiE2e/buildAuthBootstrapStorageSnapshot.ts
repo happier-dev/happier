@@ -10,6 +10,7 @@ import type { AuthBootstrapStorageSnapshot } from './readLegacyAuthSecretFromLoc
 import {
     canonicalizeServerUrlForUiWeb,
     deriveUiServerIdFromUrl,
+    normalizeUiStorageScope,
     scopedUiStorageId,
     uniqueNonEmptyStrings,
 } from './uiWebStorageContract';
@@ -109,7 +110,8 @@ export function buildCredentialsAuthBootstrapStorageSnapshot(params: Readonly<{
         },
     });
 
-    const scoped = (key: string): string => scopedUiStorageId(key, params.storageScope);
+    const storageScope = normalizeUiStorageScope(params.storageScope);
+    const scoped = (key: string): string => scopedUiStorageId(key, storageScope);
     const scopedServerStateKey = `${scoped('server-profiles')}:server-state-v1`;
     const scopedAuthKey = scoped('auth_credentials');
     const credentialScopes = listCredentialScopeTokens({

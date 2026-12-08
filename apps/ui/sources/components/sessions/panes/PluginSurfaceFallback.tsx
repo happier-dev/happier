@@ -6,7 +6,13 @@ import { CollectionLoadingRows } from '@happier-dev/plugin-ui/components';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { PluginSurfacePageHeaderContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
+import { PluginAppPageEntryLoading } from '@/components/plugins/shared/PluginAppPageEntryLoading';
+import { usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { usePageSurfaceStateSize, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { Typography } from '@/constants/Typography';
+import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
+import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
 import {
     SurfaceStateCard,
     type SurfaceStateAction,
@@ -14,11 +20,14 @@ import {
 } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import {
+    isPluginSurfaceCauseOutsidePlugin,
     resolvePluginSurfaceStatePresentation,
     type PluginSurfacePresentationState,
     type PluginSurfaceStatePresentation,
 } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 type PluginSurfaceFallbackState = Extract<PluginSurfacePresentationState, 'loading' | 'unavailable'>;
 
@@ -46,6 +55,7 @@ export function projectPluginSurfaceFallbackFindText(
 
 /** Destination-shaped placeholder: enough list rows to read as the page that is coming. */
 const LOADING_SKELETON_ROWS = 4;
+const READING_LINE_GEOMETRY = Object.freeze({ insetStart: 0, insetEnd: 0, glyphColumn: 0, gap: 0 });
 
 /**
  * The one action-selection rule for every plugin surface state card. The
@@ -57,6 +67,8 @@ const LOADING_SKELETON_ROWS = 4;
  * - a configuration reason gets the route-owned management callback under the
  *   semantic label (Manage plugin / Update / Enable);
  * - an unclassified reason gets Retry only when the renderer offers one.
+ * - an Account acquisition refusal joins Sync's existing Availability queue
+ *   before retrying the optional renderer-local mount.
  *
  * At most one action is returned, so a card never competes with itself.
  */
@@ -66,6 +78,14 @@ export function resolvePluginSurfaceStateAction(input: Readonly<{
     manageAction?: SurfaceStateAction;
 }>): SurfaceStateAction | undefined {
     const semantic = input.recoveryAction;
+    if (semantic?.kind === 'retry' && semantic.retryTarget === 'accountAvailability') {
+        return { label: semantic.label, onPress: () => {
+            void getSyncSingleton().refreshPluginAccountAvailability()
+                .then(() => input.onRetry?.())
+                // The acquisition owner publishes the typed failed state.
+                .catch(() => {});
+        } };
+    }
     if (semantic === null) {
         return input.onRetry ? { label: t('common.retry'), onPress: input.onRetry } : undefined;
     }
@@ -79,10 +99,14 @@ export function resolvePluginSurfaceStateAction(input: Readonly<{
 
 export function PluginSurfaceFallback(props: Readonly<{
     testID: string;
+    /** A compact control is already inside its one pressable; keep cause copy, omit nested actions. */
+    statePresentation?: 'control';
     /** Factual host-owned phase; terminal unavailability remains the default. */
     state?: PluginSurfaceFallbackState;
     /** Raw host/runtime diagnostic; the shared presentation owner localizes it. */
     reasonCode?: string | null;
+    /** Content-free host cause, disclosed only in Details. */
+    diagnosticDetail?: string | null;
     /** Already-localized declaration text; never an untrusted runtime diagnostic. */
     reason?: string;
     /** Caller-owned plugin management route; shown only when management is the fix. */
@@ -106,9 +130,32 @@ export function PluginSurfaceFallback(props: Readonly<{
     // state (`PluginSurfaceInteractionBoundary`). Mounted content resets this to null.
     const pageIdentity = React.useContext(PluginSurfacePageHeaderContext);
     const pageHeader = pageIdentity?.header;
+    // A page route that loaded nothing is a page-level state: it takes the page step (and its failed scene).
+    const pageStateSize = usePageSurfaceStateSize();
+    // The placement this surface is mounted into: a line placement (a task's Notes) holds one reading line.
+    const placementSize = useSurfaceStateCardSize();
     const card = presentation.card;
     if (!card) {
         throw new Error('plugin_surface_unavailable_presentation_missing_card');
+    }
+    // The host's line about this body (a widget's Machine notice) and this failure are one failure, said once.
+    const hostNotice = useClaimedHostFailureNotice(card.kind !== 'loading', isPluginSurfaceCauseOutsidePlugin(props.reasonCode));
+    const inWidget = useSurfaceStateQuietActions();
+    const title = hostNotice?.sentence ?? card.title;
+    usePublishPluginSurfaceStateTitle(card.kind === 'loading' ? null : title);
+    const action = card.kind === 'loading' ? undefined : hostNotice && hostNotice.action !== undefined
+        ? hostNotice.action ?? undefined : resolvePluginSurfaceStateAction({
+            recoveryAction: presentation.recoveryAction, onRetry: props.onRetry, manageAction: props.action,
+        });
+    const commands = useCurrentUiContextLocalCommands(action ? [{ key: 'recovery', title: action.label,
+        invoke: action.onPress }] : [], { contextKey: props.testID, unbound: 'local' });
+    if (props.statePresentation === 'control') {
+        return <View>
+            <SurfaceStateCard testID={props.testID} size="line" kind={card.kind}
+                title={card.reason ?? card.title} accessibilitySemantics={card.accessibilitySemantics} />
+            {props.reasonCode ? <View testID={`${props.testID}-diagnostic-${props.reasonCode}`}
+                accessibilityElementsHidden importantForAccessibility="no-hide-descendants" /> : null}
+        </View>;
     }
     if (card.kind === 'loading') {
         const skeleton = (
@@ -116,31 +163,36 @@ export function PluginSurfaceFallback(props: Readonly<{
                 testID={props.testID}
                 accessibilityLabel={card.title}
                 diagnosticCode={presentation.diagnosticCode}
-                shape={pageIdentity?.loadingFrame === 'collection' ? 'collection' : 'list'}
+                shape={pageIdentity?.loadingFrame ?? (placementSize === 'line' ? 'line' : 'column')}
             />
         );
+        if (pageIdentity?.loadingFrame === 'collection-detail') {
+            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={pageIdentity.loadingHeader ?? pageHeader}>
+                {skeleton}
+            </PluginAppPageEntryLoading>;
+        }
         if (!pageHeader) return skeleton;
         // A Collection page fills its content area under its toolbar; every other page sits in the page column.
         return pageIdentity?.loadingFrame === 'collection'
             ? <View style={{ flex: 1 }}>{pageHeader}{skeleton}</View>
             : <PageFrame content="column" style={{ flex: 1 }}>{pageHeader}{skeleton}</PageFrame>;
     }
+    if (hostNotice?.replacement) return <>{pageHeader}{hostNotice.replacement}</>;
     return (
         <>
         {pageHeader}
         <SurfaceStateCard
             testID={props.testID}
-            kind={card.kind}
-            title={card.title}
-            titleContent={props.renderText?.('title', card.title)}
-            reason={props.reason ?? card.reason}
-            reasonContent={(props.reason ?? card.reason) ? props.renderText?.('reason', (props.reason ?? card.reason)!) : undefined}
+            replacesContent
+            kind={hostNotice ? 'unavailable' : card.kind}
+            size={hostNotice && !inWidget ? 'line' : pageHeader ? pageStateSize : undefined}
+            title={title}
+            titleContent={props.renderText?.('title', title)}
+            reason={hostNotice ? undefined : props.reason ?? card.reason}
+            reasonContent={!hostNotice && (props.reason ?? card.reason) ? props.renderText?.('reason', (props.reason ?? card.reason)!) : undefined}
             diagnosticCode={presentation.diagnosticCode}
-            action={resolvePluginSurfaceStateAction({
-                recoveryAction: presentation.recoveryAction,
-                onRetry: props.onRetry,
-                manageAction: props.action,
-            })}
+            diagnosticDetail={props.diagnosticDetail}
+            action={action ? { ...action, onPress: () => { void commands.invoke('recovery'); } } : undefined}
             accessibilitySemantics={props.accessibilitySemantics ?? card.accessibilitySemantics}
         />
         </>
@@ -151,22 +203,39 @@ export function PluginSurfaceFallback(props: Readonly<{
  * Loading is not a problem to explain: the placeholder takes the shape of the
  * list the plugin page will draw, with no copy and no action, and is announced
  * once as a busy region. Its reason stays on the testID marker for QA only.
+ * In a line placement it is the one reading line the loaded surface draws there,
+ * so nothing below it moves when the surface lands (delta check 38).
  */
 function PluginSurfaceLoadingSkeleton(props: Readonly<{
     testID: string;
     accessibilityLabel: string;
     diagnosticCode: string | null;
-    /** `collection`: the rows of the Collection page that is coming, in its table frame; `list`: a generic list. */
-    shape: 'list' | 'collection';
+    shape: 'column' | 'collection' | 'collection-detail' | 'line';
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const reducedMotion = useReducedMotionPreference();
+    const readingLine = Typography.variant('reading').lineHeight;
     return (
-        <View testID={props.testID} style={{ flex: 1, paddingTop: props.shape === 'collection' ? 0 : pluginTheme.spacing.small }}>
-            {props.shape === 'collection' ? (
+        <View testID={props.testID} style={props.shape === 'line' ? undefined
+            : { flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0 }}>
+            {props.shape === 'line' ? (
+                <HappierSkeletonRows
+                    testID={`${props.testID}-loading-skeleton`}
+                    rows={1}
+                    lines={1}
+                    rowHeight={readingLine}
+                    lineHeights={[readingLine]}
+                    // The line stands on the placement's own text edge: no glyph, no row inset.
+                    geometry={READING_LINE_GEOMETRY}
+                    theme={pluginTheme}
+                    accessibilityLabel={props.accessibilityLabel}
+                    reducedMotion={reducedMotion}
+                />
+            ) : props.shape !== 'column' ? (
                 <CollectionLoadingRows
                     testID={`${props.testID}-loading-skeleton`}
+                    rowGeometry={props.shape === 'collection-detail' ? 'list' : 'table'}
                     theme={pluginTheme}
                     accessibilityLabel={props.accessibilityLabel}
                     reducedMotion={reducedMotion}
