@@ -1,7 +1,8 @@
 import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from '@happier-dev/databases/postgresql';
+import { mysqlGrantDatabaseName, quoteMysqlIdentifier } from '@happier-dev/databases/mysql';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OwnServerDataQueryNative } from './dataQueryNative';
-import { assertOwnServerDataQuerySupportedEngine, ownServerReadOnlyRoleGuardSql, ownServerWriteRoleGuardSql, type OwnServerDataEngine } from './dataRoleGuard';
+import { assertOwnServerDataQuerySupportedEngine, ownServerMysqlWriteRolePrivileges, ownServerReadOnlyRoleGuardSql, ownServerWriteRoleGuardSql, type OwnServerDataEngine } from './dataRoleGuard';
 import { postgresqlWriteRoleGuardSql } from '@happier-dev/deployment-protocol';
 
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
@@ -205,7 +206,7 @@ COMMIT;
     if (ready.exitCode !== 0 || ready.stdoutTruncated || ready.stdout.trim() !== '1') return refuse('write_role_unavailable');
 }
 
-/** MySQL `happier_rw`: DML and SHOW VIEW on the selected database only, created locked and
+/** MySQL `happier_rw`: DML and bounded DDL on the selected database only, created locked and
  * unlocked only after the shared guard proves that is all it holds (account DDL is not transactional). */
 async function bootstrapMysqlWriteRole(input: Readonly<{ engine: 'mysql'; database: string; port?: number; password: string;
     signal: AbortSignal }>, native: OwnServerDataQueryNative): Promise<void> {
@@ -219,13 +220,14 @@ async function bootstrapMysqlWriteRole(input: Readonly<{ engine: 'mysql'; databa
         return result.stdout.trim();
     };
     const account = "'happier_rw'@'127.0.0.1'";
-    const verifyRole = async () => {
-        const authorized = await run(`${ownServerWriteRoleGuardSql('mysql', { database: input.database })}\nSELECT @happier_query_authorized;`);
+    const [exists, partialRevokes] = (await run(`SELECT IF(EXISTS(SELECT 1 FROM mysql.user WHERE User='happier_rw' AND Host='127.0.0.1'),'exists','absent'), @@GLOBAL.partial_revokes;`)).split('\t');
+    if ((exists !== 'exists' && exists !== 'absent') || (partialRevokes !== '0' && partialRevokes !== '1')) return refuse('write_role_unavailable');
+    const grantDatabase = mysqlGrantDatabaseName(input.database, partialRevokes === '1');
+    const verifyRole = async (beforeGrant?: true) => {
+        const authorized = await run(`${ownServerWriteRoleGuardSql('mysql', { database: grantDatabase, beforeGrant })}\nSELECT @happier_query_authorized;`);
         if (authorized !== '1') return refuse('write_role_unavailable');
     };
-    const exists = await run(`SELECT IF(EXISTS(SELECT 1 FROM mysql.user WHERE User='happier_rw' AND Host='127.0.0.1'),'exists','absent');`);
-    if (exists !== 'exists' && exists !== 'absent') return refuse('write_role_unavailable');
-    if (exists === 'exists') await verifyRole();
+    if (exists === 'exists') await verifyRole(true);
     // QUOTE owns the engine's password literal; no caller value is SQL syntax.
     await run(`SET SESSION sql_mode='';
 SET @role_password=CONVERT(FROM_BASE64('${Buffer.from(input.password).toString('base64')}') USING utf8mb4);
@@ -233,7 +235,7 @@ SET @role_statement=CONCAT('${exists === 'exists' ? 'ALTER' : 'CREATE'} USER ${a
 PREPARE happier_role_setup FROM @role_statement;
 EXECUTE happier_role_setup;
 DEALLOCATE PREPARE happier_role_setup;
-${exists === 'absent' ? `GRANT SELECT, INSERT, UPDATE, DELETE, SHOW VIEW ON ${mysqlIdentifier(input.database)}.* TO ${account};` : ''}
+GRANT ${ownServerMysqlWriteRolePrivileges.join(', ')} ON ${quoteMysqlIdentifier(grantDatabase)}.* TO ${account};
 `);
     if (exists === 'absent') {
         await verifyRole();

@@ -24,18 +24,22 @@ export function ownServerReadOnlyRoleGuardSql(engine: 'postgresql' | 'mysql',
         database: options.database, privileges: ['SELECT', 'SHOW VIEW'] });
 }
 
-/** The bounded writer `happier_rw` (P3 R14): DML on the selected database only, nothing server-wide. */
-export function ownServerWriteRoleGuardSql(engine: 'postgresql' | 'mysql', options: Readonly<{ database?: string }> = {}): string {
+export const ownServerMysqlWriteRolePrivileges = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'SHOW VIEW',
+    'CREATE', 'ALTER', 'DROP', 'INDEX', 'REFERENCES'] as const;
+
+/** P3 R14 bounds DML and DDL to the exact app database. */
+export function ownServerWriteRoleGuardSql(engine: 'postgresql' | 'mysql',
+    options: Readonly<{ database?: string; beforeGrant?: true }> = {}): string {
     if (engine === 'postgresql') return postgresqlWriteRoleGuardSql;
     return ownServerMysqlRoleGuardSql({ user: 'happier_rw', grantee: "'happier_rw'@'127.0.0.1'", database: options.database,
-        privileges: ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'SHOW VIEW'] });
+        privileges: ownServerMysqlWriteRolePrivileges, beforeGrant: options.beforeGrant });
 }
 
 /** One MySQL account check for both dedicated logins: exactly `privileges` on the selected database, nothing else. */
 function ownServerMysqlRoleGuardSql(options: Readonly<{ user: 'happier_ro' | 'happier_rw'; grantee: string; database?: string;
-    privileges: readonly string[] }>): string {
+    privileges: readonly string[]; beforeGrant?: true }>): string {
     const grantee = ownServerMysqlNativeTextLiteral(options.grantee);
-    const database = options.database ? ownServerMysqlNativeTextLiteral(options.database) : 'DATABASE()';
+    const database = `CAST(${options.database ? ownServerMysqlNativeTextLiteral(options.database) : 'DATABASE()'} AS BINARY)`;
     const user = options.user;
     const privileges = options.privileges.map(privilege => `'${privilege}'`).join(', ');
     const roles = `NOT EXISTS (SELECT 1 FROM mysql.role_edges WHERE TO_USER = '${user}' AND TO_HOST = '127.0.0.1')\n`
@@ -49,9 +53,9 @@ function ownServerMysqlRoleGuardSql(options: Readonly<{ user: 'happier_ro' | 'ha
   AND NOT EXISTS (SELECT 1 FROM information_schema.USER_PRIVILEGES
     WHERE GRANTEE = ${grantee} AND (PRIVILEGE_TYPE <> 'USAGE' OR IS_GRANTABLE <> 'NO'))
   AND NOT EXISTS (SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ${grantee}
-    AND (TABLE_SCHEMA <> ${database} OR PRIVILEGE_TYPE NOT IN (${privileges}) OR IS_GRANTABLE <> 'NO'))
-  AND (SELECT COUNT(DISTINCT PRIVILEGE_TYPE) FROM information_schema.SCHEMA_PRIVILEGES
-    WHERE GRANTEE = ${grantee} AND TABLE_SCHEMA = ${database} AND PRIVILEGE_TYPE IN (${privileges})) = ${options.privileges.length}
+    AND (CAST(TABLE_SCHEMA AS BINARY) <> ${database} OR PRIVILEGE_TYPE NOT IN (${privileges}) OR IS_GRANTABLE <> 'NO'))
+  ${options.beforeGrant ? '' : `AND (SELECT COUNT(DISTINCT PRIVILEGE_TYPE) FROM information_schema.SCHEMA_PRIVILEGES
+    WHERE GRANTEE = ${grantee} AND CAST(TABLE_SCHEMA AS BINARY) = ${database} AND PRIVILEGE_TYPE IN (${privileges})) = ${options.privileges.length}`}
   AND NOT EXISTS (SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = ${grantee})
   AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ${grantee})
 );`;

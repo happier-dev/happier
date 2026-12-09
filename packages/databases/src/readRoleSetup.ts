@@ -1,7 +1,7 @@
 import { createHash, createHmac, pbkdf2, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DatabaseFailureCauseV1 } from '@happier-dev/plugin-sdk/database';
-import { quoteMysqlIdentifier } from './mysql/operations.js';
+import { mysqlGrantDatabaseName, quoteMysqlIdentifier } from './mysql/operations.js';
 import { quotePostgresqlIdentifier } from './postgresql/identifiers.js';
 
 export type DatabaseReadRolePlan = Readonly<{
@@ -67,7 +67,7 @@ export function mysqlReadRoleAccount(role: string): string {
 }
 
 export function mysqlReadRoleDatabase(database: string, partialRevokes: boolean): string {
-    return quoteMysqlIdentifier(partialRevokes ? database : database.replace(/[\\_%]/gu, '\\$&'));
+    return quoteMysqlIdentifier(mysqlGrantDatabaseName(database, partialRevokes));
 }
 
 export function planDatabaseReadRoleSetup(input: PlanInput): DatabaseReadRolePlan {

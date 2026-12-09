@@ -1505,10 +1505,11 @@ for an eligible non-superuser database owner, bootstrap
 configures a `NOINHERIT` login and the write transaction sets the owner role
 locally. With a superuser owner, bootstrap grants access to existing relations
 and sequences and sets default privileges for future objects owned by that
-owner. On MySQL, bootstrap grants `SELECT`, `INSERT`, `UPDATE`, `DELETE`, and
-`SHOW VIEW` on the selected database. A new login is unlocked after its grants
-pass the write-role check. Once setup succeeds, the person can retry the staged
-changes.
+owner. On MySQL, bootstrap grants `SELECT`, `INSERT`, `UPDATE`, `DELETE`,
+`SHOW VIEW`, `CREATE`, `ALTER`, `DROP`, `INDEX`, and `REFERENCES` on the exact
+app database. The login has no global, user-administration, or host privileges.
+A new login is unlocked after its grants pass the write-role check. Once setup
+succeeds, the person can retry the staged changes.
 
 A controller can dispatch that reviewed setup to the serving Machine through
 the existing signed deployment child. The exact admitted proof and executor's

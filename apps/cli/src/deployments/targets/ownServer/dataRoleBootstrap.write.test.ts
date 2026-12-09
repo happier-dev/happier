@@ -75,7 +75,8 @@ describe('native MySQL write-role bootstrap (P3 R14)', () => {
                     { input: request.stdin, encoding: 'utf8' });
                 return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr, stdoutTruncated: false };
             } };
-            await mysql.execute('CREATE TABLE native_fixture.items(id INT PRIMARY KEY, note TEXT); INSERT INTO native_fixture.items VALUES (1, NULL)');
+            await mysql.execute('CREATE TABLE native_fixture.items(id INT PRIMARY KEY, note TEXT); INSERT INTO native_fixture.items VALUES (1, NULL); '
+                + 'CREATE DATABASE nativeXfixture; CREATE TABLE nativeXfixture.items(id INT PRIMARY KEY)');
             const input = { engine: 'mysql' as const, database: 'native_fixture', password: 'write-password', signal: new AbortController().signal };
             await bootstrapOwnServerWriteDataRoleForHost(input, native);
             const writer = (sql: string) => spawnSync(docker, ['exec', '--env', 'MYSQL_PWD=write-password', mysql.name, 'mysql',
@@ -84,7 +85,11 @@ describe('native MySQL write-role bootstrap (P3 R14)', () => {
             // G1: the writer commits a row.
             expect(writer("UPDATE items SET note = 'written' WHERE id = 1; SELECT note FROM items WHERE id = 1").stdout.trim()).toBe('written');
             expect(writer("CREATE USER 'escalated'@'%'").status).not.toBe(0);
-            expect(writer('CREATE TABLE unwanted(id INT)').status).not.toBe(0);
+            const ddl = writer('CREATE TABLE related(id INT PRIMARY KEY, item_id INT, FOREIGN KEY (item_id) REFERENCES items(id)); '
+                + 'ALTER TABLE related ADD COLUMN note VARCHAR(40); CREATE INDEX related_note ON related(note); DROP TABLE related');
+            expect(ddl.status, ddl.stderr).toBe(0);
+            expect(writer('SELECT id FROM nativeXfixture.items').status).not.toBe(0);
+            expect(writer('CREATE TABLE nativeXfixture.unwanted(id INT)').status).not.toBe(0);
             expect((await mysql.execute("SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = \"'happier_rw'@'127.0.0.1'\"")).stdout.trim()).toBe('USAGE');
             await mysql.execute("GRANT FILE ON *.* TO 'happier_rw'@'127.0.0.1'");
             await expect(bootstrapOwnServerWriteDataRoleForHost({ ...input, password: 'replacement' }, native))

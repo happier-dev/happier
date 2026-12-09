@@ -59,6 +59,9 @@ function fieldType(field: MysqlNativeField): DatabaseSemanticTypeV1 {
     return mysqlSemanticType(wireTypes[field.columnType] ?? '');
 }
 export function quoteMysqlIdentifier(value: string): string { return `\`${value.replaceAll('`', '``')}\``; }
+export function mysqlGrantDatabaseName(database: string, partialRevokes: boolean): string {
+    return partialRevokes ? database : database.replace(/[\\_%]/gu, '\\$&');
+}
 function qualified(relation: DatabaseRelationV1): string { return `${quoteMysqlIdentifier(relation.schema)}.${quoteMysqlIdentifier(relation.name)}`; }
 export function mysqlParameter(value: DatabaseValueV1): string | number | boolean | Buffer | null {
     switch (value.type) {
