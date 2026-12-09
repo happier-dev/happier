@@ -19,7 +19,7 @@ import type { PluginAccountStorageScope } from '../storage.js';
 import type { TargetedContributionsService } from '../services/targetedContributions.js';
 import type { Disposable } from '../lifecycle.js';
 import type { ScopedSettingsService } from '../services/core.js';
-import type { DecideCanvasEditProposalService } from '../services/index.js';
+import type { DecideCanvasEditProposalService, GrowthPlacementService } from '../services/index.js';
 import type { HttpService } from '../services/io.js';
 import type { MachineConnectorSecretsService, SecretsService } from '../secrets.js';
 import type { ConnectedAccountsService } from '../connectedAccounts.js';
@@ -116,7 +116,7 @@ export type PluginAccountActionContext = Readonly<{
         /** Host HTTP with credential-scoped redirects and invocation cancellation. */
         http: HttpService;
         /** Home-owned placement and placed GSC rows for the admitted Account. */
-        growthPlacement?: import('../services/index.js').GrowthPlacementService;
+        growthPlacement?: GrowthPlacementService;
         /** Selected Account Saved Secret custody; native-only material remains unavailable. */
         secrets: SecretsService;
         /** Exact purpose-bound Account materialization; no native credential fallback. */

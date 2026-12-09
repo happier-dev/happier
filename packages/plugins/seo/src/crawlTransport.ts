@@ -3,9 +3,9 @@ import type { LookupAddress } from 'node:dns';
 import http, { type IncomingMessage } from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
-import { isGloballyRoutableAddress, parseIpAddress } from '@happier-dev/cli-common/net/addressPolicy';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import { isPublicOutboundIpAddress } from '@happier-dev/plugin-sdk/http/outbound-address';
 
 export type CrawlLookup = (hostname: string) => Promise<readonly LookupAddress[]>;
 type CrawlConnection = Readonly<{ hostname: string; addresses: readonly LookupAddress[]; startedAt: number }>;
@@ -19,10 +19,7 @@ export async function publicCrawlConnection(
     if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) throw deny();
     const family = isIP(hostname);
     const addresses = family ? [{ address: hostname, family }] : await lookup(hostname);
-    if (addresses.length === 0 || !addresses.every(({ address, family }) => {
-        const facts = parseIpAddress(address);
-        return facts?.version === family && isGloballyRoutableAddress(facts);
-    })) throw deny();
+    if (addresses.length === 0 || !addresses.every(isPublicOutboundIpAddress)) throw deny();
     return { hostname, addresses, startedAt };
 }
 

@@ -750,6 +750,28 @@
       "availabilityDisposition": "preview"
     },
     {
+      "manifestFamily": "mediaSource",
+      "pluginApiRegistrationFamily": null,
+      "registrationHost": null,
+      "definePluginAuthorKey": "mediaSource",
+      "definePluginInputShape": "descriptor",
+      "definePluginClassification": "descriptor-only",
+      "authorEntrypoint": ".",
+      "realm": "any",
+      "lifecycle": [
+        "declared",
+        "normalized",
+        "projected",
+        "bound",
+        "active",
+        "unavailable",
+        "invalid"
+      ],
+      "catalogDisposition": "retained",
+      "producer": "packages/protocol/src/plugins/contributions/catalog.ts#mediaSource",
+      "availabilityDisposition": "available"
+    },
+    {
       "manifestFamily": "notificationChannels",
       "pluginApiRegistrationFamily": "notifications",
       "registrationHost": "daemon",
@@ -1820,6 +1842,9 @@
       "realms": [
         "any"
       ],
+      "accountInvocation": {
+        "members": "all"
+      },
       "producer": "src/services/index.ts",
       "lifecycle": "invocation-scoped",
       "availabilityDisposition": "available"
@@ -2401,6 +2426,14 @@
       "sourceModule": "src/http/index.ts",
       "realm": "any",
       "producer": "src/http/index.ts",
+      "lifecycle": "published",
+      "availabilityDisposition": "available"
+    },
+    {
+      "specifier": "./http/outbound-address",
+      "sourceModule": "src/http/outbound-address/index.ts",
+      "realm": "daemon",
+      "producer": "src/http/outbound-address/index.ts",
       "lifecycle": "published",
       "availabilityDisposition": "available"
     },

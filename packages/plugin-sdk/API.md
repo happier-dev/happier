@@ -2509,6 +2509,7 @@
 | `./http` | `isPermanentRequestError` | value | any |
 | `./http` | `isPermanentRequestStatus` | value | any |
 | `./http` | `readHttpStatus` | value | any |
+| `./http/outbound-address` | `isPublicOutboundIpAddress` | value | daemon |
 | `./interactions` | `ApprovalInteractionOptions` | type | any |
 | `./interactions` | `ApprovalQueueListItem` | type | any |
 | `./interactions` | `ApprovalQueueQuery` | type | any |

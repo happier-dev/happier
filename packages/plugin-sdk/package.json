@@ -148,6 +148,11 @@
       "types": "./dist/http/index.d.ts",
       "default": "./dist/http/index.js"
     },
+    "./http/outbound-address": {
+      "happier-source": "./src/http/outbound-address/index.ts",
+      "types": "./dist/http/outbound-address/index.d.ts",
+      "default": "./dist/http/outbound-address/index.js"
+    },
     "./interactions": {
       "happier-source": "./src/interactions/index.ts",
       "types": "./dist/interactions/index.d.ts",
