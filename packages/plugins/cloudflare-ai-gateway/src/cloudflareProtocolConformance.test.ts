@@ -30,6 +30,33 @@ const model = { id: 'gpt-5.1', name: 'Manual native OpenAI model' };
 const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/openai';
 const policies = { 'cf-aig-collect-log': 'false', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true' };
 const source = () => ProviderContributionV1Schema.parse(declaration);
+const requestHandling = {
+  'cf-aig-request-timeout': '5000',
+  'cf-aig-max-attempts': '3',
+  'cf-aig-retry-delay': '1000',
+  'cf-aig-backoff': 'exponential',
+};
+
+it.each([
+  ['cloudflare-ai-gateway', 'cloudflare-anthropic', 'anthropic'],
+  ['cloudflare-ai-gateway', 'cloudflare-responses', 'openai'],
+  ['cloudflare-ai-gateway-openrouter', 'cloudflare-openrouter-chat', 'openrouter'],
+])('exposes native request handling on %s/%s', (providerId, endpointId, vendor) => {
+  const provider = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === providerId));
+  const endpoint = provider.endpointTemplates.find(row => row.id === endpointId);
+  if (!endpoint) throw new Error('Expected the Cloudflare provider-native endpoint');
+  const providerUrl = `https://gateway.ai.cloudflare.com/v1/account/gateway/${vendor}`;
+  for (const header of Object.keys(requestHandling)) {
+    expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
+    expect(endpoint.publicHeaders?.[header]).toBeUndefined();
+  }
+  const nativeConnection = ProviderConnectionV1Schema.parse({ ...connection(),
+    source: { kind: 'contribution', contributionKey: `${CLOUDFLARE_MANIFEST.id}/${providerId}` },
+    endpointOverrides: [{ endpointTemplateId: endpointId, baseUrl: providerUrl, publicHeaders: requestHandling }],
+  });
+  expect(resolveEffectiveProviderEndpointV1({ connection: nativeConnection, template: endpoint }))
+    .toMatchObject({ baseUrl: providerUrl, ready: true, publicHeaders: { ...policies, ...requestHandling } });
+});
 
 it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the account bearer and gateway routing controls for %s', protocol => {
   const providerId = protocol === 'openai-chat' ? 'cloudflare-ai-gateway' : 'cloudflare-ai-gateway-account';
@@ -41,10 +68,7 @@ it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the acc
     'cf-aig-allowed-providers': 'google-vertex-ai,anthropic',
     'cf-aig-provider-order': 'google-vertex-ai',
     'cf-aig-provider-sort': 'price',
-    'cf-aig-request-timeout': '5000',
-    'cf-aig-max-attempts': '3',
-    'cf-aig-retry-delay': '1000',
-    'cf-aig-backoff': 'exponential',
+    ...requestHandling,
   };
   const headers = { 'cf-aig-gateway-id': 'gateway', ...routing };
   for (const header of Object.keys(routing)) expect(endpoint.publicHeaderHints?.[header]).toBeDefined();

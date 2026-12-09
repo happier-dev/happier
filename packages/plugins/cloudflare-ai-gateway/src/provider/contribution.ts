@@ -11,6 +11,13 @@ const publicHeaderHints = {
   'cf-aig-no-wholesale': 'True prevents third-party prepaid credit fallback.',
   'cf-aig-skip-cache': 'True bypasses response caching; upstream prompt caching is separate.',
 };
+const requestHandlingHeaderHints = {
+  'cf-aig-request-timeout': 'Request timeout in milliseconds.',
+  'cf-aig-max-attempts': 'Total attempts, up to 5.',
+  'cf-aig-retry-delay': 'Delay between attempts in milliseconds, up to 60000.',
+  'cf-aig-backoff': 'Delay strategy: constant, linear, or exponential.',
+};
+const nativeHeaderHints = { ...publicHeaderHints, ...requestHandlingHeaderHints };
 const autoRouterHeaderHints = {
   'cf-aig-allowed-models': 'Limit routing to comma-separated model IDs or patterns.',
   'cf-aig-allowed-providers': 'Limit routing to comma-separated provider IDs.',
@@ -29,10 +36,7 @@ const accountGatewayHeaders = {
     'cf-aig-gateway-id': 'Select the Cloudflare gateway for account requests.',
     'cf-aig-provider-order': 'Try these comma-separated provider IDs first, in order.',
     'cf-aig-provider-sort': 'Set to price to try remaining providers from lowest to highest token price.',
-    'cf-aig-request-timeout': 'Request timeout in milliseconds.',
-    'cf-aig-max-attempts': 'Total attempts, up to 5.',
-    'cf-aig-retry-delay': 'Delay between attempts in milliseconds, up to 60000.',
-    'cf-aig-backoff': 'Delay strategy: constant, linear, or exponential.',
+    ...requestHandlingHeaderHints,
   },
 };
 const accountBearer = { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } as const;
@@ -56,7 +60,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
     },
     modelIdPattern: '^claude-[^/\\s]+$',
     publicHeaders,
-    publicHeaderHints,
+    publicHeaderHints: nativeHeaderHints,
     capabilities: {
       streaming: 'supported',
       toolRoundTrips: 'unknown',
@@ -73,7 +77,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
     },
     modelIdPattern: '^(?!claude-)[^/\\s]+$',
     publicHeaders,
-    publicHeaderHints,
+    publicHeaderHints: nativeHeaderHints,
     capabilities: {
       streaming: 'supported',
       toolRoundTrips: 'unknown',
@@ -237,7 +241,7 @@ export const CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION = {
     },
     modelIdPattern: '^[^/\\s]+/[^\\s]+$',
     publicHeaders,
-    publicHeaderHints,
+    publicHeaderHints: nativeHeaderHints,
     capabilities: {
       streaming: 'supported',
       toolRoundTrips: 'unknown',

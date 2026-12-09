@@ -90,9 +90,10 @@ For account Chat, Responses and Messages, use the public header editor to set
 The allowlist restricts which providers can serve a model. Order and price
 change the preference among eligible providers. [Cloudflare multi-provider routing](https://developers.cloudflare.com/ai-gateway/features/routing/multi-provider-routing/)
 
-To configure how the gateway handles an account request, set `cf-aig-request-timeout`,
-`cf-aig-max-attempts`, `cf-aig-retry-delay`, or `cf-aig-backoff` in the same editor.
-Cloudflare applies the settings you supply. [Cloudflare per-request configuration](https://developers.cloudflare.com/ai-gateway/usage/rest-api/#per-request-configuration)
+To configure how the gateway handles a request, set `cf-aig-request-timeout`,
+`cf-aig-max-attempts`, `cf-aig-retry-delay`, or `cf-aig-backoff` in the public
+header editor. These options are available on account routes and on the native
+Anthropic, OpenAI Responses and OpenRouter routes. [Cloudflare request handling](https://developers.cloudflare.com/ai-gateway/configuration/request-handling/)
 
 ## Configure account Responses and Messages
 
