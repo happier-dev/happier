@@ -1,10 +1,10 @@
 import { renderHelpPage } from '@happier-dev/cli-common/output';
-import { filterRelayAccessProviderDescriptors } from '@happier-dev/cli-common/relayAccess/catalog';
+import { filterRelayAccessProviderDescriptors, type RelayAccessProviderDescriptor } from '@happier-dev/cli-common/relayAccess/catalog';
 import type { FeatureId } from '@happier-dev/protocol';
 
 type FeatureEnabled = (featureId: FeatureId) => boolean;
 
-export function readAvailableRelayAccessDescriptors(isEnabled: FeatureEnabled) {
+export function readAvailableRelayAccessDescriptors(isEnabled: FeatureEnabled): readonly RelayAccessProviderDescriptor[] {
     return filterRelayAccessProviderDescriptors({
         allowTailscale: isEnabled('setup.relayAccess.allowTailscale'),
         allowCloudflareTunnel: isEnabled('setup.relayAccess.allowCloudflareTunnel'),
