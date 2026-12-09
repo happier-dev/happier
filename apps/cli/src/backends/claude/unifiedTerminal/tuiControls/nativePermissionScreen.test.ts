@@ -153,6 +153,10 @@ describe('native Claude permission presentation', () => {
         // Claude Code 2.1.336 at 80 columns, on the one-time and session-wide approval rows.
         ['Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt', 0],
         ['Esc to cancel · ctrl+x r to report unwanted prompt', 1],
+        // Claude Code 2.1.339 at 136 and 52 columns, as focus changes.
+        ['Tab to amend · ctrl+x r to report unwanted prompt · Esc to cancel', 0],
+        ['ctrl+x r to report unwanted prompt · Esc to cancel', 1],
+        ['Tab to amend · Esc to cancel', 2],
     ] as const)('preserves wrapped native file-permission choices with footer %s', (footer, focusedIndex) => {
         const write = [
             '  39 +35. Placeholder line thirty-five.', '╌╌╌╌╌╌╌╌╌╌╌╌',
@@ -160,7 +164,8 @@ describe('native Claude permission presentation', () => {
             focusedIndex === 0 ? ' ❯ 1. Yes' : '   1. Yes',
             `${focusedIndex === 1 ? ' ❯' : '  '} 2. Yes, and always allow access to`,
             '      /tmp/write-approval-probe/outside for this session',
-            '      (shift+tab)', '   3. No', ' ↑ 66 more lines', ` ${footer}`,
+            '      (shift+tab)', focusedIndex === 2 ? ' ❯ 3. No' : '   3. No',
+            ' ↑ 66 more lines', ` ${footer}`,
         ].join('\n');
         expect(parseClaudeNativePermissionScreen(write)).toMatchObject({
             kind: 'tool',
@@ -168,7 +173,7 @@ describe('native Claude permission presentation', () => {
             options: [
                 { label: 'Yes', focused: focusedIndex === 0 },
                 { label: 'Yes, and always allow access to /tmp/write-approval-probe/outside for this session (shift+tab)', focused: focusedIndex === 1 },
-                { label: 'No', focused: false },
+                { label: 'No', focused: focusedIndex === 2 },
             ],
         });
     });
