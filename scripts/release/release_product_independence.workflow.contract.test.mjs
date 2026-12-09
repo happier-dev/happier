@@ -1,4 +1,4 @@
-import { evaluate as evaluateCondition } from './releaseConditionsTestkit.mjs';
+import { evaluate as evaluateCondition, createAdmittedDevPlan } from './releaseConditionsTestkit.mjs';
 import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
 const evaluate = (expression, needs, environment = 'preview') => evaluateCondition(expression, { dry_run: false, resume_run_id: '', environment }, needs);
+
 
 test('one shared verification preserves each product promotion despite sibling failures', () => {
   for (const [product, publisher] of [['server', 'server_runtime'], ['ui_web', 'ui_web'], ['cli', 'cli_binaries'], ['stack', 'hstack_binaries']]) {
@@ -82,7 +83,11 @@ test('web deployment requires its signed candidate while unrelated products may 
 test('dev publishes each verified sibling with dev references and no standard side effects', () => {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
   needs.plan.result = 'success';
-  needs.plan.outputs.value = JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', ui_mobile_requested: 'true', ui_desktop_requested: 'true', deploy_ui_requested: 'true', deploy_server_requested: 'true', deploy_website_requested: 'true', deploy_docs_requested: 'true', deploy_ui_expo_action: 'full', deploy_ui_desktop_mode: 'build_and_publish' });
+  const plan = createAdmittedDevPlan();
+  for (const key of ['deploy_ui_requested', 'deploy_server_requested', 'deploy_website_requested', 'deploy_docs_requested', 'deploy_ui_web', 'publish_homebrew_tap_needed']) assert.equal(plan[key], 'false', `${key} is decided by the planner`);
+  assert.equal(plan.deploy_ui_expo_action, 'none');
+  assert.equal(plan.deploy_ui_desktop_mode, 'none');
+  needs.plan.outputs.value = JSON.stringify(plan);
   const inputs = { dry_run: false, environment: 'dev', shared_desktop_prepared: false, shared_dev_mobile_prepared: false };
   for (const [product, publisher] of [['cli', 'cli_binaries'], ['stack', 'hstack_binaries'], ['server', 'server_runtime'], ['ui_web', 'ui_web']]) {
     needs[`publish_${publisher}`] = { result: 'success', outputs: { version: '1.2.3-dev.4' } };
@@ -109,4 +114,41 @@ test('dev publishes each verified sibling with dev references and no standard si
   assert.equal(workflow.jobs.publish_ui_desktop.with.environment, 'dev');
   assert.ok(workflow.jobs.release_verify.needs.includes('publish_ui_mobile'));
   assert.ok(workflow.jobs.release_verify.needs.includes('publish_ui_desktop'));
+});
+
+
+test('dev desktop requires its preparation and verified CLI while standard finalization overlaps verification', () => {
+  const desktop = workflow.jobs.publish_ui_desktop;
+  const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
+  needs.plan = { result: 'success', outputs: { value: JSON.stringify(createAdmittedDevPlan()) } };
+  needs.prepare_ui.result = 'skipped';
+  needs.publish_cli_binaries = { result: 'success', outputs: { version: '1.2.3-dev.4' } };
+  needs.verify_candidates.outputs.cli_verified = 'true';
+  const inputs = { environment: 'dev', dry_run: false, shared_desktop_prepared: true };
+  assert.equal(evaluateCondition(desktop.if, inputs, needs), true, 'dev desktop survives unrelated artifact failures after its CLI verifies');
+  assert.equal(desktop.with.publish_release, true, 'dev finalization publishes its own desktop release');
+  assert.equal(desktop.with.use_prepared, true);
+  assert.equal(evaluateCondition(desktop.with.candidate_cli_version, inputs, needs), '1.2.3-dev.4');
+  for (const [label, change, undo] of [
+    ['unsigned preparation failed', () => inputs.shared_desktop_prepared = false, () => inputs.shared_desktop_prepared = true],
+    ['CLI publication failed', () => needs.publish_cli_binaries.result = 'failure', () => needs.publish_cli_binaries.result = 'success'],
+    ['CLI identity or signature failed', () => needs.verify_candidates.outputs.cli_verified = 'false', () => needs.verify_candidates.outputs.cli_verified = 'true'],
+    ['source admission failed', () => needs.plan.result = 'failure', () => needs.plan.result = 'success'],
+    ['dry run', () => inputs.dry_run = true, () => inputs.dry_run = false],
+  ]) {
+    change(); assert.equal(evaluateCondition(desktop.if, inputs, needs), false, label); undo();
+  }
+  needs.plan.outputs.value = JSON.stringify({ resume_desktop_complete: 'true' });
+  assert.equal(evaluateCondition(desktop.if, inputs, needs), false, 'completed dev desktop is not republished');
+  inputs.environment = 'production';
+  inputs.shared_desktop_prepared = false;
+  needs.plan.outputs.value = JSON.stringify({ deploy_ui_desktop_mode: 'build_and_publish', publish_cli_binaries_needed: 'true' });
+  needs.prepare_ui.result = 'success';
+  needs.verify_candidates.outputs.cli_verified = 'false';
+  const standardDesktop = workflow.jobs.finalize_ui;
+  assert.equal(evaluateCondition(standardDesktop.if, inputs, needs), true, 'standard signs before its existing later verification/publication barrier');
+  assert.equal(standardDesktop.with.publish_release, false, 'standard leaves publication at its existing owner');
+  assert.ok(!standardDesktop.needs.includes('verify_candidates'), 'standard finalization overlaps candidate verification');
+  needs.prepare_ui.result = 'failure';
+  assert.equal(evaluateCondition(standardDesktop.if, inputs, needs), false, 'standard preparation still required');
 });

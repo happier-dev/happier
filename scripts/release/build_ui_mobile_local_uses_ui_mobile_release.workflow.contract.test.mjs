@@ -143,7 +143,6 @@ test('local native builds reuse independent Android caches and honor fingerprint
   assert.equal(workflow.on.workflow_call.inputs.fingerprint_mode.default, 'always');
   assert.equal(workflow.on.workflow_call.inputs.ios_best_effort.default, false);
   assert.equal(workflow.jobs.build_ios['continue-on-error'], '${{ inputs.ios_best_effort }}');
-  assert.equal(workflow.jobs.validate_apple_api_private_key['continue-on-error'], '${{ inputs.ios_best_effort }}');
   for (const platform of ['android', 'ios']) {
     const job = workflow.jobs[`build_${platform}`];
     const build = job.steps.find(step => step.run?.includes('ui-mobile-release'));

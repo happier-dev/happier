@@ -20,21 +20,38 @@ test('scheduled dev enters release.yml and retires the competing nightly executi
   await assert.rejects(access(join(repoRoot, '.github/workflows/nightly-dev.yml')), { code: 'ENOENT' });
   assert.ok(entry.on.workflow_dispatch, 'hmaint retains the standard dispatch ingress');
   assert.equal(entry.jobs.plan_dev.uses, './.github/workflows/release-channel-plan.yml');
-  assert.equal(entry.jobs.release_dev.uses, './.github/workflows/release-channel.yml');
-  assert.equal(entry.jobs.release_dev.with.environment, 'dev');
-  assert.ok(needs(entry.jobs.release_dev).includes('plan_dev'));
-  assert.ok(needs(entry.jobs.release_dev).includes('verify_source_ci'));
-  assert.match(entry.jobs.release_dev.with.shared_plan_json, /needs\.plan_dev\.outputs/);
-  assert.match(entry.jobs.release_dev.with.shared_source_validation_sha, /needs\.verify_source_ci\.outputs\.source_sha/);
+  const release = entry.jobs.release_channels;
+  assert.equal(release.uses, './.github/workflows/release-channel.yml');
+  const github = { event_name: 'schedule' }, matrix = { channel: 'dev' };
+  const source = 'a'.repeat(40);
+  const context = {
+    schedule_admission: { result: 'success', outputs: { channels: entry.jobs.schedule_admission.outputs.channels } },
+    release_preflight: { result: 'skipped', outputs: { channels: '["production"]' } },
+    plan_production: { result: 'skipped', outputs: { plan_json: '{"source_sha":"standard"}' } },
+    plan_dev: { result: 'success', outputs: { plan_json: '{"source_sha":"dev"}' } },
+    source_validation: { result: 'success', outputs: { source_sha: source } },
+  };
+  assert.deepEqual(evaluate(release.strategy.matrix.channel, {}, context, github), ['dev']);
+  assert.equal(evaluate(release.with.environment, {}, context, github, {}, {}, matrix), 'dev');
+  assert.ok(needs(release).includes('plan_dev'));
+  assert.ok(needs(release).includes('source_validation'));
+  assert.equal(evaluate(release.with.shared_plan_json, {}, context, github, {}, {}, matrix), context.plan_dev.outputs.plan_json);
+  assert.equal(evaluate(release.with.shared_source_validation_sha, {}, context, github, {}, {}, matrix), source);
 });
 
 test('scheduled source selection preserves certified ancestors, forward-only publication, waiting and no-op', async () => {
   const entry = await workflow('release.yml');
-  const source = entry.jobs.verify_source_ci;
+  const source = entry.jobs.source_validation;
   assert.equal(source.uses, './.github/workflows/release-source-validation.yml');
-  assert.equal(source.with.source_sha, '${{ needs.prepare_release_candidate.outputs.source_sha }}');
-  assert.equal(source.with.source_branch, 'dev');
-  assert.equal(source.with.ci_run_id, '${{ needs.prepare_release_candidate.outputs.ci_run_id }}');
+  const sourceSha = 'a'.repeat(40);
+  const context = {
+    prepare_release_candidate: { result: 'success', outputs: { source_sha: sourceSha, ci_run_id: '123' } },
+    release_preflight: { result: 'skipped', outputs: { source_sha: 'b'.repeat(40), source_branch: 'main' } },
+  };
+  const github = { event_name: 'schedule' }, inputs = { ci_run_id: '456' };
+  assert.equal(evaluate(source.with.source_sha, inputs, context, github), sourceSha);
+  assert.equal(evaluate(source.with.source_branch, inputs, context, github), 'dev');
+  assert.equal(evaluate(source.with.ci_run_id, inputs, context, github), '123');
   const prepare = entry.jobs.prepare_release_candidate;
   const scripts = prepare.steps.map(step => step.run ?? '').join('\n');
   assert.match(scripts, /actions\/workflows\/tests\.yml\/runs\?branch=dev&event=push&status=success&per_page=100/);

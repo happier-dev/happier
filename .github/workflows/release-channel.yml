@@ -324,7 +324,7 @@ jobs:
 
   prepare_ui:
     name: Prepare exact UI OTA and unsigned desktop candidates
-    if: ${{ inputs.environment != 'dev' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'ota' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'ota' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
@@ -353,7 +353,7 @@ jobs:
 
   publish_ui_native:
     name: Publish native store builds
-    if: ${{ inputs.environment != 'dev' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && !(fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true') && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && !(fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true') && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
@@ -373,7 +373,7 @@ jobs:
 
   publish_ui_apk:
     name: Publish native APK
-    if: ${{ inputs.environment != 'dev' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
@@ -393,7 +393,7 @@ jobs:
 
   finalize_ui:
     name: Finalize and validate prepared desktop candidates
-    if: ${{ inputs.environment != 'dev' && !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
     needs: [plan, prepare_ui, publish_cli_binaries]
     permissions:
       contents: write
@@ -414,7 +414,7 @@ jobs:
       resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
 
   deploy_ui:
-    if: ${{ inputs.environment != 'dev' && !cancelled() && (needs.finalize_ui.result == 'success' || (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' || needs.verify_candidates.result == 'success' || needs.verify_candidates.result == 'skipped') && inputs.dry_run != true && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')) }}
+    if: ${{ !cancelled() && (needs.finalize_ui.result == 'success' || (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' && needs.finalize_ui.result == 'skipped')) && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode == 'none' || needs.verify_candidates.result == 'success' || needs.verify_candidates.result == 'skipped') && inputs.dry_run != true && (always() && (needs.prepare_ui.result == 'success' || needs.prepare_ui.result == 'skipped') && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_requested == 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_web != 'true' || needs.verify_candidates.outputs.ui_web_verified == 'true')) }}
     needs:
       - plan
       - publish_cli_binaries
@@ -492,7 +492,7 @@ jobs:
       resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
 
   deploy_server:
-    if: ${{ inputs.environment != 'dev' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
     needs:
       - plan
       - promote_server_runtime
@@ -513,7 +513,7 @@ jobs:
       run_tests: false
 
   publish_server_runtime:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed == 'true') }}
+    if: ${{ (inputs.environment != 'dev' || inputs.shared_prepared_server_version != '') && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed == 'true') }}
     needs:
       - plan
     permissions:
@@ -533,7 +533,7 @@ jobs:
       publish_rolling: false
 
   publish_ui_web:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed == 'true') }}
+    if: ${{ (inputs.environment != 'dev' || inputs.shared_prepared_ui_web_version != '') && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed == 'true') }}
     needs:
       - plan
     permissions:
@@ -553,7 +553,7 @@ jobs:
       publish_rolling: false
 
   publish_cli_binaries:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed == 'true') }}
+    if: ${{ (inputs.environment != 'dev' || inputs.shared_prepared_cli_version != '') && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed == 'true') }}
     needs:
       - plan
     permissions:
@@ -573,7 +573,7 @@ jobs:
       publish_rolling: false
 
   publish_hstack_binaries:
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_stack == 'true') }}
+    if: ${{ (inputs.environment != 'dev' || inputs.shared_prepared_stack_version != '') && inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_stack == 'true') }}
     needs:
       - plan
     permissions:
@@ -740,7 +740,7 @@ jobs:
       build_dev_box: ${{ fromJSON(needs.plan.outputs.value || '{}').publish_docker_dev_box_needed == 'true' }}
 
   deploy_website:
-    if: ${{ inputs.environment != 'dev' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_website_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_website_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_website_requested == 'true') }}
     needs:
       - plan
     permissions:
@@ -757,7 +757,7 @@ jobs:
       run_build: true
 
   deploy_docs:
-    if: ${{ inputs.environment != 'dev' && inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_docs_requested == 'true') }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_docs_complete != 'true' && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_docs_requested == 'true') }}
     needs:
       - plan
     permissions:
@@ -896,7 +896,7 @@ jobs:
       - publish_cli_binaries
       - promote_cli_binaries
       - verify_candidates
-    if: inputs.environment != 'dev' && always() && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_homebrew_tap_needed == 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true') && (needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version) != ''
+    if: always() && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').publish_homebrew_tap_needed == 'true' && needs.verify_candidates.outputs.cli_verified == 'true' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true') && (needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version) != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

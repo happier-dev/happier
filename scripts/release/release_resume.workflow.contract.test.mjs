@@ -178,11 +178,11 @@ test('scheduled dev consumes canonical resume source and risk facts and records 
   const checkout = parsed.jobs.prepare_release_candidate.steps.find((step) => String(step.name).includes('Checkout requested nightly source'));
   const sourceSha = 'a'.repeat(40);
   assert.equal(evaluate(checkout.with.ref, { needs: { schedule_admission: { outputs: { source_sha: sourceSha } } } }), sourceSha);
-  assert.equal(parsed.jobs.release_dev.uses, './.github/workflows/release-channel.yml');
+  assert.equal(parsed.jobs.release_channels.uses, './.github/workflows/release-channel.yml');
   const statusProjection = channel.jobs.release_status.steps.find(step => step.env?.RELEASE_RUN);
   assert.match(statusProjection.run, /project-release-status\.mjs[\s\S]*--mode standard/);
-  const facts = { source_sha: sourceSha, verification_risks_json: admittedRisks, ui_mobile_requested: 'true', ui_desktop_requested: 'true', resume_mobile_complete: 'true', resume_desktop_complete: 'false' };
-  const context = { needs: { plan: { outputs: { value: JSON.stringify(facts) } } } };
+  const facts = { source_sha: sourceSha, verification_risks_json: admittedRisks, ui_mobile_requested: 'true', ui_desktop_requested: 'true', resume_mobile_complete: 'true', resume_desktop_complete: 'false', resume_desktop_origin_run_id: '37' };
+  const context = { inputs: { resume_run_id: '41' }, github: { run_id: '42' }, needs: { plan: { outputs: { value: JSON.stringify(facts) } } } };
   assert.equal(evaluate(statusProjection.env.SOURCE_SHA, context), sourceSha);
   assert.equal(evaluate(statusProjection.env.VERIFICATION_RISKS_JSON, context), admittedRisks);
   for (const surface of ['UI_MOBILE', 'UI_DESKTOP']) {
@@ -190,6 +190,7 @@ test('scheduled dev consumes canonical resume source and risk facts and records 
   }
   assert.equal(evaluate(statusProjection.env.UI_MOBILE_RESUME_COMPLETE, context), 'true');
   assert.equal(evaluate(statusProjection.env.UI_DESKTOP_RESUME_COMPLETE, context), 'false');
+  assert.equal(evaluate(statusProjection.env.DESKTOP_ORIGIN_RUN_ID, context), '37', 'status retains the original candidate provenance across intermediate resumes');
 });
 
 test('full release resume binds the prior run to the same operation and authorized source', () => {

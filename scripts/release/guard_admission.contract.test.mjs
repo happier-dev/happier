@@ -55,7 +55,7 @@ test('scheduled release root admits trusted dev control and its actor before reu
     assert.equal(result.status, expected, `${repository}@${ref}: ${result.stderr}`);
   }
   assert.equal(admitted('release.yml', 'plan_dev', new Set(), false), true);
-  assert.equal(admitted('release.yml', 'release_dev', new Set(), false), true);
+  assert.equal(admitted('release.yml', 'release_channels', new Set(), false), true);
 });
 
 test('channel execution consumes root release actor admission', () => {

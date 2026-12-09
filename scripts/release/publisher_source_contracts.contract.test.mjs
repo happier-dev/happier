@@ -10,12 +10,12 @@ test('nightlies consume stable production proof through the shared exact-source 
   const { join } = await import('node:path');
   const { parse } = await import('yaml');
   const nightly = parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8'));
-  assert.equal(nightly.jobs.verify_source_ci.uses, './.github/workflows/release-source-validation.yml');
-  assert.equal(nightly.jobs.verify_source_ci.with.validation_profile, 'stable');
-  assert.equal(nightly.jobs.verify_source_ci.with.nightly, true);
-  assert.equal(nightly.jobs.verify_source_ci.with.base_refs, 'main');
-  assert.equal(nightly.jobs.release_dev.with.shared_binary_smoke_dev, '${{ needs.verify_source_ci.outputs.binary_smoke_production }}');
-  assert.equal(nightly.jobs.release_dev.with.shared_source_contracts_dev, '${{ needs.verify_source_ci.outputs.source_contracts_production }}');
+  assert.equal(nightly.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
+  assert.equal(evaluate(nightly.jobs.source_validation.with.validation_profile, {}, {}, { event_name: 'schedule' }), 'stable');
+  assert.equal(evaluate(nightly.jobs.source_validation.with.nightly, {}, {}, { event_name: 'schedule' }), true);
+  assert.equal(evaluate(nightly.jobs.source_validation.with.base_refs, {}, {}, { event_name: 'schedule' }), 'main');
+  assert.equal(nightly.jobs.release_channels.with.shared_binary_smoke_dev, '${{ needs.source_validation.outputs.binary_smoke_production }}');
+  assert.equal(nightly.jobs.release_channels.with.shared_source_contracts_dev, '${{ needs.source_validation.outputs.source_contracts_production }}');
   const source = parse(readFileSync(join(root, '.github/workflows/release-source-validation.yml'), 'utf8'));
   assert.equal(source.on.workflow_call.inputs.nightly.default, false);
   const selection = source.jobs.source_plan.steps.find((step) => step.id === 'selection');
@@ -23,7 +23,7 @@ test('nightlies consume stable production proof through the shared exact-source 
   assert.equal(selection.env.RISK_PLATFORM_SERVICES, '${{ inputs.nightly != true && steps.source.outputs.risk_platform_services }}');
   assert.equal(selection.env.RISK_TRUST_ROOTS, '${{ steps.source.outputs.risk_trust_roots }}');
   for (const job of Object.values(nightly.jobs)) {
-    if (job.with?.source_contracts_result) assert.equal(job.with.source_contracts_result, '${{ needs.verify_source_ci.outputs.source_contracts_production }}');
+    if (job.with?.source_contracts_result) assert.equal(job.with.source_contracts_result, '${{ needs.source_validation.outputs.source_contracts_production }}');
   }
 });
 
@@ -34,7 +34,7 @@ test('nightly production policy consumes proof or runs one fallback and never pr
   const { spawnSync } = await import('node:child_process');
   const { parse } = await import('yaml');
   const nightly = parse(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8'));
-  const source = parse(readFileSync(join(root, nightly.jobs.verify_source_ci.uses), 'utf8'));
+  const source = parse(readFileSync(join(root, nightly.jobs.source_validation.uses), 'utf8'));
   const step = source.jobs.source_contracts.steps.find((step) => step.id === 'contracts');
   const scratch = mkdtempSync(join(tmpdir(), 'happier-nightly-production-proof-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -45,7 +45,7 @@ test('nightly production policy consumes proof or runs one fallback and never pr
     writeFileSync(output, ''); writeFileSync(log, '');
     const result = spawnSync('bash', ['-c', step.run], { cwd: root, encoding: 'utf8', env: { ...process.env,
       PATH: `${scratch}:${process.env.PATH}`, CALL_LOG: log, GITHUB_OUTPUT: output,
-      BASE_REFS: nightly.jobs.verify_source_ci.with.base_refs, PREVIEW_RESULT: '', PRODUCTION_RESULT: proof,
+      BASE_REFS: evaluate(nightly.jobs.source_validation.with.base_refs, {}, {}, { event_name: 'schedule' }), PREVIEW_RESULT: '', PRODUCTION_RESULT: proof,
       CONTROL_PREVIEW_RESULT: '', CONTROL_PRODUCTION_RESULT: '', FALLBACK_EXIT: exit } });
     assert.equal(result.status === 0, exit === '0', result.stderr);
     assert.equal(readFileSync(log, 'utf8'), calls);
