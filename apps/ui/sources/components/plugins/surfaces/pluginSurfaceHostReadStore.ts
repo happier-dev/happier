@@ -138,9 +138,28 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 },
                 select<T, Selected>(projection: PluginUiResourceProjection<T>,
                     selector: (snapshot: PluginUiResourceProjectionSnapshot<T>) => Selected) {
-                    const getSnapshot = () => {
+                    let boundSource: PluginUiResourceEntry | null = null;
+                    let boundSelection: ReturnType<PluginUiResourceEntry['select']> | null = null;
+                    let hasUnadmitted = false;
+                    let lastUnadmittedSnapshot: PluginUiResourceProjectionSnapshot<never> | undefined;
+                    let lastUnadmittedSelected: Selected;
+                    const getSnapshot = (): Selected => {
                         const authorizedSource = readAdmittedSource();
-                        return authorizedSource ? authorizedSource.select(projection, selector).getSnapshot() : selector(permissionSnapshot);
+                        if (authorizedSource) {
+                            if (boundSource !== authorizedSource || boundSelection === null) {
+                                boundSource = authorizedSource;
+                                boundSelection = authorizedSource.select(projection, selector);
+                            }
+                            return boundSelection.getSnapshot() as Selected;
+                        }
+                        if (hasUnadmitted && lastUnadmittedSnapshot === permissionSnapshot) {
+                            return lastUnadmittedSelected;
+                        }
+                        const selected = selector(permissionSnapshot);
+                        lastUnadmittedSnapshot = permissionSnapshot;
+                        lastUnadmittedSelected = selected;
+                        hasUnadmitted = true;
+                        return selected;
                     };
                     return Object.freeze({
                         getSnapshot,

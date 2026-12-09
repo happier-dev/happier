@@ -687,6 +687,8 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
   }, [card, contentHeightAtNormalText, gutter, minCardWidth, previewAspectRatio, text, textScale, width]);
 }
 
+const EMPTY_GRID_ROW_ACTIONS: Readonly<Record<string, never>> = Object.freeze({});
+
 function GridCardView<Item>(props: Readonly<{
   item: Item;
   itemKey: string;
@@ -729,8 +731,8 @@ function GridCardView<Item>(props: Readonly<{
   const onFocus = props.onFocus;
   const multi = useListMultiSelectionRow(itemKey);
   const cardSelected = props.multipleStore !== null ? multi.isSelected : props.selected;
-  const actions = props.useRowActions?.(item) ?? {};
-  const { activatable, selectable } = props;
+  const actions = props.useRowActions?.(item) ?? EMPTY_GRID_ROW_ACTIONS;
+  const { activatable, selectable, singleChoice, onOpen, multipleStore, rowIndex, count, tabStop, unavailableReason } = props;
   // Row actions sit at the title line's end (the line reserves their width), not beside the card's body.
   // A host destination can add its own row actions (open in a new tab), so a destination card reserves the place too.
   const hasRowActions = ((actions.secondaryActions !== undefined && actions.secondaryActions.length > 0)
@@ -742,15 +744,29 @@ function GridCardView<Item>(props: Readonly<{
     top: actionsTop,
     end: cardLayout.padding, height: CARD.markSize,
   } : null, [actionsTop, cardLayout.padding, hasRowActions]);
-  const select = (event?: import('../presentation/portableTypes.js').HappierGestureResponderEvent): 'handled' | 'open' => {
-    if (props.singleChoice) {
+  const select = useCallback((event?: import('../presentation/portableTypes.js').HappierGestureResponderEvent): 'handled' | 'open' => {
+    if (singleChoice) {
       onFocus(itemKey);
-      props.onOpen(itemKey);
+      onOpen(itemKey);
       return 'handled';
     }
-    return activateListItem({ key: itemKey, event, store: props.multipleStore,
-      focus: onFocus, open: props.onOpen });
-  };
+    return activateListItem({ key: itemKey, event, store: multipleStore,
+      focus: onFocus, open: onOpen });
+  }, [itemKey, multipleStore, onFocus, onOpen, singleChoice]);
+  const selectionContext = useMemo(() => ({
+    itemKey, multiSelectable: selectable, selected: cardSelected,
+    activatable, select, positionInSet: rowIndex + 1, setSize: count,
+    roving: {
+      isTabStop: tabStop,
+      register: (target: HappierFocusable | null) => register(itemKey, target),
+      onFocus: () => onFocus(itemKey),
+      onKeyDown: (key: string, event: unknown) => onKey(key, itemKey, event),
+    },
+    accessibilityPattern: (singleChoice ? 'radiogroup' : 'grid') as 'radiogroup' | 'grid',
+    unavailableReason,
+    rowIndex,
+    rowCount: count,
+  }), [activatable, cardSelected, count, itemKey, onFocus, onKey, register, rowIndex, select, selectable, singleChoice, tabStop, unavailableReason]);
   // The open card stays in view while the grid re-flows around a pane opening beside it (a new column count moves
   // every card). Web hosts only: a native View has no `scrollIntoView`, and a card already in view does not move.
   const cardRef = useRef<View>(null);
@@ -776,15 +792,7 @@ function GridCardView<Item>(props: Readonly<{
       testID={testID === undefined ? undefined : `${testID}:card`}
       {...(props.onHeight === undefined ? {} : { onLayout: (event: HappierLayoutChangeEvent) => props.onHeight!(itemKey, event.nativeEvent.layout.height) })}
     >
-      <ListItemSelectionContext.Provider value={{
-        itemKey, multiSelectable: selectable, selected: cardSelected,
-        activatable, select, positionInSet: props.rowIndex + 1, setSize: props.count,
-        roving: { isTabStop: props.tabStop, register: target => register(itemKey, target),
-          onFocus: () => onFocus(itemKey),
-          onKeyDown: (key, event) => onKey(key, itemKey, event) },
-        accessibilityPattern: props.singleChoice ? 'radiogroup' : 'grid', unavailableReason: props.unavailableReason,
-        rowIndex: props.rowIndex, rowCount: props.count,
-      }}>
+      <ListItemSelectionContext.Provider value={selectionContext}>
         <HappierCardSelectionRingContext.Provider value>
           <HappierCardFillsCellContext.Provider value>
             <HappierCardActionsCornerContext.Provider value={actionsCorner}>

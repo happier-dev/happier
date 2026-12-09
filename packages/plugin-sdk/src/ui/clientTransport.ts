@@ -199,10 +199,11 @@ function defaultId(prefix: string): string {
     sequence.value += 1;
     return `${prefix}-${Date.now()}-${sequence.value}`;
 }
+const PLUGIN_UI_HOST_METHODS_SET: ReadonlySet<string> = new Set(PLUGIN_UI_HOST_METHODS_V1);
 function isAdvertisableHostMethod(
     method: ProtocolPluginUiHostMethodV1,
 ): method is SurfaceHostMethod {
-    return (PLUGIN_UI_HOST_METHODS_V1 as readonly string[]).includes(method);
+    return PLUGIN_UI_HOST_METHODS_SET.has(method);
 }
 function asJsonReference(reference: PluginReference): JsonValue {
     return typeof reference === 'string' ? reference : { pluginId: reference.pluginId, localId: reference.localId };
@@ -253,14 +254,33 @@ function readRenderContextSnapshot(value: JsonValue): Readonly<{
         activity: Object.freeze({ active: parsed.data.activity.active }),
     });
 }
+function cloneJsonValue<T>(value: T): T {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(cloneJsonValue) as T;
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (entry !== undefined) copy[key] = cloneJsonValue(entry);
+    }
+    return copy as T;
+}
+
 function decodeBase64(value: string): Uint8Array {
     if (readPaddedBase64DecodedLength(value) === null) {
         throw new PluginUiHostApiClientError('invalid_payload', 'Host returned malformed resource bytes.');
     }
     try {
-        if (typeof Buffer !== 'undefined') return Uint8Array.from(Buffer.from(value, 'base64'));
+        if (typeof Buffer !== 'undefined') {
+            const decoded = Buffer.from(value, 'base64');
+            const bytes = new Uint8Array(decoded.byteLength);
+            bytes.set(decoded);
+            return bytes;
+        }
         const decoded = globalThis.atob(value);
-        return Uint8Array.from(decoded, (character) => character.charCodeAt(0));
+        const bytes = new Uint8Array(decoded.length);
+        for (let i = 0; i < decoded.length; i += 1) {
+            bytes[i] = decoded.charCodeAt(i);
+        }
+        return bytes;
     } catch {
         throw new PluginUiHostApiClientError('invalid_payload', 'Host returned malformed resource bytes.');
     }
@@ -420,7 +440,7 @@ export async function createPluginUiHostApiClientFromTransport(
     const issuedInjectedSubscriptionIds = options.createSubscriptionId === undefined ? undefined : new Set<string>();
     let online = true;
     let terminalError: PluginUiHostApiClientError | undefined;
-    let negotiated: { version: PluginUiHostApiVersion } | undefined;
+    let negotiated: { version: PluginUiHostApiVersion; methodSet: ReadonlySet<string> } | undefined;
     const requestedApiRange = options.apiRange ?? PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1;
     const expectedApiVersion = resolvePluginUiHostApiVersionV1(requestedApiRange);
     let negotiationTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -516,6 +536,7 @@ export async function createPluginUiHostApiClientFromTransport(
             }
             try {
                 if (negotiationTimeout) clearTimeout(negotiationTimeout);
+                const methods = message.methods.filter(isAdvertisableHostMethod);
                 negotiated = {
                     version: {
                         apiVersion: message.apiVersion,
@@ -523,8 +544,9 @@ export async function createPluginUiHostApiClientFromTransport(
                         // The one Protocol tuple is the only advertisable method
                         // vocabulary. Negotiation still reports factual handler
                         // availability; it no longer selects a semantic branch.
-                        methods: message.methods.filter(isAdvertisableHostMethod),
+                        methods,
                     },
+                    methodSet: new Set<string>(methods),
                 };
                 resolveNegotiation();
             } catch (error) {
@@ -626,8 +648,7 @@ export async function createPluginUiHostApiClientFromTransport(
      * therefore never requested — instead of failing to typecheck.
      */
     function advertises(method: CanonicalHostMethod): boolean {
-        const advertised: readonly string[] = negotiated?.version.methods ?? [];
-        return advertised.includes(method);
+        return negotiated?.methodSet.has(method) === true;
     }
 
     function assertComposerScopeSupported(ref: ComposerRefV1): void {
@@ -932,7 +953,7 @@ export async function createPluginUiHostApiClientFromTransport(
             }
             if (result.data.kind === 'submitted' && 'operation' in payload.data) {
                 // Strict admission above establishes this JSON-only shape; detach the private settlement without admitting it again.
-                const retainedResult = JSON.parse(JSON.stringify(result.data)) as typeof result.data;
+                const retainedResult = cloneJsonValue(result.data);
                 const selectedActionInput = Object.freeze({
                     operation: payload.data.operation,
                     result: retainedResult,

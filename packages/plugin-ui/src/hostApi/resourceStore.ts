@@ -169,6 +169,7 @@ export type PluginUiResourceStore = Readonly<{
 type MutableEntry = {
   readonly key: string;
   readonly resource: PluginUiResourceReference;
+  facade?: PluginUiResourceEntry;
   readonly listeners: Set<() => void>;
   readonly projections: Map<object, Readonly<{ update(snapshot: PluginUiResourceSnapshot): void; getSnapshot(): unknown }>>;
   snapshot: PluginUiResourceSnapshot;
@@ -307,25 +308,38 @@ function isRetryableResourceReadFailure(error: unknown): boolean {
   return candidate?.retryable !== false;
 }
 
+const LOST_RESOURCE_READ_AUTHORITY_CODES: ReadonlySet<string> = new Set([
+  'denied',
+  'permission_denied',
+  'credential_scope_denied',
+  'action_disabled',
+  'action_forbidden',
+  'action_home_signed_out',
+  'stale_surface',
+  'expired_resource',
+  'plugin_resource_session_access_unavailable',
+  'plugin_resource_context_unavailable',
+  'plugin_resource_path_denied',
+  'plugin_generation_stale',
+  'plugin_surface_retired',
+  'plugin_resource_not_found',
+]);
+
 function readLostResourceReadAuthorityCode(error: PluginUiResourceError): string | undefined {
   // Public subscription refusals and the daemon's exact contextual admission
   // failures invalidate disclosed bytes. Retryability alone is not authority:
   // a sleeping transport may be nonretryable for this invocation.
-  return [error.code, ...(error.diagnostics ?? [])].find(code =>
-    code === 'denied'
-    || code === 'permission_denied'
-    || code === 'credential_scope_denied'
-    || code === 'action_disabled'
-    || code === 'action_forbidden'
-    || code === 'action_home_signed_out'
-    || code === 'stale_surface'
-    || code === 'expired_resource'
-    || code === 'plugin_resource_session_access_unavailable'
-    || code === 'plugin_resource_context_unavailable'
-    || code === 'plugin_resource_path_denied'
-    || code === 'plugin_generation_stale'
-    || code === 'plugin_surface_retired'
-    || code === 'plugin_resource_not_found');
+  if (error.code !== undefined && LOST_RESOURCE_READ_AUTHORITY_CODES.has(error.code)) {
+    return error.code;
+  }
+  const diagnostics = error.diagnostics;
+  if (diagnostics !== undefined) {
+    for (let i = 0; i < diagnostics.length; i += 1) {
+      const code = diagnostics[i]!;
+      if (LOST_RESOURCE_READ_AUTHORITY_CODES.has(code)) return code;
+    }
+  }
+  return undefined;
 }
 
 function hasLostResourceReadAuthority(error: PluginUiResourceError): boolean {
@@ -1064,94 +1078,110 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry = createEntry(canonicalResource, key);
         entries.set(key, entry);
       }
+      if (entry.facade) return entry.facade;
+      const resolvedEntry = entry;
       const facade: PluginUiResourceEntry = Object.freeze({
-        getSnapshot: () => entry!.snapshot,
+        getSnapshot: () => resolvedEntry.snapshot,
         subscribe(listener: () => void, live: boolean): () => void {
-          if (!isEntryCurrent(entry!)) return () => {};
-          const wasUnsubscribed = entry!.subscriberCount === 0;
-          const hadNoLiveSubscribers = entry!.liveSubscriberCount === 0;
-          entry!.listeners.add(listener);
-          entry!.subscriberCount += 1;
-          if (live) entry!.liveSubscriberCount += 1;
+          if (!isEntryCurrent(resolvedEntry)) return () => {};
+          const wasUnsubscribed = resolvedEntry.subscriberCount === 0;
+          const hadNoLiveSubscribers = resolvedEntry.liveSubscriberCount === 0;
+          resolvedEntry.listeners.add(listener);
+          resolvedEntry.subscriberCount += 1;
+          if (live) resolvedEntry.liveSubscriberCount += 1;
           if (wasUnsubscribed) {
             if (live) {
               // A live watch supplies invalidations, not the authoritative
               // snapshot. Start it before the baseline read so it cannot
               // miss a concurrent invalidation, but do not let a pending
               // admission suppress the mounted Resource's current bytes.
-              if (!entry!.watchUnsupported && !entry!.watchFailureTerminal) {
-                startWatch(entry!);
+              if (!resolvedEntry.watchUnsupported && !resolvedEntry.watchFailureTerminal) {
+                startWatch(resolvedEntry);
               }
               // An admitted snapshot can wait for the watch's current digest.
               // Matching admission reuses its bytes; changed or generic watch
               // admission refreshes through startWatch's canonical read path.
               // Cold reads and unavailable watches still start independently.
-              if ((input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)
-                && !(input.client.skipInitialReadOnLiveWatch === true && entry!.snapshot.value === undefined && entry!.watchEstablishing)
-                && (entry!.snapshot.value === undefined || entry!.snapshot.freshness !== 'fresh'
-                  || !entry!.watchEstablishing)) {
-                requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
+              if ((input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)
+                && !(input.client.skipInitialReadOnLiveWatch === true && resolvedEntry.snapshot.value === undefined && resolvedEntry.watchEstablishing)
+                && (resolvedEntry.snapshot.value === undefined || resolvedEntry.snapshot.freshness !== 'fresh'
+                  || !resolvedEntry.watchEstablishing)) {
+                requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
               }
-            } else if (!entry!.reading && (input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)) {
+            } else if (!resolvedEntry.reading && (input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)) {
               // A static subscriber may retain a read already requested by an
               // Action. That current read supplies its baseline; joining it
               // must not queue a second read or shorten the Action's lifetime.
-              requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
+              requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
             }
           } else if (live && hadNoLiveSubscribers) {
-            startWatch(entry!);
+            startWatch(resolvedEntry);
             // A static subscriber can keep the entry alive indefinitely. Its
             // old snapshot is not a live-admission baseline, so promote the
             // first live subscriber through the same canonical read path.
-            if (input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)
-              requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
+            if (input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)
+              requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
           }
           let unsubscribed = false;
           return () => {
             if (unsubscribed) return;
             unsubscribed = true;
-            entry!.listeners.delete(listener);
-            entry!.subscriberCount -= 1;
-            if (live) entry!.liveSubscriberCount -= 1;
-            if (entry!.subscriberCount === 0) {
+            resolvedEntry.listeners.delete(listener);
+            resolvedEntry.subscriberCount -= 1;
+            if (live) resolvedEntry.liveSubscriberCount -= 1;
+            if (resolvedEntry.subscriberCount === 0) {
               // React may replace a useSyncExternalStore subscription without
               // recomputing the memoized entry wrapper (for example when a
               // hook switches from snapshot to live mode). Keep that wrapper
               // valid for this provider lifetime while stopping all
               // unobserved work.
-              deactivateEntry(entry!);
-            } else if (entry!.liveSubscriberCount === 0) {
-              stopWatch(entry!, true);
+              deactivateEntry(resolvedEntry);
+            } else if (resolvedEntry.liveSubscriberCount === 0) {
+              stopWatch(resolvedEntry, true);
             }
           };
         },
         refresh(options?: PluginUiResourceRefreshOptions): Promise<PluginUiResourceSnapshot> {
           return new Promise(resolve => {
-            if (!isEntryCurrent(entry!)) {
+            if (!isEntryCurrent(resolvedEntry)) {
               resolve(Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended',
                 error: Object.freeze({ code: 'plugin_surface_retired', message: 'Resource surface is retired.' }) }));
               return;
             }
             if (input.client.delivery === 'pages') {
-              entry!.refreshWaiters.add(resolve);
-              stopWatch(entry!, true);
-              publish(entry!, snapshotForPending(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh'));
-              startWatch(entry!);
-              if (entry!.snapshot.value === undefined && !entry!.reading) requestRead(entry!, 'initial');
+              resolvedEntry.refreshWaiters.add(resolve);
+              stopWatch(resolvedEntry, true);
+              publish(resolvedEntry, snapshotForPending(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh'));
+              startWatch(resolvedEntry);
+              if (resolvedEntry.snapshot.value === undefined && !resolvedEntry.reading) requestRead(resolvedEntry, 'initial');
               return;
             }
-            if (options?.supersede) supersedeRead(entry!);
-            const { subscription, error } = entry!.snapshot;
-            (entry!.reading ? entry!.queuedRefreshWaiters : entry!.refreshWaiters).add(resolve);
+            if (options?.supersede) supersedeRead(resolvedEntry);
+            const { subscription, error } = resolvedEntry.snapshot;
+            (resolvedEntry.reading ? resolvedEntry.queuedRefreshWaiters : resolvedEntry.refreshWaiters).add(resolve);
             if (subscription === 'reconnecting' || (subscription === 'ended' && error?.code === 'expired_resource')) {
-              startWatch(entry!);
+              startWatch(resolvedEntry);
             }
-            requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');
+            requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
           });
         },
         select<T, Selected>(projection: PluginUiResourceProjection<T>,
           selector: (snapshot: PluginUiResourceProjectionSnapshot<T>) => Selected): PluginUiResourceSelection<Selected> {
-          const getSnapshot = () => selector(getProjection(entry!, projection).getSnapshot());
+          const cell = getProjection(resolvedEntry, projection);
+          let hasSnapshot = false;
+          let lastProjectionSnapshot: PluginUiResourceProjectionSnapshot<T> | undefined;
+          let lastSelected: Selected;
+          const getSnapshot = (): Selected => {
+            const projectionSnapshot = cell.getSnapshot();
+            if (hasSnapshot && projectionSnapshot === lastProjectionSnapshot) {
+              return lastSelected;
+            }
+            const selected = selector(projectionSnapshot);
+            lastProjectionSnapshot = projectionSnapshot;
+            lastSelected = selected;
+            hasSnapshot = true;
+            return selected;
+          };
           return Object.freeze({
             getSnapshot,
             subscribe(listener: () => void, live: boolean): () => void {
@@ -1167,6 +1197,7 @@ export function createPluginUiResourceStore(input: Readonly<{
           });
         },
       });
+      resolvedEntry.facade = facade;
       return facade;
     },
     replaceRetainedValues(replace: Parameters<ReturnType<typeof createPluginUiResourceStore>['replaceRetainedValues']>[0]): void {

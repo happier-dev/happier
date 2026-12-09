@@ -491,9 +491,13 @@ function SelectMenu(props: SelectProps & Readonly<{ appearance: 'menu' | 'field'
       }}
     />
   );
+  const fieldTriggerContext = useMemo(
+    () => ({ value: summary, placeholder, menuWidth: 'anchor' as const }),
+    [placeholder, summary],
+  );
   return props.appearance === 'field'
     ? (
-      <OverlayFieldTriggerContext.Provider value={{ value: summary, placeholder, menuWidth: 'anchor' }}>
+      <OverlayFieldTriggerContext.Provider value={fieldTriggerContext}>
         {dropdown}
       </OverlayFieldTriggerContext.Provider>
     )

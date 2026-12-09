@@ -266,6 +266,10 @@ function projectAdmissionFailure(pluginId: string, failure: Readonly<{
     };
 }
 
+let registryCompositionMutationVersion = 0;
+const managedRuntimeRegistries = new WeakSet<ActivatedPluginRuntimeRegistry>();
+const runtimeRegistryPluginIds = new WeakMap<ActivatedPluginRuntimeRegistry, () => Iterable<string>>();
+
 export async function activatePluginRuntimeRegistry(params: Readonly<{
     contributes: ResolvedContributionRegistry;
     generation: number;
@@ -930,10 +934,43 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     const pendingPluginActivations = new Map<string, PluginActivationWork>();
     const lazyActivatedRegistries: ActivatedPluginRuntimeRegistry[] = [];
     const projectedActivatedRegistries: ActivatedPluginRuntimeRegistry[] = [];
-    const componentRegistries = (): readonly ActivatedPluginRuntimeRegistry[] => Object.freeze([
-        ...(params.retainedRegistries ?? []),
-        ...projectedActivatedRegistries,
-    ]);
+    let cachedComponentRegistries: readonly ActivatedPluginRuntimeRegistry[] | null = null;
+    let allComponentsManaged = (params.retainedRegistries ?? []).every((registry) => managedRuntimeRegistries.has(registry));
+    let componentPluginIndexVersion = -1;
+    const componentRegistriesByPluginId = new Map<string, ActivatedPluginRuntimeRegistry[]>();
+    let cachedTargetActivationFactsVersion = -1;
+    let cachedTargetActivationFacts: readonly PluginTargetActivationFact[] = Object.freeze([]);
+    let cachedFailedActivationPluginIdsVersion = -1;
+    let cachedFailedActivationPluginIds: ReadonlySet<string> = new Set();
+    let cachedActivatedPluginIdsVersion = -1;
+    let cachedActivatedPluginIds: ReadonlySet<string> = new Set();
+
+    const componentRegistries = (): readonly ActivatedPluginRuntimeRegistry[] => {
+        if (cachedComponentRegistries === null) {
+            cachedComponentRegistries = Object.freeze([
+                ...(params.retainedRegistries ?? []),
+                ...projectedActivatedRegistries,
+            ]);
+        }
+        return cachedComponentRegistries;
+    };
+    const ensureComponentPluginIndex = (): void => {
+        if (componentPluginIndexVersion === registryCompositionMutationVersion) return;
+        componentRegistriesByPluginId.clear();
+        for (const registry of componentRegistries()) {
+            const readPluginIds = runtimeRegistryPluginIds.get(registry);
+            if (!readPluginIds) continue;
+            for (const pluginId of readPluginIds()) {
+                let list = componentRegistriesByPluginId.get(pluginId);
+                if (!list) {
+                    list = [];
+                    componentRegistriesByPluginId.set(pluginId, list);
+                }
+                if (!list.includes(registry)) list.push(registry);
+            }
+        }
+        componentPluginIndexVersion = registryCompositionMutationVersion;
+    };
     // Adopted lazy components also exist before initial serving publication.
     // Service traversal follows the same complete component census as facts;
     // lazyActivatedRegistries below controls disposal ownership only.
@@ -986,6 +1023,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         });
         if (localIndex < 0) targetActivationFacts.push(fact);
         else targetActivationFacts[localIndex] = fact;
+        registryCompositionMutationVersion += 1;
     }
 
     const addRuntimeDisposable = (pluginId: string, disposable: PluginDisposable): PluginDisposable => {
@@ -1051,6 +1089,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             });
         }
         failedActivationPluginIds.add(pluginId);
+        registryCompositionMutationVersion += 1;
     }
 
     async function mergeActivatedRegistry(
@@ -1072,6 +1111,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             }
         } else {
             failedActivationPluginIds.add(pluginId);
+            registryCompositionMutationVersion += 1;
         }
     }
 
@@ -1105,7 +1145,10 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
 
     function retainActivatedComponent(registry: ActivatedPluginRuntimeRegistry): void {
         projectedActivatedRegistries.push(registry);
+        if (!managedRuntimeRegistries.has(registry)) allComponentsManaged = false;
+        cachedComponentRegistries = null;
         mergeRetainedRegistry(registry);
+        registryCompositionMutationVersion += 1;
     }
 
     async function activatePluginIdForDemand(pluginId: string): Promise<PluginActivationDemandResult> {
@@ -1234,23 +1277,53 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     }
 
     const readCurrentTargetActivationFacts = (): readonly PluginTargetActivationFact[] => {
+        if (allComponentsManaged && cachedTargetActivationFactsVersion === registryCompositionMutationVersion) {
+            return cachedTargetActivationFacts;
+        }
         const localPluginIds = new Set(targetActivationFacts.map(fact => fact.pluginId));
-        return Object.freeze([
+        const next = Object.freeze([
             ...targetActivationFacts,
             ...componentRegistries().flatMap(registry => registry.targetActivationFacts)
                 .filter(fact => !localPluginIds.has(fact.pluginId)),
         ]);
+        if (allComponentsManaged) {
+            cachedTargetActivationFacts = next;
+            cachedTargetActivationFactsVersion = registryCompositionMutationVersion;
+        }
+        return next;
     };
-    const readCurrentFailedActivationPluginIds = (): ReadonlySet<string> => new Set([
-        ...failedActivationPluginIds,
-        ...componentRegistries().flatMap((registry) => [...registry.failedActivationPluginIds]),
-    ]);
+    const readCurrentFailedActivationPluginIds = (): ReadonlySet<string> => {
+        if (allComponentsManaged && cachedFailedActivationPluginIdsVersion === registryCompositionMutationVersion) {
+            return cachedFailedActivationPluginIds;
+        }
+        const components = componentRegistries();
+        const next = components.length === 0
+            ? new Set(failedActivationPluginIds)
+            : new Set([
+                ...failedActivationPluginIds,
+                ...components.flatMap((registry) => [...registry.failedActivationPluginIds]),
+            ]);
+        if (allComponentsManaged) {
+            cachedFailedActivationPluginIds = next;
+            cachedFailedActivationPluginIdsVersion = registryCompositionMutationVersion;
+        }
+        return next;
+    };
     const readCurrentActivatedPluginIds = (): ReadonlySet<string> => {
+        if (allComponentsManaged && cachedActivatedPluginIdsVersion === registryCompositionMutationVersion) {
+            return cachedActivatedPluginIds;
+        }
         const failed = readCurrentFailedActivationPluginIds();
-        return new Set([
+        const components = componentRegistries();
+        const next = new Set([
             ...activatedPluginIds,
-            ...componentRegistries().flatMap((registry) => [...registry.activatedPluginIds]),
+            ...components.flatMap((registry) => [...registry.activatedPluginIds]),
         ].filter((pluginId) => !failed.has(pluginId)));
+        if (allComponentsManaged) {
+            cachedActivatedPluginIds = next;
+            cachedActivatedPluginIdsVersion = registryCompositionMutationVersion;
+        }
+        return next;
     };
     const readPluginOccurrenceId = (pluginId: string): PluginRuntimeOccurrenceId | null => {
         const local = occurrencesByPluginId.get(pluginId);
@@ -1260,6 +1333,16 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             && targetOccurrenceCurrent
         ) {
             return local.occurrenceId;
+        }
+        if (allComponentsManaged) {
+            ensureComponentPluginIndex();
+            const candidates = componentRegistriesByPluginId.get(pluginId);
+            if (!candidates) return null;
+            for (const registry of candidates) {
+                const occurrenceId = registry.readPluginOccurrenceId(pluginId);
+                if (occurrenceId) return occurrenceId;
+            }
+            return null;
         }
         for (const registry of componentRegistries()) {
             const occurrenceId = registry.readPluginOccurrenceId(pluginId);
@@ -1276,6 +1359,16 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             && targetOccurrenceCurrent
         ) {
             return local.sourceCustody;
+        }
+        if (allComponentsManaged) {
+            ensureComponentPluginIndex();
+            const candidates = componentRegistriesByPluginId.get(pluginId);
+            if (!candidates) return null;
+            for (const registry of candidates) {
+                const custody = registry.readPluginSourceCustody(pluginId);
+                if (custody) return custody;
+            }
+            return null;
         }
         for (const registry of componentRegistries()) {
             const custody = registry.readPluginSourceCustody(pluginId);
@@ -1377,7 +1470,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         ]);
     }
 
-    return {
+    const activatedRegistry: ActivatedPluginRuntimeRegistry = {
         generation: params.generation,
         readPluginOccurrenceId,
         isPluginOccurrenceCurrent(pluginId, occurrenceId) {
@@ -1483,4 +1576,15 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
             return disposalPromise;
         },
     };
+    managedRuntimeRegistries.add(activatedRegistry);
+    runtimeRegistryPluginIds.set(activatedRegistry, () => {
+        const ids = new Set<string>(occurrencesByPluginId.keys());
+        for (const component of componentRegistries()) {
+            const readChildIds = runtimeRegistryPluginIds.get(component);
+            if (!readChildIds) continue;
+            for (const id of readChildIds()) ids.add(id);
+        }
+        return ids;
+    });
+    return activatedRegistry;
 }

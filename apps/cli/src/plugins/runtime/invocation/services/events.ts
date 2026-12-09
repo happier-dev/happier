@@ -48,6 +48,7 @@ type BrokerPublication = Readonly<{
 }>;
 
 type BrokerSubscription = {
+    readonly refKey: string;
     readonly ref: PluginContributionRef;
     readonly identity: EventPublicationIdentity;
     readonly listener: (event: DeliveredPluginEvent) => void | Promise<void>;
@@ -56,6 +57,7 @@ type BrokerSubscription = {
     readonly priority: number;
     readonly orderKey: string;
     readonly queue: Array<Readonly<{ publication: BrokerPublication; bytes: number }>>;
+    queueHead: number;
     pendingDeliveries: number;
     pendingBytes: number;
     processing: boolean;
@@ -79,6 +81,7 @@ type HostBrokerSubscription = {
     readonly isCurrent: () => boolean;
     readonly isEffectCapable: () => boolean;
     readonly queue: HostEventEnvelopeV1[];
+    queueHead: number;
     processing: boolean;
     disposed: boolean;
 };
@@ -113,8 +116,8 @@ function eventError(code: string, message: string): PluginError {
     return new PluginError({ code, message });
 }
 
-function sameRef(left: PluginContributionRef, right: PluginContributionRef): boolean {
-    return left.pluginId === right.pluginId && left.localId === right.localId;
+function pluginEventRefKey(ref: PluginContributionRef): string {
+    return `${ref.pluginId}\u0000${ref.localId}`;
 }
 
 function readEventRef(value: unknown): PluginContributionRef {
@@ -187,8 +190,9 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         error: unknown;
     }>) => void;
 }>): StablePluginEventsBroker {
-    const subscriptions = new Set<BrokerSubscription>();
-    const hostSubscriptions = new Set<HostBrokerSubscription>();
+    const subscriptionsByRef = new Map<string, Set<BrokerSubscription>>();
+    const sortedTargetsByRef = new Map<string, readonly BrokerSubscription[]>();
+    const hostSubscriptionsByEventId = new Map<HostEventIdV1, Set<HostBrokerSubscription>>();
     const recordRuntimeLimitMeasurement = params?.recordRuntimeLimitMeasurement;
     const queueLimits = params?.queueLimits;
     let sequence = 0;
@@ -197,9 +201,15 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         if (subscription.disposed) return;
         subscription.disposed = true;
         subscription.queue.length = 0;
+        subscription.queueHead = 0;
         subscription.pendingDeliveries = 0;
         subscription.pendingBytes = 0;
-        subscriptions.delete(subscription);
+        const bucket = subscriptionsByRef.get(subscription.refKey);
+        if (bucket) {
+            bucket.delete(subscription);
+            if (bucket.size === 0) subscriptionsByRef.delete(subscription.refKey);
+        }
+        sortedTargetsByRef.delete(subscription.refKey);
     };
 
     const drain = (subscription: BrokerSubscription): void => {
@@ -208,8 +218,21 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         void (async () => {
             try {
                 while (!subscription.disposed) {
-                    const queued = subscription.queue.shift();
-                    if (!queued) return;
+                    if (subscription.queueHead >= subscription.queue.length) {
+                        subscription.queue.length = 0;
+                        subscription.queueHead = 0;
+                        return;
+                    }
+                    const queued = subscription.queue[subscription.queueHead]!;
+                    subscription.queue[subscription.queueHead] = undefined as never;
+                    subscription.queueHead += 1;
+                    if (subscription.queueHead >= subscription.queue.length) {
+                        subscription.queue.length = 0;
+                        subscription.queueHead = 0;
+                    } else if (subscription.queueHead >= 64 && subscription.queueHead * 2 >= subscription.queue.length) {
+                        subscription.queue.splice(0, subscription.queueHead);
+                        subscription.queueHead = 0;
+                    }
                     if (!subscription.isCurrent()) {
                         disposeSubscription(subscription);
                         return;
@@ -241,7 +264,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 }
             } finally {
                 subscription.processing = false;
-                if (!subscription.disposed && subscription.queue.length > 0) drain(subscription);
+                if (!subscription.disposed && subscription.queueHead < subscription.queue.length) drain(subscription);
             }
         })();
     };
@@ -250,7 +273,12 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         if (subscription.disposed) return;
         subscription.disposed = true;
         subscription.queue.length = 0;
-        hostSubscriptions.delete(subscription);
+        subscription.queueHead = 0;
+        const bucket = hostSubscriptionsByEventId.get(subscription.target.eventId);
+        if (bucket) {
+            bucket.delete(subscription);
+            if (bucket.size === 0) hostSubscriptionsByEventId.delete(subscription.target.eventId);
+        }
     };
 
     const drainHost = (subscription: HostBrokerSubscription): void => {
@@ -259,8 +287,21 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         void (async () => {
             try {
                 while (!subscription.disposed) {
-                    const queued = subscription.queue.shift();
-                    if (!queued) return;
+                    if (subscription.queueHead >= subscription.queue.length) {
+                        subscription.queue.length = 0;
+                        subscription.queueHead = 0;
+                        return;
+                    }
+                    const queued = subscription.queue[subscription.queueHead]!;
+                    subscription.queue[subscription.queueHead] = undefined as never;
+                    subscription.queueHead += 1;
+                    if (subscription.queueHead >= subscription.queue.length) {
+                        subscription.queue.length = 0;
+                        subscription.queueHead = 0;
+                    } else if (subscription.queueHead >= 64 && subscription.queueHead * 2 >= subscription.queue.length) {
+                        subscription.queue.splice(0, subscription.queueHead);
+                        subscription.queueHead = 0;
+                    }
                     if (!subscription.isCurrent()) {
                         disposeHostSubscription(subscription);
                         return;
@@ -278,28 +319,17 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 }
             } finally {
                 subscription.processing = false;
-                if (!subscription.disposed && subscription.queue.length > 0) drainHost(subscription);
+                if (!subscription.disposed && subscription.queueHead < subscription.queue.length) drainHost(subscription);
             }
         })();
     };
 
-    const publishHostEventEnvelope = (input: HostEventEnvelopeV1, accountAudience?: HostEventAccountAudience): void => {
-        const target = HostEventTargetV1Schema.safeParse({
-            eventId: input.eventId,
-            scope: input.scope,
-        });
-        if (!target.success || target.data.scope.kind === 'current-session') {
-            throw eventError('plugin_host_events_invalid_event', 'Host Event envelope is invalid');
-        }
-        const payload = parseHostEventPayloadV1(input.eventId, input.payload);
-        const event = Object.freeze({
-            eventId: input.eventId,
-            scope: Object.freeze({ ...input.scope }),
-            payload,
-        }) as HostEventEnvelopeV1;
+    const deliverHostEventEnvelope = (event: HostEventEnvelopeV1, accountAudience?: HostEventAccountAudience): void => {
         const accountBound = event.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1;
         if (accountBound && !accountAudience) return;
-        for (const subscription of hostSubscriptions) {
+        const bucket = hostSubscriptionsByEventId.get(event.eventId);
+        if (!bucket || bucket.size === 0) return;
+        for (const subscription of bucket) {
             if (!subscription.isCurrent()) {
                 disposeHostSubscription(subscription);
                 continue;
@@ -309,7 +339,6 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 || subscription.accountAudience?.accountId !== accountAudience?.accountId
             )) continue;
             if (!subscription.isEffectCapable()) continue;
-            if (subscription.target.eventId !== event.eventId) continue;
             if (
                 subscription.target.scope.kind === 'session'
                 && (
@@ -326,6 +355,23 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         }
     };
 
+    const publishHostEventEnvelope = (input: HostEventEnvelopeV1, accountAudience?: HostEventAccountAudience): void => {
+        const target = HostEventTargetV1Schema.safeParse({
+            eventId: input.eventId,
+            scope: input.scope,
+        });
+        if (!target.success || target.data.scope.kind === 'current-session') {
+            throw eventError('plugin_host_events_invalid_event', 'Host Event envelope is invalid');
+        }
+        const payload = parseHostEventPayloadV1(input.eventId, input.payload);
+        const event = Object.freeze({
+            eventId: input.eventId,
+            scope: Object.freeze({ ...input.scope }),
+            payload,
+        }) as HostEventEnvelopeV1;
+        deliverHostEventEnvelope(event, accountAudience);
+    };
+
     return Object.freeze({
         async emit(input): Promise<PluginEventEmitResult> {
             if (!Number.isSafeInteger(sequence + 1)) {
@@ -337,19 +383,27 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 payload: input.event.payload,
                 sequence: nextSequence,
             });
+            const refKey = pluginEventRefKey(event.ref);
+            const bucket = subscriptionsByRef.get(refKey);
             const targets: BrokerSubscription[] = [];
-            for (const subscription of subscriptions) {
-                if (!subscription.isCurrent()) {
-                    disposeSubscription(subscription);
-                    continue;
+            if (bucket && bucket.size > 0) {
+                let ordered = sortedTargetsByRef.get(refKey);
+                if (!ordered) {
+                    ordered = [...bucket].sort((left, right) => (
+                        left.priority - right.priority
+                        || left.orderKey.localeCompare(right.orderKey)
+                    ));
+                    sortedTargetsByRef.set(refKey, ordered);
                 }
-                if (!subscription.isEffectCapable()) continue;
-                if (sameRef(subscription.ref, event.ref)) targets.push(subscription);
+                for (const subscription of ordered) {
+                    if (!subscription.isCurrent()) {
+                        disposeSubscription(subscription);
+                        continue;
+                    }
+                    if (!subscription.isEffectCapable()) continue;
+                    targets.push(subscription);
+                }
             }
-            targets.sort((left, right) => (
-                left.priority - right.priority
-                || left.orderKey.localeCompare(right.orderKey)
-            ));
             const publication = Object.freeze({
                 event,
                 identity: input.identity,
@@ -405,8 +459,11 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             });
         },
         subscribe(subscriptionParams): Disposable {
+            const ref = Object.freeze({ ...subscriptionParams.ref });
+            const refKey = pluginEventRefKey(ref);
             const subscription: BrokerSubscription = {
-                ref: Object.freeze({ ...subscriptionParams.ref }),
+                refKey,
+                ref,
                 identity: subscriptionParams.identity,
                 listener: subscriptionParams.listener,
                 isCurrent: subscriptionParams.isCurrent,
@@ -416,12 +473,19 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 priority: subscriptionParams.priority ?? 0,
                 orderKey: subscriptionParams.orderKey ?? '',
                 queue: [],
+                queueHead: 0,
                 pendingDeliveries: 0,
                 pendingBytes: 0,
                 processing: false,
                 disposed: false,
             };
-            subscriptions.add(subscription);
+            let bucket = subscriptionsByRef.get(refKey);
+            if (!bucket) {
+                bucket = new Set();
+                subscriptionsByRef.set(refKey, bucket);
+            }
+            bucket.add(subscription);
+            sortedTargetsByRef.delete(refKey);
             return Object.freeze({
                 dispose() {
                     disposeSubscription(subscription);
@@ -435,9 +499,12 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 throw eventError('plugin_host_events_invalid_event', 'Runtime Host Event has no Session scope');
             }
             const sessionId = payload.sessionId;
-            publishHostEventEnvelope(Object.freeze({
+            if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
+                throw eventError('plugin_host_events_invalid_event', 'Host Event envelope is invalid');
+            }
+            deliverHostEventEnvelope(Object.freeze({
                 eventId,
-                scope: { kind: 'session' as const, sessionId },
+                scope: Object.freeze({ kind: 'session' as const, sessionId }),
                 payload,
             }) as HostEventEnvelopeV1);
         },
@@ -481,10 +548,16 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                     subscriptionParams.isEffectCapable
                     ?? (() => true),
                 queue: [],
+                queueHead: 0,
                 processing: false,
                 disposed: false,
             };
-            hostSubscriptions.add(subscription);
+            let bucket = hostSubscriptionsByEventId.get(target.eventId);
+            if (!bucket) {
+                bucket = new Set();
+                hostSubscriptionsByEventId.set(target.eventId, bucket);
+            }
+            bucket.add(subscription);
             return Object.freeze({
                 dispose() {
                     disposeHostSubscription(subscription);

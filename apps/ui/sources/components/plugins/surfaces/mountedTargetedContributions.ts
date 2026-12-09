@@ -100,16 +100,36 @@ export function prepareTargetedSurfaceMounts(
 }
 
 /** One wire mount beside its preparation; null when it could not be prepared. */
-type PreparedWireMount = Readonly<{ wire: MountedPluginUiTargetedSurfaceMountV1; prepared: PreparedDaemonPluginUiTargetedSurfaceMountV1 | null }>;
+export type PreparedWireMount = Readonly<{ wire: MountedPluginUiTargetedSurfaceMountV1; prepared: PreparedDaemonPluginUiTargetedSurfaceMountV1 | null }>;
+
+function targetedSurfaceWireMountBucketKey(wire: MountedPluginUiTargetedSurfaceMountV1): string {
+    return `${wire.contributor.pluginId}\u0000${wire.contributor.occurrenceId}\u0000${wire.point.pointId}\u0000${wire.role}\u0000${wire.selectedRenderer.identity.localId}`;
+}
 
 /**
  * Prepares each mount, reusing the previous preparation of an unchanged wire mount. Compiled
  * validators and normalizers are not plain data, so an equal re-read must not rebuild them.
  */
-function prepareTargetedSurfaceMountsReusing(mounts: readonly MountedPluginUiTargetedSurfaceMountV1[],
+export function prepareTargetedSurfaceMountsReusing(mounts: readonly MountedPluginUiTargetedSurfaceMountV1[],
     previous: readonly PreparedWireMount[]): Readonly<{ wires: readonly PreparedWireMount[]; prepared: readonly PreparedDaemonPluginUiTargetedSurfaceMountV1[] }> {
-    const wires = mounts.map(wire => previous.find(entry => sameStrictJsonValue(entry.wire, wire))
-        ?? { wire, prepared: prepareTargetedSurfaceMounts([wire])[0] ?? null });
+    let previousByBucket: Map<string, PreparedWireMount[]> | null = null;
+    if (previous.length > 0) {
+        previousByBucket = new Map();
+        for (const entry of previous) {
+            const key = targetedSurfaceWireMountBucketKey(entry.wire);
+            let bucket = previousByBucket.get(key);
+            if (!bucket) {
+                bucket = [];
+                previousByBucket.set(key, bucket);
+            }
+            bucket.push(entry);
+        }
+    }
+    const wires = mounts.map(wire => {
+        const candidates = previousByBucket?.get(targetedSurfaceWireMountBucketKey(wire));
+        const reused = candidates?.find(entry => sameStrictJsonValue(entry.wire, wire));
+        return reused ?? { wire, prepared: prepareTargetedSurfaceMounts([wire])[0] ?? null };
+    });
     return { wires, prepared: Object.freeze(wires.flatMap(entry => entry.prepared ? [entry.prepared] : [])) };
 }
 
@@ -242,6 +262,20 @@ function sameMountedActionFacts(previous: PluginUiClientExecutableProjectionSour
     return areSnapshotProjectionsEquivalent(previousFacts, nextFacts);
 }
 
+function useStableJsonReference<T>(value: T): T {
+    const ref = React.useRef<{ raw: T; stable: T; serialized: string } | null>(null);
+    if (ref.current !== null && Object.is(ref.current.raw, value)) {
+        return ref.current.stable;
+    }
+    const serialized = JSON.stringify(value ?? null);
+    if (ref.current !== null && ref.current.serialized === serialized) {
+        ref.current.raw = value;
+        return ref.current.stable;
+    }
+    ref.current = { raw: value, stable: value, serialized };
+    return value;
+}
+
 export function useMountedTargetedContributions(params: Readonly<{
     /** The exact lifetime already acquired by the mounted Host/controller. */
     accountLifetime: ActiveServerAccountScopeLifetime | null;
@@ -267,10 +301,8 @@ export function useMountedTargetedContributions(params: Readonly<{
     const serverId = normalizeKeyPart(params.serverId);
     const pluginId = normalizeKeyPart(params.pluginId);
     const mountedOccurrenceId = normalizeKeyPart(params.mountedOccurrenceId);
-    const accountOriginKey = JSON.stringify(params.accountExecutionOrigin ?? null);
-    const accountOrigin = React.useMemo(() => params.accountExecutionOrigin, [accountOriginKey]);
-    const machineTargetKey = JSON.stringify(params.machineTarget ?? null);
-    const machineTarget = React.useMemo(() => params.machineTarget, [machineTargetKey]);
+    const accountOrigin = useStableJsonReference(params.accountExecutionOrigin);
+    const machineTarget = useStableJsonReference(params.machineTarget);
     const emptyTargetedContributions = params.emptyTargetedContributions;
     const declaredActions = params.pluginUiProjection?.actionsById;
     // Supplier/presentation updates do not change this target's acquisition.

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import type { HappierStyleProp } from '../portableTypes.js';
@@ -22,14 +22,19 @@ export function ListItemFrame({ hoverEnabled, hoverFill, restingFill, actionsRev
   }>): ReactElement {
   const [hovered, setHovered] = useState(false);
   const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
-  return <RowInteractionContext.Provider value={{
+  const trailingValueHidden = replaceTrailingValue && (actionsRevealed === true || hovered);
+  const effectiveActionsRevealed = actionsRevealed === null ? null : actionsRevealed || hovered;
+  const interactionContext = useMemo(() => ({
     hovered,
-    trailingValueHidden: replaceTrailingValue && (actionsRevealed === true || hovered),
-    actionsRevealed: actionsRevealed === null ? null : actionsRevealed || hovered,
-  }}>
+    trailingValueHidden,
+    actionsRevealed: effectiveActionsRevealed,
+  }), [hovered, trailingValueHidden, effectiveActionsRevealed]);
+  const handleMouseEnter = useCallback(() => setHovered(true), []);
+  const handleMouseLeave = useCallback(() => setHovered(false), []);
+  return <RowInteractionContext.Provider value={interactionContext}>
     <View {...props} {...(hoverEnabled ? {
-      onMouseEnter: () => setHovered(true),
-      onMouseLeave: () => setHovered(false),
+      onMouseEnter: handleMouseEnter,
+      onMouseLeave: handleMouseLeave,
     } : {})} style={[
       props.style,
       restingFill === undefined ? undefined : { backgroundColor: hovered && hoverFill !== undefined ? hoverFill : restingFill },

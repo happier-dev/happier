@@ -517,8 +517,20 @@ function snapshotSelectedTool(tool: ProjectedPluginToolCatalogEntry): ProjectedP
 }
 
 function readAdditionalInstructionBytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return Buffer.byteLength(value, 'utf8');
 }
+
+const EMPTY_SELECTED_TOOLS: readonly PluginContributionIdentityV1[] = Object.freeze([]);
+const EMPTY_SELECTED_TOOL_BINDINGS: readonly AgentCompositionSelectedToolBinding[] = Object.freeze([]);
+const EMPTY_TOOL_PROMPT_CONTRIBUTIONS: readonly ToolPromptContribution[] = Object.freeze([]);
+const EMPTY_AGENT_COMPOSITION_RESOLUTION: AgentCompositionResolution = Object.freeze({
+  managedPluginIds: Object.freeze([]),
+  selectedTools: EMPTY_SELECTED_TOOLS,
+  selectedToolBindings: EMPTY_SELECTED_TOOL_BINDINGS,
+  toolPromptContributions: EMPTY_TOOL_PROMPT_CONTRIBUTIONS,
+  promptAssetBlocks: Object.freeze([]),
+  additionalInstructions: Object.freeze([]),
+});
 
 /**
  * Resolves one next-turn Agent composition through the existing hook, action,
@@ -561,6 +573,11 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     return emptyAgentCompositionResolution();
   }
   const handlers = runtimeRegistry.hookHandlersByHookId.get('agent.composition.resolve') ?? [];
+  const handlersByKey = new Map<string, ResolvedPluginHookHandler>();
+  for (const candidate of handlers) {
+    const key = `${candidate.pluginId}\u0000${candidate.localId ?? ''}`;
+    if (!handlersByKey.has(key)) handlersByKey.set(key, candidate);
+  }
   const selectedToolKeys = new Set<string>();
   const selectedAssetRefs = new Map<string, Readonly<{ pluginId: string; localId: string }>>();
   const additionalInstructions: Array<Readonly<{ pluginId: string; text: string }>> = [];
@@ -569,10 +586,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
   let aggregateInstructionBytes = 0;
 
   for (const outcome of dispatch.outcomes) {
-    const handler = handlers.find((candidate) => (
-      candidate.pluginId === outcome.pluginId
-      && candidate.localId === outcome.localId
-    ));
+    const handler = handlersByKey.get(`${outcome.pluginId}\u0000${outcome.localId ?? ''}`);
     if (!handler || outcome.status !== 'fulfilled') continue;
     const result = readCompositionResult(outcome.result);
     if (!result) continue;
@@ -629,41 +643,44 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
   }
 
   params.signal?.throwIfAborted();
-  const availableTools = projectExecutablePluginToolCatalog(runtimeRegistry)
-    .filter((tool) => tool.surfaces.includes('agent'));
-  const selectedTools = Object.freeze(availableTools.flatMap((tool) => {
-    const separatorIndex = tool.toolId.indexOf('/');
-    if (separatorIndex <= 0 || separatorIndex === tool.toolId.length - 1) return [];
-    const pluginId = tool.toolId.slice(0, separatorIndex);
-    const localId = tool.toolId.slice(separatorIndex + 1);
-    return selectedToolKeys.has(qualifiedContributionKey(pluginId, localId))
-      ? [Object.freeze({ pluginId, localId })]
-      : [];
-  }));
-  const selectedToolBindings = Object.freeze(availableTools.flatMap((tool) => {
-    const separatorIndex = tool.toolId.indexOf('/');
-    if (separatorIndex <= 0 || separatorIndex === tool.toolId.length - 1) return [];
-    const pluginId = tool.toolId.slice(0, separatorIndex);
-    const localId = tool.toolId.slice(separatorIndex + 1);
-    if (!selectedToolKeys.has(qualifiedContributionKey(pluginId, localId))) return [];
-    const occurrenceId = runtimeRegistry.readPluginOccurrenceId?.(pluginId)?.trim();
-    // A partial registry must never turn an unbound local id into a live MCP
-    // tool. The canonical executable registry always stamps this fact.
-    if (!occurrenceId) return [];
-    return [Object.freeze({
-      tool: snapshotSelectedTool(tool),
-      expectedContributorOccurrenceId: occurrenceId,
-    })];
-  }));
-  const promptContributionsByKey = new Map(
-    resolvePluginToolPromptContributionsThroughRuntimeRegistry(runtimeRegistry)
-      .map((tool) => [qualifiedContributionKey(tool.pluginId, tool.id), tool] as const),
-  );
-  const toolPromptContributions = Object.freeze(selectedTools.flatMap((tool) => {
-    const key = qualifiedContributionKey(tool.pluginId, tool.localId);
-    const contribution = promptContributionsByKey.get(key);
-    return contribution ? [contribution] : [];
-  }));
+  let selectedTools: readonly PluginContributionIdentityV1[] = EMPTY_SELECTED_TOOLS;
+  let selectedToolBindings: readonly AgentCompositionSelectedToolBinding[] = EMPTY_SELECTED_TOOL_BINDINGS;
+  let toolPromptContributions: readonly ToolPromptContribution[] = EMPTY_TOOL_PROMPT_CONTRIBUTIONS;
+  if (selectedToolKeys.size > 0) {
+    const availableTools = projectExecutablePluginToolCatalog(runtimeRegistry)
+      .filter((tool) => tool.surfaces.includes('agent'));
+    const nextSelectedTools: PluginContributionIdentityV1[] = [];
+    const nextSelectedToolBindings: AgentCompositionSelectedToolBinding[] = [];
+    for (const tool of availableTools) {
+      const separatorIndex = tool.toolId.indexOf('/');
+      if (separatorIndex <= 0 || separatorIndex === tool.toolId.length - 1) continue;
+      const pluginId = tool.toolId.slice(0, separatorIndex);
+      const localId = tool.toolId.slice(separatorIndex + 1);
+      if (!selectedToolKeys.has(qualifiedContributionKey(pluginId, localId))) continue;
+      nextSelectedTools.push(Object.freeze({ pluginId, localId }));
+      const occurrenceId = runtimeRegistry.readPluginOccurrenceId?.(pluginId)?.trim();
+      // A partial registry must never turn an unbound local id into a live MCP
+      // tool. The canonical executable registry always stamps this fact.
+      if (!occurrenceId) continue;
+      nextSelectedToolBindings.push(Object.freeze({
+        tool: snapshotSelectedTool(tool),
+        expectedContributorOccurrenceId: occurrenceId,
+      }));
+    }
+    selectedTools = Object.freeze(nextSelectedTools);
+    selectedToolBindings = Object.freeze(nextSelectedToolBindings);
+    if (selectedTools.length > 0) {
+      const promptContributionsByKey = new Map(
+        resolvePluginToolPromptContributionsThroughRuntimeRegistry(runtimeRegistry)
+          .map((tool) => [qualifiedContributionKey(tool.pluginId, tool.id), tool] as const),
+      );
+      toolPromptContributions = Object.freeze(selectedTools.flatMap((tool) => {
+        const key = qualifiedContributionKey(tool.pluginId, tool.localId);
+        const contribution = promptContributionsByKey.get(key);
+        return contribution ? [contribution] : [];
+      }));
+    }
+  }
   const promptAssetBlocks = (await Promise.all([...selectedAssetRefs.values()].map(async (selectedAsset) => {
     try {
       return await runtimeRegistry.resolvePromptAssetBlocks({
@@ -696,14 +713,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
 }
 
 function emptyAgentCompositionResolution(): AgentCompositionResolution {
-  return Object.freeze({
-    managedPluginIds: Object.freeze([]),
-    selectedTools: Object.freeze([]),
-    selectedToolBindings: Object.freeze([]),
-    toolPromptContributions: Object.freeze([]),
-    promptAssetBlocks: Object.freeze([]),
-    additionalInstructions: Object.freeze([]),
-  });
+  return EMPTY_AGENT_COMPOSITION_RESOLUTION;
 }
 
 /**
