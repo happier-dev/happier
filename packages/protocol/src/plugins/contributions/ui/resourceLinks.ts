@@ -30,6 +30,11 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('automation'), automationId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
   defineProtocolObject({
+    kind: defineProtocolLiteral('workspace_source_control'),
+    workspaceId: defineProtocolString({ minLength: 1 }),
+    machineId: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
+  defineProtocolObject({
     kind: defineProtocolLiteral('saved_secret'),
     ref: defineProtocolString({ minLength: 1, maxLength: SAVED_SECRET_REF_MAX_LENGTH_V1 }),
   }, { policy: 'closed' }),

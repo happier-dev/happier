@@ -9,6 +9,9 @@ import {
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { selectPluginSurfacePlacementsByDestination, selectRenderablePluginResourceLinkPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { storage } from '@/sync/domains/state/storageStore';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { requestOpenExternalUrl } from './requestOpenExternalUrl';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -25,6 +28,7 @@ let chatLinkSequence = 0;
 export type OpenResourceContext = Readonly<{
   sessionId?: string;
   serverId?: string;
+  accountScope?: ServerAccountScope;
   chatLink?: boolean;
   scopeId?: string;
   navigation?: Pick<PluginSurfaceDestinationNavigationBinding, 'targetKind' | 'projection' | 'openSurface'> | null;
@@ -127,6 +131,24 @@ export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceI
     return { status: opened ? 'external' : 'unavailable' };
   }
   if (resource.kind === 'artifact' && 'presentation' in resource) return { status: 'unavailable' };
+  if (resource.kind === 'workspace_source_control') {
+    const scope = context?.accountScope;
+    if (!scope) return { status: 'unavailable' };
+    const [{ router }, { buildProjectRouteHref }] = await Promise.all([
+      import('expo-router'),
+      import('@/components/projects/detail/projectRouteState'),
+    ]);
+    const rows = readCurrentProjectAccountRows(storage.getState());
+    if (!rows || !areServerAccountScopesEqual(rows.scope, scope)) return { status: 'unavailable' };
+    const checkout = resolveWorkspaceRefById(rows.workspaceRefs, resource.workspaceId, scope.serverId);
+    if (checkout.kind !== 'resolved' || checkout.ref.machineId !== resource.machineId) return { status: 'unavailable' };
+    const { id, rootPath, serverId } = checkout.ref;
+    router.push(buildProjectRouteHref({
+      workspaceRefId: id, serverId, segment: 'changes', companion: 'git',
+      activeRootPath: rootPath, defaultRootPath: rootPath,
+    }));
+    return { status: 'inApp' };
+  }
   if (resource.kind === 'saved_secret') {
     if (!context?.serverId) return { status: 'unavailable' };
     const { router } = await import('expo-router');

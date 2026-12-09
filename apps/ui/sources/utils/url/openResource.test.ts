@@ -7,6 +7,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { parsePluginManifest, type ParsedPluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { createPluginSurfaceLocalHostHandlers } from '@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers';
+import { readPluginSurfaceHostApiErrorPayload } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
 import { PLUGIN_MANIFEST as AUTHORED_TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { createStablePluginDeclarativeModel, projectPluginUiDeclarationEntriesV1, projectPluginReactNativeArtifactEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -14,6 +15,7 @@ import { TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1'
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
+import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -133,6 +135,32 @@ describe('open resource intent', () => {
     expect(await host.openResource!({ version: 1, requestId: 'open-automation', surface, method: 'openResource',
       payload: { kind: 'automation', automationId: 'review prs' } })).toBeNull();
     expect(router.push).toHaveBeenCalledWith('/automations/review%20prs?serverId=home');
+  });
+  it('opens Source Control for the exact checkout in the mounted Account', async () => {
+    const scope = { serverId: 'home', accountId: 'person' };
+    const workspace = { id: 'release checkout', machineId: 'machine-2', serverId: scope.serverId,
+      rootPath: '/release', projectKey: 'project', createdAtMs: 1 };
+    const { profileScope, projectAccountRows } = storage.getState();
+    storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [
+      { ...workspace, id: 'main checkout', machineId: 'machine-1', rootPath: '/main' },
+      workspace,
+    ] }) });
+    vi.mocked(router.push).mockClear();
+    const surface = openResourceSurface;
+    const request = { version: 1, requestId: 'open-source-control', surface, method: 'openResource',
+      payload: { kind: 'workspace_source_control', workspaceId: workspace.id, machineId: workspace.machineId } } as const;
+    const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface, deviceScope: scope });
+    try {
+      expect(await host.openResource!(request)).toBeNull();
+      expect(router.push).toHaveBeenCalledWith('/projects/release%20checkout/changes?right=git&worktreeId=%40root&serverId=home');
+      const wrongMachine = await host.openResource!({ ...request, payload: { ...request.payload, machineId: 'machine-1' } });
+      expect(readPluginSurfaceHostApiErrorPayload(wrongMachine)).toMatchObject({ code: 'unavailable' });
+      const other = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface, deviceScope: { ...scope, accountId: 'other' } });
+      expect(readPluginSurfaceHostApiErrorPayload(await other.openResource!(request))).toMatchObject({ code: 'unavailable' });
+      expect(router.push).toHaveBeenCalledTimes(1);
+    } finally {
+      storage.setState({ profileScope, projectAccountRows });
+    }
   });
   it.each(['happier', 'github', 'unavailable'] as const)('phone person and agent report the %s destination outcome', async scenario => {
     const preference = scenario === 'github' ? 'github' : 'happier';

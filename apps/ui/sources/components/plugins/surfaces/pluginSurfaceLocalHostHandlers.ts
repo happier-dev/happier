@@ -118,6 +118,7 @@ export function createPluginSurfaceLocalHostHandlers(
             const opened = await requestOpenResource(resource, {
                 ...input.resourceContext,
                 serverId: input.deviceScope?.serverId,
+                accountScope: input.deviceScope,
                 openExternal: async url => {
                     if (!input.executeAction) return false;
                     const result = await input.executeAction({ ...request, method: 'executeAction',
