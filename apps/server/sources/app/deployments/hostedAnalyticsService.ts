@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { z } from 'zod/mini';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentEventsPublicKeyV1Schema, DeploymentTelemetryFunnelStepsV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { HostedAnalyticsFunnelReadInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -138,25 +138,6 @@ type EventRequest = PublicRequest & Readonly<{
 type Address = Readonly<{ serverId: string; environmentId: string }>;
 type Schema<I> = { safeParse(value: unknown): { success: true; data: I } | { success: false } };
 type LoadedEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentForReadInTx>>, { ok: true }>;
-
-const funnelOperands = z.looseObject({ steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema) });
-type FunnelInput = Pick<
-    ReturnType<typeof schemas.funnelRead.input.parse>,
-    'serverId' | 'environmentId' | 'since' | 'until' | 'filters' | 'funnelId'
-> & {
-    steps?: z.output<typeof DeploymentTelemetryFunnelStepsV1Schema>;
-};
-const funnelInput: Schema<FunnelInput> = {
-    safeParse(value: unknown) {
-        const operands = funnelOperands.safeParse(value);
-        if (!operands.success) return { success: false };
-        const { steps, ...window } = operands.data;
-        const parsed = schemas.funnelRead.input.safeParse(window);
-        return parsed.success && !(steps && parsed.data.funnelId)
-            ? { success: true, data: { ...parsed.data, steps } }
-            : { success: false };
-    },
-};
 
 /** Owns hosted event admission, metering and the conversion from Environment authority to a storage partition. */
 export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
@@ -386,7 +367,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 case 'export': return await run(schemas.export.input, input => clickhouse.exportEvents(input));
                 case 'deleteActor': return await run(schemas.deleteActor.input, ({ partition, actorId }) => clickhouse.deleteActor(partition, actorId));
                 case 'funnel': return await runWithSnapshot(
-                    funnelInput,
+                    HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {
                         if (input.steps) return undefined;
                         const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{

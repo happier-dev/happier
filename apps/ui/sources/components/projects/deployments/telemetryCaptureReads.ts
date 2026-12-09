@@ -51,6 +51,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sd
 import { projectCapturedLogBody, regressionCompareResultSchema } from '@happier-dev/plugins-telemetry/capture-views';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsQueryResultV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { decodeDeploymentReceiptHistoryPageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -625,6 +626,8 @@ export function createHostedAnalyticsReads(
     scope: ServerAccountScope;
     serverIdentityId: string;
     environmentId: string;
+    /** Decrypted local funnel definition from the opened Environment Artifact (`null` when none is saved yet). */
+    telemetryFunnel?: TelemetryAnalyticsResult<'funnelRead'>['definition'];
   }>,
   options?: Readonly<{
     queryHostedAnalytics?: HostedAnalyticsQuery;
@@ -670,18 +673,45 @@ export function createHostedAnalyticsReads(
     ): Promise<TelemetryAnalyticsResult<K>> {
       const operation = HOSTED_ANALYTICS_OPERATIONS[kind];
       if (!operation) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
-      let raw: unknown;
-      try {
-        raw = await query({
-          scope: environment.scope,
-          operation,
-          input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
-          signal,
+      const executeQuery = async (queryInput: unknown) => {
+        try {
+          return await query({ scope: environment.scope, operation, input: queryInput, signal });
+        } catch (error) {
+          if (HOSTED_ANALYTICS_UNAVAILABLE_CODES.has(telemetryCaptureFailureCode(error))) options?.onUnavailable?.();
+          throw error;
+        }
+      };
+      if (kind === 'funnelRead' && environment.telemetryFunnel !== undefined) {
+        const definition = environment.telemetryFunnel;
+        const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
+        const { funnelId, ...rest } = input as TelemetryAnalyticsInput<'funnelRead'>;
+        const active = funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
+        if (!active && funnelId !== undefined) {
+          throw new HappyError('funnel_not_found', false, { code: 'funnel_not_found' });
+        }
+        if (!active) {
+          return { definition, funnels, steps: [] } as TelemetryAnalyticsResult<K>;
+        }
+        const steps = active.steps.map(step => (
+          step.propertyFilter
+            ? { event: step.event, propertyFilter: { key: step.propertyFilter.key, value: step.propertyFilter.value } }
+            : { event: step.event }
+        ));
+        const raw = await executeQuery({
+          ...rest,
+          steps,
+          serverId: environment.serverIdentityId,
+          environmentId: environment.environmentId,
         });
-      } catch (error) {
-        if (HOSTED_ANALYTICS_UNAVAILABLE_CODES.has(telemetryCaptureFailureCode(error))) options?.onUnavailable?.();
-        throw error;
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.safeParse(raw);
+        if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+        return { ...parsed.data, definition, activeFunnelId: active.id, funnels } as TelemetryAnalyticsResult<K>;
       }
+      const raw = await executeQuery({
+        ...input,
+        serverId: environment.serverIdentityId,
+        environmentId: environment.environmentId,
+      });
       const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
       if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       return parsed.data as TelemetryAnalyticsResult<K>;

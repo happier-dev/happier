@@ -57,6 +57,13 @@ const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimen
 const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
 const funnelReadInput = z.strictObject({ ...address, ...selection, funnelId: z.optional(text) }).check(range());
+const hostedFunnelReadInput = z.strictObject({
+    ...address,
+    ...selection,
+    funnelId: z.optional(text),
+    steps: z.optional(DeploymentTelemetryFunnelStepsV1Schema),
+}).check(range(), z.refine(value => !(value.steps && value.funnelId)));
+export const HostedAnalyticsFunnelReadInputV1Schema = projectZodProtocolSchema(hostedFunnelReadInput);
 const funnelSetInput = z.strictObject({
     ...address,
     expectedRevision: integer,

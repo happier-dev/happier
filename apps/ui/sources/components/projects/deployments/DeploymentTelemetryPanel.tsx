@@ -234,6 +234,7 @@ function HostedProductAnalyticsPanel(
         scope: lifetime.scope,
         serverIdentityId: environment.serverIdentityId ?? lifetime.scope.serverId,
         environmentId: environment.id,
+        telemetryFunnel: detail.content?.telemetryFunnel ?? null,
       },
       {
         queryHostedAnalytics: transportOverride.queryHostedAnalytics,
@@ -241,7 +242,7 @@ function HostedProductAnalyticsPanel(
         onUnavailable,
       },
     ),
-    [environment.id, environment.serverIdentityId, lifetime.scope, onUnavailable, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
+    [detail.content?.telemetryFunnel, environment.id, environment.serverIdentityId, lifetime.scope, onUnavailable, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">

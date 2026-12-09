@@ -494,6 +494,23 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
     });
 
+    it('charges one event once when its duplicate arrives before the first ClickHouse insert', async () => {
+        await start();
+        const f = await fixture();
+        const event = [{ id: 'concurrent-event', name: 'purchase', actorId }];
+        let nested = false;
+        onInsert = async () => {
+            if (nested) return;
+            nested = true;
+            const duplicate = await ingest(f, { origin }, event);
+            expect(duplicate.statusCode, duplicate.body).toBe(200);
+        };
+        const first = await ingest(f, { origin }, event);
+        expect(first.statusCode, first.body).toBe(200);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
+    });
+
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
         await start();
         const f = await fixture();
@@ -507,6 +524,84 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.json()).toMatchObject({ ok: true, result: { steps: [
             { event: 'pageview', actors: 1 }, { event: 'purchase', actors: 0 },
         ] } });
+    });
+
+    it('runs a hosted funnel with explicit steps on an E2EE Environment without ever reading its encrypted Artifact', async () => {
+        await start();
+        const e2eeOwner = await db.account.create({ data: { encryptionMode: 'e2ee', plan: 'pro' } });
+        const f = await fixture(false, e2eeOwner.id);
+        const encryptedArtifact = await db.artifact.create({
+            data: {
+                id: randomUUID(),
+                accountId: e2eeOwner.id,
+                kind: 'deployment-environment.v1',
+                header: Buffer.from('ciphertext-header'),
+                body: Buffer.from('ciphertext-body'),
+                dataEncryptionKey: Buffer.from('wrapped-e2ee-dek'),
+            },
+        });
+        await db.deploymentEnvironment.update({
+            where: { id: f.environmentId },
+            data: { contentArtifactId: encryptedArtifact.id },
+        });
+        expect((await ingest(f)).statusCode).toBe(200);
+        const storedContent = await import('./deploymentStoredContent');
+        const readSpy = vi.spyOn(storedContent, 'readPlainDeploymentContentsInTx');
+        try {
+            const result = await app.inject({
+                method: 'POST',
+                url: '/v1/hosted/analytics/query',
+                headers: { authorization: `Bearer ${f.token}` },
+                payload: {
+                    operation: 'funnel',
+                    input: {
+                        serverId,
+                        environmentId: f.environmentId,
+                        since: 0,
+                        until: Date.now() + 10_000,
+                        steps: [
+                            { event: 'pageview', propertyFilter: { key: 'path', value: '/pricing' } },
+                            { event: 'purchase' },
+                        ],
+                    },
+                },
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({
+                ok: true,
+                result: {
+                    definition: null,
+                    steps: [
+                        { event: 'pageview', actors: 1 },
+                        { event: 'purchase', actors: 0 },
+                    ],
+                },
+            });
+            expect(readSpy).not.toHaveBeenCalled();
+
+            // Mutual exclusion: supplying both steps and funnelId is rejected before any Artifact read.
+            const invalid = await app.inject({
+                method: 'POST',
+                url: '/v1/hosted/analytics/query',
+                headers: { authorization: `Bearer ${f.token}` },
+                payload: {
+                    operation: 'funnel',
+                    input: {
+                        serverId,
+                        environmentId: f.environmentId,
+                        since: 0,
+                        until: Date.now() + 10_000,
+                        funnelId: 'onboarding',
+                        steps: [{ event: 'pageview' }, { event: 'purchase' }],
+                    },
+                },
+            });
+            expect(invalid.statusCode, invalid.body).toBe(400);
+            expect(invalid.json()).toMatchObject({ ok: false, code: 'invalid_analytics_query' });
+            expect(readSpy).not.toHaveBeenCalled();
+        } finally {
+            readSpy.mockRestore();
+        }
     });
 
     it('returns typed unavailable with no usage or ClickHouse writes when hosted is unset', async () => {

@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics } from './telemetryAnalyticsV1.js';
+import { HostedAnalyticsFunnelReadInputV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics } from './telemetryAnalyticsV1.js';
 
 export const HOSTED_ANALYTICS_QUERY_PATH_V1 = '/v1/hosted/analytics/query';
 
@@ -23,7 +23,7 @@ const querySchemas = {
   breakdown: asQuerySchemas(analytics.breakdown),
   retention: asQuerySchemas(analytics.retention),
   live: asQuerySchemas(analytics.live),
-  funnel: asQuerySchemas(analytics.funnelRead),
+  funnel: asQuerySchemas({ input: HostedAnalyticsFunnelReadInputV1Schema, result: analytics.funnelRead.result }),
 } as const;
 export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;
 

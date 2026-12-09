@@ -2018,8 +2018,9 @@ describe('Environment Telemetry capability views', () => {
     );
     try {
       await waitForHomeGovernance(() => {
-        expect(hostedCalls.map(c => c.operation)).toEqual(expect.arrayContaining(['trend', 'breakdown', 'funnel']));
+        expect(hostedCalls.map(c => c.operation)).toEqual(expect.arrayContaining(['trend', 'breakdown']));
       });
+      expect(hostedCalls.map(c => c.operation)).not.toContain('funnel');
       expect(screen.findByTestId('project-deployments.telemetry.off')).toBeNull();
       expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).not.toBeNull();
@@ -2059,4 +2060,173 @@ describe('Environment Telemetry capability views', () => {
       }
     },
   );
+
+  it('forwards only active funnel steps on an opened E2EE Hosted Analytics Environment without leaking funnel names or other definitions', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    const serverUrl = 'https://hosted-e2ee-funnel.test';
+    const accountId = lifetime.scope.accountId;
+    const serverId = await homes.addHome({ name: 'Hosted E2EE', serverUrl, accountId, currentAccount: true });
+    const scope = { serverId, accountId };
+    publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 1 });
+    storage.getState().activateProfileScope(scope);
+
+    const telemetryFunnel = {
+      revision: 3,
+      steps: [
+        { event: '$pageview', propertyFilter: { key: 'path', value: '/pricing' } },
+        { event: 'signup' },
+      ],
+      funnels: [
+        {
+          id: 'onboarding',
+          name: 'Confidential Onboarding Funnel',
+          steps: [
+            { event: '$pageview', propertyFilter: { key: 'path', value: '/pricing' } },
+            { event: 'signup' },
+          ],
+        },
+        {
+          id: 'upgrade',
+          name: 'Confidential Enterprise Upgrade',
+          steps: [
+            { event: 'trial_started' },
+            { event: 'enterprise_paid' },
+          ],
+        },
+      ],
+    };
+    const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
+    const hostedDetail = {
+      ...detail,
+      environment: { ...detail.environment, serverId, telemetryMachineId: null },
+      content: { ...detail.content, eventsPublicKey: 'pub_hosted_e2ee', telemetryFunnel },
+    };
+
+    const rawFunnelPayloads: unknown[] = [];
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: rawInput => {
+      const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
+      if (request.operation === 'funnel') {
+        rawFunnelPayloads.push(rawInput);
+        return {
+          body: {
+            ok: true,
+            result: {
+              definition: null,
+              steps: [
+                { index: 0, event: '$pageview', actors: 42, conversionFromStart: 1, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
+                { index: 1, event: 'signup', actors: 14, conversionFromStart: 14 / 42, dropoffFromPrevious: 28 / 42, medianSecondsFromPrevious: 90 },
+              ],
+            },
+          },
+        };
+      }
+      const fallback = {
+        trend: { totalEvents: 42, uniqueActors: 42, buckets: [{ at: now - 60_000, events: 42, uniqueActors: 42 }] },
+        breakdown: { rows: [{ key: '/pricing', events: 42, uniqueActors: 42 }], hasMore: false },
+        retention: { cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null } },
+        names: { events: [], hasMore: false },
+        properties: { propertyKeys: [], hasMore: false },
+        live: { since: 0, until: 0, buckets: [], activePages: [], recentEvents: [] },
+      };
+      return { body: { ok: true, result: fallback[request.operation] } };
+    } });
+
+    const { TelemetryCaptureTransportContext, createHostedAnalyticsReads } = await import('./telemetryCaptureReads');
+    const screen = await renderScreen(
+      <AppPresentationPlatformProvider>
+        <ModalProvider>
+          <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
+            <TelemetryCaptureTransportContext.Provider value={{
+              readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+            }}>
+              <DeploymentTelemetryPanel
+                detail={hostedDetail}
+                lifetime={{ ...lifetime, scope }}
+                environmentName="Production"
+                active
+                eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_e2ee', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
+                onChanged={() => {}}
+              />
+            </TelemetryCaptureTransportContext.Provider>
+          </TelemetryCaptureFixtureProvider>
+        </ModalProvider>
+      </AppPresentationPlatformProvider>,
+    );
+    try {
+      await waitForHomeGovernance(() => {
+        expect(rawFunnelPayloads.length).toBeGreaterThan(0);
+      });
+      const serialized = JSON.stringify(rawFunnelPayloads[0]);
+      expect(serialized).not.toContain('Confidential Onboarding Funnel');
+      expect(serialized).not.toContain('Confidential Enterprise Upgrade');
+      expect(serialized).not.toContain('enterprise_paid');
+      expect(rawFunnelPayloads[0]).toMatchObject({
+        operation: 'funnel',
+        input: {
+          serverId,
+          environmentId: hostedDetail.environment.id,
+          steps: telemetryFunnel.funnels[0].steps,
+        },
+      });
+      expect((rawFunnelPayloads[0] as { input: Record<string, unknown> }).input).not.toHaveProperty('funnelId');
+    } finally {
+      await screen.unmount();
+    }
+
+    // Direct reads contract: named funnel selection, funnel_not_found, and zero-request empty funnel.
+    const queryHostedAnalytics = vi.fn(async (req: { operation: string; input: unknown }) => ({
+      definition: null,
+      steps: [
+        { index: 0, event: 'trial_started', actors: 10, conversionFromStart: 1, dropoffFromPrevious: 0, medianSecondsFromPrevious: null },
+        { index: 1, event: 'enterprise_paid', actors: 3, conversionFromStart: 0.3, dropoffFromPrevious: 0.7, medianSecondsFromPrevious: 120 },
+      ],
+    }));
+    const reads = createHostedAnalyticsReads(
+      { scope, serverIdentityId: serverId, environmentId: 'env-e2ee', telemetryFunnel },
+      { queryHostedAnalytics },
+    );
+    const upgradeResult = await reads.analytics('funnelRead', { since: 1000, until: 2000, funnelId: 'upgrade' });
+    expect(queryHostedAnalytics).toHaveBeenCalledTimes(1);
+    const sent = queryHostedAnalytics.mock.calls[0]?.[0];
+    expect(sent).toMatchObject({
+      operation: 'funnel',
+      input: {
+        serverId,
+        environmentId: 'env-e2ee',
+        since: 1000,
+        until: 2000,
+        steps: telemetryFunnel.funnels[1].steps,
+      },
+    });
+    expect(sent?.input).not.toHaveProperty('funnelId');
+    expect(JSON.stringify(sent)).not.toContain('Confidential Enterprise Upgrade');
+    expect(JSON.stringify(sent)).not.toContain('Confidential Onboarding Funnel');
+    expect(upgradeResult).toMatchObject({
+      definition: telemetryFunnel,
+      activeFunnelId: 'upgrade',
+      funnels: telemetryFunnel.funnels,
+      steps: [
+        expect.objectContaining({ event: 'trial_started', actors: 10 }),
+        expect.objectContaining({ event: 'enterprise_paid', actors: 3 }),
+      ],
+    });
+
+    await expect(
+      reads.analytics('funnelRead', { since: 1000, until: 2000, funnelId: 'missing' }),
+    ).rejects.toMatchObject({ code: 'funnel_not_found' });
+    expect(queryHostedAnalytics).toHaveBeenCalledTimes(1);
+
+    const emptyQuery = vi.fn();
+    const emptyReads = createHostedAnalyticsReads(
+      { scope, serverIdentityId: serverId, environmentId: 'env-e2ee', telemetryFunnel: null },
+      { queryHostedAnalytics: emptyQuery },
+    );
+    expect(await emptyReads.analytics('funnelRead', { since: 1000, until: 2000 })).toEqual({
+      definition: null,
+      funnels: [],
+      steps: [],
+    });
+    expect(emptyQuery).not.toHaveBeenCalled();
+  });
 });
