@@ -29,7 +29,7 @@ export function TriggerRunsOnRow(props: Readonly<{
         {cloudPlacement ? <FieldSelect
             testID={`${props.testID}-placement`}
             title={t('workflows.triggers.editor.runsOn')}
-            items={[{ id: 'machine', title: t('contextBar.machine') }, { id: 'cloud', title: t('relayCloudTitle') }]}
+            items={[{ id: 'machine', title: t('contextBar.machine') }, { id: 'cloud', title: t('setupOnboarding.relayCloudTitle') }]}
             selectedId={cloudPlacement.selected ? 'cloud' : 'machine'}
             onSelect={(id) => cloudPlacement.onChange(id === 'cloud')}
         /> : null}

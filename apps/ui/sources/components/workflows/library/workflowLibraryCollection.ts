@@ -53,7 +53,7 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1) 
     });
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const triggerSummary = cloudSchedule ? joinHappierFacts(summary,
-        cloudSchedule.schedule.kind === 'cron' ? cloudSchedule.schedule.timezone : null, t('relayCloudTitle')) : summary;
+        cloudSchedule.schedule.kind === 'cron' ? cloudSchedule.schedule.timezone : null, t('setupOnboarding.relayCloudTitle')) : summary;
     // Automatic deployment observers can store their Environment identity as the name.
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId
         ? undefined : set.name;

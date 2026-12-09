@@ -20,6 +20,7 @@ import { createAutomationDefinition, getAutomationDefinition, reconcileAutomatio
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
+import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 
 import { callWorkflowAction } from './callWorkflowAction';
 import { WorkflowActionError } from './workflowActionError';
@@ -77,7 +78,7 @@ export async function saveHostedDataViewAutomation(
     try {
         if (!draft.publishedView) {
             const artifact = await readViewArtifact(draft.artifactId, { accountLifetime, signal });
-            const title = artifact.header.title;
+            const title = normalizeNonEmptyString(artifact.header.title);
             if (!title) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
             if (!await requestViewConsent(title, signal)) return false;
             const target = await publishConsentedView({ artifactId: artifact.artifactId, revision: artifact.revision }, { accountLifetime, signal });

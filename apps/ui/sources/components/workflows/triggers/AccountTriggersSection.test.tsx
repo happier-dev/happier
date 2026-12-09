@@ -2260,7 +2260,7 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows).toHaveLength(0));
         const scheduleLabel = formatTriggerSetSummary([schedule]);
         expect(row.triggerSummary).toContain(scheduleLabel);
-        expect(row.triggerSummary).toContain(t('relayCloudTitle'));
+        expect(row.triggerSummary).toContain(t('setupOnboarding.relayCloudTitle'));
         expect(popoverText).toContain(scheduleLabel);
     });
     it('turns a Library Workflow off from its settings through the selected trigger and closes them (Q7: no row switch)', async () => {

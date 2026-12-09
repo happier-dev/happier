@@ -1277,7 +1277,7 @@ describe('workflow library page anatomy', () => {
         await vi.waitFor(() => expect(row()).toBeDefined());
         expect(screen.getTextContent()).toContain('Revenue by day');
         expect(row()?.props.secondaryActions).toMatchObject([{ id: 'remove', destructive: true }]);
-        expect(screen.getTextContent()).toContain('relayCloudTitle');
+        expect(screen.getTextContent()).toContain('setupOnboarding.relayCloudTitle');
         expect(screen.getTextContent()).toContain('UTC');
     });
     it('keeps the workflow and stays quiet when the executor deletion confirmation is cancelled', async () => {

@@ -6,6 +6,7 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 
 import { FieldSelect } from './TriggerPopover';
 
@@ -43,8 +44,10 @@ export function HostedDataViewPicker(props: Readonly<{
             signal: controller.signal,
         }).then(result => {
             if (controller.signal.aborted) return;
-            const items = result.items.flatMap(({ access, artifactId, header }) => access === 'owner' && header.title
-                ? [{ artifactId, title: header.title }] : []);
+            const items = result.items.flatMap(({ access, artifactId, header }) => {
+                const title = normalizeNonEmptyString(header.title);
+                return access === 'owner' && title ? [{ artifactId, title }] : [];
+            });
             setPage(previous => ({ items: nextCursor && previous ? [...previous.items, ...items] : items, nextCursor: result.nextCursor }));
         }, () => {
             if (!controller.signal.aborted) setFailed(true);
