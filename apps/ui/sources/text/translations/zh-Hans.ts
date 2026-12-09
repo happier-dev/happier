@@ -15818,7 +15818,7 @@ settingsSession: {
         addDevice: "添加设备",
         logOut: "退出登录",
         signOut: "退出设备",
-        description: "退出后，设备在下次连接时失去访问权限。",
+        description: "退出登录后，设备将在下次连接时失去访问权限。已下载的内容仍保留在设备上。你的 Home 可以看到设备名称。",
         countTitle: ({ count }: { count: number }) => `设备 (${count})`,
         kinds: { app: "应用", cli: "CLI", accountDirectory: "另一个 Home" },
         methods: { password: "密码", recoveryKey: "恢复密钥", terminalPairing: "终端配对", deploymentApp: "部署应用", certificate: "证书", qr: "二维码", accountDirectory: "账户服务", upgraded: "已升级" },

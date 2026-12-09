@@ -16151,7 +16151,7 @@ settingsSession: {
         addDevice: "Добавить устройство",
         logOut: "Выйти",
         signOut: "Выйти на устройстве",
-        description: "Устройство, из которого вы вышли, теряет доступ при следующем подключении.",
+        description: "После выхода из аккаунта устройство потеряет доступ при следующем подключении. Уже скачанные данные останутся на устройстве. Имена устройств видны вашему Home.",
         countTitle: ({ count }: { count: number }) => `Устройства (${count})`,
         kinds: { app: "Приложение", cli: "CLI", accountDirectory: "Другой Home" },
         methods: { password: "Пароль", recoveryKey: "Ключ восстановления", terminalPairing: "Привязка терминала", deploymentApp: "Приложение развёртывания", certificate: "Сертификат", qr: "QR-код", accountDirectory: "Служба аккаунта", upgraded: "Обновлено" },

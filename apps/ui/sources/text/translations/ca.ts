@@ -15367,7 +15367,7 @@ settingsSession: {
             addDevice: "Afegeix un dispositiu",
             logOut: "Tanca la sessió",
             signOut: "Tanca la sessió",
-            description: "Un dispositiu tancat perd l’accés la propera vegada que es connecta.",
+            description: "Quan tanques la sessió d’un dispositiu, perd l’accés la propera vegada que es connecta. Conserva el que ja ha descarregat. El teu Home pot veure els noms dels dispositius.",
             countTitle: ({ count }: { count: number }) => `Dispositius (${count})`,
             kinds: { app: "Aplicació", cli: "CLI", accountDirectory: "Una altra Home" },
             methods: { password: "Contrasenya", recoveryKey: "Clau de recuperació", terminalPairing: "Vinculació de terminal", deploymentApp: "Aplicació de desplegament", certificate: "Certificat", qr: "Codi QR", accountDirectory: "Servei de compte", upgraded: "Actualitzat" },

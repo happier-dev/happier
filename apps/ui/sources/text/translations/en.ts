@@ -18644,7 +18644,7 @@ const enSettingsAccount = {
       addDevice: "Add device",
       logOut: "Log out",
       signOut: "Sign out",
-      description: "Signing a device out ends its access the next time it connects.",
+      description: "Signing a device out ends its access the next time it connects. It keeps what it already downloaded. Your Home can see device names.",
       countTitle: ({ count }: { count: number }) => `Devices (${count})`,
       kinds: { app: "App", cli: "CLI", accountDirectory: "Another Home" },
       methods: { password: "Password", recoveryKey: "Recovery key", terminalPairing: "Terminal pairing", deploymentApp: "Deployment app", certificate: "Certificate", qr: "QR code", accountDirectory: "Account Service", upgraded: "Upgraded" },

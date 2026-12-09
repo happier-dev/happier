@@ -16141,7 +16141,7 @@ settingsSession: {
         addDevice: "Dodaj urządzenie",
         logOut: "Wyloguj się",
         signOut: "Wyloguj",
-        description: "Wylogowane urządzenie traci dostęp przy następnym połączeniu.",
+        description: "Wylogowane urządzenie traci dostęp przy następnym połączeniu. Zachowuje wcześniej pobrane dane. Twój Home może zobaczyć nazwy urządzeń.",
         countTitle: ({ count }: { count: number }) => `Urządzenia (${count})`,
         kinds: { app: "Aplikacja", cli: "CLI", accountDirectory: "Inny Home" },
         methods: { password: "Hasło", recoveryKey: "Klucz odzyskiwania", terminalPairing: "Parowanie terminala", deploymentApp: "Aplikacja wdrożeniowa", certificate: "Certyfikat", qr: "Kod QR", accountDirectory: "Usługa konta", upgraded: "Uaktualniono" },

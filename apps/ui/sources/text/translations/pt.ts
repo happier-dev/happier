@@ -16418,7 +16418,7 @@ settingsSession: {
         addDevice: "Adicionar dispositivo",
         logOut: "Terminar sessão",
         signOut: "Terminar sessão",
-        description: "Um dispositivo desconectado perde o acesso na próxima vez que se conectar.",
+        description: "Quando termina a sessão num dispositivo, este perde o acesso da próxima vez que se ligar. Conserva o que já descarregou. O seu Home pode ver os nomes dos dispositivos.",
         countTitle: ({ count }: { count: number }) => `Dispositivos (${count})`,
         kinds: { app: "Aplicação", cli: "CLI", accountDirectory: "Outro Home" },
         methods: { password: "Palavra-passe", recoveryKey: "Chave de recuperação", terminalPairing: "Emparelhamento do terminal", deploymentApp: "Aplicação de implementação", certificate: "Certificado", qr: "Código QR", accountDirectory: "Serviço de conta", upgraded: "Atualizado" },

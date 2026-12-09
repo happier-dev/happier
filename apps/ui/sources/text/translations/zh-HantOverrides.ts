@@ -13338,7 +13338,7 @@ settingsSession: {
             addDevice: "新增裝置",
             logOut: "登出",
             signOut: "登出裝置",
-            description: "登出後，裝置會在下次連線時失去存取權。",
+            description: "登出後，裝置會在下次連線時失去存取權。已下載的內容仍保留在裝置上。你的 Home 可以看到裝置名稱。",
             countTitle: ({ count }: { count: number }) => `裝置 (${count})`,
             kinds: { app: "應用程式", cli: "CLI", accountDirectory: "另一個 Home" },
             methods: { password: "密碼", recoveryKey: "復原金鑰", terminalPairing: "終端機配對", deploymentApp: "部署應用程式", certificate: "憑證", qr: "QR 碼", accountDirectory: "帳戶服務", upgraded: "已升級" },

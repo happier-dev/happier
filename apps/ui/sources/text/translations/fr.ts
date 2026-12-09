@@ -16172,7 +16172,7 @@ settingsSession: {
         addDevice: "Ajouter un appareil",
         logOut: "Se déconnecter",
         signOut: "Déconnecter",
-        description: "Un appareil déconnecté perd l’accès à sa prochaine connexion.",
+        description: "Un appareil déconnecté perd l’accès à sa prochaine connexion. Il conserve ce qu’il a déjà téléchargé. Votre Home peut voir les noms des appareils.",
         countTitle: ({ count }: { count: number }) => `Appareils (${count})`,
         kinds: { app: "Application", cli: "CLI", accountDirectory: "Autre Home" },
         methods: { password: "Mot de passe", recoveryKey: "Clé de récupération", terminalPairing: "Association du terminal", deploymentApp: "Application de déploiement", certificate: "Certificat", qr: "Code QR", accountDirectory: "Service de compte", upgraded: "Mis à niveau" },

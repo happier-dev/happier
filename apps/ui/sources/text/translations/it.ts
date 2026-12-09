@@ -16526,7 +16526,7 @@ settingsSession: {
         addDevice: "Aggiungi dispositivo",
         logOut: "Esci",
         signOut: "Disconnetti",
-        description: "Un dispositivo disconnesso perde l’accesso alla prossima connessione.",
+        description: "Un dispositivo disconnesso perde l’accesso alla prossima connessione. Conserva ciò che ha già scaricato. Il tuo Home può vedere i nomi dei dispositivi.",
         countTitle: ({ count }: { count: number }) => `Dispositivi (${count})`,
         kinds: { app: "App", cli: "CLI", accountDirectory: "Un’altra Home" },
         methods: { password: "Password", recoveryKey: "Chiave di recupero", terminalPairing: "Abbinamento del terminale", deploymentApp: "App di distribuzione", certificate: "Certificato", qr: "Codice QR", accountDirectory: "Servizio account", upgraded: "Aggiornato" },

@@ -16387,7 +16387,7 @@ settingsSession: {
             addDevice: "Gerät hinzufügen",
             logOut: "Abmelden",
             signOut: "Abmelden",
-            description: "Ein abgemeldetes Gerät verliert beim nächsten Verbindungsaufbau den Zugriff.",
+            description: "Ein abgemeldetes Gerät verliert beim nächsten Verbindungsaufbau den Zugriff. Bereits heruntergeladene Daten bleiben auf dem Gerät. Dein Home kann die Gerätenamen sehen.",
             countTitle: ({ count }: { count: number }) => `Geräte (${count})`,
             kinds: { app: "App", cli: "CLI", accountDirectory: "Anderes Home" },
             methods: { password: "Passwort", recoveryKey: "Wiederherstellungsschlüssel", terminalPairing: "Terminal-Kopplung", deploymentApp: "Deployment-App", certificate: "Zertifikat", qr: "QR-Code", accountDirectory: "Kontodienst", upgraded: "Aktualisiert" },

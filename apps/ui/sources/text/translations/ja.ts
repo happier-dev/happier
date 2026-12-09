@@ -16589,7 +16589,7 @@ settingsSession: {
         addDevice: "端末を追加",
         logOut: "ログアウト",
         signOut: "サインアウト",
-        description: "サインアウトした端末は次回の接続時にアクセスできなくなります。",
+        description: "サインアウトした端末は次回の接続時にアクセスできなくなります。すでにダウンロードしたデータは端末に残ります。Home には端末名が表示されます。",
         countTitle: ({ count }: { count: number }) => `デバイス (${count})`,
         kinds: { app: "アプリ", cli: "CLI", accountDirectory: "別の Home" },
         methods: { password: "パスワード", recoveryKey: "復旧キー", terminalPairing: "ターミナルのペアリング", deploymentApp: "デプロイアプリ", certificate: "証明書", qr: "QR コード", accountDirectory: "アカウントサービス", upgraded: "アップグレード済み" },

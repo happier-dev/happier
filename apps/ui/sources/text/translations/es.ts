@@ -16308,7 +16308,7 @@ settingsSession: {
         addDevice: "Añadir dispositivo",
         logOut: "Cerrar sesión",
         signOut: "Cerrar sesión",
-        description: "Un dispositivo cerrado pierde el acceso la próxima vez que se conecta.",
+        description: "Al cerrar la sesión de un dispositivo, pierde el acceso la próxima vez que se conecta. Conserva lo que ya ha descargado. Tu Home puede ver los nombres de los dispositivos.",
         countTitle: ({ count }: { count: number }) => `Dispositivos (${count})`,
         kinds: { app: "Aplicación", cli: "CLI", accountDirectory: "Otro Home" },
         methods: { password: "Contraseña", recoveryKey: "Clave de recuperación", terminalPairing: "Emparejamiento de terminal", deploymentApp: "Aplicación de despliegue", certificate: "Certificado", qr: "Código QR", accountDirectory: "Servicio de cuenta", upgraded: "Actualizado" },
