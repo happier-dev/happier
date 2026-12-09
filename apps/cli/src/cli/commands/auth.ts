@@ -2,11 +2,7 @@ import type { CommandContext } from '@/cli/commandRegistry';
 
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 import { showAuthHelp } from './auth/help';
-import { projectSafeAuthError } from './auth/errorDiagnostic';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { readGuestAuthErrorCode, readGuestAuthCarrierFailure, readHomeAuthorityMismatchFacts } from '@happier-dev/protocol/ssh/commandFailure';
-import { logger } from '@/ui/logger';
 
 export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
   args = await (await import('./auth/stdinSecrets')).expandAuthSecretsFromStdin(args);
@@ -97,6 +93,13 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
   try {
     await handleAuthCommand(context.args.slice(1), context.signal);
   } catch (error) {
+    const [
+      { projectSafeAuthError },
+      { readGuestAuthErrorCode, readGuestAuthCarrierFailure, readHomeAuthorityMismatchFacts },
+    ] = await Promise.all([
+      import('./auth/errorDiagnostic'),
+      import('@happier-dev/protocol/ssh/commandFailure'),
+    ]);
     const diagnostic = projectSafeAuthError(error);
     const authority = diagnostic.code === 'HOME_AUTHORITY_MISMATCH' ? readHomeAuthorityMismatchFacts(diagnostic) : undefined;
     const phase = context.args[1];
@@ -116,6 +119,7 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
         && typeof error === 'object' && 'carrierFailure' in error
         ? readGuestAuthCarrierFailure(code, error.carrierFailure) : undefined;
       if (carrierFailure) {
+        const { logger } = await import('@/ui/logger');
         logger.infoFile('[AUTH ENROLLMENT] Carrier failure', { code, ...carrierFailure });
         logger.flushSync();
       }
@@ -132,6 +136,7 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
     if ((phase === 'request' || phase === 'wait') && wantsJson(context.args)) {
       // Auth errors may carry HTTP bodies and pairing secrets. Finite remote
       // enrollment consumes only this credential-free diagnostic projection.
+      const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
       const availability = classifyServerEndpointError(error);
       const homeUnavailable = phase === 'wait' && ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(availability.kind);
       await writeJsonStdout({ v: 1, ok: false, kind: `auth_${phase}`, error: {

@@ -1,15 +1,14 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 
-import { cmd, createOutputBuilder, dim, errorFrame, fail, neutral, ok, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
+import { cmd, createOutputBuilder, dim, errorFrame, fail, neutral, ok, sectionTitle } from '@happier-dev/cli-common/output';
 import {
   buildPosixShellCommand,
   buildPowerShellCommand,
   buildWindowsCmdCommand,
 } from '@happier-dev/agents/process/shellCommand';
 
-import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
-import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
+import type { ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
   hasFlag,
   hasFlagValue,
@@ -19,47 +18,29 @@ import {
 } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
-import { configuration } from '@/configuration';
-import { isCanonicalAbsolutePathInsideRoot, resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
-import { readInstalledPluginCatalog, readInstalledPluginCatalogEntry, type PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
-import { describePluginModuleFailure } from '@/plugins/runtime/moduleFailure';
-import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
-import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
-import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
-import { handlePluginsRegistryCommand, type PluginsRegistryCommandDeps } from './pluginsRegistry';
+import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
+import type { PluginsRegistryCommandDeps } from './pluginsRegistry';
 import type { PluginsSettingsCommandDeps } from './pluginsSettings';
-import { controlDaemonPluginDevelopment } from '@/daemon/controlClient';
+import type { controlDaemonPluginDevelopment } from '@/daemon/controlClient';
 import type { DaemonPluginDevelopmentStatus } from '@/plugins/daemon/developmentRoots';
 import type { PluginInvocationLogQuery } from '@/ui/logger';
-import {
-  readPluginInvocationLogsOnMachine,
-  resolvePluginInvocationLogTarget,
-  type MachinePluginInvocationLogReadResult,
-  type PluginInvocationLogMachineTarget,
-  type PluginInvocationLogTargetResolution,
+import type {
+  MachinePluginInvocationLogReadResult,
+  PluginInvocationLogMachineTarget,
+  PluginInvocationLogTargetResolution,
 } from './pluginInvocationLogsMachine';
-import {
-  isPluginAuthorRootMaterialized,
-  normalizePluginSdkRegistryOrigin,
+import type {
   runPluginAuthorToolchain,
-  type PluginAuthorToolchainOperation,
+  PluginAuthorToolchainOperation,
 } from '@/plugins/authoring/toolchain';
-import {
-  pluginAuthoringStageFailure,
-  pluginAuthoringStageReached,
-} from '@/plugins/authoring/lifecycleStage';
-import { formatPluginDiagnosticSourceLocation } from '@/plugins/validation/diagnostics/sourceLocation';
 import type { PackedPluginTestDiagnostic, PackedPluginTestResult } from '@/plugins/authoring/packedTest';
 import type { diagnoseInstalledPluginGenerations, InstalledPluginGenerationReport } from '@/plugins/store/registry/installedGenerationDiagnosis';
-import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
-import {
+import type {
   readUserPluginChangeStatus,
-  type UserPluginChangeStatusResult,
+  UserPluginChangeStatusResult,
 } from '@/plugins/daemon/changeClient';
 import type { PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
 import type { PluginScaffoldUiMode } from '@happier-dev/protocol';
-import { parseThemeProfileFile } from '@happier-dev/protocol/account/settings/themeProfileFile';
 import { handlePluginsCommand, printPluginUsage as printUsage } from './plugins';
 
 export type PluginsCommandDeps = Readonly<{
@@ -94,10 +75,13 @@ export type PluginsCommandRuntime = Readonly<{
   signal?: AbortSignal;
 }>;
 
-const defaultPluginsCommandDeps: PluginsCommandDeps = {
-  isInteractiveTerminal,
-  controlPluginDevelopment: controlDaemonPluginDevelopment,
-};
+const defaultPluginsCommandDeps: PluginsCommandDeps = {};
+
+async function resolveControlPluginDevelopment(
+  deps: PluginsCommandDeps,
+): Promise<typeof controlDaemonPluginDevelopment> {
+  return deps.controlPluginDevelopment ?? (await import('@/daemon/controlClient')).controlDaemonPluginDevelopment;
+}
 
 async function ensureDaemonRunningForSessionCommand(): Promise<void> {
   const { ensureDaemonRunningForSessionCommand } = await import('@/daemon/ensureDaemon');
@@ -136,6 +120,7 @@ async function runPluginsActionsCommand(args: readonly string[]): Promise<void> 
     return;
   }
 
+  const { readInstalledPluginCatalogEntry } = await import('@/plugins/projection/catalog/installed');
   const entry = await readInstalledPluginCatalogEntry({ pluginId });
   if (!entry) {
     const message = `Unknown plugin id: ${pluginId}`;
@@ -289,7 +274,8 @@ async function runPluginsChangeCommand(
     await printUsage();
     return;
   }
-  const status = await (deps.readPluginChangeStatus ?? readUserPluginChangeStatus)({
+  const readChangeStatus = deps.readPluginChangeStatus ?? (await import('@/plugins/daemon/changeClient')).readUserPluginChangeStatus;
+  const status = await readChangeStatus({
     pendingChangeId,
     ...(runtime.signal ? { signal: runtime.signal } : {}),
   });
@@ -437,7 +423,9 @@ async function runPluginsLogsCommand(
     return;
   }
   if (runtime.signal?.aborted) return;
-  const targetResolution = await (deps.resolvePluginInvocationLogTarget ?? resolvePluginInvocationLogTarget)({
+  const resolveLogTarget = deps.resolvePluginInvocationLogTarget
+    ?? (await import('./pluginInvocationLogsMachine')).resolvePluginInvocationLogTarget;
+  const targetResolution = await resolveLogTarget({
     ...(request.machineId ? { requestedMachineId: request.machineId } : {}),
     ...(runtime.signal ? { signal: runtime.signal } : {}),
   });
@@ -456,7 +444,8 @@ async function runPluginsLogsCommand(
     return;
   }
   const target = targetResolution.target;
-  const readLogs = deps.readPluginInvocationLogsOnMachine ?? readPluginInvocationLogsOnMachine;
+  const readLogs = deps.readPluginInvocationLogsOnMachine
+    ?? (await import('./pluginInvocationLogsMachine')).readPluginInvocationLogsOnMachine;
   const { machineId: _machineId, cursor: requestedCursor, ...query } = request;
   if (!wantsJson(args)) printPluginLogsTarget(target);
   const follow = args.includes('--follow');
@@ -619,6 +608,10 @@ async function runPluginsCreateCommand(args: readonly string[]): Promise<void> {
   try {
     const files = readRepeatedFlagValues(args, '--themes-file', { valueName: 'theme export file' });
     if (files.length > 0) {
+      const [{ resolveAbsolutePathFromWorkingDirectory }, { parseThemeProfileFile }] = await Promise.all([
+        import('@/utils/path/expandHomeDirPath'),
+        import('@happier-dev/protocol/account/settings/themeProfileFile'),
+      ]);
       themes = [];
       for (const file of files) {
         const path = resolveAbsolutePathFromWorkingDirectory(file);
@@ -709,7 +702,7 @@ async function waitForPluginDevStop(signal?: AbortSignal): Promise<void> {
   });
 }
 
-function printPluginDevelopmentStatus(status: DaemonPluginDevelopmentStatus): void {
+async function printPluginDevelopmentStatus(status: DaemonPluginDevelopmentStatus): Promise<void> {
   const out = createOutputBuilder();
   out.line(sectionTitle('Plugin development'));
   if (status.roots.length === 0 && status.plugins.length === 0) {
@@ -717,6 +710,10 @@ function printPluginDevelopmentStatus(status: DaemonPluginDevelopmentStatus): vo
     console.log(out.render());
     return;
   }
+  const hasDiagnostic = status.plugins.some((plugin) => Boolean(plugin.diagnostic));
+  const describeModuleFailure = hasDiagnostic
+    ? (await import('@/plugins/runtime/moduleFailure')).describePluginModuleFailure
+    : null;
   for (const root of status.roots) {
     const trust = root.trusted ? ok('trusted') : neutral('not trusted');
     const persistence = root.persisted ? dim('remembered') : dim('process-local');
@@ -728,7 +725,7 @@ function printPluginDevelopmentStatus(status: DaemonPluginDevelopmentStatus): vo
     if (plugin.occurrenceId) out.line(`  ${dim('Occurrence:')} ${plugin.occurrenceId}`);
     if (plugin.uiArtifactDigest) out.line(`  ${dim('UI digest:')} ${plugin.uiArtifactDigest}`);
     if (plugin.diagnostic) {
-      out.line(`  ${dim('Diagnostic:')} ${describePluginModuleFailure(plugin.diagnostic.message ?? plugin.diagnostic.code, plugin.diagnostic.details) ?? plugin.diagnostic.message ?? plugin.diagnostic.code}`);
+      out.line(`  ${dim('Diagnostic:')} ${describeModuleFailure?.(plugin.diagnostic.message ?? plugin.diagnostic.code, plugin.diagnostic.details) ?? plugin.diagnostic.message ?? plugin.diagnostic.code}`);
     }
   }
   console.log(out.render());
@@ -740,7 +737,8 @@ async function runPluginsStatusCommand(
   runtime: PluginsCommandRuntime,
 ): Promise<void> {
   await (deps.ensureDaemon ?? ensureDaemonRunningForSessionCommand)();
-  const result = await (deps.controlPluginDevelopment ?? controlDaemonPluginDevelopment)(
+  const control = await resolveControlPluginDevelopment(deps);
+  const result = await control(
     { kind: 'status' },
     runtime.signal ? { signal: runtime.signal } : {},
   );
@@ -753,6 +751,7 @@ async function runPluginsStatusCommand(
       }, { exitCode: 1 });
       return;
     }
+    const { describePluginModuleFailure } = await import('@/plugins/runtime/moduleFailure');
     console.error(errorFrame('Error:', [describePluginModuleFailure(result.message, result.details) ?? result.message]));
     process.exitCode = 1;
     return;
@@ -761,7 +760,7 @@ async function runPluginsStatusCommand(
     await printJsonEnvelope({ ok: true, kind: 'plugins_status', data: result.status });
     return;
   }
-  printPluginDevelopmentStatus(result.status);
+  await printPluginDevelopmentStatus(result.status);
 }
 
 function isPluginAuthorOperation(value: string): value is PluginAuthorToolchainOperation {
@@ -795,7 +794,8 @@ async function runPluginsDevCommand(
       return;
     }
     await (deps.ensureDaemon ?? ensureDaemonRunningForSessionCommand)();
-    const result = await (deps.controlPluginDevelopment ?? controlDaemonPluginDevelopment)({
+    const control = await resolveControlPluginDevelopment(deps);
+    const result = await control({
       kind: 'unregisterExplicit',
       rootPath: requestedPath,
     }, runtime.signal ? { signal: runtime.signal } : {});
@@ -808,6 +808,7 @@ async function runPluginsDevCommand(
         }, { exitCode: 1 });
         return;
       }
+      const { describePluginModuleFailure } = await import('@/plugins/runtime/moduleFailure');
       console.error(errorFrame('Error:', [describePluginModuleFailure(result.message, result.details) ?? result.message]));
       process.exitCode = 1;
       return;
@@ -819,7 +820,7 @@ async function runPluginsDevCommand(
         data: { rootPath: requestedPath, status: result.status },
       });
     } else {
-      printPluginDevelopmentStatus(result.status);
+      await printPluginDevelopmentStatus(result.status);
     }
     return;
   }
@@ -839,7 +840,10 @@ async function runPluginsDevCommand(
 
   let sdkRegistryOrigin: string | null;
   try {
-    sdkRegistryOrigin = normalizePluginSdkRegistryOrigin(readFlagValue(args, '--sdk-registry'));
+    const rawSdkRegistry = readFlagValue(args, '--sdk-registry');
+    sdkRegistryOrigin = rawSdkRegistry
+      ? (await import('@/plugins/authoring/toolchain')).normalizePluginSdkRegistryOrigin(rawSdkRegistry)
+      : null;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Plugin SDK registry is invalid.';
     if (wantsJson(args)) {
@@ -857,8 +861,9 @@ async function runPluginsDevCommand(
 
   // Keep the caller's root through the install Action rejoin, whose receiver
   // can run in a different working directory.
+  const { resolveAbsolutePathFromWorkingDirectory } = await import('@/utils/path/expandHomeDirPath');
   const rootPath = resolveAbsolutePathFromWorkingDirectory(requestedPath) ?? requestedPath;
-  const control = deps.controlPluginDevelopment ?? controlDaemonPluginDevelopment;
+  const control = await resolveControlPluginDevelopment(deps);
   await (deps.ensureDaemon ?? ensureDaemonRunningForSessionCommand)();
   const result = await control({
     kind: 'registerExplicit',
@@ -884,6 +889,7 @@ async function runPluginsDevCommand(
       }, { exitCode: 1 });
       return;
     }
+    const { describePluginModuleFailure } = await import('@/plugins/runtime/moduleFailure');
     console.error(errorFrame('Error:', [describePluginModuleFailure(result.message, result.details) ?? result.message]));
     process.exitCode = 1;
     return;
@@ -896,7 +902,7 @@ async function runPluginsDevCommand(
       data: { rootPath, status: result.status },
     });
   } else {
-    printPluginDevelopmentStatus(result.status);
+    await printPluginDevelopmentStatus(result.status);
   }
   await waitForPluginDevStop(runtime.signal);
 }
@@ -933,7 +939,9 @@ async function runPluginToolchainCommand(params: Readonly<{
   mode?: 'unit';
   sdkRegistryOrigin?: string | null;
 }>): Promise<void> {
-  const result = await (params.deps.runPluginAuthorToolchain ?? runPluginAuthorToolchain)({
+  const runToolchain = params.deps.runPluginAuthorToolchain
+    ?? (await import('@/plugins/authoring/toolchain')).runPluginAuthorToolchain;
+  const result = await runToolchain({
     operation: params.operation,
     projectRoot: params.projectRoot,
     ...(params.sdkRegistryOrigin !== undefined ? { sdkRegistryOrigin: params.sdkRegistryOrigin } : {}),
@@ -964,6 +972,7 @@ async function runPluginToolchainCommand(params: Readonly<{
   }
 
   if (!result.ok) {
+    const { formatPluginDiagnosticSourceLocation } = await import('@/plugins/validation/diagnostics/sourceLocation');
     console.error(errorFrame('Error:', result.diagnostics.flatMap((diagnostic) => [
       diagnostic.message,
       ...(diagnostic.source
@@ -1030,11 +1039,14 @@ async function runPluginsTestCommand(
       return;
     }
     const runPackedPluginTest = deps.runPackedPluginTest ?? (await import('@/plugins/authoring/packedTest')).runPackedPluginTest;
-    const result = await runPackedPluginTest({
-      projectRoot,
-      ...(prerequisiteLocators.length > 0 ? { prerequisiteLocators } : {}),
-      ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}),
-    });
+    const [result, { pluginAuthoringStageFailure, pluginAuthoringStageReached }] = await Promise.all([
+      runPackedPluginTest({
+        projectRoot,
+        ...(prerequisiteLocators.length > 0 ? { prerequisiteLocators } : {}),
+        ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}),
+      }),
+      import('@/plugins/authoring/lifecycleStage'),
+    ]);
     // The packed lane is the only CLI producer of `package_validated`: it proves
     // the pack/install closure. It stops there — it never claims a loaded or
     // rendered surface.
@@ -1223,13 +1235,14 @@ async function runPluginsPackCommand(args: readonly string[]): Promise<void> {
   console.log(out.render());
 }
 
-function renderInstalledGenerationReport(report: InstalledPluginGenerationReport): readonly string[] {
+async function renderInstalledGenerationReport(report: InstalledPluginGenerationReport): Promise<readonly string[]> {
   const lines: string[] = [];
   const header = `${report.pluginId}@${report.immutableGenerationId}`;
   if (report.diagnostics.length === 0) {
     lines.push(`${ok('healthy')} ${header} ${dim(`(${report.inspectedFileCount} files)`)}`);
     return lines;
   }
+  const { describePluginModuleFailure } = await import('@/plugins/runtime/moduleFailure');
   lines.push(`${fail('unhealthy')} ${header} ${dim(`(${report.inspectedFileCount} files)`)}`);
   for (const diagnostic of report.diagnostics) {
     lines.push(`  ${diagnostic.relativePath ? `${diagnostic.relativePath}: ` : ''}${describePluginModuleFailure(diagnostic.message, diagnostic.details) ?? diagnostic.message}`);
@@ -1246,8 +1259,13 @@ async function runPluginsInstalledDoctorCommand(
   deps: PluginsCommandDeps,
 ): Promise<void> {
   const requestedPluginId = readCommandPositionals(args, { startIndex: 1 })[0];
-  const diagnose = deps.diagnoseInstalledPluginGenerations
-    ?? (await import('@/plugins/store/registry/installedGenerationDiagnosis')).diagnoseInstalledPluginGenerations;
+  const [diagnose, { resolvePluginStorePaths }, { configuration }] = await Promise.all([
+    deps.diagnoseInstalledPluginGenerations
+      ? Promise.resolve(deps.diagnoseInstalledPluginGenerations)
+      : import('@/plugins/store/registry/installedGenerationDiagnosis').then((mod) => mod.diagnoseInstalledPluginGenerations),
+    import('@/plugins/store/paths'),
+    import('@/configuration'),
+  ]);
   const result = await diagnose({
     paths: resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }),
     ...(requestedPluginId ? { pluginId: requestedPluginId } : {}),
@@ -1290,7 +1308,7 @@ async function runPluginsInstalledDoctorCommand(
     out.line(neutral('(no installed plugin generations)'));
   }
   for (const report of result.plugins) {
-    for (const line of renderInstalledGenerationReport(report)) out.line(line);
+    for (const line of await renderInstalledGenerationReport(report)) out.line(line);
   }
   if (result.ok) {
     console.log(out.render());
@@ -1337,21 +1355,29 @@ async function runPluginsDoctorCommand(
     return;
   }
   if (!result.ok) {
+    const hasLocation = result.diagnostics.some((entry) => Boolean(entry.location));
+    const formatSourceLocation = hasLocation
+      ? (await import('@/plugins/validation/diagnostics/sourceLocation')).formatPluginDiagnosticSourceLocation
+      : null;
     console.error(errorFrame('Plugin doctor failed:', result.diagnostics.flatMap((entry) => [
       entry.message,
       ...(entry.location
-        ? [`  at ${formatPluginDiagnosticSourceLocation(entry.location)}`]
+        ? [`  at ${formatSourceLocation!(entry.location)}`]
         : []),
     ])));
     process.exitCode = 1;
     return;
   }
+  const hasLocation = result.diagnostics.some((entry) => Boolean(entry.location));
+  const formatSourceLocation = hasLocation
+    ? (await import('@/plugins/validation/diagnostics/sourceLocation')).formatPluginDiagnosticSourceLocation
+    : null;
   const out = createOutputBuilder();
   out.line(ok(`Plugin ${result.pluginId}@${result.version} evaluated in ${result.evaluationMs}ms.`));
   for (const entry of result.diagnostics) {
     out.line(neutral(entry.message));
     if (entry.location) {
-      out.line(neutral(`  at ${formatPluginDiagnosticSourceLocation(entry.location)}`));
+      out.line(neutral(`  at ${formatSourceLocation!(entry.location)}`));
     }
   }
   console.log(out.render());
@@ -1365,6 +1391,7 @@ async function resolveDevelopmentPluginReloadTarget(
   explicitPluginId: string | null,
 ): Promise<DevelopmentPluginReloadTarget> {
   if (explicitPluginId) {
+    const { readInstalledPluginCatalogEntry } = await import('@/plugins/projection/catalog/installed');
     const entry = await readInstalledPluginCatalogEntry({ pluginId: explicitPluginId });
     if (!entry || entry.source.kind !== 'path' || entry.source.devWatch !== true) {
       return {
@@ -1378,7 +1405,15 @@ async function resolveDevelopmentPluginReloadTarget(
     return { ok: true, pluginId: entry.pluginId, sourceRootPath: entry.source.locator };
   }
 
-  const currentDirectory = await realpath(process.cwd());
+  const [
+    currentDirectory,
+    { readInstalledPluginCatalog },
+    { isCanonicalAbsolutePathInsideRoot },
+  ] = await Promise.all([
+    realpath(process.cwd()),
+    import('@/plugins/projection/catalog/installed'),
+    import('@/utils/path/expandHomeDirPath'),
+  ]);
   const developmentEntries = (await readInstalledPluginCatalog()).filter((entry) => (
     entry.source.kind === 'path' && entry.source.devWatch === true
   ));
@@ -1429,7 +1464,8 @@ async function runPluginsReloadCommand(args: readonly string[], deps: PluginsCom
   }
 
   await (deps.ensureDaemon ?? ensureDaemonRunningForSessionCommand)();
-  const result = await (deps.controlPluginDevelopment ?? controlDaemonPluginDevelopment)({
+  const control = await resolveControlPluginDevelopment(deps);
+  const result = await control({
     kind: 'reload',
     rootPath: target.sourceRootPath,
   });
@@ -1442,6 +1478,7 @@ async function runPluginsReloadCommand(args: readonly string[], deps: PluginsCom
       }, { exitCode: 1 });
       return;
     }
+    const { describePluginModuleFailure } = await import('@/plugins/runtime/moduleFailure');
     console.error(errorFrame('Error:', [describePluginModuleFailure(result.message, result.details) ?? result.message]));
     process.exitCode = 1;
     return;
@@ -1467,6 +1504,10 @@ export async function handlePluginsManagementCommand(
     || (args[0] === 'marketplace' && args[1] === 'install');
   if (actionOwnedMutation) {
     const argv = ['plugins', ...args];
+    const [{ resolveAdmittedActionCliCommand }, { runCompiledActionCliCommand }] = await Promise.all([
+      import('@/cli/commandRegistry'),
+      import('@/cli/actions/executeCommand'),
+    ]);
     const command = await resolveAdmittedActionCliCommand(argv);
     if (!command) throw new Error('Plugin mutation Action command is unavailable.');
     await runCompiledActionCliCommand({ command, argv,
@@ -1537,14 +1578,29 @@ export async function handlePluginsManagementCommand(
   }
 
   if (subcommand === 'registry') {
-    const registryDeps = deps.registry ?? {
-      service: createNpmRegistryProfileService({
-        happyHomeDir: configuration.happyHomeDir,
-        probe: createNpmRegistryProfileProbe(),
-      }),
-      machineId: 'local-cli',
-      promptSecret: promptSecretInput,
-    };
+    const [{ handlePluginsRegistryCommand }, registryDeps] = await Promise.all([
+      import('./pluginsRegistry'),
+      deps.registry
+        ? Promise.resolve(deps.registry)
+        : Promise.all([
+          import('@/plugins/distribution/npm/profiles/service'),
+          import('@/plugins/distribution/npm/profiles/probe'),
+          import('@/configuration'),
+          import('@/terminal/prompts/promptInput'),
+        ]).then(([
+          { createNpmRegistryProfileService },
+          { createNpmRegistryProfileProbe },
+          { configuration },
+          { promptSecretInput },
+        ]) => ({
+          service: createNpmRegistryProfileService({
+            happyHomeDir: configuration.happyHomeDir,
+            probe: createNpmRegistryProfileProbe(),
+          }),
+          machineId: 'local-cli',
+          promptSecret: promptSecretInput,
+        })),
+    ]);
     await handlePluginsRegistryCommand(args.slice(1), {
       ...registryDeps,
       write: async (value) => {

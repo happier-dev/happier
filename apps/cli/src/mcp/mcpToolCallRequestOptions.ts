@@ -2,9 +2,12 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
 
-import { configuration } from '@/configuration';
+import {
+  MAX_SAFE_NODE_TIMEOUT_MS,
+  resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv,
+  resolveMcpToolCallTimeoutMsFromEnv,
+} from '@/configuration/mcpToolCallTimeouts';
 
-const MAX_SAFE_NODE_TIMEOUT_MS = 2_147_000_000;
 const EXECUTION_RUN_START_TOOL_NAME = 'execution_run_start';
 const EXECUTION_RUN_WAIT_TOOL_NAME = 'execution_run_wait';
 
@@ -51,11 +54,11 @@ function readExecutionRunStartWaitTimeoutSeconds(args: unknown): number | null {
 }
 
 function resolveMcpToolCallDefaultTimeoutMs(): number {
-  return configuration.mcpToolCallTimeoutMs;
+  return resolveMcpToolCallTimeoutMsFromEnv(process.env);
 }
 
 function resolveExecutionRunWaitMcpTimeoutGraceMs(): number {
-  return configuration.mcpExecutionRunWaitTimeoutGraceMs;
+  return resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv(process.env);
 }
 
 export function resolveMcpToolCallRequestTimeoutMs(params: Readonly<{

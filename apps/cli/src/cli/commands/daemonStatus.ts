@@ -1,8 +1,6 @@
 import { kv, sectionTitle } from '@happier-dev/cli-common/output';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { configuration } from '@/configuration';
 
 import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 
@@ -19,6 +17,10 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
   const statuses = args.includes('--all') ? await (await import('@/daemon/multiDaemon')).listDaemonStatusesForAllKnownServers() : null;
   if (args.includes('--json')) {
     if (statuses) {
+      const [{ configuration }, { createServerUrlComparableKey }] = await Promise.all([
+        import('@/configuration'),
+        import('@happier-dev/protocol/server/urls/serverUrlComparableKey'),
+      ]);
       const activeRelayUrl = configuration.publicServerUrl || configuration.serverUrl;
       const activeComparableKey = (() => {
         try {

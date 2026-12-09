@@ -1,24 +1,8 @@
 import { stripVTControlCharacters } from 'node:util';
 
-import {
-  ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
-  ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
-} from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { AccountSignInsListOutputSchema, AccountSignInsRevokeInputSchema } from '@happier-dev/protocol/auth/accountSignIns';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { assertCommandArguments, argvBeforeOptionTerminator, invalidCommandArguments, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
-import { configuration } from '@/configuration';
-import { hasStoredSessionCredentialProvenance, readStoredCredentials } from '@/persistence';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { tryHandleApprovalRequestCreated } from '../session/shared/tryHandleApprovalRequestCreated';
 import { AUTH_DEVICES_USAGE } from './devicesHelp';
-import { projectSafeAuthError } from './errorDiagnostic';
 
 const failureMessages: Readonly<Record<string, string>> = {
   action_home_signed_out: 'This device is signed out. Run happier auth login to sign in again.',
@@ -33,6 +17,7 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
   const json = wantsJson(args);
   let kind = 'auth_devices';
   try {
+    const { applyServerSelectionFromArgs } = await import('@/server/serverSelection');
     args = await applyServerSelectionFromArgs(args);
     signal?.throwIfAborted();
     const command = args[0];
@@ -52,11 +37,24 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
       maxPositionals: signOut ? 1 : 0,
     });
     const revokeInput = signOut
-      ? AccountSignInsRevokeInputSchema.safeParse({ signInId: readCommandPositionals(args, { startIndex: 1 })[0] })
+      ? (await import('@happier-dev/protocol/auth/accountSignIns')).AccountSignInsRevokeInputSchema.safeParse({
+        signInId: readCommandPositionals(args, { startIndex: 1 })[0],
+      })
       : null;
     if (revokeInput && !revokeInput.success) {
       throw invalidCommandArguments(AUTH_DEVICES_USAGE, 'Provide a device sign-in ID.');
     }
+    const [
+      { hasStoredSessionCredentialProvenance, readStoredCredentials },
+      { configuration },
+      { resolveServerHttpBaseUrl },
+      { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 },
+    ] = await Promise.all([
+      import('@/persistence'),
+      import('@/configuration'),
+      import('@/api/client/serverHttpBaseUrl'),
+      import('@happier-dev/protocol/actions/actionIds'),
+    ]);
     const credentials = await readStoredCredentials();
     if (!credentials) throw Object.assign(new Error(), { code: 'not_authenticated' });
     if (!hasStoredSessionCredentialProvenance(credentials)) {
@@ -68,6 +66,10 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
     if (revokeInput?.success) {
       const explicitConsent = argvBeforeOptionTerminator(args).includes('--yes');
       if (!explicitConsent) {
+        const [{ getActionSpec }, { promptConfirmYesNo }] = await Promise.all([
+          import('@happier-dev/protocol/actions/actionSpecs'),
+          import('@/terminal/prompts/promptConfirmYesNo'),
+        ]);
         const spec = getActionSpec(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1);
         const consequences = spec.approvalPresentation?.summary?.(revokeInput.data) ?? spec.description;
         const confirmed = !json && await promptConfirmYesNo(
@@ -80,6 +82,13 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
         }
       }
     }
+    const [
+      { createCliActionExecutorFromCredentials },
+      { tryHandleApprovalRequestCreated },
+    ] = await Promise.all([
+      import('@/session/actions/createCliActionExecutorFromCredentials'),
+      import('../session/shared/tryHandleApprovalRequestCreated'),
+    ]);
     const executor = createCliActionExecutorFromCredentials({
       credentials,
       serverId,
@@ -92,12 +101,16 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
       ...(signOut ? { presentUserConfirmation: { actionId } } : {}),
       ...(signal ? { signal } : {}),
     });
-    if (!result.ok) throw createActionExecuteFailureError(result);
+    if (!result.ok) {
+      const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+      throw createActionExecuteFailureError(result);
+    }
     if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: result.result })) return;
 
     if (json) await printJsonEnvelope({ ok: true, kind, data: result.result });
     else if (signOut) console.log('Signed out the device.');
     else {
+      const { AccountSignInsListOutputSchema } = await import('@happier-dev/protocol/auth/accountSignIns');
       const { signIns, legacySignIns } = AccountSignInsListOutputSchema.parse(result.result);
       if (signIns.length === 0 && legacySignIns === 'none') console.log('No devices to show.');
       if (legacySignIns === 'possible') console.log('Signed in before this update. Use Settings → Account → Devices to sign out older devices together.');
@@ -110,6 +123,7 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
       }
     }
   } catch (error) {
+    const { projectSafeAuthError } = await import('./errorDiagnostic');
     const { code: domainCode } = projectSafeAuthError(error);
     const code = typeof domainCode === 'string' ? domainCode : signal?.aborted ? 'cancelled' : 'action_failed';
     const commandMessage = error instanceof Error && (code === 'invalid_arguments' || code === 'confirmation_declined')

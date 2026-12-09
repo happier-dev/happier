@@ -1,19 +1,8 @@
-import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions';
-import { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { EmbedCredentialV1Schema, EmbedPublicKeyV1Schema, EmbedSessionKeyV1Schema } from '@happier-dev/protocol/embed/embedBridgeV1';
-import { EmbedSessionOptionsV1Schema, projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import type { EmbedConfigV1, EmbedCredentialV1 } from '@happier-dev/protocol/embed';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { HappierApiTokens } from '../connect.js';
 import { HappierTransportError } from '../errors.js';
-import { openSessionDataKey } from '../live/openSessionDataKey.js';
 import type { ActionExecutionOptions } from '../types.js';
 import type { HappierMachineSessions, HappierSession, HappierSessionListInput, HappierSessions } from './sessions.js';
 import type { PublicActionResultById } from '../actions/generated.js';
@@ -58,7 +47,8 @@ function refuse(code: string): never {
 }
 
 /** Preserve the parent's vocabulary, expanding only families that contain removed authority. */
-function sessionChildGrant(parent: ApiTokenGrantV1, sessionId: string): ApiTokenGrantV1 {
+async function sessionChildGrant(parent: ApiTokenGrantV1, sessionId: string): Promise<ApiTokenGrantV1> {
+  const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const removed = new Set<string>(['session.spawn_new', ...ACTION_ID_FAMILIES_V1.session_targeting]);
   const families: ActionIdFamilyV1[] = [];
   const ids = new Set(parent.actions?.ids.filter((id) => !removed.has(id)) ?? []);
@@ -85,7 +75,16 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
     async createSession(input = {}, options) {
       const { grant } = await readParent(options);
       if (grant.create === null) refuse('create_not_granted');
-      const requested = input.permissionMode === undefined ? null : parseSessionPermissionModeAlias(input.permissionMode);
+      const [
+        { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 },
+        permissionModes,
+      ] = await Promise.all([
+        import('@happier-dev/protocol/auth/apiTokenGrant'),
+        input.permissionMode === undefined
+          ? Promise.resolve(null)
+          : import('@happier-dev/protocol/sessions/metadata/permission-modes'),
+      ]);
+      const requested = input.permissionMode === undefined ? null : permissionModes!.parseSessionPermissionModeAlias(input.permissionMode);
       const permissionMode = resolveEffectiveApiTokenPermissionModeV1(grant, requested ?? undefined);
       if (permissionMode === null) refuse('permission_mode_not_granted');
       if (input.model !== undefined && (!isModelRefGrantedV1(grant, input.model)
@@ -121,6 +120,13 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         options);
     },
     async createCredential(input, options) {
+      const [
+        { decodeBase64, encodeBase64 },
+        { EmbedCredentialV1Schema, EmbedPublicKeyV1Schema, EmbedSessionKeyV1Schema },
+      ] = await Promise.all([
+        import('@happier-dev/protocol/crypto/base64'),
+        import('@happier-dev/protocol/embed/embedBridgeV1'),
+      ]);
       const publicKey = decodeBase64(EmbedPublicKeyV1Schema.parse(input.embedPublicKey), 'base64url');
       if (!Number.isFinite(input.expiresInSeconds) || input.expiresInSeconds <= 0) {
         throw new TypeError('expiresInSeconds must be finite and positive');
@@ -135,7 +141,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         if (input.requireCreatedBy !== undefined) throw new TypeError('requireCreatedBy requires sessionId');
         childGrant = { ...grant, actions: { families: [], ids: ['session.spawn_new'] }, approve: false,
           targets: { sessions: [], machines: [grant.create.machineId] } };
-      } else childGrant = sessionChildGrant(grant, sessionId);
+      } else childGrant = await sessionChildGrant(grant, sessionId);
       // Attribution is checked atomically by the mint owner, before any content read.
       const minted = await params.apiTokens.createChild({ label: sessionId === undefined ? 'Embed new chat' : 'Embed session',
         expiresAt, grant: childGrant,
@@ -145,7 +151,11 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       if (minted.apiToken.expiresAt === null) refuse('invalid_api_token_output');
       const credential = { token: minted.token, expiresAt: minted.apiToken.expiresAt, tokenId: minted.apiToken.tokenId };
       if (sessionId === undefined) return credential;
-      const parsed = V2SessionByIdResponseSchema.safeParse(await params.readSession(sessionId, options?.signal));
+      const [{ V2SessionByIdResponseSchema }, rawSession] = await Promise.all([
+        import('@happier-dev/protocol/sessions/control/contract'),
+        params.readSession(sessionId, options?.signal),
+      ]);
+      const parsed = V2SessionByIdResponseSchema.safeParse(rawSession);
       if (!parsed.success || parsed.data.session.id !== sessionId) refuse('invalid_session_snapshot');
       const session = parsed.data.session;
       if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') refuse('invalid_session_snapshot');
@@ -159,8 +169,25 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       if (standaloneKey !== undefined && !standaloneKey.success) refuse('session_key_not_transferable');
       if (session.encryptionMode === 'plain' && session.dataEncryptionKey !== null) refuse('account_mode_mismatch');
       if (params.getAccountMaterial === undefined) refuse('encryption_credential_required');
+      const [
+        { openSessionDataKey },
+        { sealEncryptedDataKeyEnvelopeV1 },
+        ownerMetadataMods,
+        material,
+      ] = await Promise.all([
+        import('../live/openSessionDataKey.js'),
+        import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
+        session.ownerMetadata !== undefined
+          ? Promise.all([
+            import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1'),
+            import('@happier-dev/protocol/embed/embedSessionOptionsV1'),
+            import('@happier-dev/protocol/crypto/boxBundle'),
+          ])
+          : Promise.resolve(null),
+        params.getAccountMaterial(options?.signal),
+      ]);
       // The shared credential owns its root key; zeroize only operation-local copies.
-      const accountKey = new Uint8Array((await params.getAccountMaterial(options?.signal)).machineKey);
+      const accountKey = new Uint8Array(material.machineKey);
       const ephemeralSecrets: Uint8Array[] = [];
       const randomBytes = (length: number) => {
         const bytes = globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -174,7 +201,12 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         let sessionOptions: string | undefined;
         // Layout-zero and shared-recipient rows have no optional owner projection.
         // A present envelope must still open successfully; corruption is not absence.
-        if (session.ownerMetadata !== undefined) {
+        if (session.ownerMetadata !== undefined && ownerMetadataMods !== null) {
+          const [
+            { openSessionOwnerMetadataEnvelopeV1 },
+            { EmbedSessionOptionsV1Schema, projectComposerOptionsInputV1 },
+            { sealBoxBundle },
+          ] = ownerMetadataMods;
           const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: session.ownerMetadata,
             material: { type: 'dataKey', machineKey: accountKey } });
           if (!owner.ok) refuse('session_options_unavailable');

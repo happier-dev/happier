@@ -1,15 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { addAbortSignal } from 'node:stream';
 
-import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
-
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { assertCommandArguments, argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
-import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 
-import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
-import { type ActionCliExecutionDeps, describeCompiledActionCliCommandArgvPolicy, runCompiledActionCliCommand } from './executeCommand';
-import { buildActionCliHelpModel, renderActionCliHelpModel } from './singleCommandHelp';
+import type { ActionCliExecutionDeps } from './executeCommand';
 
 type WorkflowDocumentCommandDeps = Readonly<{
   readFileFn: (path: string) => Promise<string | Uint8Array>;
@@ -41,6 +36,7 @@ function decodeUtf8(content: string | Uint8Array): string {
 }
 
 async function commandFor(path: readonly string[]) {
+  const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
   const command = await resolveAdmittedActionCliCommand(path);
   if (!command || command.path.join(' ') !== path.join(' ')) {
     throw new Error(`Missing canonical Action command: ${path.join(' ')}`);
@@ -100,9 +96,17 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
       ? 'happier workflow definition import <file|-> [options]'
       : 'happier workflow definition export <definition-id> [file|-] [options]';
     if (argv.includes('--help') || argv.includes('-h')) {
+      const { buildActionCliHelpModel, renderActionCliHelpModel } = await import('./singleCommandHelp');
       console.log(renderActionCliHelpModel({ ...buildActionCliHelpModel(command), usage }));
       return true;
     }
+    const [
+      { describeCompiledActionCliCommandArgvPolicy, runCompiledActionCliCommand },
+      { resolveAbsolutePathFromWorkingDirectory },
+    ] = await Promise.all([
+      import('./executeCommand'),
+      import('@/utils/path/expandHomeDirPath'),
+    ]);
     if (operation === 'import') {
       const source = positionalAt(argv, 3);
       if (!source) throw new TypeError('Import requires <file|->.');
@@ -139,6 +143,7 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
       ...(deps.actionExecutionDeps ? { deps: deps.actionExecutionDeps } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
       consumeSuccess: async (payload) => {
+        const { WorkflowActionOutputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
         const result = WorkflowActionOutputSchemasV1['workflow.definition.export'].parse(payload);
         if (!target || target === '-') {
           await writeJsonStdout(result.document);

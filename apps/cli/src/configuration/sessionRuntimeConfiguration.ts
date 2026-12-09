@@ -3,11 +3,16 @@ import { HappierReplayWritableMaxSeedCharsSchema } from '@happier-dev/protocol/s
 import { readFiniteTransferConfig } from '@happier-dev/transfers/node/transferConfig';
 
 import { resolveIntEnvWithBounds } from './resolveIntEnvWithBounds';
+import {
+  DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS,
+  DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS,
+  MAX_SAFE_NODE_TIMEOUT_MS,
+  resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv,
+  resolveMcpToolCallTimeoutMsFromEnv,
+} from './mcpToolCallTimeouts';
 import { resolveFileLogLevel, type FileLogLevel } from '../ui/logFileLevel';
 
-export const DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS = 100_000_000;
-export const DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS = 60_000;
-const MAX_SAFE_NODE_TIMEOUT_MS = 2_147_000_000;
+export { DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS, DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS };
 
 export type ShellBridgeContextEnvMode = 'off' | 'home' | 'full';
 
@@ -212,18 +217,8 @@ export class SessionRuntimeConfiguration {
     // Set to 0 to disable (not recommended).
     this.mcpSseKeepAliveIntervalMs =
       mcpKeepAliveRaw === '0' ? null : (Number.isFinite(mcpKeepAliveMs) && mcpKeepAliveMs >= 10 ? mcpKeepAliveMs : 15_000);
-    this.mcpToolCallTimeoutMs = resolveIntEnvWithBounds('HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS', {
-      min: 1,
-      max: MAX_SAFE_NODE_TIMEOUT_MS,
-      default: DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS,
-    }, env);
-    this.mcpExecutionRunWaitTimeoutGraceMs = resolveIntEnvWithBounds(
-      'HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS',
-      {
-        min: 0,
-        max: MAX_SAFE_NODE_TIMEOUT_MS,
-        default: DEFAULT_EXECUTION_RUN_WAIT_MCP_TIMEOUT_GRACE_MS,
-      }, env);
+    this.mcpToolCallTimeoutMs = resolveMcpToolCallTimeoutMsFromEnv(env);
+    this.mcpExecutionRunWaitTimeoutGraceMs = resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv(env);
 
     const parseCsvNumberList = (raw: string, opts: { min: number; max: number }): number[] | null => {
       const value = raw.trim();

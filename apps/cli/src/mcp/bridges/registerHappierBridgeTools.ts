@@ -1,7 +1,6 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { ErrorCode, McpError, type ProgressNotification, type RequestMeta } from '@modelcontextprotocol/sdk/types.js';
-import { logger } from '@/ui/logger';
 
 type BridgeRequestExtra = Readonly<{
   signal?: AbortSignal;
@@ -43,7 +42,9 @@ function forwardTool(name: string, callHttpTool: HappierBridgeToolCaller) {
           method: 'notifications/progress',
           params: { ...progress, progressToken },
         }).catch((error) => {
-          logger.debug('[happierMCP] Failed to forward tool progress', error);
+          void import('@/ui/logger').then(({ logger }) => {
+            logger.debug('[happierMCP] Failed to forward tool progress', error);
+          }).catch(() => undefined);
         });
         if (notification) pendingProgressNotifications.push(notification);
       }

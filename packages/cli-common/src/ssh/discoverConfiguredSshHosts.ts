@@ -32,15 +32,17 @@ export async function discoverConfiguredSshHosts(
   const sshConfigPath = resolveTildePath(options.sshConfigPath ?? '~/.ssh/config', homeDir, homeDir);
   const knownHostsPath = resolveTildePath(options.knownHostsPath ?? '~/.ssh/known_hosts', homeDir, homeDir);
   const maxIncludeDepth = normalizeMaxIncludeDepth(options.maxIncludeDepth);
-  const configHosts = await discoverConfigHosts({
-    path: sshConfigPath,
-    homeDir,
-    fs,
-    maxIncludeDepth,
-    visitedPaths: new Set(),
-    depth: 0,
-  });
-  const knownHosts = await discoverKnownHosts({ path: knownHostsPath, fs });
+  const [configHosts, knownHosts] = await Promise.all([
+    discoverConfigHosts({
+      path: sshConfigPath,
+      homeDir,
+      fs,
+      maxIncludeDepth,
+      visitedPaths: new Set(),
+      depth: 0,
+    }),
+    discoverKnownHosts({ path: knownHostsPath, fs }),
+  ]);
   return sortAndCollapseHosts([...configHosts, ...knownHosts]);
 }
 
@@ -252,14 +254,20 @@ async function expandIncludePatterns(params: Readonly<{
   fs: DiscoverConfiguredSshHostsFs;
 }>): Promise<string[]> {
   const paths = new Set<string>();
+  const globExpansions: Promise<string[]>[] = [];
   for (const pattern of params.patterns) {
     const expanded = resolveTildePath(pattern, params.homeDir, params.baseDir);
     if (hasGlobMeta(expanded)) {
-      for (const path of await expandGlobPath(expanded, params.fs)) {
-        paths.add(path);
-      }
+      globExpansions.push(expandGlobPath(expanded, params.fs));
     } else {
       paths.add(resolve(expanded));
+    }
+  }
+  if (globExpansions.length > 0) {
+    for (const expandedPaths of await Promise.all(globExpansions)) {
+      for (const path of expandedPaths) {
+        paths.add(path);
+      }
     }
   }
   return [...paths].sort((left, right) => left.localeCompare(right));
@@ -273,14 +281,22 @@ async function expandGlobPath(pattern: string, fs: DiscoverConfiguredSshHostsFs)
 
   for (const segment of segments) {
     const next: string[] = [];
-    for (const candidate of candidates) {
-      if (!hasGlobMeta(segment)) {
+    if (!hasGlobMeta(segment)) {
+      for (const candidate of candidates) {
         next.push(join(candidate, segment));
-        continue;
       }
-      const entries = await readDirIfPresent(fs, candidate);
+      candidates = next;
+      continue;
+    }
+    const expression = compileGlobSegmentRegExp(segment);
+    const entryLists = candidates.length === 1
+      ? [await readDirIfPresent(fs, candidates[0]!)]
+      : await Promise.all(candidates.map((candidate) => readDirIfPresent(fs, candidate)));
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index]!;
+      const entries = entryLists[index]!;
       for (const entry of entries) {
-        if (matchesGlobSegment(entry.name, segment)) {
+        if (expression.test(entry.name)) {
           next.push(join(candidate, entry.name));
         }
       }
@@ -291,13 +307,12 @@ async function expandGlobPath(pattern: string, fs: DiscoverConfiguredSshHostsFs)
   return candidates.map((candidate) => resolve(candidate)).sort((left, right) => left.localeCompare(right));
 }
 
-function matchesGlobSegment(value: string, pattern: string): boolean {
-  const expression = new RegExp(`^${[...pattern].map((char) => {
+function compileGlobSegmentRegExp(pattern: string): RegExp {
+  return new RegExp(`^${[...pattern].map((char) => {
     if (char === '*') return '.*';
     if (char === '?') return '.';
     return escapeRegExp(char);
   }).join('')}$`, 'u');
-  return expression.test(value);
 }
 
 function parseKnownHostToken(token: string): Readonly<{ hostname: string; port: number | null }> | null {

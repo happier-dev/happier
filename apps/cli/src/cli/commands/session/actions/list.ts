@@ -18,9 +18,8 @@ export async function cmdSessionActionsList(
     surface: 'cli',
     isActionEnabled: (id) => isActionEnabled(id, { surface: 'cli', placement: null }),
   });
-  const actionSpecs = availableSpecs.map((spec) => serializeActionSpec(spec));
-
   if (json) {
+    const actionSpecs = availableSpecs.map((spec) => serializeActionSpec(spec));
     await printJsonEnvelope({ ok: true, kind: 'session_actions_list', data: { actionSpecs } });
     return;
   }
