@@ -14,7 +14,6 @@ import {
   createAgentSessionPreAdmissionBuffer,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
-  type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
@@ -286,9 +285,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       input: NativeEventInput;
       emittedAtMs: number;
     }>>;
-    deferredRuntimeEventFailure:
-      | Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }>
-      | null;
   };
   let pendingSend: PendingSend | null = null;
 
@@ -335,8 +331,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       request,
       custody: 'pending',
       providerInvocationStarted: false,
-      deferredRuntimeEvents: createAgentSessionPreAdmissionBuffer(),
-      deferredRuntimeEventFailure: null,
+      deferredRuntimeEvents: createAgentSessionPreAdmissionBuffer({
+        turnId: request.delivery.turnId,
+        readEvent: value => value.input,
+      }),
     };
     pendingSend = pending;
     return pending;
@@ -406,17 +404,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       && (deferUntilCustody.request.delivery.kind !== 'steer' || isTurnTerminal)) {
       const deferredRuntimeEvents = deferUntilCustody.deferredRuntimeEvents;
       if (pendingSend === deferUntilCustody) {
-        const admission = deferredRuntimeEvents.admit({
+        deferredRuntimeEvents.admit({
           input: mapped,
           emittedAtMs: event.emittedAtMs,
         });
-        if (
-          admission.status !== 'accepted'
-          && deferUntilCustody.deferredRuntimeEventFailure === null
-        ) {
-          deferUntilCustody.deferredRuntimeEventFailure = admission;
-          deferredRuntimeEvents.dispose();
-        }
       }
       return;
     }
@@ -540,39 +531,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           diagnostic: diagnostic(
             'opencode_input_custody_unknown',
             'OpenCode runtime was disposed while provider input custody was unresolved.',
-          ),
-          retryable: false,
-        };
-      }
-      const preAdmissionFailure = ownedPendingSend.deferredRuntimeEventFailure;
-      if (preAdmissionFailure) {
-        let providerTurnCancellationPublicationFailed = false;
-        try {
-          await params.operations.cancelTurn();
-        } catch {
-          providerTurnCancellationPublicationFailed = true;
-        }
-        active = false;
-        activeTurnId = null;
-        publishInputCustody(
-          ownedPendingSend,
-          'unknown',
-          'opencode_pre_admission_event_buffer_failed',
-          `OpenCode pre-admission event buffering failed (${preAdmissionFailure.status}${
-            preAdmissionFailure.status === 'overflow'
-              ? `:${preAdmissionFailure.reason}`
-              : ''
-          }).${providerTurnCancellationPublicationFailed
-            ? ' Exact provider turn state was reset, but cancellation publication failed.'
-            : ''}`,
-        );
-        return {
-          status: 'unavailable' as const,
-          diagnostic: diagnostic(
-            'opencode_pre_admission_event_buffer_failed',
-            providerTurnCancellationPublicationFailed
-              ? 'OpenCode pre-admission buffering failed after exact-turn cancellation publication also failed.'
-              : null,
           ),
           retryable: false,
         };

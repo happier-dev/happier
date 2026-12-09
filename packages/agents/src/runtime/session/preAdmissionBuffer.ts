@@ -46,6 +46,7 @@ export type AgentSessionPreAdmissionBufferResult =
 
 export type AgentSessionPreAdmissionBuffer<T> = Readonly<{
   admit(value: T): AgentSessionPreAdmissionBufferResult;
+  readFailure(): Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null;
   drain(): readonly T[];
   dispose(): Readonly<{ discardedItems: number; discardedJsonBytes: number }>;
 }>;
@@ -64,11 +65,16 @@ function measureJsonBytes(value: unknown): number | null {
 
 /**
  * Host-private RA21 candidate admission shared by native Agent pre-custody queues.
- * It owns no lifecycle policy: callers still decide how overflow terminates their
- * provider operation, while this owner guarantees accepted entries are never evicted.
+ * A full output queue still retains the exact terminal observation for its send.
+ * The receipt decides whether buffered observations belong to the host turn.
  */
-export function createAgentSessionPreAdmissionBuffer<T>(): AgentSessionPreAdmissionBuffer<T> {
+export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
+  turnId: string;
+  readEvent(value: T): Readonly<{ kind: string; turnId?: string }>;
+}>): AgentSessionPreAdmissionBuffer<T> {
   let entries: Array<Readonly<{ value: T; jsonBytes: number }>> = [];
+  let retainedTerminal: Readonly<{ value: T; jsonBytes: number; index: number }> | null = null;
+  let failure: ReturnType<AgentSessionPreAdmissionBuffer<T>['readFailure']> = null;
   let totalJsonBytes = 0;
   let disposed = false;
 
@@ -76,21 +82,35 @@ export function createAgentSessionPreAdmissionBuffer<T>(): AgentSessionPreAdmiss
     admit(value): AgentSessionPreAdmissionBufferResult {
       if (disposed) return { status: 'disposed' };
       const jsonBytes = measureJsonBytes(value);
-      if (jsonBytes === null) return { status: 'invalid' };
-      if (entries.length + 1 > LIMITS.preWatchReplayBufferMaxEvents) {
-        return { status: 'overflow', reason: 'count' };
+      if (jsonBytes === null) {
+        failure ??= { status: 'invalid' };
+        return { status: 'invalid' };
       }
-      if (totalJsonBytes + jsonBytes > LIMITS.preWatchReplayBufferMaxJsonBytes) {
-        return { status: 'overflow', reason: 'bytes' };
+      const countExceeded = entries.length + 1 > LIMITS.preWatchReplayBufferMaxEvents;
+      if (countExceeded || totalJsonBytes + jsonBytes > LIMITS.preWatchReplayBufferMaxJsonBytes) {
+        const event = terminalFor?.readEvent(value);
+        if (!retainedTerminal && event && event.turnId === terminalFor?.turnId
+          && (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
+          && jsonBytes <= LIMITS.preWatchReplayBufferMaxJsonBytes) {
+          retainedTerminal = { value, jsonBytes, index: entries.length };
+          return { status: 'accepted' };
+        }
+        const overflow = { status: 'overflow', reason: countExceeded ? 'count' : 'bytes' } as const;
+        failure ??= overflow;
+        return overflow;
       }
       entries.push(Object.freeze({ value, jsonBytes }));
       totalJsonBytes += jsonBytes;
       return { status: 'accepted' };
     },
+    readFailure: () => failure,
     drain(): readonly T[] {
-      if (disposed || entries.length === 0) return [];
+      if (disposed) return [];
       const values = entries.map((entry) => entry.value);
+      if (retainedTerminal) values.splice(retainedTerminal.index, 0, retainedTerminal.value);
       entries = [];
+      retainedTerminal = null;
+      failure = null;
       totalJsonBytes = 0;
       return values;
     },
@@ -98,10 +118,12 @@ export function createAgentSessionPreAdmissionBuffer<T>(): AgentSessionPreAdmiss
       if (disposed) return { discardedItems: 0, discardedJsonBytes: 0 };
       disposed = true;
       const result = Object.freeze({
-        discardedItems: entries.length,
-        discardedJsonBytes: totalJsonBytes,
+        discardedItems: entries.length + (retainedTerminal ? 1 : 0),
+        discardedJsonBytes: totalJsonBytes + (retainedTerminal?.jsonBytes ?? 0),
       });
       entries = [];
+      retainedTerminal = null;
+      failure = null;
       totalJsonBytes = 0;
       return result;
     },

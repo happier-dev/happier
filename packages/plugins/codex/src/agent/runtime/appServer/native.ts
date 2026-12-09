@@ -25,7 +25,6 @@ import {
   createAgentSessionPreAdmissionBuffer,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
-  type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type {
@@ -710,8 +709,6 @@ function createCodexNativeAppServerConversationRuntime(
     event: NativeSessionEventInput;
     emittedAtMs: number;
   }>> | null = null;
-  let bufferedEventFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
-  const readBufferedEventFailure = () => bufferedEventFailure;
   let pendingProviderIdentity: Readonly<{
     event: Extract<NativeSessionEventInput, { kind: 'provider-session-id' }>;
     emittedAtMs: number;
@@ -737,10 +734,7 @@ function createCodexNativeAppServerConversationRuntime(
       return;
     }
     if (bufferedEvents) {
-      const admission = bufferedEvents.admit({ event: mapped, emittedAtMs: event.emittedAtMs });
-      if (admission.status !== 'accepted' && bufferedEventFailure === null) {
-        bufferedEventFailure = admission;
-      }
+      bufferedEvents.admit({ event: mapped, emittedAtMs: event.emittedAtMs });
       return;
     }
     emit(mapped, event.emittedAtMs);
@@ -799,9 +793,8 @@ function createCodexNativeAppServerConversationRuntime(
       // A steer targets an already accepted turn; its existing output must keep
       // flowing even when the new steer input is refused or has unknown custody.
       bufferedEvents = request.delivery.kind === 'newTurn'
-        ? createAgentSessionPreAdmissionBuffer()
+        ? createAgentSessionPreAdmissionBuffer({ turnId: request.delivery.turnId, readEvent: value => value.event })
         : null;
-      bufferedEventFailure = null;
       let result: CodexAppServerSendResult;
       try {
         result = await appServer.send(appServerInput, {
@@ -811,11 +804,10 @@ function createCodexNativeAppServerConversationRuntime(
           ...(request.delivery.kind === 'newTurn' ? {} : { deliverAs: request.delivery.kind }),
         });
       } catch (error) {
-        const admissionFailure = readBufferedEventFailure();
+        const admissionFailure = bufferedEvents?.readFailure() ?? null;
         const queued = bufferedEvents?.drain() ?? [];
         bufferedEvents?.dispose();
         bufferedEvents = null;
-        bufferedEventFailure = null;
         // The app-server emits attempted host lifecycle before turn/start replies.
         // They cannot become host lifecycle until input acceptance is proven.
         const onlyAttemptedLifecycle = queued.every(({ event }) => (
@@ -867,7 +859,6 @@ function createCodexNativeAppServerConversationRuntime(
       const queued = bufferedEvents?.drain() ?? [];
       bufferedEvents?.dispose();
       bufferedEvents = null;
-      bufferedEventFailure = null;
       if (result.status === 'accepted') {
         publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit, () => {
           for (const queuedEvent of queued) emit(queuedEvent.event, queuedEvent.emittedAtMs);
@@ -965,7 +956,6 @@ function createCodexNativeAppServerConversationRuntime(
       disposed = true;
       bufferedEvents?.dispose();
       bufferedEvents = null;
-      bufferedEventFailure = null;
       try {
         await onDispose?.();
         await appServer.dispose('session_closed');

@@ -800,7 +800,7 @@ describe('createOpenCodeSessionRuntime', () => {
     ]);
   });
 
-  it('terminates the exact provider turn when pre-admission buffering fails even if cancellation publication fails', async () => {
+  it('keeps acceptance and the exact terminal event when pre-admission output fills the buffer', async () => {
     const { runtime, operations, publish } = createRuntime();
     const events: Array<{ kind: string }> = [];
     runtime.watch((event) => events.push(event));
@@ -818,50 +818,26 @@ describe('createOpenCodeSessionRuntime', () => {
           emittedAtMs: 30 + index,
         });
       }
+      publish({
+        kind: 'turn-complete',
+        sessionId: 'happier-session-child',
+        turnId: 'turn-overflow',
+        emittedAtMs: 31 + maxEvents,
+      });
       return {
         providerUserMessageId: 'provider-overflow-message',
       };
     });
-    operations.cancelTurn.mockImplementationOnce(async () => {
-      publish({
-        kind: 'turn-cancelled',
-        sessionId: 'happier-session-child',
-        turnId: 'turn-overflow',
-        emittedAtMs: 100,
-        reason: 'cancelled',
-      });
-      publish({
-        kind: 'tool-call',
-        sessionId: 'happier-session-child',
-        turnId: 'turn-overflow',
-        toolCallId: 'late-tool',
-        toolName: 'bash',
-        toolInput: { command: 'pwd' },
-        emittedAtMs: 101,
-      });
-      throw new Error('cancellation publication failed');
-    });
-
     await expect(runtime.send({
       inputIds: ['input-overflow'],
       input: { text: 'Overflow the pre-admission buffer' },
       delivery: { kind: 'newTurn', turnId: 'turn-overflow' },
-    })).resolves.toMatchObject({
-      status: 'unavailable',
-      retryable: false,
-      diagnostic: { code: 'opencode_pre_admission_event_buffer_failed' },
-    });
+    })).resolves.toEqual({ status: 'admitted' });
 
-    expect(operations.cancelTurn).toHaveBeenCalledTimes(1);
-    expect(events.filter((event) => (
-      event.kind === 'input-custody-unknown'
-      || event.kind === 'input-accepted'
-      || event.kind === 'input-rejected'
-      || event.kind === 'turn-cancelled'
-      || event.kind === 'tool-call'
-      || event.kind === 'transcript-message-committed'
-    ))).toEqual([
-      expect.objectContaining({ kind: 'input-custody-unknown' }),
+    expect(operations.cancelTurn).not.toHaveBeenCalled();
+    expect(events.filter((event) => event.kind.startsWith('input-') || event.kind === 'turn-complete')).toEqual([
+      expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-overflow'] }),
+      expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-overflow' }),
     ]);
   });
 

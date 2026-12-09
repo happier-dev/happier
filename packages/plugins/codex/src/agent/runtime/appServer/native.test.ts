@@ -843,6 +843,8 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         appServer.publish({ kind: 'message-delta', sessionId: 'session-1', turnId: 'turn-1',
           emittedAtMs: index, delta: { text: 'provider output before acknowledgement' } });
       }
+      appServer.publish({ kind: 'turn-complete', sessionId: 'session-1', turnId: 'turn-1',
+        agentTurnId: 'provider-turn-1', emittedAtMs: preWatchReplayBufferMaxEvents + 1 });
       return { status: 'accepted', turnId: 'turn-1' };
     });
     const runtime = createCodexNativeAppServerSessionRuntime(appServer.runtime, 'session-1');
@@ -856,6 +858,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     expect(events.findIndex(event => event.kind === 'input-accepted')).toBeLessThan(
       events.findIndex(event => event.kind === 'message-delta'),
     );
+    expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'turn-1', agentTurnId: 'provider-turn-1' });
   });
 
   it('sanitizes pre-admission send rejection while retaining bounded runtime-auth classification', async () => {

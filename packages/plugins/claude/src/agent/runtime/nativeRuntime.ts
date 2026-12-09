@@ -28,7 +28,6 @@ import {
   createAgentSessionPreAdmissionBuffer,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
-  type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -502,8 +501,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   let bufferedEvents: (AgentSessionPreAdmissionBuffer<NativeSessionEventInput> & Readonly<{
     delivery: Parameters<AgentSessionRuntime['send']>[0]['delivery'];
   }>) | null = null;
-  let bufferedEventFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
-  const readBufferedEventFailure = () => bufferedEventFailure;
   let currentActivity: Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }> | null = null;
   // Configuration chooses the next launch; only native evidence reports the running model.
   let currentModelId: string | null = null;
@@ -632,10 +629,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       emit(event, emittedAtMs);
       return;
     }
-    const admission = bufferedEvents.admit(event);
-    if (admission.status !== 'accepted' && bufferedEventFailure === null) {
-      bufferedEventFailure = admission;
-    }
+    bufferedEvents.admit(event);
   };
   const runtimeAuthServiceId = readClaudeConnectedServiceRuntimeServiceFromEnv(request.launchEnvironment?.values);
   const unsubscribeEvents = operations.subscribeProviderEvents((event) => {
@@ -842,10 +836,12 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     async send(nativeRequest) {
       if (disposed) return sendFailure('unavailable', 'Claude runtime is disposed.');
       bufferedEvents = {
-        ...createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>(),
+        ...createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
+          turnId: nativeRequest.delivery.turnId,
+          readEvent: event => event,
+        }),
         delivery: nativeRequest.delivery,
       };
-      bufferedEventFailure = null;
       const nativeDelivery: NativeInputAcceptedDelivery = nativeRequest.delivery.kind === 'followUp'
         ? { kind: 'followUp', turnId: nativeRequest.delivery.turnId }
         : nativeRequest.delivery;
@@ -867,7 +863,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         const queued = bufferedEvents?.drain() ?? [];
         bufferedEvents?.dispose();
         bufferedEvents = null;
-        bufferedEventFailure = null;
         return () => { for (const event of queued) emit(event); };
       };
       try {
@@ -889,7 +884,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
         return failure;
       }
-      const admissionFailure = readBufferedEventFailure();
       const replay = releaseBufferedEvents();
       if (terminalPromptDelivery?.decision) {
         if (terminalPromptDelivery.replayAllowed) replay();
@@ -910,15 +904,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       } else if (submissionOutcome.kind === 'effect_may_have_occurred') {
         if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
         const failure = sendFailure('unavailable', submissionOutcome.reason, undefined, undefined, submissionOutcome);
-        publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
-        return failure;
-      }
-      if (admissionFailure !== null && submissionOutcome.kind === 'custody_observed') {
-        if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
-        const failure = sendFailure(
-          'unavailable',
-          `Claude pre-admission event buffer rejected an event (${admissionFailure.status}${admissionFailure.status === 'overflow' ? `:${admissionFailure.reason}` : ''}).`,
-        );
         publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
         return failure;
       }
@@ -1150,7 +1135,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       disposed = true;
       bufferedEvents?.dispose();
       bufferedEvents = null;
-      bufferedEventFailure = null;
       terminalPromptDeliveriesByInputId.clear();
       unifiedPromptAcceptanceOperations?.setOnPromptDeliveryOutcome(null);
       unsubscribeEvents();
