@@ -2,7 +2,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, createPlainProjectAccountRowListFixture, renderHook, standardCleanup, teamSummaryFixture, teamPolicyFixture, teamCapabilitiesFixture } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createPlainProjectAccountRowListFixture, renderHook, renderScreen, standardCleanup, teamSummaryFixture, teamPolicyFixture, teamCapabilitiesFixture } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -34,6 +34,7 @@ const { router } = await import('expo-router');
 const { useSessionAccessTeamNames } = await import('@/components/sessions/access/useSessionAccessTeamNames');
 const { useTeamBinding } = await import('@/hooks/teams/useTeamBinding');
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
+const { NewSessionMachineSelectionContent } = await import('../components/NewSessionMachineSelectionContent');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { applyTeamProjection, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -280,13 +281,17 @@ describe('shared Team defaults through New Session', () => {
         }
         const machineContent = simple().machinePopover?.renderContent;
         if (typeof machineContent !== 'function') throw new Error('Expected Machine picker');
-        const picker = machineContent({ requestClose: () => {}, maxHeight: 600 });
-        if (!React.isValidElement<NewSessionMachineSelectionContentProps>(picker)) throw new Error('Expected Machine picker element');
+        // The open Machine picker is store-subscribed (A5, 3ac1dfedeb6): mount it and read the
+        // props the real selection content receives.
+        const pickerScreen = await renderScreen(<>{machineContent({ requestClose: () => {}, maxHeight: 600 })}</>);
+        const picker = pickerScreen.tree.root.findByType(NewSessionMachineSelectionContent) as unknown as
+            { props: NewSessionMachineSelectionContentProps };
         expect(picker.props.managedPlacementPreset).toEqual(placement);
         expect(simple().selectedMachineId).not.toBe('machine-1');
         // Pick through the real New Session Machine picker, leave, then restore
         // the same draft through its repository reader (not a hand-built seed).
         if (override) await act(async () => picker.props.onSelectMachine(createMachineFixture({ id: 'machine-1', active: true, storageMode: 'plain' })));
+        await pickerScreen.unmount();
         expect(simple().permissionMode).toBe('read-only');
         expect(simple().modelMode).toBe('sonnet');
         if (override) await act(async () => {
