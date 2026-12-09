@@ -563,8 +563,8 @@ function InventoryPaging(props: Readonly<{
     {props.fewer ? <SectionActionButton icon="caret-up" testID={`${props.testID}.paging.fewer`} title={t('storeInstalled.fewer')}
       onPress={props.fewer} /> : null}
     {rail?.hasNextPage ? <SectionActionButton testID={`${props.testID}.next`} title={t('projects.deployments.pageNext')}
-      destination onPress={rail.nextPage} /> : null}
-    {props.loadMore ? <SectionActionButton testID={`${props.testID}.more`} title={t('common.loadMore')}
+      destination onPress={() => rail.nextPage()} /> : null}
+    {props.loadMore ? <SectionActionButton testID={`${props.testID}.more`} title={t('capabilities.store.loadMore')}
       destination onPress={() => props.loadMore?.()} /> : null}
   </View>;
   return props.title ? <ItemGroup title={props.title} surface="none">{controls}</ItemGroup> : controls;
