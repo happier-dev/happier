@@ -52,7 +52,7 @@ export type WorkspaceSpawnRequest = Readonly<{
   args: readonly string[];
   /** Interpreted in the source's OS; omitted = the source's default directory. */
   cwd?: string;
-  env?: NodeJS.ProcessEnv;
+  env?: Readonly<Record<string, string | undefined>>;
   /** Host-owned descriptor receiving stdout instead of a pipe (stdout is then not readable). */
   stdoutFd?: number;
 }>;

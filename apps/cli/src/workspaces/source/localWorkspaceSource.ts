@@ -121,7 +121,11 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
   replaceFile: commitGuardedFileReplace as WorkspaceSource['replaceFile'],
   resolveExecutable: (command: string, env: NodeJS.ProcessEnv) => resolveLocalExecutableOnPath(command, env),
   spawn: (request) => withTreeTermination(spawn(request.command, [...request.args], {
-    ...(request.cwd !== undefined ? { cwd: request.cwd } : {}), ...(request.env ? { env: request.env } : {}), stdio: ['pipe', request.stdoutFd ?? 'pipe', 'pipe'], windowsHide: true,
+    ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+    // Node accepts sparse child environments even when an app augments ProcessEnv.
+    ...(request.env ? { env: request.env as NodeJS.ProcessEnv } : {}),
+    stdio: ['pipe', request.stdoutFd ?? 'pipe', 'pipe'],
+    windowsHide: true,
   })),
   toolLaunch: async (request) => request.tool === 'difftastic'
     // Loaded on use: the difftastic integration graph must not load with every workspace consumer.
