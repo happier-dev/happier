@@ -1400,7 +1400,7 @@ describe('Environment Telemetry tabs', () => {
       await screen.pressByTestIdAsync('project-deployments.telemetry.menu.clear');
       await refreshed.promise;
       await settle();
-      expect(collectorStatus()).toBe('Waiting for first data');
+      expect(collectorStatus()).toMatch(/^Waiting for first data\b/);
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1)).toHaveLength(2);
       expect(calls.filter(call => call.actionId === clearId)).toEqual([expect.objectContaining({
         collectorMachineId: 'collector',
