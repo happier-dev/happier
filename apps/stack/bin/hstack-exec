@@ -2266,8 +2266,9 @@ EOF
 done
 # Queued workers compete on projected finish: each broker's memory x recorded
 # run time ahead over its achievable memory, plus this class's recorded run time
-# on that worker (workers differ several-fold in speed). Use it only when every
-# candidate reports a projected start; otherwise keep the queued-memory waves.
+# on that worker (workers differ several-fold in speed). Workers that can start
+# now compete on current headroom. Use projections only when every candidate
+# reports a projected start; otherwise keep the queued-memory waves.
 if [ "$heavyweight_placement_required" -eq 1 ] \
   && awk '($3 == 1 || $3 == "busy") && $13 !~ /^[0-9]+$/ {missing = 1} END {exit missing}' "$candidates"; then
   : > "$probe_tmp/own-run-p99"
@@ -2276,7 +2277,7 @@ if [ "$heavyweight_placement_required" -eq 1 ] \
       > "$probe_tmp/own-run-p99" 2>/dev/null || : > "$probe_tmp/own-run-p99"
   fi
   awk 'FILENAME == ARGV[1] { if ($2 ~ /^[0-9]+$/) run[$1] = $2; next }
-    { if ($13 ~ /^[0-9]+$/) $11 = $13 + ($2 in run ? run[$2] : 0); print }' "$probe_tmp/own-run-p99" "$candidates" > "$candidates.projected" \
+    { if ($13 ~ /^[0-9]+$/) $11 = ($13 == 0 ? 0 : $13 + ($2 in run ? run[$2] : 0)); print }' "$probe_tmp/own-run-p99" "$candidates" > "$candidates.projected" \
     && mv -f -- "$candidates.projected" "$candidates"
 fi
 

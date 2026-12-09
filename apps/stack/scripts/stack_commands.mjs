@@ -52,7 +52,7 @@ import { resolveRequestedRepoCheckoutDir } from './stack/repo_checkout_resolutio
 import { formatSharedDatabaseCoWriterLines } from './stack/shared_database_cowriters.mjs';
 import { resolveTransientRepoOverrides } from './stack/transient_repo_overrides.mjs';
 import { hasExplicitStackRuntimeModeArg } from './runtime/shared/runtime_mode.mjs';
-import { DEFAULT_QA_TARGET_NAMES } from './utils/dev_targets/service_placement.mjs';
+import { DEFAULT_QA_TARGET_NAMES, resolveDefaultQaTargetNames } from './utils/dev_targets/service_placement.mjs';
 import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './utils/dev_targets/config.mjs';
 import { resolveRepoStackIdentity } from './utils/stack/repo_stack_identity.mjs';
 import { ensureEnvFileMutated, ensureEnvFilePruned, ensureEnvFileUpdated } from './utils/env/env_file.mjs';
@@ -451,8 +451,11 @@ async function cmdNew({ rootDir, argv, emit = true }) {
     stackEnv.HAPPIER_STACK_EXPO_SOURCE_STACK = producerStackName;
     const { env: producerEnv } = await readStackEnvObject(producerStackName);
     const target = String(producerEnv.HAPPIER_STACK_QA_DEFAULT_TARGET ?? '').trim();
+    const { config: producerConfig } = await loadDevTargetsConfig({ stackName: producerStackName });
+    if (producerConfig.targets.length) {
+      stackEnv.HAPPIER_STACK_QA_DAEMON_TARGETS = resolveDefaultQaTargetNames(producerConfig.targets).join(',');
+    }
     if (target) {
-      const { config: producerConfig } = await loadDevTargetsConfig({ stackName: producerStackName });
       // Seed the existing placement contract once; the service owner still
       // resolves hosts and preserves each consumer's subsequent explicit pins.
       qaPlacementConfig = parseDevTargetsConfig({ version: 3, targets: producerConfig.targets,

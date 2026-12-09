@@ -2547,6 +2547,27 @@ test('AUTO ranks waiting workers by projected start, not by memory waves', { ski
   assert.equal(result.stdout, 'remote:nl1\n', 'the shortest projected start wins');
 });
 
+test('AUTO ranks workers that can start now by current headroom despite different recorded run times', { skip: process.platform !== 'linux' }, async t => {
+  const free = { availableKiB: gibKiB(35), unreservedKiB: gibKiB(35), achievableKiB: gibKiB(35),
+    ceilingKiB: gibKiB(40), expectedStartMs: 0 };
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ ...free, cores: 128, load: 110 }),
+    'mac3-linux': placementSample({ ...free, cores: 12, load: 1.7 }),
+  });
+  const nodeStub = join(fixture.binDir, 'node');
+  await writeFile(nodeStub, (await readFile(nodeStub, 'utf8')).replace('  */native_execution_projection.mjs)',
+    '  */execution_provenance.mjs|*/native_execution_projection.mjs)'));
+  await mkdir(join(fixture.stackDir, 'dev-target-command-load-native'), { recursive: true });
+  await writeFile(join(fixture.stackDir, 'dev-target-command-load-native', 'duration-projection.json'),
+    JSON.stringify({ schemaVersion: 1, durations: {}, targets: {
+      nl3: { 'full-validation': [337_139] },
+      'mac3-linux': { 'full-validation': [1_297_547] },
+    } }));
+  const result = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run'], fixture.invocation);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'remote:mac3-linux\n');
+});
+
 // P03-QUEUE-2 2026-11-17: linux1 (8 throttled threads) ran targeted validation
 // at p50 178 s vs 51-62 s elsewhere and won placement on a short queue alone.
 test('AUTO ranks waiting workers by projected finish: queue start plus that worker\'s own run time', { skip: process.platform !== 'linux' }, async t => {

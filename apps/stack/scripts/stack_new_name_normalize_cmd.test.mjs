@@ -56,12 +56,22 @@ test('new QA stacks request the dedicated hosts while normal stacks and existing
     assert.equal(created.code, 0, created.stderr);
     const producer = resolveRepoStackIdentity({ repoRoot: repoDir, stacksStorageRoot: fixture.storageDir }).stackName;
     const contents = await fixture.readStackEnv(name);
-    assert.equal(contents.includes('HAPPIER_STACK_QA_DAEMON_TARGETS=nl1,nl2,linux3,linux2,linux1\n'), enabled);
+    assert.equal(contents.includes('HAPPIER_STACK_QA_DAEMON_TARGETS=nl3,nl1,mac3-linux\n'), enabled);
     assert.doesNotMatch(contents, /^HAPPIER_STACK_QA_DAEMON_TARGETS=.*\bwindows1-linux\b/m,
       'the disk-unhealthy Windows host is not a default QA candidate');
     assert.equal(contents.includes('HAPPIER_STACK_RUNTIME_MODE=source-snapshot\n'), enabled);
     assert.equal(contents.includes(`HAPPIER_STACK_EXPO_SOURCE_STACK=${producer}\n`), enabled);
   }
+  const producer = resolveRepoStackIdentity({ repoRoot: repoDir, stacksStorageRoot: fixture.storageDir }).stackName;
+  await mkdir(join(fixture.storageDir, producer), { recursive: true });
+  await writeJsonAtomic(join(fixture.storageDir, producer, 'dev-targets.json'), {
+    version: 3, targets: ['nl1', 'nl3'].map(name => ({
+      name, platform: 'posix', ssh: name, repoDir: `/mirror/${name}`, cliHomeDir: `/state/${name}/cli`,
+    })),
+  });
+  const legacyFleet = await fixture.runStackNew(['qa-legacy-fleet', '--no-copy-auth', '--json']);
+  assert.equal(legacyFleet.code, 0, legacyFleet.stderr);
+  assert.equal(parseEnvToObject(await fixture.readStackEnv('qa-legacy-fleet')).HAPPIER_STACK_QA_DAEMON_TARGETS, 'nl3,nl1');
   const before = await fixture.readStackEnv('normal-stack');
   const retained = await fixture.runStackNew(['normal-stack', '--qa', '--if-missing', '--json']);
   assert.equal(retained.code, 0, retained.stderr);
