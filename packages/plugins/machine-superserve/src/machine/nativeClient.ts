@@ -104,12 +104,35 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: code(error) }));
     }
   }
-  async function guest(resource: SuperserveResource, allowWake?: false) {
+  const activeGuestSessions = new Map<string, Promise<Record<string, string>>>();
+  function evictGuest(sandboxId: string) { activeGuestSessions.delete(sandboxId); }
+  async function fetchGuest(resource: SuperserveResource, allowWake?: false) {
     const native = identity((await (allowWake === false ? http(path(resource.sandboxId))
       : http(path(resource.sandboxId) + '/activate', 'POST'))).value, resource);
     if (native.status !== 'active' || !native.access_token) throw new NativeError('superserve_guest_unavailable');
     return { 'x-access-token': native.access_token, 'x-superserve-sandbox-id': resource.sandboxId,
       ...(native.routing_hint ? { 'x-superserve-routing-hint': native.routing_hint } : {}) };
+  }
+  function guest(resource: SuperserveResource, allowWake?: false): { promise: Promise<Record<string, string>>; cached: boolean } {
+    if (allowWake === false) return { promise: fetchGuest(resource, false), cached: false };
+    const existing = activeGuestSessions.get(resource.sandboxId);
+    if (existing) return { promise: existing, cached: true };
+    const pending = fetchGuest(resource).catch(error => {
+      if (activeGuestSessions.get(resource.sandboxId) === pending) activeGuestSessions.delete(resource.sandboxId);
+      throw error;
+    });
+    activeGuestSessions.set(resource.sandboxId, pending);
+    return { promise: pending, cached: false };
+  }
+  async function withGuestHeaders<T>(resource: SuperserveResource, allowWake: false | undefined, run: (headers: Record<string, string>) => Promise<T>): Promise<T> {
+    const first = guest(resource, allowWake);
+    try {
+      return await run(await first.promise);
+    } catch (error) {
+      if (allowWake === false || !first.cached || !(error instanceof NativeError) || (error.status !== 401 && error.status !== 403)) throw error;
+      if (activeGuestSessions.get(resource.sandboxId) === first.promise) activeGuestSessions.delete(resource.sandboxId);
+      return await run(await guest(resource, allowWake).promise);
+    }
   }
   async function execute(headers: Record<string, string>, argv: readonly string[], inputBase64 = '', timeoutMs?: number | null, environment?: Readonly<Record<string, string>>) {
     // The REST command is text-only; a private shell envelope retains binary stdin/output and separate channels.
@@ -123,29 +146,34 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
     return { kind: 'native', transport: { contributionRef: CONTRIBUTION, schemaVersion: 1 }, daemonStartup: 'native-process' };
   }
   async function exec(input: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>): Promise<MachineProvisionerNativeExecResultV1> {
-    const parsed = ROLE_SCHEMAS.execInput.parse(input), headers = await guest(parsed.resource, parsed.allowWake);
-    if (parsed.processConfig) {
-      const { environment, detachedDaemonStartArgv } = parsed.processConfig;
-      const started = await execute(headers, detachedDaemonStartArgv, '', parsed.timeoutMs, environment);
-      if (started.exitCode !== 0) throw new NativeError('superserve_boot_unconfirmed');
-      return { kind: 'process-configured' };
-    }
-    const output = await execute(headers, parsed.argv, parsed.inputBase64, parsed.timeoutMs);
-    return { termination: { observed: { kind: 'exit', exitCode: output.exitCode }, requestedBy: { kind: 'none' } }, stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
+    const parsed = ROLE_SCHEMAS.execInput.parse(input);
+    return await withGuestHeaders(parsed.resource, parsed.allowWake, async headers => {
+      if (parsed.processConfig) {
+        const { environment, detachedDaemonStartArgv } = parsed.processConfig;
+        const started = await execute(headers, detachedDaemonStartArgv, '', parsed.timeoutMs, environment);
+        if (started.exitCode !== 0) throw new NativeError('superserve_boot_unconfirmed');
+        return { kind: 'process-configured' as const };
+      }
+      const output = await execute(headers, parsed.argv, parsed.inputBase64, parsed.timeoutMs);
+      return { termination: { observed: { kind: 'exit' as const, exitCode: output.exitCode }, requestedBy: { kind: 'none' as const } }, stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
+    });
   }
   async function putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
     const parsed = ROLE_SCHEMAS.putFileInput.parse(input);
     try {
-      const headers = await guest(parsed.resource, parsed.allowWake), bytes = decodeBase64(parsed.bytesBase64);
-      const result = (await http(GUEST_ORIGIN + '/files?' + new URLSearchParams({ path: parsed.guestPath }), 'POST', undefined, headers, bytes)).value;
-      if (result === null || typeof result !== 'object' || !('path' in result) || result.path !== parsed.guestPath || !('size' in result) || result.size !== bytes.length) throw new NativeError('superserve_file_unconfirmed');
-      const changed = await execute(headers, ['chmod', (parsed.mode ?? 0o600).toString(8), parsed.guestPath]);
-      if (changed.exitCode !== 0) throw new NativeError('superserve_file_unconfirmed');
-      return { kind: 'confirmed' };
+      const bytes = decodeBase64(parsed.bytesBase64);
+      return await withGuestHeaders(parsed.resource, parsed.allowWake, async headers => {
+        const result = (await http(GUEST_ORIGIN + '/files?' + new URLSearchParams({ path: parsed.guestPath }), 'POST', undefined, headers, bytes)).value;
+        if (result === null || typeof result !== 'object' || !('path' in result) || result.path !== parsed.guestPath || !('size' in result) || result.size !== bytes.length) throw new NativeError('superserve_file_unconfirmed');
+        const changed = await execute(headers, ['chmod', (parsed.mode ?? 0o600).toString(8), parsed.guestPath]);
+        if (changed.exitCode !== 0) throw new NativeError('superserve_file_unconfirmed');
+        return { kind: 'confirmed' as const };
+      });
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }
   }
   async function power(resource: SuperserveResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
     if (!['suspend', 'resume'].includes(intent)) return { kind: 'refused', code: 'superserve_intent_unsupported' };
+    evictGuest(resource.sandboxId);
     try {
       const response = await http(path(resource.sandboxId) + (intent === 'suspend' ? '/pause' : '/resume'), 'POST');
       if (intent === 'suspend' && response.status === 204) return { kind: 'confirmed' };
@@ -157,6 +185,7 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
     let resource = input.resource;
     if (!resource && input.nativeOperation) { const recovered = await recover(input.nativeOperation); if (recovered.kind !== 'bound') return { kind: 'unknown', code: 'superserve_acquire_unconfirmed' }; resource = recovered.resource.value; }
     if (!resource) return { kind: 'unknown', code: 'invalid_request' };
+    evictGuest(resource.sandboxId);
     try { await http(path(resource.sandboxId), 'DELETE'); }
     catch (error) {
       if (!(error instanceof NativeError && error.status === 404)) return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) }));

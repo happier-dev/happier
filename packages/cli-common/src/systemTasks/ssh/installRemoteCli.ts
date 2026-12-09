@@ -70,10 +70,6 @@ export async function installRemoteCli(input: Readonly<{
         exec: transport.exec, emit: context.emit, prompt: context.prompt, signal: input.signal,
         createPromptId: bootstrap.createPromptId });
     }
-    const platform = await transport.exec({ command: 'uname -s', signal: input.signal });
-    if (platform.status !== 0 || platform.stdout.trim() !== 'Linux') {
-      throw new SystemTaskExecutionError('dedicated_identity_unsupported', 'The dedicated daemon identity requires a supported Linux user service.');
-    }
     const account = await transport.exec({ command: buildDedicatedDaemonAccountCommand(), signal: input.signal });
     if (account.status !== 0 && account.stdout.trim() === 'dedicated_identity_unsupported') {
       throw new SystemTaskExecutionError('dedicated_identity_unsupported', 'The dedicated daemon identity requires systemd, loginctl and runuser in a running Linux user-service environment.');

@@ -30,7 +30,9 @@ export function buildBootstrapRootCommand(command: string): string {
 
 /** Account/home creation is the only pre-installer effect; later effects use the installed typed interpreter. */
 export function buildDedicatedDaemonAccountCommand(): string {
-  return buildBootstrapRootCommand([
+  // Check OS before attempting privilege escalation so non-Linux hosts refuse
+  // deterministically in the same exec RTT without invoking sudo.
+  return `if [ "$(uname -s)" != Linux ]; then printf "%s\\n" dedicated_identity_unsupported; exit 1; fi; ${buildBootstrapRootCommand([
     'set -eu',
     // Preserve the prerequisite cause before attempting any account effects.
     'if ! { test "$(uname -s)" = Linux && command -v systemctl >/dev/null && command -v loginctl >/dev/null && command -v runuser >/dev/null && test -d /run/systemd/system; }; then printf "%s\\n" dedicated_identity_unsupported; exit 1; fi',
@@ -57,7 +59,7 @@ export function buildDedicatedDaemonAccountCommand(): string {
     fi`,
     'install -d -o happier -g happier -m 0700 "$happier_home" "$happier_home/.happier"',
     `install -d -o happier -g happier -m 0755 ${DEDICATED_DAEMON_INSTALL_HOME}`,
-  ].join('; '));
+  ].join('; '))}`;
 }
 
 /** Binary path, literal argv and ring scope are independent of guest transport. */

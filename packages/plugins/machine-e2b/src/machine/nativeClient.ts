@@ -55,12 +55,40 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       || !Number.isFinite(Date.parse(result.data.endAt))) throw invalid();
     return result.data;
   }
-  async function guest(resource: E2bResource): Promise<EnvdSession> {
+  const guestSessions = new Map<string, Promise<EnvdSession>>();
+  function evictGuest(sandboxId: string) { guestSessions.delete(sandboxId); }
+  async function fetchGuest(resource: E2bResource): Promise<EnvdSession> {
     const native = await read(resource);
     if (!native || native.state !== 'running' || !native.envdAccessToken) throw new E2bNativeError({ code: 'e2b_guest_unavailable' });
     // The API key stays at the API origin; this ephemeral token never enters a result.
     if (!/^[a-zA-Z0-9-]+$/u.test(native.sandboxID)) throw invalid();
     return { origin: `https://49983-${native.sandboxID}.e2b.app`, token: native.envdAccessToken };
+  }
+  function guest(resource: E2bResource): { promise: Promise<EnvdSession>; cached: boolean } {
+    const existing = guestSessions.get(resource.sandboxId);
+    if (existing) return { promise: existing, cached: true };
+    const pending = fetchGuest(resource).catch(error => {
+      if (guestSessions.get(resource.sandboxId) === pending) guestSessions.delete(resource.sandboxId);
+      throw error;
+    });
+    guestSessions.set(resource.sandboxId, pending);
+    return { promise: pending, cached: false };
+  }
+  function isGuestAuthRefusal(error: unknown): boolean {
+    if (!(error instanceof E2bNativeError)) return false;
+    return error.code === 'e2b_guest_http_401' || error.code === 'e2b_guest_http_403'
+      || error.code === 'e2b_http_401' || error.code === 'e2b_http_403'
+      || error.code === 'credential_unavailable';
+  }
+  async function withGuestSession<T>(resource: E2bResource, run: (session: EnvdSession) => Promise<T>): Promise<T> {
+    const first = guest(resource);
+    try {
+      return await run(await first.promise);
+    } catch (error) {
+      if (!first.cached || !isGuestAuthRefusal(error)) throw error;
+      if (guestSessions.get(resource.sandboxId) === first.promise) guestSessions.delete(resource.sandboxId);
+      return await run(await guest(resource).promise);
+    }
   }
   async function upload(session: EnvdSession, guestPath: string, bytes: Uint8Array) {
     signal.throwIfAborted();
@@ -107,31 +135,33 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     } catch (error) { return projectE2bNativeFailure(error, () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: safeCode(error) })); }
   }
   async function exec(input: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>): Promise<MachineProvisionerNativeExecResultV1> {
-    const session = await guest(input.resource);
-    const run = (argv: readonly string[], environment?: Readonly<Record<string, string>>) => executeEnvd(request, signal, session, argv, environment, input.timeoutMs);
-    if (input.processConfig) {
-      const result = await run(input.processConfig.detachedDaemonStartArgv, input.processConfig.environment);
-      assertMachineProvisionerGuestCommandSucceeded(result, details => new E2bNativeError({ code: 'e2b_process_configuration_failed', details }));
-      return { kind: 'process-configured' };
-    }
-    let argv = input.argv;
-    if (input.inputBase64 !== undefined) {
-      // Buffered HTTP cannot obtain a running PID to SendInput. Carry stdin in
-      // a private guest directory, never command-line arguments.
-      const temporary = await run(['mktemp', '-d']);
-      assertMachineProvisionerGuestCommandSucceeded(temporary, details => new E2bNativeError({ code: 'e2b_guest_command_failed', details }));
-      const directory = new TextDecoder().decode(temporary.stdout).trim();
-      if (!directory.startsWith('/') || /[\r\n\0]/u.test(directory)) throw invalid();
-      await upload(session, directory + '/input', decodeBase64(input.inputBase64));
-      argv = ['sh', '-c', `trap ${quote('rm -rf -- ' + quote(directory))} EXIT; ${input.argv.map(quote).join(' ')} < ${quote(directory + '/input')}`];
-    }
-    const result = await run(argv);
-    return { stdoutBase64: encodeBase64(result.stdout), stderrBase64: encodeBase64(result.stderr),
-      termination: { observed: { kind: 'exit', exitCode: result.exitCode }, requestedBy: { kind: 'none' } },
-      stdoutTruncated: false, stderrTruncated: false };
+    return await withGuestSession(input.resource, async session => {
+      const run = (argv: readonly string[], environment?: Readonly<Record<string, string>>) => executeEnvd(request, signal, session, argv, environment, input.timeoutMs);
+      if (input.processConfig) {
+        const result = await run(input.processConfig.detachedDaemonStartArgv, input.processConfig.environment);
+        assertMachineProvisionerGuestCommandSucceeded(result, details => new E2bNativeError({ code: 'e2b_process_configuration_failed', details }));
+        return { kind: 'process-configured' as const };
+      }
+      let argv = input.argv;
+      if (input.inputBase64 !== undefined) {
+        // Buffered HTTP cannot obtain a running PID to SendInput. Carry stdin in
+        // a private guest directory, never command-line arguments.
+        const temporary = await run(['mktemp', '-d']);
+        assertMachineProvisionerGuestCommandSucceeded(temporary, details => new E2bNativeError({ code: 'e2b_guest_command_failed', details }));
+        const directory = new TextDecoder().decode(temporary.stdout).trim();
+        if (!directory.startsWith('/') || /[\r\n\0]/u.test(directory)) throw invalid();
+        await upload(session, directory + '/input', decodeBase64(input.inputBase64));
+        argv = ['sh', '-c', `trap ${quote('rm -rf -- ' + quote(directory))} EXIT; ${input.argv.map(quote).join(' ')} < ${quote(directory + '/input')}`];
+      }
+      const result = await run(argv);
+      return { stdoutBase64: encodeBase64(result.stdout), stderrBase64: encodeBase64(result.stderr),
+        termination: { observed: { kind: 'exit' as const, exitCode: result.exitCode }, requestedBy: { kind: 'none' as const } },
+        stdoutTruncated: false, stderrTruncated: false };
+    });
   }
   async function power(resource: E2bResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
     if (intent !== 'suspend' && intent !== 'resume') return { kind: 'refused', code: 'e2b_intent_unsupported' };
+    evictGuest(resource.sandboxId);
     const current = await read(resource);
     if (!current) return { kind: 'refused', code: 'e2b_resource_absent' };
     if (intent === 'suspend') {
@@ -155,6 +185,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       return destroy({ resource: recovered.resource.value });
     }
     if (!await read(input.resource)) return { kind: 'confirmed' };
+    evictGuest(input.resource.sandboxId);
     const response = await http(pathOf(input.resource), 'DELETE');
     if (response.status !== 404) requireSuccess(response);
     if (signal.aborted) return { kind: 'unknown', code: 'e2b_delete_unconfirmed' };
@@ -188,10 +219,12 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     },
     async putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
       try {
-        const session = await guest(input.resource);
-        await upload(session, input.guestPath, decodeBase64(input.bytesBase64));
-        const result = await executeEnvd(request, signal, session, ['chmod', (input.mode ?? 0o600).toString(8), '--', input.guestPath]);
-        return result.exitCode === 0 ? { kind: 'confirmed' } : { kind: 'unknown', code: 'e2b_file_unconfirmed' };
+        const bytes = decodeBase64(input.bytesBase64);
+        return await withGuestSession(input.resource, async session => {
+          await upload(session, input.guestPath, bytes);
+          const result = await executeEnvd(request, signal, session, ['chmod', (input.mode ?? 0o600).toString(8), '--', input.guestPath]);
+          return result.exitCode === 0 ? { kind: 'confirmed' as const } : { kind: 'unknown' as const, code: 'e2b_file_unconfirmed' };
+        });
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: safeCode(error) })); }
     },
   };

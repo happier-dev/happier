@@ -52,7 +52,14 @@ export function createSuperservePreparationClient(request: typeof fetch, signal?
     const expected = { kind: 'acquire' as const, name: operation.name, managedId: operation.managedId };
     // The API explicitly accepts status=deleted; saved snapshots outlive their
     // source and the deleted source's scoped snapshot list remains available.
-    const seed = await native.findResource(expected) ?? await native.findResource(expected, true);
+    const [activeResult, deletedResult] = await Promise.allSettled([
+      native.findResource(expected),
+      native.findResource(expected, true),
+    ]);
+    if (activeResult.status === 'rejected') throw activeResult.reason;
+    if (activeResult.value) return { ...operation, seed: activeResult.value };
+    if (deletedResult.status === 'rejected') throw deletedResult.reason;
+    const seed = deletedResult.value;
     return seed ? { ...operation, seed } : operation;
   }
   async function read(operation: Operation): Promise<Snapshot | null> {
@@ -74,9 +81,8 @@ export function createSuperservePreparationClient(request: typeof fetch, signal?
     if (before.availability !== 'present') throw new NativeError(before.reason ?? 'provider_unavailable');
     const result = await native.destroy({ resource: seed });
     if (result.kind !== 'confirmed') throw new NativeError('code' in result && result.code ? result.code : 'superserve_delete_unconfirmed');
-    const after = await native.inspect(seed);
-    if (after.availability === 'unavailable') throw new NativeError(after.reason ?? 'provider_unavailable');
-    return after.availability === 'absent';
+    // native.destroy() already confirms absence via post-DELETE inspect readback.
+    return true;
   }
   function classify(found: Snapshot, operation: Operation): Exclude<InspectResult, { kind: 'absent' }> {
     const retained = { ...operation, snapshotId: found.id };

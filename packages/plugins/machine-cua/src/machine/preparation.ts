@@ -34,9 +34,11 @@ export function createCuaPreparation(native: CuaNativeClient, localId: CuaLocalP
         return (await builder.destroy(resource(value), value.launch.imageId)).kind === 'confirmed' ? ready(value) : unknown(value);
     }
     async function inspect(value: Operation) {
-        const checkpoint = await native.preparedCheckpoint(value.operationId, value.launch, signal);
+        const [checkpoint, observed] = await Promise.all([
+            native.preparedCheckpoint(value.operationId, value.launch, signal),
+            leaf.inspect(resource(value), signal),
+        ]);
         if (checkpoint.kind === 'unknown') return unknown(value);
-        const observed = await leaf.inspect(resource(value), signal);
         if (checkpoint.kind === 'present') {
             if (!checkpoint.pinned || observed.existence === 'unknown'
                 || (observed.existence === 'present' && !cuaLocalImageMatches(resource(value).kind, observed.imageId, value.launch.imageId))) return unknown(value);
@@ -52,13 +54,16 @@ export function createCuaPreparation(native: CuaNativeClient, localId: CuaLocalP
             if (!parsed.success) return { kind: 'refused' as const, code: 'invalid_request' };
             const value = parsed.data;
             try {
-                const checkpoint = await native.preparedCheckpoint(operationId, value.launch, signal);
+                const [checkpoint, observed] = await Promise.all([
+                    native.preparedCheckpoint(operationId, value.launch, signal),
+                    leaf.inspect(resource(value), signal),
+                ]);
                 if (checkpoint.kind === 'unknown') return unknown(value);
                 if (checkpoint.kind === 'present') {
                     return checkpoint.pinned ? await finishBuild(value) : unknown(value);
                 }
                 // An earlier ambiguous create is reconciled, never blindly repeated or reconfigured.
-                if ((await leaf.inspect(resource(value), signal)).existence !== 'absent') return unknown(value);
+                if (observed.existence !== 'absent') return unknown(value);
                 const created = await builder.acquire(value.launch, `prepared-build-${operationId}`);
                 if (created.kind === 'rejected') return { kind: 'refused' as const, code: created.code };
                 if (created.kind !== 'bound') return unknown(value);

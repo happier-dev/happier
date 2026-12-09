@@ -100,9 +100,27 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
     const source = await sourceFor(operation);
     const ids = operation.snapshotId ? [operation.snapshotId] : source ? source.snapshot_ids.map(String)
       : (await collection('/images?tag_name=' + encodeURIComponent(operation.operationTag), 'images', z.object({ id: nativeId }))).map(image => String(image.id));
+    const fetched = new Array<Snapshot | null>(ids.length).fill(null);
+    let nextIndex = 0;
+    let firstError: unknown;
+    let hasError = false;
+    await Promise.all(Array.from({ length: Math.min(6, ids.length) }, async () => {
+      while (!hasError) {
+        const currentIndex = nextIndex++;
+        if (currentIndex >= ids.length) return;
+        try {
+          fetched[currentIndex] = await snapshotFor(ids[currentIndex]!);
+        } catch (error) {
+          if (!hasError) { hasError = true; firstError = error; }
+          return;
+        }
+      }
+    }));
+    if (hasError) throw firstError;
     const candidates: Snapshot[] = [];
-    for (const snapshotId of ids) {
-      const snapshot = await snapshotFor(snapshotId);
+    for (let index = 0; index < ids.length; index++) {
+      const snapshotId = ids[index]!;
+      const snapshot = fetched[index] ?? null;
       if (snapshot === null) continue;
       if (!operation.snapshotId && snapshot.name !== operation.operationTag && !snapshot.tags?.includes(operation.operationTag)) continue;
       const expectedSourceId = operation.dropletId ?? source?.id;
@@ -206,11 +224,15 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         // or a newly materialized image could escape this cleanup operation.
         if (actions.some(action => action.type === 'snapshot' && action.status === 'in-progress')) return { kind: 'pending', nativeOperationRef: reference(operation) };
       }
-      if (found.snapshot) {
-        await http('/snapshots/' + encodeURIComponent(found.snapshot.id), 'DELETE', undefined, true);
-        if (await snapshotFor(found.snapshot.id) !== null) return { kind: 'pending', nativeOperationRef: reference(operation) };
-      }
-      if (found.source && !await removeSource(found.source, operation)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      const [snapshotRemoved, sourceRemoved] = await Promise.all([
+        (async () => {
+          if (!found.snapshot) return true;
+          await http('/snapshots/' + encodeURIComponent(found.snapshot.id), 'DELETE', undefined, true);
+          return await snapshotFor(found.snapshot.id) === null;
+        })(),
+        (async () => !found.source || await removeSource(found.source, operation))(),
+      ]);
+      if (!snapshotRemoved || !sourceRemoved) return { kind: 'pending', nativeOperationRef: reference(operation) };
       return { kind: 'confirmed' };
     } catch (error) { return failure(error, operation, true); }
   }

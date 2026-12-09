@@ -183,8 +183,15 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
     async putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
       let path: string | undefined;
       try {
-        path = await stageUpload(input.resource, decodeBase64(input.bytesBase64));
+        const bytes = decodeBase64(input.bytesBase64);
         const mode = (input.mode ?? 0o600).toString(8);
+        const normalizedBase64 = encodeBase64(bytes);
+        const singleCommand = `umask 077; __p=$(mktemp) && trap 'rm -f -- "$__p"' EXIT && printf '%s' '${normalizedBase64}' | base64 -d > "$__p" && chmod ${quote(mode)} -- "$__p" && mv -- "$__p" ${quote(input.guestPath)} && trap - EXIT`;
+        if (new TextEncoder().encode(JSON.stringify({ command: singleCommand, user: 'root' })).length <= 128 * 1024) {
+          await checked(input.resource, singleCommand);
+          return { kind: 'confirmed' };
+        }
+        path = await stageUpload(input.resource, bytes);
         await checked(input.resource, `chmod ${quote(mode)} -- ${quote(path)} && mv -- ${quote(path)} ${quote(input.guestPath)}`);
         return { kind: 'confirmed' };
       } catch (error) {

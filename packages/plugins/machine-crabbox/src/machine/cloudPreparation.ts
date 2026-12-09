@@ -160,11 +160,12 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     if (removeState) await rm(stateRoot(op), { recursive: true, force: true });
     return 'ended';
   }
-  async function classify(value: ProtocolSchemaOutput<typeof checkpointSchema>, op: Operation, options?: Readonly<{ observedSource?: 'absent' | 'present' | 'ended' }>): Promise<InspectResult> {
+  async function classify(value: ProtocolSchemaOutput<typeof checkpointSchema>, op: Operation,
+    options?: Readonly<{ observedSource?: 'absent' | 'present' | 'ended' | Promise<'absent' | 'present' | 'ended'> }>): Promise<InspectResult> {
     op = { ...op, coordinatorScope };
     if (!supported(op.launch)) throw failure('crabbox_preparation_not_supported');
     if (value.state === 'deleted') {
-      const source = await sourceState(op);
+      const source = options?.observedSource !== undefined ? await options.observedSource : await sourceState(op);
       return source === 'ended' || source === 'absent' && !await stateExists(op)
         ? { kind: 'absent' } : unknown(op, 'native_build_source_retained');
     }
@@ -184,27 +185,41 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     const imageState = image.state.toLowerCase();
     if (imageState === 'failed' || imageState === 'invalid') return { kind: 'failed', code: 'native_checkpoint_image_failed', nativeOperationRef: reference(op) };
     if (!['available', 'ready', 'succeeded', 'completed'].includes(imageState)) return { kind: 'pending', nativeOperationRef: reference(op) };
-    if ((options?.observedSource ?? await sourceState(op)) !== 'ended') return { kind: 'pending', nativeOperationRef: reference(op) };
+    const resolvedSource = options?.observedSource !== undefined ? await options.observedSource : await sourceState(op);
+    if (resolvedSource !== 'ended') return { kind: 'pending', nativeOperationRef: reference(op) };
     const artifact: Artifact = { ...op, coordinatorScope, imageId: value.image.id,
       launch: { ...op.launch, nativeImageId: value.image.id, nativeCheckpointId: op.checkpointId } };
     return { kind: 'ready', artifact: reference(artifact) };
   }
-  async function inspectWithoutCheckpoint(op: Operation): Promise<InspectResult> {
-    const source = await sourceState(op);
+  async function inspectWithoutCheckpoint(op: Operation, preObservedSource?: 'absent' | 'present' | 'ended', preObservedStateExists?: boolean): Promise<InspectResult> {
+    const source = preObservedSource ?? await sourceState(op);
     if (source === 'present') return unknown({ ...op, coordinatorScope }, 'native_build_source_retained');
-    if (source === 'ended') return await stateExists(op)
+    const hasState = preObservedStateExists ?? await stateExists(op);
+    if (source === 'ended') return hasState
       ? unknown({ ...op, coordinatorScope }, 'native_builder_unconfirmed') : { kind: 'absent' };
     // Native warmup may still be acquiring before the first coordinator
     // lease observation. Its owned state keeps this operation recoverable.
-    return await stateExists(op) ? unknown(op, 'native_builder_unconfirmed') : { kind: 'absent' };
+    return hasState ? unknown(op, 'native_builder_unconfirmed') : { kind: 'absent' };
   }
   async function inspect(raw: OperationInput): Promise<InspectResult> {
     const op = operation(raw);
     try {
       checkLaunch(op);
-      const value = await readCheckpoint(op, raw.imageId);
-      if (value) return await classify(value, op);
-      return await inspectWithoutCheckpoint(op);
+      const [checkpointResult, sourceResult] = await Promise.allSettled([
+        readCheckpoint(op, raw.imageId),
+        sourceState(op),
+      ]);
+      if (checkpointResult.status === 'rejected') throw checkpointResult.reason;
+      const value = checkpointResult.value;
+      if (value) {
+        if (value.state === 'ready' || value.state === 'deleted') {
+          if (sourceResult.status === 'rejected') throw sourceResult.reason;
+          return await classify(value, op, { observedSource: sourceResult.value });
+        }
+        return await classify(value, op);
+      }
+      if (sourceResult.status === 'rejected') throw sourceResult.reason;
+      return await inspectWithoutCheckpoint(op, sourceResult.value);
     } catch (error) { return caught(error, op); }
   }
   async function build(id: string, input: BuildInput): Promise<BuildResult> {
@@ -213,9 +228,17 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     if (!supported(op.launch)) return { kind: 'refused', code: 'crabbox_preparation_not_supported' };
     try {
       checkLaunch(op);
-      const existing = await readCheckpoint(op);
+      const [checkpointResult, sourceResult, localStateResult] = await Promise.allSettled([
+        readCheckpoint(op),
+        sourceState(op),
+        stateExists(op),
+      ]);
+      if (checkpointResult.status === 'rejected') throw checkpointResult.reason;
+      const existing = checkpointResult.value;
       if (existing) return await finishBuild(existing, op);
-      const retained = await inspectWithoutCheckpoint(op);
+      if (sourceResult.status === 'rejected') throw sourceResult.reason;
+      if (localStateResult.status === 'rejected') throw localStateResult.reason;
+      const retained = await inspectWithoutCheckpoint(op, sourceResult.value, localStateResult.value);
       if (retained.kind === 'failed') return unknown(op, retained.code);
       if (retained.kind !== 'absent') return retained;
       const script = buildScript(definition);
@@ -246,9 +269,16 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     // Native publication proves the independent AMI backing snapshots exist;
     // GCP publication follows its completed machine-image operation. Source
     // retirement can proceed while the owned image is still becoming usable.
-    const observedSource = value.state === 'ready' && value.image ? await retire(op) : undefined;
-    const observed = await classify(value, op, observedSource ? { observedSource } : undefined);
-    return observed.kind === 'failed' || observed.kind === 'absent' ? unknown(op) : observed;
+    const retiring = value.state === 'ready' && value.image ? retire(op) : undefined;
+    // Prevent unhandled rejection if classify() returns or throws early.
+    retiring?.catch(() => undefined);
+    try {
+      const observed = await classify(value, op, retiring ? { observedSource: retiring } : undefined);
+      if (retiring) await retiring;
+      return observed.kind === 'failed' || observed.kind === 'absent' ? unknown(op) : observed;
+    } finally {
+      if (retiring) await retiring.catch(() => undefined);
+    }
   }
   async function destroy(raw: OperationInput): Promise<DestroyResult> {
     let op = operation(raw);
