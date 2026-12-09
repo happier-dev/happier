@@ -14,7 +14,7 @@ describe('AcpBackend replay capture ordering', () => {
       transportHandler: createAcpTestTransportHandler(),
     });
     const replayCapture = new AcpReplayCapture();
-    Reflect.set(backend, 'replayCapture', replayCapture);
+    Reflect.set(backend, 'replayCapture', { sessionId: 'gemini-session-1', capture: replayCapture });
     Reflect.set(backend, 'closedTurnGeneration', 1);
     Reflect.set(backend, 'turnGeneration', 1);
     Reflect.set(backend, 'prePromptResponseUpdateGuard', 'terminal');

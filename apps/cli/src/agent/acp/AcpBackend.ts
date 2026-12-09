@@ -524,7 +524,7 @@ export class AcpBackend implements CatalogAcpBackend {
     deleteSession: false,
   });
   private disposed = false;
-  private replayCapture: AcpReplayCapture | null = null;
+  private replayCapture: Readonly<{ sessionId: SessionId; capture: AcpReplayCapture }> | null = null;
   /** Sole legacy ACP tool lifecycle owner. */
   private readonly toolCalls: LegacyAcpToolRuntime;
   /** Unanswered provider permission requests by tool call; the provider may stop waiting and close the call. */
@@ -1777,11 +1777,11 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   async loadSessionWithReplayCapture(sessionId: SessionId): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
-    this.replayCapture = new AcpReplayCapture();
+    const capture = new AcpReplayCapture();
+    this.replayCapture = { sessionId, capture };
     try {
       const result = await this.loadSession(sessionId);
-      const replay = this.replayCapture.finalize();
-      return { ...result, replay };
+      return { ...result, replay: capture.finalize() };
     } finally {
       this.replayCapture = null;
     }
@@ -2156,14 +2156,16 @@ export class AcpBackend implements CatalogAcpBackend {
 
   /** Normalize updates through shared publishers, excluding competing ACP prompt output while a journal continuation owns the turn. */
   private async handleSessionUpdate(params: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
-    if (source === 'live' && !this.replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
+    const replayCapture = this.replayCapture;
+    if (replayCapture && params.sessionId !== replayCapture.sessionId) return;
+    if (source === 'live' && !replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
       const update = asRecord(params.update);
       if (update && await this.providerTurns.claimLiveUpdate(update)) return;
     }
     if (this.providerTurns?.isActive() && source !== 'provider' && isPromptTurnSessionUpdate(params.update)) return;
     const raw = asRecord(params) ?? {};
     const filteredNotification = (() => {
-      if (this.replayCapture) return params;
+      if (replayCapture) return params;
       const dropClosedTurnUpdates = !this.waitingForResponse && this.isCurrentTurnGenerationClosed();
       if (!dropClosedTurnUpdates && this.prePromptResponseUpdateGuard === 'none' && !this.dropPromptTurnUpdatesUntilPromptResponse) return params;
       const sourceUpdates = raw.update !== undefined
@@ -2254,7 +2256,7 @@ export class AcpBackend implements CatalogAcpBackend {
       notification: filteredNotification as SessionNotification,
       agentName: this.options.agentName,
       transport: this.transport,
-      replayCapture: this.replayCapture,
+      replayCapture: replayCapture?.capture ?? null,
       sessionUpdateShapeLogger: this.sessionUpdateShapeLogger,
       waitingForResponse: this.waitingForResponse,
       onResponseTrafficObserved: (observedPromptTurnEffect) => {
@@ -3896,7 +3898,7 @@ export class AcpBackend implements CatalogAcpBackend {
         await this.loadSession(sessionId);
       } else {
         await sourceStopped;
-        this.replayCapture = new AcpReplayCapture();
+        this.replayCapture = { sessionId, capture: new AcpReplayCapture() };
         const response = await this.loadSessionOnCurrentConnection(sessionId, this.transport.getInitTimeout());
         this.rawPromptRequest = null;
         this.rawPromptRequestTurnGeneration = null;

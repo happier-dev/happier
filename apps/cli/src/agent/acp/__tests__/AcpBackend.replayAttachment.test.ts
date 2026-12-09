@@ -11,7 +11,7 @@ import { writeAcpTestAgentScript } from '../testkit/subprocessHarness';
  * Agent that records every `session/close` it receives. `advertiseClose` controls whether the
  * handshake advertises `agentCapabilities.sessionCapabilities.close`.
  */
-function writeCloseAgentScript(params: { dir: string; advertiseClose: boolean }): string {
+function writeCloseAgentScript(params: { dir: string; advertiseClose: boolean; replayOnLoad?: boolean }): string {
   return writeAcpTestAgentScript({
     dir: params.dir,
     fileName: `fake-acp-close-${params.advertiseClose ? 'advertised' : 'silent'}.mjs`,
@@ -24,6 +24,11 @@ function writeCloseAgentScript(params: { dir: string; advertiseClose: boolean })
       let buffer = '';
       const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
       const ok = (id, result) => send({ jsonrpc: '2.0', id, result });
+      const replay = (sessionId, role, text) => send({
+        jsonrpc: '2.0', method: 'session/update', params: {
+          sessionId, update: { sessionUpdate: role + '_message_chunk', content: { type: 'text', text } },
+        },
+      });
 
       process.stdin.on('data', (chunk) => {
         buffer += decoder.decode(chunk, { stream: true });
@@ -41,6 +46,11 @@ function writeCloseAgentScript(params: { dir: string; advertiseClose: boolean })
                 sessionCapabilities: ${params.advertiseClose ? '{ close: {} }' : '{}'},
               },
             });
+          } else if (request.method === 'session/load' && ${params.replayOnLoad === true}) {
+            replay(request.params.sessionId, 'user', 'selected question');
+            replay('other-session', 'agent', 'unrelated reply');
+            replay(request.params.sessionId, 'agent', 'selected reply');
+            ok(request.id, {});
           } else if (request.method === 'session/cancel') {
             appendFileSync(join(evidenceDir, 'cancel-requests.log'), String(request.params?.sessionId) + '\\n');
           } else if (request.method === 'session/close') {
@@ -56,6 +66,29 @@ function writeCloseAgentScript(params: { dir: string; advertiseClose: boolean })
 }
 
 describe('AcpBackend replay attachment', () => {
+  it('captures only the requested Session when the ACP peer interleaves replay updates', async () => {
+    await withTempDir('happier-acp-replay-identity-', async (dir) => {
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        command: process.execPath,
+        args: [writeCloseAgentScript({ dir, advertiseClose: true, replayOnLoad: true })],
+      });
+
+      try {
+        await expect(backend.loadSessionWithReplayCapture('selected-session')).resolves.toEqual({
+          sessionId: 'selected-session',
+          replay: [
+            { type: 'message', role: 'user', text: 'selected question' },
+            { type: 'message', role: 'agent', text: 'selected reply' },
+          ],
+        });
+      } finally {
+        await backend.dispose({ preserveProviderSession: true });
+      }
+    });
+  });
+
   it('disposes a replay attachment without cancelling or closing the provider child', async () => {
     await withTempDir('happier-acp-replay-detach-', async (dir) => {
       const backend = new AcpBackend({
