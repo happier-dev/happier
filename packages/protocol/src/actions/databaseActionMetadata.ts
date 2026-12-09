@@ -44,8 +44,11 @@ const targetRead = { ...read, machineAdmission: 'use' } as const;
 const databaseOperation = { version: 1, visibility: 'activity', progress: 'indeterminate',
     cancellation: 'supported', presentation: { onStart: 'activity' } } as const;
 const targetWrite = { ...write, automationSubject: { kind: 'database', field: 'target' } } as const;
+// A person's one-time connection address. The pattern form redacts it wherever it is present and never asks for it.
+const oneTimeConnection = 'oneTimeConnection.**';
+const oneTimeConnectionInput = { secretInputPaths: [oneTimeConnection] } satisfies Pick<Metadata, 'secretInputPaths'>;
 // Pending approval reviews show SQL. Live-only custody clears it on settlement.
-const confidentialStatementInput = ['statement.parameters.[].value'];
+const confidentialStatementInput = ['statement.parameters.[].value', oneTimeConnection];
 const selectedExport = { ...read, approvalInputCustody: 'live_only',
     secretInputPaths: ['result.rows.[].cells.[].value', 'result.rows.[].identity.**.value.value', 'result.completeness.continuation.**.value.value'],
 } satisfies Omit<Metadata, 'title'>;
@@ -62,13 +65,13 @@ const databaseActionDeclarations = {
         ...targetWrite, dangerLevel: 'writesLocal', title: 'Forget database', placementBindings: ['contextMenu'],
         confirmation: { title: 'Forget this database?' },
     },
-    [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...targetRead, title: 'Describe database' },
-    [database.DATABASE_SCHEMAS_LIST_ACTION_ID_V1]: { ...targetRead, title: 'List database schemas' },
-    [database.DATABASE_RELATIONS_LIST_ACTION_ID_V1]: { ...targetRead, title: 'List database relations' },
-    [database.DATABASE_STRUCTURE_READ_ACTION_ID_V1]: { ...targetRead, title: 'Read relation structure' },
+    [database.DATABASE_DESCRIBE_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: 'Describe database' },
+    [database.DATABASE_SCHEMAS_LIST_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: 'List database schemas' },
+    [database.DATABASE_RELATIONS_LIST_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: 'List database relations' },
+    [database.DATABASE_STRUCTURE_READ_ACTION_ID_V1]: { ...targetRead, ...oneTimeConnectionInput, title: 'Read relation structure' },
     [database.DATABASE_ROWS_READ_ACTION_ID_V1]: {
         ...targetRead, title: 'Read database rows', approvalInputCustody: 'live_only',
-        secretInputPaths: ['filter.**.value.value', 'page.continuation.binding.filter.**.value.value', 'page.continuation.values.[].value.value'],
+        secretInputPaths: ['filter.**.value.value', 'page.continuation.binding.filter.**.value.value', 'page.continuation.values.[].value.value', oneTimeConnection],
     },
     [database.DATABASE_ROWS_EXPORT_ACTION_ID_V1]: {
         ...selectedExport, title: 'Export selected database rows',
@@ -80,7 +83,7 @@ const databaseActionDeclarations = {
         confirmation: { title: 'Save these database rows?', body: 'Save the selected loaded rows to the receiving device’s chosen destination.', confirmLabel: 'Save' },
     },
     [database.DATABASE_CELL_READ_ACTION_ID_V1]: {
-        ...targetRead, title: 'Read database cell', approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value'],
+        ...targetRead, title: 'Read database cell', approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value', oneTimeConnection],
     },
     [database.DATABASE_STATEMENT_RUN_ACTION_ID_V1]: {
         ...targetWrite, title: 'Run SQL', placementBindings: ['toolbar'], approvalScope: 'environment',
@@ -110,7 +113,7 @@ const databaseActionDeclarations = {
         operation: databaseOperation,
         approvalInputCustody: 'live_only',
         confirmation: { title: 'Apply these database changes?', mountedReview: 'exact_input' },
-        secretInputPaths: ['changes.[].key.[].value.value', 'changes.[].original.[].value.value', 'changes.[].values.[].value.cell.value'],
+        secretInputPaths: ['changes.[].key.[].value.value', 'changes.[].original.[].value.value', 'changes.[].values.[].value.cell.value', oneTimeConnection],
     },
     [database.DATABASE_ACCESS_READ_ACTION_ID_V1]: { ...read, title: 'Read database access' },
     [database.DATABASE_ACCESS_SET_ACTION_ID_V1]: {
@@ -145,14 +148,14 @@ const databaseActionDeclarations = {
             confirmLabel: 'Clear history',
         },
     },
-    [database.DATABASE_STATS_READ_ACTION_ID_V1]: { ...read, title: 'Read database statistics' },
+    [database.DATABASE_STATS_READ_ACTION_ID_V1]: { ...read, ...oneTimeConnectionInput, title: 'Read database statistics' },
     [database.DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1]: {
-        ...targetWrite, title: 'Cancel database activity', placementBindings: ['rowAction'], approvalScope: 'environment',
+        ...targetWrite, ...oneTimeConnectionInput, title: 'Cancel database activity', placementBindings: ['rowAction'], approvalScope: 'environment',
         confirmation: { title: 'Cancel this database session activity?', mountedReview: 'exact_input',
             inputFields: [{ path: 'activityKey', title: 'Backend PID' }, { path: 'queryStartedAt', title: 'Query started at' }] },
     },
     [database.DATABASE_STATS_ENABLE_ACTION_ID_V1]: {
-        ...targetWrite, title: 'Enable database statistics', placementBindings: ['secondary'], approvalScope: 'environment',
+        ...targetWrite, ...oneTimeConnectionInput, title: 'Enable database statistics', placementBindings: ['secondary'], approvalScope: 'environment',
         confirmation: { title: 'Enable statistics for this database?', mountedReview: 'exact_input',
             body: 'Runs CREATE EXTENSION IF NOT EXISTS pg_stat_statements on this database if PostgreSQL already has the library loaded.' },
     },

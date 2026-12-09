@@ -57,7 +57,7 @@ import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIn
 import { OpenSavedQueryIntent, savedQueryBadgeWord, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
 import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
-import { workbenchTargetKey } from '../../targetIdentity.js';
+import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
 function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope']; onForgot?: () => void }>) {
@@ -88,7 +88,8 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
           testID="database-automations" />
       ) : null}
       {/* A database connected by hand is forgotten here, last and quiet, at its own width; the Action's review confirms it. */}
-      {props.onForgot && descriptor.target.kind === 'connection' ? (
+      {/* A one-time connection has nothing saved to share or remove; closing the page forgets it. */}
+      {props.onForgot && descriptor.target.kind === 'connection' && !isOneTimeConnectionTarget(descriptor.target) ? (
         <Row><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
       ) : null}
     </Stack>

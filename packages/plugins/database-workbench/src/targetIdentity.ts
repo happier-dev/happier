@@ -6,3 +6,14 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 export function workbenchTargetKey(target: DatabaseTargetV1): string {
     return createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(target));
 }
+
+/** A one-time connection has no row; its id only names the open workbench instance and never collides with a row id. */
+const ONE_TIME_CONNECTION_ID_PREFIX = 'once:';
+
+export function mintOneTimeConnectionId(): string {
+    return `${ONE_TIME_CONNECTION_ID_PREFIX}${globalThis.crypto.randomUUID()}`;
+}
+
+export function isOneTimeConnectionTarget(target: DatabaseTargetV1): boolean {
+    return target.kind === 'connection' && target.connectionId.startsWith(ONE_TIME_CONNECTION_ID_PREFIX);
+}

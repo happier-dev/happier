@@ -21,6 +21,7 @@ import { createDatabaseConnectionResourceRuntime, type DatabaseOperationExecutio
 import { openDatabaseConnection } from '../../connection.js';
 import { databaseOperationActions } from '../../operationActions.js';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { mintOneTimeConnectionId } from '../../targetIdentity.js';
 
 const adapter: PluginUiSemanticSurfaceAdapter<null> = { async mount() { return {
   async snapshot() { return { revision: 1, nodes: [] }; }, async update() {}, async invoke() {}, async dispose() {},
@@ -405,6 +406,52 @@ it.each([false, true])('protects staged changes through the host unsaved owner w
     await vi.waitFor(() => expect(unsaved).toEqual([true, false]));
   } finally {
     instance.close();
+    await fixture.dispose();
+  }
+});
+
+it('attaches a one-time address only to its own one-time target, on the demand watch and on every operation', async () => {
+  const oneTime = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
+  const saved = { kind: 'connection', ownerAccountId: 'person', connectionId: 'saved' } as const;
+  const oneTimeConnection = { connectionString: 'postgresql://u:CANARY@h/d',
+    placement: { accountId: 'person', serverId: 'server', machineId: 'machine', installationId: 'installation' } };
+  const watched: unknown[] = [];
+  const executed: unknown[] = [];
+  const fixture = await createHostFixture('one-time-operand', {
+    async executeAction({ input }) {
+      executed.push(input);
+      return { ok: true, operation: 'schemas.list', schemas: [], completeness: { complete: true } };
+    },
+  });
+  let held: typeof oneTimeConnection | undefined = oneTimeConnection;
+  const watchResource = vi.fn<PluginUiHostApi['watchResource']>(async (_resource, _listener, options) => {
+    watched.push(options?.input);
+    const target = (options?.input as { target: DatabaseDescriptorV1['target'] }).target;
+    const payload = JSON.stringify({ descriptor: { ...createDatabaseDescriptorV1Fixture(), target }, ownWriteRevision: 0, relationRevisions: [] });
+    const content = { digest: `sha256:${computeSha256HexDigest(payload)}`, contentType: 'application/json', bytes: new TextEncoder().encode(payload) };
+    return { subscriptionId: `watch-${watched.length}`, dispose() {}, admittedDigest: content.digest, initialSnapshot: content };
+  });
+  const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource },
+    { pageLocation: false, oneTimeConnection: () => held });
+  const signal = new AbortController().signal;
+  const list = (target: DatabaseDescriptorV1['target']) => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  try {
+    await list(oneTime);
+    await list(saved);
+    // A closed page's hold is gone: nothing is attached and the daemon reports the connection ended.
+    held = undefined;
+    await list(oneTime);
+    expect(watched).toEqual([
+      { operation: 'describe', target: oneTime, oneTimeConnection },
+      { operation: 'describe', target: saved },
+    ]);
+    expect(executed).toEqual([
+      expect.objectContaining({ target: oneTime, oneTimeConnection, subscriptionId: 'watch-1' }),
+      expect.not.objectContaining({ oneTimeConnection: expect.anything() }),
+      expect.not.objectContaining({ oneTimeConnection: expect.anything() }),
+    ]);
+  } finally {
+    client.dispose();
     await fixture.dispose();
   }
 });

@@ -39,7 +39,17 @@ export type DatabaseRowsContinuationV1 = z.infer<typeof DatabaseRowsContinuation
 export const DatabasePageDemandV1Schema = z.strictObject({ rows: positiveInteger });
 export type DatabasePageDemandV1 = z.infer<typeof DatabasePageDemandV1Schema>;
 
-export const databaseOperationContextV1 = { target: DatabaseTargetV1Schema, subscriptionId: z.optional(name) };
+/**
+ * A person's one-time connection: the address supplied at use time for a `kind:'connection'` target that has no
+ * saved row. It is a confidential operand (the Action declaration owns its redaction) and is never persisted.
+ */
+const DatabaseOneTimeConnectionV1Schema = z.strictObject({
+    connectionString: name,
+    placement: z.strictObject({ serverId: name, accountId: name, machineId: name, installationId: name }),
+});
+export const databaseOperationContextV1 = {
+    target: DatabaseTargetV1Schema, subscriptionId: z.optional(name), oneTimeConnection: z.optional(DatabaseOneTimeConnectionV1Schema),
+};
 export const DatabaseStatementV1Schema = z.strictObject({ sql: name, parameters: z.array(DatabaseValueV1Schema) });
 export type DatabaseStatementV1 = z.infer<typeof DatabaseStatementV1Schema>;
 /** Stateless windows refer to the ordered result of this explicit, non-snapshot read rerun. */

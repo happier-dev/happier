@@ -24,13 +24,16 @@ import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDispla
 import type { WorkbenchClient } from '../models.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import { databaseOperationActions } from '../../operationActions.js';
-import { workbenchTargetKey } from '../../targetIdentity.js';
+import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
+import type { OneTimeConnection } from './oneTimeConnection.js';
 
 type HostOptions = Readonly<{
   /** Page mounts own a host location. */
   pageLocation: boolean;
   pageTarget?: DatabaseTargetV1;
   pageDisplay?: WorkbenchTargetDisplay;
+  /** The page's one-time address, read from client memory each time it is sent and never kept by this client. */
+  oneTimeConnection?: () => OneTimeConnection | undefined;
 }>;
 
 export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi) {
@@ -76,13 +79,18 @@ export function createHostWorkbenchClient(
   dispose(): void;
 }> {
   let subPath: string | undefined;
+  /** Only a one-time target carries its address, and only to its own owner's Actions and demand. */
+  function withOneTimeConnection<T extends { target: DatabaseTargetV1 }>(input: T) {
+    const oneTimeConnection = isOneTimeConnectionTarget(input.target) ? options.oneTimeConnection?.() : undefined;
+    return oneTimeConnection ? { ...input, oneTimeConnection } : input;
+  }
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>[0]>();
   const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; subscriptionId(): string; dispose(): void }>>();
   function demand(target: DatabaseTargetV1) {
     const targetKey = workbenchTargetKey(target);
     const held = demands.get(targetKey);
     if (held) return held;
-    const input = projectNativeJsonValueForTransport({ operation: 'describe', target });
+    const input = projectNativeJsonValueForTransport(withOneTimeConnection({ operation: 'describe', target }));
     let subscriptionId: string;
     let previous: DatabaseDemandSnapshotV1 | undefined;
     let resolveReady!: (snapshot: DatabaseDemandSnapshotV1 | null) => void;
@@ -159,7 +167,7 @@ export function createHostWorkbenchClient(
     signal.throwIfAborted();
     const result = await hostApi.executeAction(
       databaseActionLocalIdV1(databaseOperationActions[input.operation].id),
-      projectNativeJsonValueForTransport(subscriptionId === undefined ? input : { ...input, subscriptionId }),
+      projectNativeJsonValueForTransport(withOneTimeConnection(subscriptionId === undefined ? input : { ...input, subscriptionId })),
       { signal },
     );
     // The SDK admitted the result against DatabaseOperationResultV1ProtocolSchema.

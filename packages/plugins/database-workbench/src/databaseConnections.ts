@@ -15,10 +15,11 @@ import { defineAccountCollection, type PluginAccountCollectionForDefinition } fr
 import {
     DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
     type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
-    type DatabaseTargetV1,
+    type DatabaseTargetV1, type DatabaseDescribeInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import { databaseEngineCapabilities } from './capabilities.js';
-import { openDatabaseConnection } from './connection.js';
+import { isOneTimeConnectionTarget } from './targetIdentity.js';
+import { findDatabaseConnectionDescriptor, openDatabaseConnection } from './connection.js';
 import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
@@ -396,10 +397,20 @@ export async function listDatabaseConnectionDescriptors(
     };
 }
 
+/** A one-time connection is the person's own: no row, no grant, no agent. Agents use saved connections. */
+const ONE_TIME_CONNECTION_AGENT_ACCESS: DatabaseAgentAccessV1 = 'none';
+
 export async function admitConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {
     const accountId = context.requesterAccount?.accountId;
     const requester = resolveDatabaseRequesterKindV1(context);
     if (target.kind !== 'connection' || !accountId || !requester) throw new PluginError({ code: 'database_target_unavailable' });
+    if (isOneTimeConnectionTarget(target)) {
+        if (requester !== 'person' || target.ownerAccountId !== accountId) throw new PluginError({ code: 'database_target_unavailable' });
+        const facts = { person: { mayWrite: true, editingOff: false }, agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, requester: 'person' as const };
+        const decision = decideDatabaseAccessV1({ ...facts, operation: access });
+        if (!decision.ok) throw new PluginError({ code: decision.refusal });
+        return { facts, agentAccess: facts.agentAccess, canSetAgentAccess: false } as const;
+    }
     const collection = connectionCollection(context.accountStorage);
     const owned = target.ownerAccountId === accountId;
     const row = owned ? await collection.get(target.connectionId, { signal: context.signal })
@@ -412,12 +423,41 @@ export async function admitConnection(target: DatabaseTargetV1, access: Database
     if (!decision.ok) throw new PluginError({ code: decision.refusal });
     // Team members read through the shared read-only login whenever the owner shared one.
     const savedSecretRef = owned ? row.value.savedSecretRef : row.value.teamReadSecretRef ?? row.value.savedSecretRef;
-    return { value: row.value, facts, savedSecretRef, canSetAgentAccess: owned };
+    return { value: row.value, facts, agentAccess: row.value.agentAccess, savedSecretRef, canSetAgentAccess: owned };
+}
+
+export type DatabaseOneTimeConnectionV1 = NonNullable<DatabaseDescribeInputV1['oneTimeConnection']>;
+
+/** Open a one-time connection from the address its person supplied for this Action or open workbench. */
+async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: 'connection' }>, access: DatabaseOperationClassV1,
+    oneTime: DatabaseOneTimeConnectionV1 | undefined, context: ConnectionResolution) {
+    const { placement, connectionString } = oneTime ?? {};
+    const host = context.chosenMachine;
+    // The address lives only as long as its open workbench or Action; without it the connection has ended.
+    if (!placement || connectionString === undefined || !host || placement.accountId !== target.ownerAccountId
+        || placement.machineId !== host.machineId || placement.installationId !== host.installationId) {
+        throw new PluginError({ code: 'database_target_unavailable' });
+    }
+    const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal });
+    const found = findDatabaseConnectionDescriptor(connectionString, context.databaseEngines);
+    const { databaseName, engineVersion } = connection;
+    const descriptor: DatabaseDescriptorV1 = {
+        target, label: found?.databaseName ?? found?.endpointLabel ?? connection.engine, engine: connection.engine,
+        origin: { label: 'One-time connection' },
+        capabilities: [...databaseEngineCapabilities(connection.engine, context.databaseEngines)],
+        placement, access: summarizeDatabaseAccessV1({ person: { mayWrite: true, editingOff: false },
+            agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, requester: 'person' }),
+        ...(databaseName ? { databaseName } : {}), ...(engineVersion ? { engineVersion } : {}),
+    };
+    return { descriptor, connection };
 }
 
 export async function resolveConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1,
-    context: ConnectionResolution & { secrets: Pick<SecretsService, 'readSavedSecret'> }) {
-    const { value, facts, savedSecretRef } = await admitConnection(target, access, context);
+    context: ConnectionResolution & { secrets: Pick<SecretsService, 'readSavedSecret'> },
+    oneTime?: DatabaseOneTimeConnectionV1) {
+    const admitted = await admitConnection(target, access, context);
+    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context);
+    const { value, facts, savedSecretRef } = admitted;
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
     if (context.chosenMachine?.machineId !== descriptor.placement.machineId
         || context.chosenMachine.installationId !== descriptor.placement.installationId) {

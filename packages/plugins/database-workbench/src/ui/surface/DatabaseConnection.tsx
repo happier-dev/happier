@@ -4,13 +4,17 @@ import {
   DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
+  usePluginUiEphemeralSharedScope,
 } from '@happier-dev/plugin-ui/hostApi';
+import { mintOneTimeConnectionId } from '../../targetIdentity.js';
+import { holdOneTimeConnection } from './oneTimeConnection.js';
 import {
   DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
   DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
@@ -38,7 +42,7 @@ export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel 
   onCancel(): void;
 }>) {
   const t = usePluginTranslation();
-  const [source, selectSource] = React.useState<'server' | 'file'>('server');
+  const [source, selectSource] = React.useState<'server' | 'once' | 'file'>('server');
 
   // What to connect is one visible choice (lab dbFind-connectFile engine tiles), never a toggle that swaps the form.
   return <Stack gap="small">
@@ -47,12 +51,16 @@ export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel 
       value={source} onChange={selectSource} options={[
         { id: 'server', icon: 'database', title: t('plugins.database.connect.sourceServer', 'A database server'),
           subtitle: t('plugins.database.connect.sourceServerDetail', 'Its address, kept as a Saved Secret') },
+        { id: 'once', icon: 'database', title: t('plugins.database.connect.sourceOnce', 'A database server, once'),
+          subtitle: t('plugins.database.connect.sourceOnceDetail', 'Its address, forgotten when you close it') },
         { id: 'file', icon: 'file', title: t('plugins.database.connect.sourceFile', 'A SQLite file'),
           subtitle: t('plugins.database.connect.sourceFileDetail', 'A file in this checkout') },
       ]} />
     {source === 'file'
       ? <SQLiteFileConnection scope={scope} onOpened={onFileOpened} onCancel={onCancel} />
-      : <SavedSecretConnection scope={scope} onConnected={onConnected} onCancel={onCancel} />}
+      : source === 'once'
+        ? <OneTimeConnectionForm scope={scope} onOpened={onFileOpened} onCancel={onCancel} />
+        : <SavedSecretConnection scope={scope} onConnected={onConnected} onCancel={onCancel} />}
   </Stack>;
 }
 
@@ -104,6 +112,72 @@ function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
           if (accepted.success) onConnected(accepted.data);
         },
       }} />
+    </ConnectActions>
+  </>;
+}
+
+/**
+ * A one-time connection keeps its address only in this client's memory, handed to the database page it opens. Nothing is
+ * saved; closing or reloading that page ends it. Agents use saved connections.
+ */
+function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: WorktreeScope; onOpened(): void; onCancel(): void }>) {
+  const t = usePluginTranslation();
+  const host = usePluginHostApi();
+  const sharedScope = usePluginUiEphemeralSharedScope();
+  const [address, setAddress] = React.useState('');
+  const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  // The hand-off outlives this form when opening the page unmounts it; Cancel ends it.
+  const handoff = React.useRef<{ release(): void } | null>(null);
+  const cancel = () => {
+    handoff.current?.release();
+    handoff.current = null;
+    onCancel();
+  };
+  const connect = async () => {
+    const target = { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: mintOneTimeConnectionId() };
+    const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
+    const oneTimeConnection = { connectionString: address.trim(),
+      placement: { accountId: scope.accountId, serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId } };
+    const held = holdOneTimeConnection(sharedScope, target, oneTimeConnection);
+    if (!held) {
+      setExecution(projectPluginActionRejectionV1(new PluginError({ code: 'database_target_unavailable' }), t));
+      return;
+    }
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      held.release();
+    };
+    handoff.current = { release };
+    setExecution({ status: 'pending' });
+    try {
+      const result = DatabaseOperationResultV1Schema.parse(await host.executeAction(describeAction,
+        projectNativeJsonValueForTransport({ operation: 'describe', target, oneTimeConnection })));
+      if (!result.ok) return setExecution(projectPluginActionRejectionV1(new WorkbenchOperationError(result), t));
+      if (result.operation !== 'describe' || released) return setExecution({ status: 'idle' });
+      await openWorkbenchPage(host, result.descriptor);
+      // The form keeps the address until the opened page takes its own hold; Cancel ends the wait and the address.
+      await held.taken;
+      setAddress('');
+      onOpened();
+    } catch (error) {
+      setExecution(projectPluginActionRejectionV1(error, t));
+    } finally {
+      release();
+      if (handoff.current?.release === release) handoff.current = null;
+    }
+  };
+  const connectionString = t('plugins.database.connect.connectionString', 'Connection string');
+  return <>
+    <Form.Field label={connectionString}>
+      <TextField label={connectionString} value={address} onChange={setAddress} secure
+        placeholder={t('plugins.database.connect.oncePlaceholder', 'postgresql://user:password@host/database')} />
+    </Form.Field>
+    <Action.Failure execution={execution} />
+    <ConnectActions onCancel={cancel} footnote={t('plugins.database.connect.onceFootnote', 'Nothing is saved. Close the database to forget its address.')}>
+      <Button variant="primary" title={t('plugins.database.connect.once', 'Connect once')} busy={execution.status === 'pending'}
+        disabled={!address.trim() || execution.status === 'pending'} onPress={() => { void connect(); }} />
     </ConnectActions>
   </>;
 }

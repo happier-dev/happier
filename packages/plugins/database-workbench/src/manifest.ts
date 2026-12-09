@@ -89,6 +89,7 @@ const runtime = createDatabaseRuntime({
         if (input.scope.kind === 'connection') {
             const connectionContext = connectionActionContext(context);
             const { value, facts } = await admitConnection(input.scope, 'read', connectionContext);
+            if (!value) throw new PluginError({ code: 'database_target_unavailable' });
             return {
                 targets: [projectConnectionDescriptor(value, connectionContext, facts.person.mayWrite)],
                 completeness: { complete: true },
@@ -112,7 +113,8 @@ const runtime = createDatabaseRuntime({
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
         if (input.target.kind === 'worktree') return worktreeTargets.resolve({ input, access, ...worktreeRequest(context) });
-        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets });
+        return resolveConnection(input.target, access, { ...connectionActionContext(context), secrets: context.services.secrets },
+            input.oneTimeConnection);
     },
     admit: admitDatabaseOperation,
     resolveSavedStatement: resolveSavedDatabaseQueryStatementForRequester,
@@ -232,7 +234,7 @@ export const plugin = definePlugin({
             }
             const admitted = await admitConnection(input.target, 'read', connectionActionContext(context));
             return { setBy: admitted.canSetAgentAccess ? 'machine' : 'connectionOwner',
-                agentAccess: admitted.value.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
+                agentAccess: admitted.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
         },
         async setAccess(input, context) {
             const agentAccess = input.target.kind === 'worktree'
@@ -285,7 +287,7 @@ export const plugin = definePlugin({
                     if (context.input.target.kind === 'worktree') return worktreeTargets.resolve({ input: context.input, access: 'read',
                         identity: context, storage: context.daemonStorage, requester: resolveDatabaseRequesterKindV1(context),
                         databaseEngines: context.databaseEngines, worktreeEnvironment: context.worktreeEnvironment, signal: context.signal });
-                    return resolveConnection(context.input.target, 'read', context);
+                    return resolveConnection(context.input.target, 'read', context, context.input.oneTimeConnection);
                 },
             }),
         },

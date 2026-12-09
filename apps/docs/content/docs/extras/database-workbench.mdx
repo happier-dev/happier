@@ -41,6 +41,19 @@ is private to your Account, and its credential stays in Saved Secrets until you
 remove it. **Remove connection** keeps the Saved Secret by default. You can also
 choose to delete a private Saved Secret through its own confirmation.
 
+### Connect once
+
+Choose **A database server, once** and paste a connection string to use a
+database without saving anything. Happier tests the address, then opens the
+database. The address stays only in this app's memory while that database page
+is open. It's never written to Saved Secrets, your Account, the Machine, history
+or logs. Close or reload the page and the address is gone; connect again to
+reopen it.
+
+One-time connect is a person flow. Agents use saved connections, and a
+one-time connection refuses agent requests. Saved queries, staged row edits and
+sharing need a saved connection.
+
 **Save for Team** shares the connection and the database login with
 its current database privileges after approval. The Workbench access level
 applies to actions inside Workbench. **Remove connection** leaves the shared

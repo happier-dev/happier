@@ -18,6 +18,8 @@ import { createHostWorkbenchClient } from './hostClient.js';
 import { bindMountedWorkbench } from './openWorkbench.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { workbenchTargetKey } from '../workbench.js';
+import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
+import { holdOneTimeConnection } from './oneTimeConnection.js';
 import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
 
@@ -114,8 +116,23 @@ export function useLinkedWorkbench(
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
   const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
+  const sharedScope = usePluginUiEphemeralSharedScope();
+  // A one-time address stays in client memory for as long as this page holds it; closing or reloading the page ends it.
+  const oneTime = React.useRef<ReturnType<typeof holdOneTimeConnection>>(null);
+  const oneTimeTarget = isOneTimeConnectionTarget(target);
+  React.useEffect(() => {
+    if (!oneTimeTarget) return;
+    const held = holdOneTimeConnection(sharedScope, target);
+    oneTime.current = held;
+    return () => {
+      held?.release();
+      if (oneTime.current === held) oneTime.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedScope, targetKey, oneTimeTarget]);
   // The target key keeps the same mounted reads when only the relation or host readiness changes.
-  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display }),
+  const client = React.useMemo(() => createHostWorkbenchClient(hostApi, { pageLocation, pageTarget: target, pageDisplay: display,
+    ...(oneTimeTarget ? { oneTimeConnection: () => oneTime.current?.read() } : {}) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [hostApi, targetKey, pageLocation]);
   React.useEffect(() => () => client.dispose(), [client]);

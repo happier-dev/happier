@@ -356,7 +356,7 @@ const DB_SOURCES = [
   ['server', 'Databases on your own servers', 'Every Environment you deploy with Happier'],
   ['cloud', 'Neon and Supabase', 'PostgreSQL, with preview branches per pull request'],
   ['rocket', 'Railway', 'PostgreSQL and MySQL'],
-  ['key', 'Any connection string', 'Saved as a secret, tested before it connects'],
+  ['key', 'Any connection string', 'Saved as a secret, or used once and never stored; tested before it connects'],
   ['apps', 'More engines from plugins', 'Third-party engines appear in the same Workbench'],
 ];
 const Y = '<span class="dbm__y">Yes</span>';
