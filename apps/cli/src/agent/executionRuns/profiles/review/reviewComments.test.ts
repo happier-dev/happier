@@ -173,6 +173,20 @@ afterEach(async () => {
 });
 
 describe('canonical review Run comments', () => {
+  it('publishes the saved location without attaching current workspace contents', async () => {
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,
+      data: { comment: commentForCreate(body), replayed: false } }));
+    const savedRun = { ...run(), intentInput: { reviewReviewerId: 'claude', savedReviewDocument: '{"findings":[]}' } };
+
+    await expect(service().materialize({ run: savedRun, reviewedFingerprint: null, findings: [findings[0]] }))
+      .resolves.toMatchObject({ status: 'materialized', commentIds: ['comment-file-finding'] });
+    expect(vi.mocked(axios.post).mock.calls.at(-1)?.[1]).toMatchObject({
+      anchor: { kind: 'finding', findingId: 'file-finding' },
+      snapshot: { kind: 'none' },
+      finding: { filePath: 'a.ts', startLine: 1 },
+    });
+  });
+
   it('reads each working-tree file once per materialization while preserving distinct finding windows', async () => {
     await writeFile(join(root, 'a.ts'), 'first\nsecond\n');
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,

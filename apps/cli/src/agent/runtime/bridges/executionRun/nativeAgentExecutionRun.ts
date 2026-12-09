@@ -29,6 +29,8 @@ import type {
     AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readSavedReviewDocument } from '@/agent/executionRuns/profiles/review/savedReviewDocument';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
@@ -1023,6 +1025,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     resolveStructuredInputForDispatch?: NativeAgentSessionContextLeaseFactory['resolveStructuredInputForDispatch'];
 }>): ExecutionRunHostRuntime {
     const directExecutionRuns = params.runtime.executionRuns;
+    const savedReviewDocument = params.options.start?.intent === 'review'
+        ? readSavedReviewDocument(params.options.start.intentInput) : undefined;
     // Session-derived Runs receive intent through the host profile's prepared prompt.
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.
@@ -1587,7 +1591,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
         nativeRuntimePromise = (async () => {
-            const context = await prepareNativeContext();
+            const context = savedReviewDocument === undefined ? await prepareNativeContext() : null;
             const initialActionAttribution = admittedInputMeta
                 ? admittedInputMeta.actionRequestAttributionV1
                 : params.options.actionRequestAttributionV1;
@@ -1596,7 +1600,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 CreateCliExecutionRunBackendParams['revalidateProviderBeforeOpen']
             >>> | undefined;
             try {
-                providerCurrent = await params.options.revalidateProviderBeforeOpen?.();
+                if (context) providerCurrent = await params.options.revalidateProviderBeforeOpen?.();
             } catch (error) {
                 throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
             }
@@ -1617,15 +1621,37 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 ...(executionRunContextLease?.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: executionRunContextLease.mcpServersStrictMode } : {}),
                 ...(executionRunContextLease?.skills ? { skills: executionRunContextLease.skills } : {}),
             };
-            if (params.executionRunContextV1) {
+            if (savedReviewDocument !== undefined) {
+                if (request.kind !== 'create' || !directExecutionRuns?.readSavedReview) {
+                    throw createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.');
+                }
+                let saved: ReturnType<NonNullable<AgentExecutionRunRuntimeFactory['readSavedReview']>>;
+                try {
+                    saved = directExecutionRuns.readSavedReview(savedReviewDocument);
+                } catch {
+                    throw createExecutionRunCodedError('review_import_invalid', 'The document is not a supported saved result for this reviewer.');
+                }
+                const unavailable = { code: 'review_import_unsupported', severity: 'error' as const };
+                opened = { kind: 'finite', runtime: createFiniteExecutionRunHostRuntime({
+                    request, signal, unsupportedSendDiagnostic: unavailable, mapFailure: () => unavailable,
+                    async execute({ signal: importSignal, emit }) {
+                        importSignal.throwIfAborted();
+                        emit({ kind: 'output-delta', channel: 'assistant',
+                            text: JSON.stringify({ ...saved, overviewMarkdown: saved.summary }) });
+                        return { status: 'complete' };
+                    },
+                }) };
+            } else if (params.executionRunContextV1 && context) {
                 if (!('scope' in context) || context.scope.kind !== 'execution_run') {
                     throw new Error('Session-primary detached execution requires execution-run scope');
                 }
                 opened = params.retainedConversation
                     ? { kind: 'conversation', runtime: await params.executionRunContextV1.openConversation!(admittedRequest, context) }
                     : { kind: 'finite', runtime: await params.executionRunContextV1.open(admittedRequest, context) };
-            } else {
+            } else if (context) {
                 opened = { kind: 'finite', runtime: await directExecutionRuns!.open(admittedRequest, context) };
+            } else {
+                throw createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.');
             }
 
             try {
@@ -1696,6 +1722,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         },
         async prepareInputBudget() {
             assertUsable();
+            if (savedReviewDocument !== undefined) return undefined;
             const maxInputUnicodeCharacters = await params.readMaxInputUnicodeCharacters?.();
             assertUsable();
             if (maxInputUnicodeCharacters == null) return undefined;

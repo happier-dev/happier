@@ -25,6 +25,7 @@ import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtim
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
+import { readSavedReviewDocument } from './savedReviewDocument';
 
 export type ReviewRunMaterialization = Readonly<{
   engineId: string;
@@ -178,6 +179,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       const pending: Array<ReviewCommentCreateBatchItem & { findingId: string }> = [];
       const failures: Array<ReviewRunMaterialization['failures'][number]> = [];
       const input = record(intentInput);
+      const savedImport = readSavedReviewDocument(input) !== undefined;
       const inlineThreshold = ReviewFindingSeveritySchema.safeParse(input?.inlineThreshold);
       const reviewerId = params.session?.reviewerId ?? (typeof input?.reviewReviewerId === 'string' ? input.reviewReviewerId : review ? null : engineId);
       const cwd = launchCwd ?? deps.cwd;
@@ -193,8 +195,9 @@ export function createReviewRunCommentService(deps: Readonly<{
           const scope = deps.scope.workspace && launchCwd
             ? { ...deps.scope, workspace: { ...deps.scope.workspace, path: launchCwd } }
             : deps.scope;
-          let anchor = findingAnchor(finding, producingRunId);
-          const resolvedSnapshot = await resolveSnapshot({ cwd, anchor, comparison });
+          let anchor: ReviewCommentAnchorV1 = savedImport
+            ? { kind: 'finding', runId: producingRunId, findingId: finding.id } : findingAnchor(finding, producingRunId);
+          const resolvedSnapshot = savedImport ? null : await resolveSnapshot({ cwd, anchor, comparison });
           // Preserve the finding and its original location in the Review payload,
           // without inventing a code location when its evidence cannot be verified.
           if (!resolvedSnapshot && 'filePath' in anchor) {

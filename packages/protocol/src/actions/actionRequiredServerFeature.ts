@@ -1,6 +1,6 @@
 import { isArtifactPublicLinkReviewActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import type { FeatureId } from '../features/catalog.js';
-import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId } from './actionIds.js';
 import { isDiscussionActionIdV1 } from '../discussions/actionIds.js';
 import { TEAM_CREDENTIAL_ACTION_IDS_V1 } from '../teams/credentials/actionIdsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
@@ -44,7 +44,7 @@ export function getActionNewWorkFeatureId(
     case 'workflow.trigger.add': case 'workflow.trigger.run_now':
       return requiredFeature;
     case 'execution.run.start': case 'execution.run.ensure_or_start':
-    case 'review.start': case 'review.apply': case 'review.walkthrough': case 'review.explain_findings':
+    case 'review.start': case REVIEW_IMPORT_ACTION_ID_V1: case 'review.apply': case 'review.walkthrough': case 'review.explain_findings':
     case 'subagents.plan.start': case 'subagents.delegate.start': case SIDE_QUESTION_START_ACTION_ID:
       return 'execution.runs';
     case 'voice_agent.start':

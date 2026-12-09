@@ -124,6 +124,18 @@ for a finding. A reviewer's verdict and its native evidence remain separate
 from your decision. [Manual review comments](/code/review-comments) still let
 you annotate exact lines and send selected notes to an Agent.
 
+## Import a saved review
+
+In 0.3 development builds with Review import, select the reviewer that produced
+the result and provide one native JSON review. The import creates a Review in
+your history with the saved findings and their recorded paths and lines. No
+reviewer or model runs during import. Happier keeps the original locations as
+evidence because your workspace may have changed since the review.
+
+- [DeepSec](/agents/deepsec) accepts the JSON findings from `deepsec export`.
+- [RoboRev](/agents/roborev) accepts a structured result from `roborev job show
+  --json` or one review row from a content export.
+
 ## Publish a review summary
 
 In the development GitHub and GitLab Publish controls, preview the verdict and

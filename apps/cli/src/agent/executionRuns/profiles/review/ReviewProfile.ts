@@ -1,4 +1,5 @@
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
+import { readSavedReviewDocument } from './savedReviewDocument';
 import { SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -52,6 +53,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     ? undefined : buildNativeReviewOutputSchema(intentInput),
   prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, resolveReviewScmScope: resolveScope = resolveReviewScmScope }) => {
     const existing = readIntentInputRecord(request.intentInput);
+    if (readSavedReviewDocument(existing) !== undefined) return { intentInput: existing };
     delete existing.scmContextWindowTokens;
     delete existing.scmMaxInputUnicodeCharacters;
     delete existing.scmAnalysisPrompt;

@@ -19323,6 +19323,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `reviewId` (text, required): Review
 
+## `review.import`
+
+**Import saved review** — Add a saved native review result to Review history.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `engineId` (text, required): Reviewer
+- `document` (secret, required): Saved review document
+- `cwd` (text): Project directory
+
 ## `review.new_round`
 
 **New Review round** — Review current code in the same Review, reusing the accepted workflow or retained native reviewer.

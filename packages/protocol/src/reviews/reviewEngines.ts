@@ -11,6 +11,7 @@ import { PluginAgentRunnerV1Schema, PluginAgentRunnerSelectionV1Schema } from '.
 export const ReviewEngineCapabilitiesSchema = lazyZodSchema(() => z.strictObject({
   structuredNarration: z.boolean(),
   sessionTranscript: z.optional(z.boolean()),
+  savedReviewImport: z.optional(z.literal(true)),
 }));
 export type ReviewEngineCapabilities = z.infer<typeof ReviewEngineCapabilitiesSchema>;
 

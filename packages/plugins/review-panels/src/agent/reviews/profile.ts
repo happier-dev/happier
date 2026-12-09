@@ -14,7 +14,7 @@ export function createRoborevReviewExecutionProfile() {
         reasoning: { type: 'string' as const, title: 'Reasoning effort', enum: ['fast', 'standard', 'thorough', 'maximum', 'low', 'medium', 'high', 'xhigh', 'max'] },
       },
     },
-    metadata: { reviewScopes: ['worktree'] },
+    metadata: { reviewScopes: ['worktree'], savedReviewImport: true },
   };
 }
 

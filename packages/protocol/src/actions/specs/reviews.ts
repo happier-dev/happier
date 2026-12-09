@@ -1,24 +1,30 @@
-import { ReviewListRequestV1Schema, ReviewListResponseV1Schema, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema, ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema } from '../../reviews/reviewListV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actionIdsReviewHumanV1.js';
 import { ReviewHumanGetInputV1Schema, ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictActionInputV1Schema, ReviewVerdictSubmitInputV1Schema } from '../../reviews/reviewHumanV1.js';
+import { ReviewListRequestV1Schema, ReviewListResponseV1Schema, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema, ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema } from '../../reviews/reviewListV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
 import { reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
-import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
+import { ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../../reviews/reviewEngines.js';
 import { ReviewWalkthroughInputSchema, ReviewExplainFindingsInputSchema } from '../../reviews/reviewNarration.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
-
-
-import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSettleRoundInputV1Schema, ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
+import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSettleRoundInputV1Schema,
+  ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
-import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
+
+const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
+  engineId: ReviewEngineIdSchema,
+  document: z.string().check(z.minLength(1)),
+  cwd: ReviewStartInputFieldsSchema.shape.cwd,
+}));
 
 /** Change and base selection only apply when a Review reads changes, not the whole repository. */
 const REVIEW_SCOPE_IS_CHANGES = { op: 'not', predicate: { op: 'eq', path: 'scope', value: 'repository' } } as const;
@@ -43,6 +49,7 @@ function createReviewActionSpecs(): readonly [
   PreNormalizedActionSpec & { readonly id: 'review.get'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewGetRequestV1Schema; readonly outputSchema: typeof ReviewGetResponseV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.history.list'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewHistoryRequestV1Schema; readonly outputSchema: typeof ReviewHistoryResponseV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.start'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewStartInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
+  PreNormalizedActionSpec & { readonly id: typeof REVIEW_IMPORT_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewImportInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
   PreNormalizedActionSpec & { readonly id: 'review.apply'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewFindingsApplyInputV1Schema; readonly outputSchema: typeof ReviewFindingsApplyResultV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.walkthrough'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewWalkthroughInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
   PreNormalizedActionSpec & { readonly id: 'review.explain_findings'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewExplainFindingsInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
@@ -283,6 +290,24 @@ function createReviewActionSpecs(): readonly [
     outputSchema: StrictJsonValueSchema,
     inputSchema: ReviewStartInputSchema,
     completion: reviewStartCompletion,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: REVIEW_IMPORT_ACTION_ID_V1, executionPlacement: 'machine', approval: { result: 'optional', flow: 'deferred' },
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
+    originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: () => true,
+    projectObservationInput: redactObservationInputPaths('document'),
+    title: 'Import saved review', description: 'Add a saved native review result to Review history.',
+    safety: 'safe', sideEffectClass: 'external', placements: [],
+    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
+    bindings: { mcpToolName: 'review_import' },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'import'], visibility: 'canonical' }] },
+    inputHints: { fields: [
+      { path: 'engineId', title: 'Reviewer', widget: 'text', required: true },
+      { path: 'document', title: 'Saved review document', widget: 'secret', required: true },
+      { path: 'cwd', title: 'Project directory', widget: 'text' },
+    ] },
+    inputSchema: ReviewImportInputSchema, outputSchema: StrictJsonValueSchema, completion: reviewStartCompletion,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.apply', executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },

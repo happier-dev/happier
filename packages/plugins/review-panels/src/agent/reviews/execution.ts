@@ -1,14 +1,31 @@
 import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ReviewFindingsV2, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
-import { RoborevReviewError } from './document.js';
+import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } from './document.js';
 import { runRoborevReview } from './run.js';
 import type { RoborevReviewOptions } from './profile.js';
 import { roborevRunnerAccess } from './access.js';
 import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
 
+function reviewFindings(result: RoborevReviewResult): ReviewFindingsV2['findings'] {
+  return result.findings.map((finding, index) => {
+    const evidence = result.findingEvidence[index]!;
+    return { ...finding, extensions: { 'happier.review.roborev': {
+      verdict: result.verdict, kind: evidence.kind, topic: evidence.topic,
+      sources: [...evidence.sources], sourceLabels: [...evidence.sourceLabels], members: result.members.map(member => ({ ...member })),
+    } } };
+  });
+}
+
 export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
   return Object.freeze({
+    readSavedReview(document: string) {
+      const saved: unknown = JSON.parse(document);
+      // The content profile exports one stored document per review row.
+      const result = normalizeRoborevReview(saved && typeof saved === 'object' && 'document' in saved
+        ? { ...saved, structured_output: saved.document } : saved);
+      return { summary: result.summary, reviewOutcome: result.outcome, findings: reviewFindings(result) };
+    },
     open(request, context) {
       if (request.kind !== 'create') throw new Error('roborev supports create only');
       return createFiniteExecutionRunHostRuntime({
@@ -80,13 +97,7 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
             summary: result.summary,
             // Prose only: the verdict and each member's state stay structured (the finding extension) for the page to present.
             overviewMarkdown: result.summary,
-            findings: result.findings.map((finding, index) => {
-              const evidence = result.findingEvidence[index]!;
-              return { ...finding, extensions: { 'happier.review.roborev': {
-                verdict: result.verdict, kind: evidence.kind, topic: evidence.topic,
-                sources: [...evidence.sources], sourceLabels: [...evidence.sourceLabels], members: result.members.map(member => ({ ...member })),
-              } } };
-            }),
+            findings: reviewFindings(result),
             questions: [], assumptions: [], generatedAtMs: Date.now(),
           };
           emit({ kind: 'output-delta', channel: 'assistant', text: JSON.stringify(output) });

@@ -189,6 +189,19 @@ export type AppShellActionResultById = {
         runs: ActionDtoShape_baca7a42453e6b04[];
         nextCursor: null | string;
         status: 'automation_attention';
+        dispositions?: undefined | {
+            v: 1;
+            id: string;
+            triggerId: string;
+            automationId: string;
+            disposition: 'admitted_ran' | 'failed' | 'filter_rejected' | 'no_matching_event' | 'source_unavailable';
+            observedAt: number;
+            contentLocked: boolean;
+            runId?: string | undefined;
+            reasonCode?: string | undefined;
+            filterRuleIndex?: number | undefined;
+            payloadExcerpt?: string | undefined;
+        }[];
     } | {
         status: 'loading';
     } | {

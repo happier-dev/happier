@@ -82,6 +82,7 @@ export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as 
 export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
 export const SESSION_SUBAGENTS_CONTROL_ACTION_ID = 'sessions.subagents.control' as const;
 export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;
+export const REVIEW_IMPORT_ACTION_ID_V1 = 'review.import' as const;
 export const REVIEW_PREPARE_ROUND_ACTION_ID_V1 = 'review.prepare_round' as const;
 export const REVIEW_SETTLE_ROUND_ACTION_ID_V1 = 'review.settle_round' as const;
 /** Public generic Run calls for this effect enter the canonical Review Action. */
@@ -103,7 +104,7 @@ export function isReviewScmPreparationEffectV1(rootActionId: string, effectActio
 }
 /** These roots persist Review round records through the existing Artifact writer. */
 export function isReviewRecordWriteActionIdV1(actionId: string): boolean {
-  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
     || actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 || actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
 }
 /** Both actions admit a child reviewer Run from a retained occurrence. */
@@ -112,7 +113,7 @@ export function isReviewRunStartActionIdV1(actionId: string): boolean {
 }
 /** Review roots that admit or continue an Agent Run using the requester's preparation reads. */
 export function isReviewAgentRunActionIdV1(actionId: string): boolean {
-  return actionId === REVIEW_START_ACTION_ID_V1 || isReviewRunStartActionIdV1(actionId)
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || isReviewRunStartActionIdV1(actionId)
     || actionId === 'review.walkthrough' || actionId === 'review.explain_findings';
 }
 /** Inventory roots that observe the selected Machine's Agent prerequisites. */
@@ -126,7 +127,7 @@ export function isLiveAgentInventoryActionIdV1(actionId: string): boolean {
 }
 /** These start surfaces only offer read-only execution. */
 export function isReadOnlyExecutionRunStartActionIdV1(actionId: string): boolean {
-  return actionId === 'review.start' || actionId === 'subagents.plan.start';
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || actionId === 'subagents.plan.start';
 }
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 export { REVIEW_HUMAN_ACTION_IDS_V1, isReviewHumanActionIdV1, type ReviewHumanActionIdV1 } from './actionIdsReviewHumanV1.js';
@@ -797,6 +798,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   collection_space_membership: ['collection.space.membership.set'],
   intent_start: [
     'review.start',
+    REVIEW_IMPORT_ACTION_ID_V1,
     REVIEW_PREPARE_ROUND_ACTION_ID_V1,
     REVIEW_SETTLE_ROUND_ACTION_ID_V1,
     REVIEW_NEW_ROUND_ACTION_ID_V1,

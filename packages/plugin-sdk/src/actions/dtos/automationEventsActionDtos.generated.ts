@@ -127,7 +127,7 @@ export type AutomationEventsActionResultById = {
             checkpointSafe: false;
         } | ActionDtoShape_39c4227db2b73075 | {
             kind: 'skipped';
-            reason: 'beforeObservationStart' | 'bot_paused' | 'definitionRetired' | 'filtered' | 'occurrenceRejected' | 'outsideFreshness';
+            reason: 'beforeObservationStart' | 'bot_paused' | 'definitionRetired' | 'filtered' | 'occurrenceRejected' | 'outsideFreshness' | 'overlap_coalesced';
             checkpointSafe: true;
         })[];
     };

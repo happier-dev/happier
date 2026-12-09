@@ -6,6 +6,7 @@ import type { PluginJsonSchemaV2 } from '../actions/actionTypeMap.generated.js';
 import type { AgentExecutionTargetV1, ProviderBoundModelRef } from '@happier-dev/protocol';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentExecutionRunEventV1 } from '@happier-dev/protocol/runtime';
+import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { AgentExecutionRunHostServicesV1, AgentRuntimeContext } from './context.js';
 import type {
   AgentLaunchEnvironment,
@@ -125,6 +126,12 @@ export interface AgentExecutionRunRuntime extends Disposable {
 }
 
 export interface AgentExecutionRunRuntimeFactory {
+  /** Decode one saved native Review without launching a reviewer. */
+  readSavedReview?(document: string): Readonly<{
+    summary: ReviewFindingsV2['summary'];
+    reviewOutcome: NonNullable<ReviewFindingsV2['reviewOutcome']>;
+    findings: readonly ReviewFindingsV2['findings'][number][];
+  }>;
   open(
     request: AgentExecutionRunOpenRequest,
     context: AgentExecutionRunRuntimeContextV1,

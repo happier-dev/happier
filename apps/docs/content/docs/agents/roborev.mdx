@@ -53,6 +53,13 @@ Stop cancels the selected native job before stopping its daemon. There is no
 always-on service, install-time daemon, hook installation or ambient review
 import. Start a new Happier round to review again.
 
+## Import a saved result
+
+In 0.3 development builds with Review import, use the JSON from `roborev job
+show <job-id> --json` or one row from `roborev export reviews --profile content`.
+[Review import](/code/reviews#import-a-saved-review) preserves the findings and
+any panel evidence present in the selected result.
+
 ## Related
 
 - [Model and engine selection](/agents/model-and-engine-selection)

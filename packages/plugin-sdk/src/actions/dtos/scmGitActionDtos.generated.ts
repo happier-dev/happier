@@ -653,7 +653,7 @@ export type ScmGitActionResultById = {
             skippedPaths: string[];
             refusedPaths: {
                 path: string;
-                reason: 'invalid_path' | 'not_ignored_in_destination' | 'not_regular_file' | 'outside_repo_root' | 'path_traversal' | 'symlink';
+                reason: 'copy_failed' | 'invalid_path' | 'not_ignored_in_destination' | 'not_regular_file' | 'outside_repo_root' | 'path_traversal' | 'symlink';
             }[];
         };
         error?: string | undefined;

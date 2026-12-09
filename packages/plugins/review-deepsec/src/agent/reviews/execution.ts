@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/plugin-sdk/reviews';
 
 import { parseDeepSecCommentOutMarkdown } from './commentOut.js';
+import { parseDeepSecExport } from './exportOutput.js';
 import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { DEEPSEC_AGENT_CLIS } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
@@ -462,6 +463,11 @@ function createRuntime(
 
 export function createDeepSecExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
   return Object.freeze({
+    readSavedReview(document: string) {
+      const findings = normalizeDeepSecFindings(parseDeepSecExport(document));
+      // The export lists findings and has no scan completion or coverage field.
+      return { summary: `DeepSec review: ${findings.length} finding(s).`, reviewOutcome: 'partial' as const, findings };
+    },
     open(request: AgentExecutionRunOpenRequest, context: AgentRuntimeContext) {
       if (request.kind !== 'create') throw new Error('DeepSec execution runs support create only');
       return createRuntime(request, context);

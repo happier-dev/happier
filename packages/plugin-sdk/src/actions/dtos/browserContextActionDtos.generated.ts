@@ -107,7 +107,7 @@ export type BrowserContextActionResultById = {
         sessionId?: string | undefined;
     } | {
         status: 'failed';
-        errorCode: 'daemon_unavailable' | 'permission_denied' | 'target_unavailable';
+        errorCode: 'capture_target_unavailable' | 'daemon_unavailable' | 'permission_denied' | 'target_unavailable';
         message: string;
     };
 };

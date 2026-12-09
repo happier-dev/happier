@@ -104,6 +104,12 @@ export type PlansActionInputById = {
     readonly "plans.reset.redeem": {
         grantId: string;
     };
+    readonly "plans.referral.link": {
+        [x: string]: never;
+    };
+    readonly "plans.referral.claim": {
+        referralCode: string;
+    };
     readonly "billing.checkout.open": {
         offerId: string;
         interval: 'month' | 'once' | 'year';
@@ -203,6 +209,7 @@ export type PlansActionResultById = {
         };
         supporterRing: boolean;
         quota?: ActionDtoShape_3f8f0cd1656a1d98;
+        customerReferralsAvailable?: true | undefined;
         upcomingChange?: undefined | {
             effectiveAt: string;
             changes: {
@@ -221,6 +228,10 @@ export type PlansActionResultById = {
         walletAvailable?: undefined | {
             apple: boolean;
             google: boolean;
+        };
+        backupVaultReplacement?: undefined | {
+            previousDeletedAt: string;
+            renewed: boolean;
         };
         offers?: undefined | {
             baseLimits: null | ActionDtoShape_754ef75b0bf8096f;
@@ -292,6 +303,13 @@ export type PlansActionResultById = {
         period: string;
         expiresAt: string;
         quota?: ActionDtoShape_3f8f0cd1656a1d98;
+    };
+    readonly "plans.referral.link": {
+        code: string;
+        url: string;
+    };
+    readonly "plans.referral.claim": {
+        ok: true;
     };
     readonly "billing.checkout.open": {
         opened: true;
