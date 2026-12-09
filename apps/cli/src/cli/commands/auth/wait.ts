@@ -356,6 +356,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
       }
       await recordPairedInstallationBinding({
         binding: claimData.installationBinding, token, homeServerIdentityId: state.serverIdentityId,
+        accountMlDsa65PublicKey: opened.accountMlDsa65PublicKey,
       });
 
       signal?.throwIfAborted();

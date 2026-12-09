@@ -1,6 +1,7 @@
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
+    MachineInstallationPairingCandidateV1Schema,
     readVerifiedMachineInstallationPairingCandidateV1,
     signMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
@@ -42,12 +43,15 @@ export async function resolveTerminalPairingStorageMode(
  * binding. Other approvers pair the Machine Full. The Home verifies the
  * signature against the Account's enrolled key before it stores it.
  */
-function createInstallationBindingSigner(params: Readonly<{
+function prepareInstallationApproval(params: Readonly<{
     credentials: AuthCredentials;
     homeId: string;
     pairingSecret: Uint8Array;
     terminalPublicKey: Uint8Array;
-}>): ((candidate: unknown) => Promise<MachineInstallationBindingV1 | null>) | undefined {
+}>): ((candidate: unknown) => Promise<Readonly<{
+    installationBinding: MachineInstallationBindingV1;
+    accountMlDsa65PublicKey?: Uint8Array;
+}> | null>) | undefined {
     const { credentials } = params;
     if (!isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return undefined;
     return async (candidate) => {
@@ -59,10 +63,14 @@ function createInstallationBindingSigner(params: Readonly<{
         const recoverySecret = decodeBase64(credentials.secret, 'base64url');
         const seed = deriveAccountSigningSeedV2(recoverySecret);
         try {
-            return await signMachineInstallationBindingV1({
+            const publicKey = await deriveAccountMlDsa65PublicKey(seed);
+            const installationBinding = await signMachineInstallationBindingV1({
                 payload, recoverySecret, randomBytes: getRandomBytes,
-                accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+                accountMlDsa65Pk: encodeBase64(publicKey, 'base64url'),
             });
+            if (!installationBinding) return null;
+            const advertisesPin = MachineInstallationPairingCandidateV1Schema.parse(candidate).supportsAccountSigningKeyPin === true;
+            return { installationBinding, ...(advertisesPin ? { accountMlDsa65PublicKey: publicKey } : {}) };
         } finally {
             seed.fill(0);
             recoverySecret.fill(0);
@@ -101,32 +109,36 @@ export async function approveTerminalPairing(params: Readonly<{
             return 'plain_pairing_disabled';
         }
     }
-    let sealedResponse: Uint8Array;
+    const provisioningContext = {
+        terminalEphemeralPublicKey: params.requesterPublicKey,
+        pairingSecret: params.pairingContext.secret,
+        createdAtMs: params.pairingContext.createdAtMs,
+        expiresAtMs: params.pairingContext.expiresAtMs,
+    };
     try {
         params.signal?.throwIfAborted();
-        sealedResponse = buildTerminalProvisioningV3Response({
-            terminalEphemeralPublicKey: params.requesterPublicKey,
-            pairingSecret: params.pairingContext.secret,
-            createdAtMs: params.pairingContext.createdAtMs,
-            expiresAtMs: params.pairingContext.expiresAtMs,
-        }, material);
+        return await authApproveWithTransport({
+            transport: params.target,
+            token: params.targetCredentials.token,
+            publicKeyBase64: encodeBase64(params.requesterPublicKey),
+            responseBase64: accountMlDsa65PublicKey => {
+                try {
+                    return encodeBase64(buildTerminalProvisioningV3Response(provisioningContext, { ...material, accountMlDsa65PublicKey }));
+                } finally {
+                    if (material.type === 'rotatedContent') material.contentRoot.fill(0);
+                }
+            },
+            responseKind: material.type,
+            prepareInstallationApproval: prepareInstallationApproval({
+                credentials: params.targetCredentials,
+                homeId: params.target.homeServerIdentityId,
+                pairingSecret: params.pairingContext.secret,
+                terminalPublicKey: params.requesterPublicKey,
+            }),
+            signal: params.signal,
+        });
     } finally {
         if (material.type === 'rotatedContent') material.contentRoot.fill(0);
     }
 
-    params.signal?.throwIfAborted();
-    return await authApproveWithTransport({
-        transport: params.target,
-        token: params.targetCredentials.token,
-        publicKeyBase64: encodeBase64(params.requesterPublicKey),
-        responseBase64: encodeBase64(sealedResponse),
-        responseKind: material.type,
-        signInstallationBinding: createInstallationBindingSigner({
-            credentials: params.targetCredentials,
-            homeId: params.target.homeServerIdentityId,
-            pairingSecret: params.pairingContext.secret,
-            terminalPublicKey: params.requesterPublicKey,
-        }),
-        signal: params.signal,
-    });
 }

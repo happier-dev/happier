@@ -4359,6 +4359,16 @@ Account into their X-Wing context, and so do their Account refresh envelopes. On
 installation key is shared by every Home and Account on a CLI install, so a grant
 issued under one of them cannot open under another.
 
+Terminal pairings that advertise support in the authenticated installation candidate can
+receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.
+The terminal keeps that pin only with the matching Account-signed installation binding.
+A Restricted Machine uses the pin to verify the Account's X-Wing recipient proof before
+refreshing a connected service. The write-back signs the Home, Account, Session grant
+subject, recipient fingerprint, and sealed payload with the installation's Ed25519 key.
+The Account importer verifies the signature through the Account-signed installation
+binding before opening the payload or writing the refreshed credential. Refresh import
+activation is pending.
+
 ### Account signing enrollment storage (unreleased 0.3)
 
 The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields

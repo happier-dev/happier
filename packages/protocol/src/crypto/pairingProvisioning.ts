@@ -2,6 +2,7 @@ import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha2';
 import tweetnacl from 'tweetnacl';
 
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65.js';
 import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 
@@ -19,7 +20,8 @@ export type RotatedTerminalProvisioningMaterial = Readonly<{
   recoveryLocator: Uint8Array;
 }>;
 
-type TerminalProvisioningResponse = PairingProvisioningResponse | RotatedTerminalProvisioningMaterial;
+export type TerminalProvisioningResponse = (PairingProvisioningResponse | RotatedTerminalProvisioningMaterial)
+  & Readonly<{ accountMlDsa65PublicKey?: Uint8Array }>;
 
 export type PairingProvisioningFailure = 'unknown_pairing_envelope' | 'wrong_pairing_transcript' | 'expired';
 
@@ -55,6 +57,11 @@ const CONTENT_ROOT_OFFSET = TOKEN_ONLY_PLAINTEXT_BYTES + KEY_BYTES;
 const DATA_KEY_PLAINTEXT_BYTES = CONTENT_ROOT_OFFSET + KEY_BYTES;
 const CIPHERTEXT_OFFSET = MAGIC.length + tweetnacl.secretbox.nonceLength;
 const ENVELOPE_OVERHEAD = CIPHERTEXT_OFFSET + tweetnacl.secretbox.overheadLength;
+export const TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES =
+  ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES + ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES;
+
+const hasAccountSigningKeyPin = (payload: Uint8Array): boolean =>
+  payload.length > ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES;
 
 function derivePairingProvisioningKey(context: PairingProvisioningContext): Uint8Array {
   if (context.outOfBandSecret.length !== KEY_BYTES || !isValidBoxBundlePublicKey(context.recipientPublicKey)) {
@@ -82,13 +89,16 @@ function derivePairingProvisioningKey(context: PairingProvisioningContext): Uint
 /** Relay-side structural inspection. Authentication requires the private pairing secret. */
 export function inspectPairingProvisioningPayload(
   payload: Uint8Array,
+  allowAccountSigningKeyPin = false,
 ): Readonly<{ type: TerminalProvisioningResponse['type'] }> | null {
+  const envelopeBytes = allowAccountSigningKeyPin && hasAccountSigningKeyPin(payload)
+    ? payload.length - ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES : payload.length;
   if (ROTATED_TERMINAL_MAGIC.every((byte, index) => payload[index] === byte)) {
-    return payload.length === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES ? { type: 'rotatedContent' } : null;
+    return envelopeBytes === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES ? { type: 'rotatedContent' } : null;
   }
   if (!MAGIC.every((byte, index) => payload[index] === byte)) return null;
-  if (payload.length === ENVELOPE_OVERHEAD + TOKEN_ONLY_PLAINTEXT_BYTES) return { type: 'tokenOnly' };
-  if (payload.length === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES) return { type: 'dataKey' };
+  if (envelopeBytes === ENVELOPE_OVERHEAD + TOKEN_ONLY_PLAINTEXT_BYTES) return { type: 'tokenOnly' };
+  if (envelopeBytes === ENVELOPE_OVERHEAD + DATA_KEY_PLAINTEXT_BYTES) return { type: 'dataKey' };
   return null;
 }
 
@@ -97,6 +107,10 @@ export function sealPairingProvisioningResponse(
   material: TerminalProvisioningResponse,
   randomBytes: (length: number) => Uint8Array,
 ): Uint8Array {
+  const pin = material.accountMlDsa65PublicKey;
+  if (pin && (context.suite !== 'terminal-v3' || pin.length !== ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES)) {
+    throw new Error('Invalid terminal provisioning Account signing key');
+  }
   let plaintext: Uint8Array;
   let magic = MAGIC;
   if (material.type === 'dataKey') {
@@ -106,7 +120,7 @@ export function sealPairingProvisioningResponse(
     if (material.contentRoot.length !== KEY_BYTES) {
       throw new Error(`Invalid Account content root length: ${material.contentRoot.length}`);
     }
-    plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES);
+    plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES + (pin?.length ?? 0));
     plaintext[0] = PAIRING_PROVISIONING_DATA_KEY_TAG;
     plaintext.set(material.key, TOKEN_ONLY_PLAINTEXT_BYTES);
     plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
@@ -115,13 +129,15 @@ export function sealPairingProvisioningResponse(
       throw new Error('Invalid rotated terminal provisioning material');
     }
     magic = ROTATED_TERMINAL_MAGIC;
-    plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES);
+    plaintext = new Uint8Array(DATA_KEY_PLAINTEXT_BYTES + (pin?.length ?? 0));
     plaintext[0] = PAIRING_PROVISIONING_ROTATED_CONTENT_TAG;
     plaintext.set(material.recoveryLocator, TOKEN_ONLY_PLAINTEXT_BYTES);
     plaintext.set(material.contentRoot, CONTENT_ROOT_OFFSET);
   } else {
-    plaintext = new Uint8Array([PAIRING_PROVISIONING_TOKEN_ONLY_TAG]);
+    plaintext = new Uint8Array(TOKEN_ONLY_PLAINTEXT_BYTES + (pin?.length ?? 0));
+    plaintext[0] = PAIRING_PROVISIONING_TOKEN_ONLY_TAG;
   }
+  if (pin) plaintext.set(pin, plaintext.length - pin.length);
 
   try {
     const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
@@ -158,7 +174,7 @@ export function claimPairingProvisioningResponse(
 ): PairingProvisioningClaim<TerminalProvisioningResponse> {
   if (!Number.isSafeInteger(nowMs) || nowMs < context.issuedAtMs) return { ok: false, reason: 'wrong_pairing_transcript' };
   if (nowMs > context.expiresAtMs) return { ok: false, reason: 'expired' };
-  const variant = inspectPairingProvisioningPayload(payload);
+  const variant = inspectPairingProvisioningPayload(payload, context.suite === 'terminal-v3');
   if (!variant || variant.type === 'rotatedContent' && context.suite !== 'terminal-v3') {
     return { ok: false, reason: 'unknown_pairing_envelope' };
   }
@@ -177,22 +193,26 @@ export function claimPairingProvisioningResponse(
     );
     if (!plaintext) return { ok: false, reason: 'wrong_pairing_transcript' };
     try {
+      const pin = hasAccountSigningKeyPin(payload)
+        ? { accountMlDsa65PublicKey: plaintext.slice(-ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) } : {};
       if (variant.type === 'dataKey' && plaintext[0] === PAIRING_PROVISIONING_DATA_KEY_TAG) {
         return { ok: true, material: {
           type: 'dataKey',
           key: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
-          contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET),
+          contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET, DATA_KEY_PLAINTEXT_BYTES),
+          ...pin,
         } };
       }
       if (variant.type === 'rotatedContent' && plaintext[0] === PAIRING_PROVISIONING_ROTATED_CONTENT_TAG) {
         return { ok: true, material: {
           type: 'rotatedContent',
           recoveryLocator: plaintext.slice(TOKEN_ONLY_PLAINTEXT_BYTES, CONTENT_ROOT_OFFSET),
-          contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET),
+          contentRoot: plaintext.slice(CONTENT_ROOT_OFFSET, DATA_KEY_PLAINTEXT_BYTES),
+          ...pin,
         } };
       }
       if (variant.type === 'tokenOnly' && plaintext[0] === PAIRING_PROVISIONING_TOKEN_ONLY_TAG) {
-        return { ok: true, material: { type: 'tokenOnly' } };
+        return { ok: true, material: { type: 'tokenOnly', ...pin } };
       }
       return { ok: false, reason: 'wrong_pairing_transcript' };
     } finally {

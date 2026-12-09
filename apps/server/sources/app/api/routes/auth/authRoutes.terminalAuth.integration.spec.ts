@@ -22,6 +22,7 @@ import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/acco
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openTerminalProvisioningV3Response, sealTerminalProvisioningV3Response } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
 import {
     readVerifiedMachineInstallationPairingCandidateV1,
     signMachineInstallationBindingV1,
@@ -107,7 +108,7 @@ async function createPlainApproverToken(): Promise<string> {
         data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" },
         select: { id: true },
     });
-    return await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+    return await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" });
 }
 
 describe("authRoutes (terminal auth request) (integration)", () => {
@@ -438,7 +439,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const approver = responseKind === "tokenOnly"
             ? await createPlainApproverToken()
             : await auth.createToken((await createE2eeAccountWithCurrentContentKey()).id, undefined, {
-                signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+                signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user",
             });
         const terminal = createTerminalKeypair();
         const secret = new Uint8Array(randomBytes(32));
@@ -534,17 +535,18 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await app.close();
     });
 
-    it("permits person-class approval and refuses an Account Directory credential before polling", async () => {
+    it("allows Account sign-in approval and refuses Directory and automation credentials", async () => {
         const account = await db.account.create({
             data: { publicKey: `pk-terminal-approval-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const [terminalApproverToken, directoryToken] = await Promise.all([
+        const [terminalAutomationToken, directoryToken, accountApproverToken] = await Promise.all([
             auth.createToken(account.id, { session: "terminal-automation" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
-            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account_directory", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" }),
         ]);
         const { publicKeyRaw, publicKeyBase64 } = createTerminalKeypair();
 
@@ -561,14 +563,16 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(request.json()).toEqual({ state: "requested", expiresAt: expect.any(Number) });
 
         const response = createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw });
-        const directoryResponse = await app.inject({
-            method: "POST",
-            url: "/v1/auth/response",
-            headers: { authorization: `Bearer ${directoryToken}` },
-            payload: { publicKey: publicKeyBase64, response, responseKind: "tokenOnly" },
-        });
-        expect(directoryResponse.statusCode).toBe(403);
-        expect(directoryResponse.json()).toEqual({ error: "present_user_required" });
+        for (const token of [directoryToken, terminalAutomationToken]) {
+            const refused = await app.inject({
+                method: "POST",
+                url: "/v1/auth/response",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { publicKey: publicKeyBase64, response, responseKind: "tokenOnly" },
+            });
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toEqual({ error: "present_user_required" });
+        }
 
         const stillRequested = await app.inject({
             method: "POST",
@@ -581,7 +585,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const terminalResponse = await app.inject({
             method: "POST",
             url: "/v1/auth/response",
-            headers: { authorization: `Bearer ${terminalApproverToken}` },
+            headers: { authorization: `Bearer ${accountApproverToken}` },
             payload: { publicKey: publicKeyBase64, response, responseKind: "tokenOnly" },
         });
         expect(terminalResponse.statusCode).toBe(200);
@@ -604,7 +608,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
 
     it("copies approved credential evidence to the exact terminal request and revalidates it at claim", async () => {
         const account = await createE2eeAccountWithCurrentContentKey();
-        const approvingToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -656,7 +660,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             data: { publicKey: `pk-terminal-no-evidence-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const approvingToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
             kind: "account",
             authority: "present_user",
         });
@@ -726,7 +730,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
 
     it("keeps an explicitly unattended approval pending when its evidence or approval epoch is no longer current", async () => {
         const account = await createE2eeAccountWithCurrentContentKey();
-        const approvingToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -801,7 +805,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" });
         const terminal = createTerminalKeypair();
         const app = createTestApp();
         authRoutes(app as any);
@@ -1184,15 +1188,17 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await app.close();
     });
 
-    it("carries the Account-signed installation binding from the pairing transcript to the claiming terminal", async () => {
+    it.each([false, true])("carries the Account-signed installation binding to the claiming terminal (pin support %s)", async (pinSupport) => {
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
         const recoverySecret = new Uint8Array(32).fill(41);
-        const accountMlDsa65Pk = encodeBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+        const accountMlDsa65Pk = encodeBase64Url(accountMlDsa65PublicKey);
         const account = await createE2eeAccountWithCurrentContentKey();
         await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: Buffer.from(accountMlDsa65Pk, "base64url") } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
+            kind: "account", authority: "present_user" });
 
         const terminal = createTerminalKeypair();
         const pairingSecret = new Uint8Array(randomBytes(32));
@@ -1201,6 +1207,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const candidate = tagMachineInstallationPairingCandidateV1({
             candidate: {
                 v: 1, installationId: "installation-paired", machineId: "machine-paired",
+                ...(pinSupport ? { supportsAccountSigningKeyPin: true as const } : {}),
                 installationEd25519Pk: encodeBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey),
                 installationXWingPk: encodeBase64Url(xwing),
             },
@@ -1223,11 +1230,19 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const sign = (machineId: string) => signMachineInstallationBindingV1({
             payload: { ...payload!, machineId }, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
         });
-        const respond = (installationBinding: unknown) => app.inject({
+        const context = { pairingSecret, terminalEphemeralPublicKey: terminal.publicKeyRaw, createdAtMs: 1_000, expiresAtMs: 61_000 };
+        const seal = (pin: boolean) => {
+            const payload = sealTerminalProvisioningV3Response({ ...context, randomBytes }, {
+                type: "dataKey", key: randomBytes(32), contentRoot: randomBytes(32), ...(pin ? { accountMlDsa65PublicKey } : {}),
+            });
+            return privacyKit.encodeBase64(new Uint8Array(payload));
+        };
+        const response = seal(pinSupport);
+        const respond = (installationBinding: unknown, encryptedResponse = response) => app.inject({
             method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
             payload: {
                 publicKey: terminal.publicKeyBase64, responseKind: "dataKey", installationBinding,
-                response: createTerminalProvisioningResponse({ kind: "dataKey", recipientPublicKey: terminal.publicKeyRaw }),
+                response: encryptedResponse,
             },
         });
         // A binding for a Machine id the terminal never offered is refused before approval.
@@ -1236,6 +1251,11 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(foreign.json()).toEqual({ error: "installation_binding_invalid" });
 
         const binding = await sign("machine-paired");
+        if (!pinSupport) {
+            const incompatible = await respond(binding, seal(true));
+            expect(incompatible.statusCode, incompatible.body).toBe(400);
+            expect(incompatible.json()).toEqual({ error: "invalid_provisioning_response" });
+        }
         const approved = await respond(binding);
         expect(approved.statusCode, approved.body).toBe(200);
         expect(approved.json()).toEqual({ success: true, installationBinding: "stored" });
@@ -1245,6 +1265,12 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         });
         expect(claimed.statusCode, claimed.body).toBe(200);
         expect(claimed.json()).toMatchObject({ state: "authorized", installationBinding: binding });
+        const opened = openTerminalProvisioningV3Response({
+            ...context, payload: privacyKit.decodeBase64(claimed.json().response),
+            recipientSecretKey: terminal.secretKeyRaw, nowMs: 2_000,
+        });
+        expect(opened?.type).toBe("dataKey");
+        expect(opened?.accountMlDsa65PublicKey).toEqual(pinSupport ? accountMlDsa65PublicKey : undefined);
     });
 
     it("pairs Full without storing a binding before the Account has post-quantum keys", async () => {
@@ -1254,7 +1280,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const recoverySecret = new Uint8Array(32).fill(51);
         const accountMlDsa65Pk = encodeBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
         const account = await createE2eeAccountWithCurrentContentKey();
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" });
         const terminal = createTerminalKeypair();
         const pairingSecret = new Uint8Array(randomBytes(32));
         const claimSecret = new Uint8Array(randomBytes(32));

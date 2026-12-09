@@ -6,15 +6,19 @@ import {
   inspectPairingProvisioningPayload,
   claimPairingProvisioningResponse,
   sealPairingProvisioningResponse,
-  type PairingProvisioningResponse,
   type PairingProvisioningClaim,
   type RotatedTerminalProvisioningMaterial,
+  type TerminalProvisioningResponse,
 } from './pairingProvisioning.js';
 
-export type TerminalProvisioningV2Response = PairingProvisioningResponse | RotatedTerminalProvisioningMaterial;
+export type TerminalProvisioningV2Response = TerminalProvisioningResponse;
 export type TerminalProvisioningVariantV2 = TerminalProvisioningV2Response['type'];
 
-export { inspectPairingProvisioningPayload as inspectTerminalProvisioningV3Payload };
+export { TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES } from './pairingProvisioning.js';
+
+export function inspectTerminalProvisioningV3Payload(payload: Uint8Array, allowAccountSigningKeyPin = true) {
+  return inspectPairingProvisioningPayload(payload, allowAccountSigningKeyPin);
+}
 
 type TerminalProvisioningV3Context = Readonly<{
   terminalEphemeralPublicKey: Uint8Array;
@@ -36,7 +40,7 @@ function terminalProvisioningContext(params: TerminalProvisioningV3Context) {
 }
 
 export function isTerminalProvisioningV3Payload(payload: Uint8Array): boolean {
-  return inspectPairingProvisioningPayload(payload) !== null;
+  return inspectTerminalProvisioningV3Payload(payload) !== null;
 }
 
 /** Canonical account-mode policy for terminal and Home QR provisioning. */

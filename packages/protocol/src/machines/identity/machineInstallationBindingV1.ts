@@ -129,6 +129,7 @@ export const MachineInstallationPairingCandidateV1Schema = lazyZodSchema(() => z
     v: z.literal(1),
     ...InstallationFactsV1Shape,
     machineId: identifier(),
+    supportsAccountSigningKeyPin: z.optional(z.literal(true)),
     previousAccount: z.optional(z.strictObject({
         accountDigest: canonicalKey(SHA256_BYTES),
         machineId: identifier(),

@@ -720,7 +720,7 @@ async function waitForAuthentication(
                     token: string,
                     responseB64: string,
                     observedServerIdentityId: unknown,
-                ): Promise<TerminalClaim | null> => {
+                ): Promise<(TerminalClaim & Readonly<{ accountMlDsa65PublicKey?: Uint8Array }>) | null> => {
                     if (String(observedServerIdentityId ?? '').trim() !== params.serverIdentityId) {
                         print(
                             '\n\nThe authentication response came from a different Home identity. '
@@ -751,6 +751,7 @@ async function waitForAuthentication(
                         print(`\n\n${opened.message}`);
                         return null;
                     }
+                    const { accountMlDsa65PublicKey } = opened;
 
                     if (opened.type === 'tokenOnly') {
                         if (params.retainedCredentialForMaterialRecovery) {
@@ -765,9 +766,9 @@ async function waitForAuthentication(
                         };
                         if (params.deferCredentialPersistence) {
                             const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
-                            return { credentials, persist };
+                            return { credentials, persist, accountMlDsa65PublicKey };
                         }
-                        return { credentials: await persist() };
+                        return { credentials: await persist(), accountMlDsa65PublicKey };
                     }
 
                     const retainedCredential = params.retainedCredentialForMaterialRecovery;
@@ -790,7 +791,8 @@ async function waitForAuthentication(
                         const { credentials, persist } = await prepareTerminalEnrollmentCredential({
                             token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
                         });
-                        return params.deferCredentialPersistence ? { credentials, persist } : { credentials: await persist() };
+                        return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
+                            : { credentials: await persist(), accountMlDsa65PublicKey };
                     }
                     const publicKey = tweetnacl.box.keyPair.fromSecretKey(opened.key).publicKey;
                     const credentials: StoredCredentials = { token: persistedToken,
@@ -799,7 +801,8 @@ async function waitForAuthentication(
                         await writeCredentialsDataKey({ publicKey, machineKey: opened.key, contentRoot: opened.contentRoot, token: persistedToken });
                         return credentials;
                     };
-                    return params.deferCredentialPersistence ? { credentials, persist } : { credentials: await persist() };
+                    return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
+                        : { credentials: await persist(), accountMlDsa65PublicKey };
                 };
 
                 {
@@ -866,6 +869,7 @@ async function waitForAuthentication(
                             if (!finalized) return null;
                             await recordPairedInstallationBinding({
                                 binding: claim.installationBinding, token, homeServerIdentityId: params.serverIdentityId,
+                                accountMlDsa65PublicKey: finalized.accountMlDsa65PublicKey,
                             });
                             return finalized;
                         } catch (e: any) {

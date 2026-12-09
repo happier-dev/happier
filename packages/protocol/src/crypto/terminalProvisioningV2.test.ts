@@ -13,6 +13,7 @@ import {
 } from './terminalProvisioningV2.js';
 import { openBoxBundle } from './boxBundle.js';
 import { decodeBase64 } from './base64.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65.js';
 import * as terminalProvisioning from './terminalProvisioningV2.js';
 
 function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
@@ -37,6 +38,20 @@ describe('terminalProvisioningV3', () => {
     createdAtMs: 1_000,
     expiresAtMs: 61_000,
   } as const;
+
+  it('authenticates the Account ML-DSA pin inside the terminal provisioning response', () => {
+    const material = { type: 'tokenOnly', accountMlDsa65PublicKey: new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES).fill(71) } as const;
+    const payload = terminalProvisioning.sealTerminalProvisioningV3Response({
+      ...context, randomBytes: deterministicRandomBytesFactory(),
+    }, material);
+    expect(inspectTerminalProvisioningV3Payload(payload)).toEqual({ type: 'tokenOnly' });
+    const open = { ...context, payload, recipientSecretKey: terminalSecretKey, nowMs: 2_000 };
+    expect(openTerminalProvisioningV3Response(open)).toEqual(material);
+    const tampered = payload.slice();
+    tampered[tampered.length - 1] = tampered[tampered.length - 1]! ^ 1;
+    expect(openTerminalProvisioningV3Response({ ...open, payload: tampered })).toBeNull();
+    expect(openTerminalProvisioningV3Response({ ...open, pairingSecret: new Uint8Array(32).fill(4) })).toBeNull();
+  });
 
   it('authenticates current root and public locator as distinct terminal custody', () => {
     expect(terminalProvisioning.resolveTerminalProvisioningVariantV2({

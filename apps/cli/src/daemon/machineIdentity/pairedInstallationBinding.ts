@@ -3,9 +3,12 @@ import {
     MachineInstallationBindingV1Schema,
     computeMachineInstallationPairingAccountDigestV1,
     tagMachineInstallationPairingCandidateV1,
+    verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
     type MachineInstallationPairingCandidateV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -46,6 +49,7 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
             installationEd25519Pk: installation.publicKey,
             installationXWingPk: await readInstallationXWingPublicKey(installation),
             machineId,
+            supportsAccountSigningKeyPin: true,
             ...(previousAccount && previousMachineId ? { previousAccount: {
                 accountDigest: computeMachineInstallationPairingAccountDigestV1(params.homeServerIdentityId, previousAccount),
                 machineId: previousMachineId,
@@ -65,7 +69,9 @@ function namesThisInstallation(binding: MachineInstallationBindingV1, installati
 function withoutPairedInstallationBinding(registration: MachineRegistration, machineId: string): MachineRegistration {
     const remaining = { ...registration.installationBindingByMachineId };
     delete remaining[machineId];
-    return { ...registration, installationBindingByMachineId: remaining };
+    const pins = { ...registration.accountMlDsa65PkByMachineId };
+    delete pins[machineId];
+    return { ...registration, installationBindingByMachineId: remaining, accountMlDsa65PkByMachineId: pins };
 }
 
 /** Forget only the exact binding the Home rejected, in case pairing has since replaced it. */
@@ -83,6 +89,8 @@ export async function recordPairedInstallationBinding(params: Readonly<{
     binding: unknown;
     token: string;
     homeServerIdentityId: string;
+    /** Only the authenticated outer provisioning claim supplies this field. */
+    accountMlDsa65PublicKey?: Uint8Array;
 }>): Promise<boolean> {
     const accountId = readAccountIdFromToken(params.token);
     if (!accountId) return false;
@@ -101,6 +109,9 @@ export async function recordPairedInstallationBinding(params: Readonly<{
     if (binding.accountId !== accountId || binding.homeId !== params.homeServerIdentityId) return false;
     const installation = await readOrCreateInstallationIdentity();
     if (!namesThisInstallation(binding, installation, await readInstallationXWingPublicKey(installation))) return false;
+    const { accountSignature: _signature, ...expected } = binding;
+    const pin = params.accountMlDsa65PublicKey && encodeCanonicalBase64Url(params.accountMlDsa65PublicKey);
+    if (pin && !await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk: pin })) return false;
     let kept = false;
     await updateMachineRegistration(current => {
         const keptMachineId = keptMachineIdForAccount(current, accountId);
@@ -109,13 +120,31 @@ export async function recordPairedInstallationBinding(params: Readonly<{
             return current;
         }
         kept = true;
+        const accountMlDsa65PkByMachineId = { ...current.accountMlDsa65PkByMachineId };
+        if (pin) accountMlDsa65PkByMachineId[binding.machineId] = pin;
+        else delete accountMlDsa65PkByMachineId[binding.machineId];
         return {
             ...current,
             machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: binding.machineId },
             installationBindingByMachineId: { ...current.installationBindingByMachineId, [binding.machineId]: binding },
+            accountMlDsa65PkByMachineId,
         };
     });
     return kept;
+}
+
+/** Read the local trust pin for this exact paired Account and Machine. */
+export async function readPairedAccountSigningKey(params: Readonly<{
+    machineId: string;
+    accountId: string;
+    homeId: string;
+}>): Promise<string | undefined> {
+    const registration = await readMachineRegistration();
+    const pin = registration.accountMlDsa65PkByMachineId?.[params.machineId];
+    if (!pin || !decodeCanonicalBase64UrlFixedLength(pin, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES)) return undefined;
+    const binding = MachineInstallationBindingV1Schema.safeParse(registration.installationBindingByMachineId?.[params.machineId]);
+    return binding.success && binding.data.machineId === params.machineId
+        && binding.data.homeId === params.homeId && binding.data.accountId === params.accountId ? pin : undefined;
 }
 
 /** The kept binding, only while it still names this installation and Account. */

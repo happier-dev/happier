@@ -1,7 +1,16 @@
 import { z } from '../zodRuntimePolicy.js';
-import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { AccountPqCurrentBindingProofSchema, verifyAccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
+import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
+import {
+    MachineInstallationBindingV1Schema,
+    verifyMachineInstallationBindingV1,
+    type MachineInstallationBindingV1,
+} from '../machines/identity/machineInstallationBindingV1.js';
+import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
@@ -103,6 +112,86 @@ function accountRefreshContext(subject: MachineSessionSecretGrantSubjectV1, issu
         JSON.stringify([issuer.homeId, issuer.accountId])}\0${machineSecretGrantSubjectKey(subject)}`);
 }
 
+export type SessionRefreshPairedAccountV1 = Readonly<{
+    homeId: string;
+    accountId: string;
+    /** From authenticated pairing or the Account's locally held recovery key. */
+    accountMlDsa65Pk: string;
+}>;
+
+const signedAccountRefreshSchema = z.strictObject({
+    v: z.literal(1),
+    binding: MachineInstallationBindingV1Schema,
+    accountRecipientFingerprint: z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, 32) !== null)),
+    sealedContent: z.string().check(z.minLength(1)),
+    installationSignature: z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ED25519_SIGNATURE_BYTES) !== null)),
+});
+
+function accountRefreshRecipientFingerprint(publicKey: Uint8Array): string {
+    return computeCanonicalDomainSeparatedDigest('happier:machine-secret-grant:account-refresh:recipient:v1', [publicKey]);
+}
+
+function accountRefreshSigningInput(
+    subject: MachineSessionSecretGrantSubjectV1,
+    binding: MachineInstallationBindingV1,
+    accountRecipientFingerprint: string,
+    sealedContent: string,
+): Uint8Array {
+    return encodeCanonicalLengthDelimited([
+        'happier:machine-secret-grant:account-refresh:installation-signature:v1',
+        binding.homeId,
+        binding.accountId,
+        machineSecretGrantSubjectKey(subject),
+        binding.accountSignature,
+        accountRecipientFingerprint,
+        sealedContent,
+    ]);
+}
+
+async function verifyRefreshInstallation(
+    subject: MachineSessionSecretGrantSubjectV1,
+    binding: MachineInstallationBindingV1,
+    pairedAccount: SessionRefreshPairedAccountV1,
+): Promise<Uint8Array | null> {
+    const verified = await verifyMachineInstallationBindingV1({
+        binding,
+        expected: {
+            v: 1,
+            homeId: pairedAccount.homeId,
+            accountId: pairedAccount.accountId,
+            machineId: subject.machineId,
+            installationId: subject.installationId,
+            installationEd25519Pk: binding.installationEd25519Pk,
+            installationXWingPk: binding.installationXWingPk,
+        },
+        accountMlDsa65Pk: pairedAccount.accountMlDsa65Pk,
+    });
+    return verified && decodeCanonicalBase64UrlFixedLength(verified.installationEd25519Pk, ED25519_PUBLIC_KEY_BYTES);
+}
+
+/** Resolve the Account recipient and check the installation before spending a single-use provider token. */
+export async function resolveMachineSessionRefreshRecipientV1(input: Readonly<{
+    subject: MachineSessionSecretGrantSubjectV1;
+    binding: MachineInstallationBindingV1;
+    pairedAccount: SessionRefreshPairedAccountV1;
+    accountRecipientProof: unknown;
+    installationEd25519SecretKey: Uint8Array;
+}>): Promise<Uint8Array | null> {
+    if (input.installationEd25519SecretKey.length !== ED25519_SECRET_KEY_BYTES) return null;
+    const key = await verifyRefreshInstallation(input.subject, input.binding, input.pairedAccount);
+    const proof = AccountPqCurrentBindingProofSchema.safeParse(input.accountRecipientProof);
+    if (!key || !proof.success || proof.data.binding.mlDsa65Pk !== input.pairedAccount.accountMlDsa65Pk) return null;
+    const challenge = encodeCanonicalLengthDelimited(['happier:machine-secret-grant:refresh-signer:v1']);
+    if (!verifyEd25519Signature(challenge, signEd25519Message(challenge, input.installationEd25519SecretKey), key)) return null;
+    const admitted = await verifyAccountPqCurrentBinding(proof.data, {
+        homeId: input.pairedAccount.homeId,
+        accountId: input.pairedAccount.accountId,
+        ed25519Pk: proof.data.binding.ed25519Pk,
+    });
+    return admitted && decodeCanonicalBase64UrlFixedLength(admitted.binding.xWingDraft11Pk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+}
+
 function requireConnectedService(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): ConnectedServiceContent {
     if (subject.credential.kind !== 'connectedService' || content.kind !== 'connectedService') {
         throw new Error('Only a connected service Session grant has a refresh to return');
@@ -119,16 +208,25 @@ function requireConnectedService(subject: MachineSessionSecretGrantSubjectV1, co
  * of the Account copy. Its own next use comes from its re-sealed Session grant.
  */
 export async function sealMachineSessionRefreshForAccountV1(input: Readonly<{
-    issuer: MachineSecretGrantIssuerV1;
     subject: MachineSessionSecretGrantSubjectV1;
     accountXWingPublicKey: Uint8Array;
     content: MachineSessionSecretGrantContentV1;
+    binding: MachineInstallationBindingV1;
+    installationEd25519SecretKey: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
     const plaintext = encodeEnvelope(input.subject, requireConnectedService(input.subject, input.content));
     try {
-        return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.accountXWingPublicKey,
-            context: accountRefreshContext(input.subject, input.issuer), randomBytes: input.randomBytes });
+        const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.accountXWingPublicKey,
+            context: accountRefreshContext(input.subject, input.binding), randomBytes: input.randomBytes });
+        const accountRecipientFingerprint = accountRefreshRecipientFingerprint(input.accountXWingPublicKey);
+        const installationSignature = encodeCanonicalBase64Url(signEd25519Message(
+            accountRefreshSigningInput(input.subject, input.binding, accountRecipientFingerprint, sealedContent),
+            input.installationEd25519SecretKey,
+        ));
+        return JSON.stringify(signedAccountRefreshSchema.parse({
+            v: 1, binding: input.binding, accountRecipientFingerprint, sealedContent, installationSignature,
+        }));
     } finally {
         plaintext.fill(0);
     }
@@ -136,14 +234,35 @@ export async function sealMachineSessionRefreshForAccountV1(input: Readonly<{
 
 /** Trusted-device import read: only an Account X-Wing seed opens it, only under its exact subject. */
 export async function openMachineSessionRefreshForAccountV1(input: Readonly<{
-    issuer: MachineSecretGrantIssuerV1;
     subject: MachineSessionSecretGrantSubjectV1;
     envelope: string;
     accountXWingSeed: Uint8Array;
+    pairedAccount?: SessionRefreshPairedAccountV1;
 }>): Promise<ConnectedServiceContent | null> {
-    if (input.subject.credential.kind !== 'connectedService') return null;
-    const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: input.envelope, recipientXWingSeed: input.accountXWingSeed,
-        context: accountRefreshContext(input.subject, input.issuer) });
+    if (input.subject.credential.kind !== 'connectedService' || !input.pairedAccount) return null;
+    let envelope: unknown;
+    try {
+        envelope = JSON.parse(input.envelope);
+    } catch {
+        return null;
+    }
+    const parsed = signedAccountRefreshSchema.safeParse(envelope);
+    if (!parsed.success) return null;
+    const { binding, accountRecipientFingerprint, sealedContent, installationSignature } = parsed.data;
+    const key = await verifyRefreshInstallation(input.subject, binding, input.pairedAccount);
+    const signature = decodeCanonicalBase64UrlFixedLength(installationSignature, ED25519_SIGNATURE_BYTES);
+    if (!key || !signature || !verifyEd25519Signature(
+        accountRefreshSigningInput(input.subject, binding, accountRecipientFingerprint, sealedContent), signature, key,
+    )) {
+        return null;
+    }
+    // The local seed is the independent recipient authority. A signed fingerprint must name it.
+    const { createXWingDraft11Recipient } = await import('../crypto/xWingDraft11.js');
+    const recipient = await createXWingDraft11Recipient(input.accountXWingSeed);
+    recipient.secretKey.fill(0);
+    if (accountRefreshRecipientFingerprint(recipient.publicKey) !== accountRecipientFingerprint) return null;
+    const plaintext = await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: input.accountXWingSeed,
+        context: accountRefreshContext(input.subject, input.pairedAccount) });
     if (!plaintext) return null;
     try {
         const content = decodeEnvelope(plaintext, input.subject);

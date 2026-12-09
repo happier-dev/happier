@@ -1,7 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
+import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
+import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
+import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
+import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
+import { encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from './machineSecretGrantV1.js';
 import {
     openMachineSessionRefreshForAccountV1,
@@ -50,7 +55,6 @@ describe('Session-scoped Machine secret grants', () => {
 
     it('opens only on the Home and for the issuing Account it was sealed under', async () => {
         const installation = await recipientKeys();
-        const account = await recipientKeys();
         const subject = subjectFor('session-a', connected);
         const content = { kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             payload: { v: 1 as const, values: { refresh_token: 'r' } } };
@@ -60,12 +64,6 @@ describe('Session-scoped Machine secret grants', () => {
         expect(await openMachineSessionSecretGrantV1({ issuer, ...reader })).toEqual(content);
         expect(await openMachineSessionSecretGrantV1({ issuer: { ...issuer, homeId: 'srv_otherHome' }, ...reader })).toBeNull();
         expect(await openMachineSessionSecretGrantV1({ issuer: { ...issuer, accountId: 'account-other' }, ...reader })).toBeNull();
-
-        const envelope = await sealMachineSessionRefreshForAccountV1({ issuer, subject, accountXWingPublicKey: account.publicKey,
-            content, randomBytes: random });
-        expect(await openMachineSessionRefreshForAccountV1({ issuer, subject, envelope, accountXWingSeed: account.seed })).toEqual(content);
-        expect(await openMachineSessionRefreshForAccountV1({ issuer: { ...issuer, homeId: 'srv_otherHome' }, subject, envelope,
-            accountXWingSeed: account.seed })).toBeNull();
     });
 
     it('gives each Session its own subject even for the same credential', () => {
@@ -92,18 +90,39 @@ describe('Session-scoped Machine secret grants', () => {
         const installation = await recipientKeys();
         const account = await recipientKeys();
         const subject = subjectFor('session-a', connected);
+        const ed25519 = deriveEd25519KeyPair(random(32));
+        const recoverySecret = random(32);
+        const pairedAccount = { homeId: 'srv_home', accountId: 'account',
+            accountMlDsa65Pk: encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))) };
+        const binding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes: random,
+            accountMlDsa65Pk: pairedAccount.accountMlDsa65Pk,
+            payload: { ...recipientIds, homeId: pairedAccount.homeId, accountId: pairedAccount.accountId,
+                installationEd25519Pk: encodeCanonicalBase64Url(ed25519.publicKey),
+                installationXWingPk: encodeCanonicalBase64Url(installation.publicKey) } });
+        if (!binding) throw new Error('Expected the fixture Account to sign the installation binding');
         const refreshed = { kind: 'connectedService' as const, authenticationModeId: 'oauth',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', payload: { v: 1 as const,
                 values: { access_token: 'access-2', refresh_token: 'refresh-2' } } };
-        const envelope = await sealMachineSessionRefreshForAccountV1({ issuer, subject, accountXWingPublicKey: account.publicKey,
+        const writer = { binding, installationEd25519SecretKey: ed25519.secretKey, accountXWingPublicKey: account.publicKey };
+        const envelope = await sealMachineSessionRefreshForAccountV1({ ...writer, subject,
             content: refreshed, randomBytes: random });
         expect(envelope).not.toContain('refresh-2');
-        expect(await openMachineSessionRefreshForAccountV1({ issuer, subject, envelope, accountXWingSeed: account.seed })).toEqual(refreshed);
+        const reader = { subject, envelope, accountXWingSeed: account.seed, pairedAccount };
+        expect(await openMachineSessionRefreshForAccountV1(reader)).toEqual(refreshed);
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader,
+            pairedAccount: { ...pairedAccount, homeId: 'srv_otherHome' } })).toBeNull();
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader,
+            pairedAccount: { ...pairedAccount, accountId: 'other-account' } })).toBeNull();
+        const forged = await sealMachineSessionRefreshForAccountV1({ ...writer, subject, content: refreshed, randomBytes: random,
+            installationEd25519SecretKey: deriveEd25519KeyPair(random(32)).secretKey });
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader, envelope: forged })).toBeNull();
+        const otherAccountKey = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(random(32))));
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader,
+            pairedAccount: { ...pairedAccount, accountMlDsa65Pk: otherAccountKey } })).toBeNull();
         // The Machine's own installation key cannot read it back, and it opens only under its exact subject.
-        expect(await openMachineSessionRefreshForAccountV1({ issuer, subject, envelope, accountXWingSeed: installation.seed })).toBeNull();
-        expect(await openMachineSessionRefreshForAccountV1({ issuer, subject: subjectFor('session-b', connected), envelope,
-            accountXWingSeed: account.seed })).toBeNull();
-        await expect(sealMachineSessionRefreshForAccountV1({ issuer, subject: subjectFor('session-a', savedSecret),
-            accountXWingPublicKey: account.publicKey, content: refreshed, randomBytes: random })).rejects.toThrow();
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader, accountXWingSeed: installation.seed })).toBeNull();
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader, subject: subjectFor('session-b', connected) })).toBeNull();
+        await expect(sealMachineSessionRefreshForAccountV1({ ...writer, subject: subjectFor('session-a', savedSecret),
+            content: refreshed, randomBytes: random })).rejects.toThrow();
     });
 });

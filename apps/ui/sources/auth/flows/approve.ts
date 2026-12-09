@@ -34,12 +34,15 @@ type AuthApprovePayload = Readonly<{
     /** Bearer for the target Home only; it authorizes the POST and is never sent as payload. */
     token: string;
     publicKeyBase64: string;
-    /** Opaque sealed response prepared by the pairing requester (carries no credential). */
-    responseBase64: string;
+    /** Opaque response, optionally sealed after authenticating the installation candidate. */
+    responseBase64: string | ((accountMlDsa65PublicKey?: Uint8Array) => string);
     /** Canonical provisioning discriminant; must match the sealed v3 payload bytes. */
     responseKind: TerminalProvisioningV2Response['type'];
     /** Signs the relayed installation candidate; only a device holding the recovery key provides it. */
-    signInstallationBinding?: (candidate: unknown) => Promise<MachineInstallationBindingV1 | null>;
+    prepareInstallationApproval?: (candidate: unknown) => Promise<Readonly<{
+        installationBinding: MachineInstallationBindingV1;
+        accountMlDsa65PublicKey?: Uint8Array;
+    }> | null>;
     signal?: AbortSignal;
 }>;
 
@@ -72,10 +75,12 @@ async function authApproveWithRequest(
         return 'already_authorized';
     }
 
-    const installationBinding = statusData.installationBindingCandidate !== undefined && params.signInstallationBinding
-        ? await params.signInstallationBinding(statusData.installationBindingCandidate)
+    const installationApproval = statusData.installationBindingCandidate !== undefined && params.prepareInstallationApproval
+        ? await params.prepareInstallationApproval(statusData.installationBindingCandidate)
         : null;
     params.signal?.throwIfAborted();
+    const responseBase64 = typeof params.responseBase64 === 'string'
+        ? params.responseBase64 : params.responseBase64(installationApproval?.accountMlDsa65PublicKey);
     const response = await fetchAt('/v1/auth/response', {
         method: 'POST',
         signal: params.signal,
@@ -85,12 +90,12 @@ async function authApproveWithRequest(
         },
         body: JSON.stringify({
             publicKey: publicKeyBase64,
-            response: params.responseBase64,
+            response: responseBase64,
             responseKind: params.responseKind,
             // Approving this terminal is the explicit unattended-use decision;
             // ordinary device pairing/recovery use their separate endpoints.
             authorizeUnattendedTeamAccess: true,
-            ...(installationBinding ? { installationBinding } : {}),
+            ...(installationApproval ? { installationBinding: installationApproval.installationBinding } : {}),
         }),
     }, { includeAuth: false });
     if (!response.ok) {

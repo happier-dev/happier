@@ -118,6 +118,28 @@ describe('paired installation binding', () => {
         expect(identity.installationBinding).toBeUndefined();
     });
 
+    it('stores the authenticated pairing key only with a matching Account-signed installation binding', async () => {
+        const { paired, store } = await setup();
+        const pairingSecret = randomBytes(32);
+        const terminalPublicKey = randomBytes(32);
+        const accountId = 'account-1';
+        const token = jwt(accountId);
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, accountId);
+        const record = { binding, token, homeServerIdentityId: HOME_ID };
+        const keyForSecret = (byte: number) => deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(byte)));
+
+        expect(await paired.recordPairedInstallationBinding({ ...record, accountMlDsa65PublicKey: await keyForSecret(22) })).toBe(false);
+        expect(Object.keys((await store.readMachineRegistration()).installationBindingByMachineId ?? {})).toHaveLength(0);
+        const pin = await keyForSecret(21);
+        expect(await paired.recordPairedInstallationBinding({ ...record, accountMlDsa65PublicKey: pin })).toBe(true);
+        const { machineId } = await store.ensureLocalMachineId({ accountId });
+        expect(await paired.readPairedAccountSigningKey({ machineId, accountId, homeId: HOME_ID })).toBe(Buffer.from(pin).toString('base64url'));
+        if (!binding) throw new Error('Expected the fixture binding');
+        await paired.forgetStalePairedInstallationBinding(binding);
+        expect(await paired.readPairedAccountSigningKey({ machineId, accountId, homeId: HOME_ID })).toBeUndefined();
+    });
+
     it('drops the prior binding when a successful pairing supplies no binding', async () => {
         const { paired, registrationIdentity, store } = await setup();
         const pairingSecret = new Uint8Array(randomBytes(32));

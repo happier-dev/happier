@@ -425,7 +425,7 @@ export function registerTerminalAuthRequestRoutes(
 
             // Minting failure rolls back the claim. Pairing provenance requires
             // a consumed, hardened claim carrying the Account's active content custody.
-            const provisioningKind = inspectProvisioningResponseKind(response);
+            const provisioningKind = inspectProvisioningResponseKind(response, true);
             const terminalPairingClaimConsumedV1 = authRequest.deploymentAppEnrollment === null
                 && (provisioningKind === "dataKey" || provisioningKind === "rotatedContent");
             const token = await auth.createTokenInTx(tx, responseAccountId, {
@@ -545,11 +545,13 @@ export function registerTerminalAuthRequestRoutes(
                 },
             });
             if (!account) return { status: "material_unavailable" } as const;
+            const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
             const policy = await evaluateProvisioningResponsePolicy({
                 tx, accountId: request.userId, account,
                 responseBase64: request.body.response,
                 responseKind,
                 allowRotatedTerminal: authRequest.claimSecretHash !== null && authRequest.deploymentAppEnrollment === null,
+                allowAccountSigningKeyPin: submittedInstallationBinding !== undefined && candidate.data?.supportsAccountSigningKeyPin === true,
             });
             if (policy.status === "rejected") {
                 return { status: "policy_rejected", reason: policy.reason } as const;

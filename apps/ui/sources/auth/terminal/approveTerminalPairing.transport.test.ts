@@ -3,12 +3,13 @@ import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { deriveRecoveryContentKey } from '@/auth/storage/tokenStorage';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import {
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
@@ -55,6 +56,7 @@ describe('approveTerminalPairing transport ownership', () => {
             pairingContext: { secret: new Uint8Array(32).fill(7), createdAtMs: 1000, expiresAtMs: 61000 },
             targetCredentials: {
                 token: 'plain-account-token',
+                custody: 'historical',
                 encryption: { machineKey: encodeBase64(machineKey), publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey) },
             },
             supportsTokenOnly: false,
@@ -106,6 +108,7 @@ describe('approveTerminalPairing transport ownership', () => {
                 encryption: {
                     publicKey: encodeBase64(publicKey),
                     machineKey: encodeBase64(machineKey),
+                    contentRoot: encodeBase64(new Uint8Array(32).fill(5)),
                 },
             },
             supportsTokenOnly: false,
@@ -125,7 +128,9 @@ describe('approveTerminalPairing transport ownership', () => {
         ]);
     });
 
-    it.each([true, false])('signs the paired installation binding only on a device holding the recovery key (holds=%s)', async (holdsRecoveryKey) => {
+    it.each([[true, true], [true, false], [false, true]])(
+        'requires recovery custody for the binding and pin reader support for the pin (custody=%s, pin=%s)',
+        async (holdsRecoveryKey, supportsAccountSigningKeyPin) => {
         const recoverySecret = new Uint8Array(32).fill(61);
         const secret = encodeBase64(recoverySecret, 'base64url');
         const contentKey = deriveRecoveryContentKey(secret);
@@ -137,6 +142,7 @@ describe('approveTerminalPairing transport ownership', () => {
                 v: 1, installationId: 'installation-approved', machineId: 'machine-approved',
                 installationEd25519Pk: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(62)).publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(xwing, 'base64url'),
+                ...(supportsAccountSigningKeyPin ? { supportsAccountSigningKeyPin: true as const } : {}),
             },
             pairingSecret, terminalPublicKey: requester.publicKey,
         });
@@ -171,11 +177,19 @@ describe('approveTerminalPairing transport ownership', () => {
 
         const responseCall = request.mock.calls.find(([path]) => path === '/v1/auth/response');
         const body = JSON.parse(String(responseCall?.[1]?.body));
+        const opened = openTerminalProvisioningV3Response({
+            payload: decodeBase64(body.response), terminalEphemeralPublicKey: requester.publicKey,
+            recipientSecretKey: requester.secretKey, pairingSecret, createdAtMs: 1_000, expiresAtMs: 61_000, nowMs: 2_000,
+        });
+        expect(opened?.type).toBe('dataKey');
         if (!holdsRecoveryKey) {
             expect(body).not.toHaveProperty('installationBinding');
+            expect(opened?.accountMlDsa65PublicKey).toBeUndefined();
             return;
         }
-        const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url');
+        const publicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+        expect(opened?.accountMlDsa65PublicKey).toEqual(supportsAccountSigningKeyPin ? publicKey : undefined);
+        const accountMlDsa65Pk = encodeBase64(publicKey, 'base64url');
         expect(await verifyMachineInstallationBindingV1({
             binding: body.installationBinding, accountMlDsa65Pk,
             expected: {

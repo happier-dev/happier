@@ -1,4 +1,9 @@
-import { inspectTerminalProvisioningV3Payload, resolveTerminalProvisioningVariantV2, type TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import {
+    inspectTerminalProvisioningV3Payload,
+    resolveTerminalProvisioningVariantV2,
+    TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES,
+    type TerminalProvisioningV2Response,
+} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import * as privacyKit from "privacy-kit";
 
@@ -20,8 +25,11 @@ export type ProvisioningResponsePolicyResult =
     }>;
 
 /** Parse the public outer provisioning variant without opening its ciphertext. */
-export function inspectProvisioningResponseKind(responseBase64: string): ProvisioningResponseKind | null {
-    if (responseBase64.length === 0 || responseBase64.length > PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS) {
+export function inspectProvisioningResponseKind(responseBase64: string, allowAccountSigningKeyPin = false): ProvisioningResponseKind | null {
+    const maxLength = allowAccountSigningKeyPin
+        ? 4 * Math.ceil(TERMINAL_PROVISIONING_MAX_RESPONSE_BYTES / 3)
+        : PROVISIONING_RESPONSE_MAX_BASE64_CHARACTERS;
+    if (responseBase64.length === 0 || responseBase64.length > maxLength) {
         return null;
     }
     let payload: Uint8Array<ArrayBuffer>;
@@ -31,7 +39,7 @@ export function inspectProvisioningResponseKind(responseBase64: string): Provisi
         return null;
     }
     if (privacyKit.encodeBase64(payload) !== responseBase64) return null;
-    return inspectTerminalProvisioningV3Payload(payload)?.type ?? null;
+    return inspectTerminalProvisioningV3Payload(payload, allowAccountSigningKeyPin)?.type ?? null;
 }
 
 /**
@@ -54,8 +62,9 @@ export async function evaluateProvisioningResponsePolicy(input: Readonly<{
     responseBase64: string;
     responseKind: ProvisioningResponseKind;
     allowRotatedTerminal?: boolean;
+    allowAccountSigningKeyPin?: boolean;
 }>): Promise<ProvisioningResponsePolicyResult> {
-    const kind = inspectProvisioningResponseKind(input.responseBase64);
+    const kind = inspectProvisioningResponseKind(input.responseBase64, input.allowAccountSigningKeyPin);
     if (!kind) {
         return { status: "rejected", reason: "invalid_provisioning_response" };
     }

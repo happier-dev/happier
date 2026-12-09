@@ -285,6 +285,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       }
       await recordPairedInstallationBinding({
         binding: claimData.installationBinding, token, homeServerIdentityId: verified.homeServerIdentityId,
+        accountMlDsa65PublicKey: opened.accountMlDsa65PublicKey,
       });
       throwIfStopped(params.signal, deadlineMs);
       const complete = async () => {
