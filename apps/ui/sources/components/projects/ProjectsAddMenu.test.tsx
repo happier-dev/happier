@@ -299,4 +299,39 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
     });
     expect(retryAccount).toHaveBeenCalledTimes(1);
   });
+
+  it('includes repository-less Sources in the Add menu with Stored in Happier subtitle and routes selection through onOpen', async () => {
+    const onOpen = vi.fn();
+    const storedSource = {
+      id: 'source-stored-1',
+      name: 'Hosted Notes',
+      owner: { kind: 'account' as const, accountId: 'acc-1' },
+      createdByAccountId: 'acc-1',
+      revision: 1,
+    };
+    const screen = await renderScreen(
+      <ProjectsAddMenu
+        testID="add"
+        machines={[]}
+        onAdd={async () => {}}
+        sources={{
+          yours: [storedSource],
+          teams: [],
+          onOpen,
+          onManage: vi.fn(),
+        }}
+      />,
+    );
+    await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const menu = () => screen.findAllByType(DropdownMenu)[0]!;
+    const item = menu().props.items.find((entry: { id: string }) => entry.id === 'source:source-stored-1');
+    expect(item).toBeDefined();
+    expect(item.title).toBe('Hosted Notes');
+    expect(item.subtitle).toBe('Stored in Happier');
+    await act(async () => {
+      menu().props.onSelect('source:source-stored-1');
+    });
+    expect(onOpen).toHaveBeenCalledWith(storedSource);
+  });
 });

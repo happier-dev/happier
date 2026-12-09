@@ -21591,6 +21591,7 @@ settingsSession: {
         groupFrom: ({ team }: { team: string }) => `Od ${team}`,
         groupShared: "Udostępnione Tobie",
         noAddress: "Brak adresu",
+        storedInHappier: "Przechowywane w Happier",
         ownedByTeam: "Należy do zespołu",
         addedAt: ({ time }: { time: string }) => `Dodano ${time}`,
         dashboardsTitle: "Pulpity",

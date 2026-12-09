@@ -85,8 +85,8 @@ export const ProjectsAddMenu = React.memo(function ProjectsAddMenu(props: Readon
         });
         // The ways to add lead untitled (lab p-projects RULES 9); each Source group is titled by whose it is, and
         // "Manage sources…" closes the last Source group rather than inventing a heading of its own.
-        const yourSources = (sources?.yours ?? []).filter(source => source.repository).map(sourceItem(t('projects.identity.yourSources')));
-        const teamSources = (sources?.teams ?? []).flatMap((team) => team.sources.filter(source => source.repository).map(sourceItem(team.title)));
+        const yourSources = (sources?.yours ?? []).map(sourceItem(t('projects.identity.yourSources')));
+        const teamSources = (sources?.teams ?? []).flatMap((team) => team.sources.map(sourceItem(team.title)));
         const lastSourceGroup = [...yourSources, ...teamSources].at(-1)?.category ?? '';
         // Built only while the menu is open: a Home can hold hundreds of Session folders.
         const sessionItems = open && fromSessions ? fromSessions.read().map((project): DropdownMenuItem => {
@@ -138,7 +138,7 @@ export const ProjectsAddMenu = React.memo(function ProjectsAddMenu(props: Readon
         if (itemId.startsWith('session:')) { fromSessions?.onAdd(itemId.slice('session:'.length)); return; }
         if (itemId.startsWith('source:')) {
             const source = sourceById.get(itemId.slice('source:'.length));
-            if (source?.repository) sources?.onOpen(source);
+            if (source) sources?.onOpen(source);
         }
     }, [fromSessions, onAdd, onClone, onNewApp, router, selectRemote, sourceById, sources]);
     const soleMachine = !full && machines.length === 1 ? machines[0]! : null;

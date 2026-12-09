@@ -21868,6 +21868,7 @@ settingsSession: {
         groupFrom: ({ team }: { team: string }) => `De ${team}`,
         groupShared: "Compartilhadas com você",
         noAddress: "Sem endereço",
+        storedInHappier: "Armazenado no Happier",
         ownedByTeam: "Pertence à equipe",
         addedAt: ({ time }: { time: string }) => `Adicionada ${time}`,
         dashboardsTitle: "Painéis",

@@ -16,6 +16,7 @@ import {
   type DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { isOwnServerPreviewTargetV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 
@@ -209,7 +210,9 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const revealHost = (id: DeploymentEnvironmentSettingsSectionV1) => props.focusSection === id ? sectionReveal.hostRef : undefined;
     const { detail, machineName } = props;
     const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(detail);
-    const previewEnrollmentEnabled = previewAvailability === 'on';
+    // Only own-server targets support Happier PR preview creation/projection; platform targets handle previews natively.
+    const previewsSupported = !detail.runtimeTargetLink || isOwnServerPreviewTargetV1(detail.runtimeTargetLink);
+    const previewEnrollmentEnabled = previewsSupported && previewAvailability === 'on';
     const previewEnrollment = useWorkflowTriggerSets(previewEnrollmentEnabled && props.lifetime
       ? { scope: 'account_inline' } : null, props.lifetime ?? null);
     const enrolledPreview = previewEnrollment.sets.find(set => {
@@ -597,7 +600,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         </View> : null}
         {/* A stored definition's Move to repository row (above) already says previews need a repository and leads
             there: one cause, said once, with its way forward (R15-D8). */}
-        {!(previewAvailability === 'needsRepository' && detail.content.definition.kind === 'stored' && editing?.actions.moveToRepository && props.lifetime)
+        {previewsSupported
+          && !(previewAvailability === 'needsRepository' && detail.content.definition.kind === 'stored' && editing?.actions.moveToRepository && props.lifetime)
           && (previewAvailability === 'preview' || previewAvailability === 'needsRepository' || props.lifetime || detail.content.previewTemplate) ? (
           <View ref={revealHost('previews')} collapsable={false}>
           <ItemGroup
@@ -650,7 +654,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           </ItemGroup>
           </View>
         ) : null}
-        {(previewAvailability === 'on' || previewAvailability === 'off')
+        {previewsSupported && (previewAvailability === 'on' || previewAvailability === 'off')
           && detail.content.previewTemplate && props.lifetime && props.review && props.previewBindings ? (
           <DeploymentPreviewVariables detail={detail} lifetime={props.lifetime} draft={props.previewBindings}
             domainRead={{ controller: props.controller, demand: props.demand }}

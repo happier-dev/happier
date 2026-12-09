@@ -77,7 +77,10 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
       const parent = readPreviewBranchParents(result.value, input.providerIdentity)[0];
       if (parent) {
         setRead({ kind: 'ready', targetLinkId, parent });
-        props.onSave([{ kind: 'managed', dataTargetLinkId: targetLinkId, ownership: 'providerNative', parentBranchRef: parent.parentBranchRef }]);
+        const ownership = selected?.kind === 'managed' && selected.dataTargetLinkId === targetLinkId
+          ? selected.ownership
+          : 'happierManaged';
+        props.onSave([{ kind: 'managed', dataTargetLinkId: targetLinkId, ownership, parentBranchRef: parent.parentBranchRef }]);
         return;
       }
       cursor = isRecord(result.value) && typeof result.value.nextCursor === 'string' ? result.value.nextCursor : undefined;

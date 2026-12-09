@@ -125,7 +125,7 @@ it('retains the provider branch refusal and distinguishes an exhausted branch li
       expect(failure()?.props.diagnosticCode).toBeUndefined();
       expect(reads).toBe(4);
       expect(saved).toEqual([[{ kind: 'managed', dataTargetLinkId: link.id,
-      ownership: 'providerNative', parentBranchRef: { providerProjectId: 'project', branchId: 'main', displayName: 'Production' } }]]); });
+      ownership: 'happierManaged', parentBranchRef: { providerProjectId: 'project', branchId: 'main', displayName: 'Production' } }]]); });
     expect(screen.root.findAllByType(SurfaceStateCard).some(node => node.props.testID === 'preview.branch.next')).toBe(false);
     detail.content.previewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' },

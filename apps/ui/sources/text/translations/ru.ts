@@ -21720,6 +21720,7 @@ settingsSession: {
         groupFrom: ({ team }: { team: string }) => `От ${team}`,
         groupShared: "Доступные вам",
         noAddress: "Нет адреса",
+        storedInHappier: "Хранится в Happier",
         ownedByTeam: "Принадлежит команде",
         addedAt: ({ time }: { time: string }) => `Добавлен ${time}`,
         dashboardsTitle: "Дашборды",

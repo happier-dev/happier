@@ -60,14 +60,19 @@ export function formatRepositoryIdentityAddress(
   return host ? `${host}/${identity.repository}` : null;
 }
 
+/** "github.com/happier-dev/happier" for a repository Source, or "Stored in Happier" when repository-less (P40-R45). */
+export function formatProjectSourceLocation(
+  source: Pick<ProjectSourceV1, 'repository'>,
+): string {
+  return source.repository ? formatProjectSourceAddress(source.repository) : t('projects.sources.storedInHappier');
+}
+
 /**
  * "happier-dev/happier · v0.3 · apps/ios": the facts a list row needs to tell Sources apart. The whole
  * repository is the quiet default and stays unsaid; a folder is named only when one is chosen.
  *
- * The row's title is already the name. A Source without a repository has no address to show (a ref or folder
- * means nothing without one), so the line says when it was added, the fact that tells same-named Sources apart,
- * and names a Team owner: "Added 3 Nov · Owned by the Team". An older server sends no creation time; the line
- * then says the Source has no address. A row that knows the Team's name ends with it ("… · Shared with Acme").
+ * The row's title is already the name. A Source without a repository presents "Stored in Happier" (P40-R45)
+ * alongside when it was added (telling same-named Sources apart) and a Team owner when present.
  */
 export function describeProjectSourceRow(
   source: Pick<ProjectSourceV1, 'repository' | 'defaultRef' | 'subdir'> & Partial<Pick<ProjectSourceV1, 'owner' | 'createdAt'>>,
@@ -78,8 +83,9 @@ export function describeProjectSourceRow(
   const team = options?.team ? t('projects.sources.sharedWithTeam', { team: options.team }) : null;
   if (!source.repository) {
     return [
+      t('projects.sources.storedInHappier'),
       source.createdAt === undefined
-        ? t('projects.sources.noAddress')
+        ? null
         : t('projects.sources.addedAt', { time: formatMoment(source.createdAt, Date.now()) }),
       team ?? (source.owner?.kind === 'team' ? t('projects.sources.ownedByTeam') : null),
     ]

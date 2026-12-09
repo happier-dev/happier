@@ -21675,6 +21675,7 @@ settingsSession: {
         groupFrom: ({ team }: { team: string }) => `${team} から`,
         groupShared: "共有されたもの",
         noAddress: "アドレスなし",
+        storedInHappier: "Happier に保存",
         ownedByTeam: "チームが所有",
         addedAt: ({ time }: { time: string }) => `${time}に追加`,
         dashboardsTitle: "ダッシュボード",

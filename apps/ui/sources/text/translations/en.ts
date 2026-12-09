@@ -24575,6 +24575,7 @@ const enProjects = {
     groupFrom: ({ team }: { team: string }) => `From ${team}`,
     groupShared: 'Shared with you',
     noAddress: 'No address',
+    storedInHappier: 'Stored in Happier',
     ownedByTeam: 'Owned by the Team',
     addedAt: ({ time }: { time: string }) => `Added ${time}`,
     dashboardsTitle: 'Dashboards',

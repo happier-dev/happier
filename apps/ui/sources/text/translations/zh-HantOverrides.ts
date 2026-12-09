@@ -16118,6 +16118,7 @@ settingsSession: {
             groupFrom: ({ team }: { team: string }) => `來自 ${team}`,
             groupShared: "與你共享",
             noAddress: "無地址",
+            storedInHappier: "儲存在 Happier 中",
             ownedByTeam: "歸團隊所有",
             addedAt: ({ time }: { time: string }) => `${time} 新增`,
             dashboardsTitle: "儀表板",

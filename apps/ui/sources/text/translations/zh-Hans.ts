@@ -21381,6 +21381,7 @@ settingsSession: {
         groupFrom: ({ team }: { team: string }) => `来自 ${team}`,
         groupShared: "与你共享",
         noAddress: "无地址",
+        storedInHappier: "存储在 Happier 中",
         ownedByTeam: "归团队所有",
         addedAt: ({ time }: { time: string }) => `${time} 添加`,
         dashboardsTitle: "仪表板",

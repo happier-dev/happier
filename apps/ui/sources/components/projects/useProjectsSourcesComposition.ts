@@ -20,6 +20,7 @@ import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { resolveWorkspaceRefDisplayName } from './resolveWorkspaceRefDisplayName';
 import { describeProjectSourceRow, formatRepositoryIdentityAddress } from './sources/projectSourceAddress';
+import { projectSourceRoute } from './sources/projectSourceNavigation';
 
 const NO_ACCOUNT_SCOPE = { serverId: '', accountId: '' } as const;
 
@@ -69,13 +70,17 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
 
     const openSource = React.useCallback((source: ProjectSourceV1) => {
         if (!accountScope) return;
+        if (!source.repository) {
+            router.push(projectSourceRoute(source.id));
+            return;
+        }
         const lifetime = captureActiveServerAccountScopeLifetime();
         const route = buildProjectSourceOpenRoute(accountScope.serverId, source);
         const selection = route ? readProjectOpenRouteDraft(route.params) : null;
         if (!selection || !lifetime?.isCurrent() || lifetime.scope.serverId !== accountScope.serverId
             || lifetime.scope.accountId !== accountScope.accountId) return;
         fireAndForget(seedAndOpenProjectDraft({ selection, lifetime, navigate: navigateToOpen }), { tag: 'projects.openSource' });
-    }, [accountScope, navigateToOpen]);
+    }, [accountScope, navigateToOpen, router]);
 
     const addSources = React.useMemo((): ProjectsAddMenuSources | null => {
         if (!accountScope) return null;
@@ -90,7 +95,7 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
 
     const saved = React.useMemo((): Readonly<{ items: readonly ProjectsTreeSavedItem[]; onOpen: (key: string) => void }> | null => {
         if (!accountScope) return null;
-        const unopened = sources.state.rows.filter((source) => source.repository && source.createdByAccountId === accountScope.accountId && !openedSourceIds.has(source.id));
+        const unopened = sources.state.rows.filter((source) => source.createdByAccountId === accountScope.accountId && !openedSourceIds.has(source.id));
         return {
             items: unopened.map((source) => ({ key: source.id, title: source.name, subtitle: describeProjectSourceRow(source) })),
             onOpen: (key: string) => {

@@ -5,14 +5,14 @@ import { describeProjectSourceRow, formatProjectSourceAddress } from './projectS
 describe('Source address presentation', () => {
     // A row's title is already the name; without an address the line says so, and names a Team owner, so two
     // same-named Sources still read apart. Stale ref or folder values are never invented into it.
-    it('describes a repository-less Source by its missing address, not its name or stale ref and folder', () => {
+    it('describes a repository-less Source as Stored in Happier, not its name or stale ref and folder', () => {
         const source = { name: 'Production', defaultRef: 'old-main', subdir: 'old-folder' };
-        expect(describeProjectSourceRow(source)).toBe('No address');
+        expect(describeProjectSourceRow(source)).toBe('Stored in Happier');
     });
     it('tells a Team-owned repository-less Source apart from a same-named personal one', () => {
         const personal = describeProjectSourceRow({ owner: { kind: 'account', accountId: 'a' } });
         const team = describeProjectSourceRow({ owner: { kind: 'team', teamId: 't' } });
-        expect(team).toBe('No address · Owned by the Team');
+        expect(team).toBe('Stored in Happier · Owned by the Team');
         expect(personal).not.toBe(team);
     });
     // Same name, same owner, no repository: when the server says when each was added, the line says it.
@@ -21,6 +21,7 @@ describe('Source address presentation', () => {
         const earlier = describeProjectSourceRow({ owner, createdAt: Date.UTC(2025, 2, 3, 12) });
         const later = describeProjectSourceRow({ owner, createdAt: Date.UTC(2025, 8, 21, 12) });
         expect(earlier).not.toBe(later);
+        expect(earlier).toContain('Stored in Happier');
         expect(earlier).toContain('Owned by the Team');
     });
     // A list row speaks only what tells Sources apart: the whole repository is the quiet default (lab p-sources LIST,
@@ -51,6 +52,6 @@ describe('Source address presentation', () => {
         expect(describeProjectSourceRow({ repository, defaultRef: 'v0.3' }, { team: 'Acme' }))
             .toBe('happier-dev/happier · v0.3 · Shared with Acme');
         expect(describeProjectSourceRow({ owner: { kind: 'team', teamId: 't' } }, { team: 'Acme' }))
-            .toBe('No address · Shared with Acme');
+            .toBe('Stored in Happier · Shared with Acme');
     });
 });

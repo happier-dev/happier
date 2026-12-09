@@ -21636,6 +21636,7 @@ settingsSession: {
         groupFrom: ({ team }: { team: string }) => `De ${team}`,
         groupShared: "Partagées avec toi",
         noAddress: "Pas d’adresse",
+        storedInHappier: "Stocké dans Happier",
         ownedByTeam: "Appartient à l’équipe",
         addedAt: ({ time }: { time: string }) => `Ajoutée ${time}`,
         dashboardsTitle: "Tableaux de bord",

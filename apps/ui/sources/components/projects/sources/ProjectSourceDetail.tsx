@@ -59,8 +59,9 @@ import type {
   ProjectSourcesController,
   ProjectSourcesState,
 } from './projectSourcesController';
+import { getProjectSourceSharingAudience } from './projectSourcesController';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
-import { formatProjectSourceAddress } from './projectSourceAddress';
+import { formatProjectSourceAddress, formatProjectSourceLocation } from './projectSourceAddress';
 import { presentProjectSourceAddressRefusal } from './resolveProjectSourceAddress';
 import {
   readSourceTeamId,
@@ -483,15 +484,15 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     );
   }
 
-  const teamId = view ? readSourceTeamId({ audience: view.audience }) : null;
+  const teamId = view ? readSourceTeamId({ owner: current?.owner, audience: view.audience }) : null;
   const team = teamId ? props.teamName(teamId) : null;
   const meta: PageHeaderMetaFact[] = current
     ? [
-        ...(current.repository ? [{
+        {
           key: 'address',
-          text: formatProjectSourceAddress(current.repository),
-          mono: true,
-        }] : []),
+          text: formatProjectSourceLocation(current),
+          mono: Boolean(current.repository),
+        },
         ...(team
           ? [
               {
