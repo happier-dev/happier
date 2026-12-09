@@ -106,6 +106,7 @@ export type AutomationEventsActionResultById = {
             observationOnly?: undefined | {
                 kind: 'observationOnly';
             };
+            overlapPolicy?: 'allow_concurrent' | 'keep_latest' | 'queue_all' | 'skip_duplicate' | undefined;
         }[];
         nextCursor: null | string;
     } | {

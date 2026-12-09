@@ -2,6 +2,7 @@
 export const autoApprovedNames: readonly string[] = Object.freeze([
   "account_api_tokens_list",
   "account_home_continuation_invoke",
+  "account_plan_get",
   "account_plugins_availability_intent_read",
   "account_plugins_availability_intent_set",
   "account_security_get",
@@ -333,6 +334,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "notifications_webhooks_list",
   "paths_list_recent",
   "pet_import",
+  "plugin_webhook_status_read",
   "plugins_account_cache_clear",
   "plugins_account_hosting_set",
   "plugins_account_release_select",
