@@ -54,10 +54,14 @@ async function health(context: ConnectedAccountReadContext, options?: { signal?:
   const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
   signal.throwIfAborted();
   try {
-    const token = await context.credentials.get('token', { signal });
-    if (!tokenValid(token)) return { status: 'reconnectRequired' as const, diagnostic: diagnostic('supabase_invalid_token') };
     // Only OAuth grants carry an expiry; reporting it lets the host refresh ahead of it.
-    const expiry = context.configuration.target.modeId === 'oauth' ? await context.credentials.get('expiresAtMs', { signal }) : null;
+    const [token, expiry] = await Promise.all([
+      context.credentials.get('token', { signal }),
+      context.configuration.target.modeId === 'oauth'
+        ? context.credentials.get('expiresAtMs', { signal })
+        : Promise.resolve(null),
+    ]);
+    if (!tokenValid(token)) return { status: 'reconnectRequired' as const, diagnostic: diagnostic('supabase_invalid_token') };
     const expiresAt = expiry === null ? undefined : Number(expiry);
     if (expiresAt !== undefined && !(expiresAt > Date.now())) return { status: 'expired' as const };
     const result = await probe(token, context, signal);

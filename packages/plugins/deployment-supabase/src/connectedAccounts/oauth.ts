@@ -349,14 +349,12 @@ async function stageGrant(
   grant: Grant,
   signal: AbortSignal,
 ) {
-  for (const [key, value] of Object.entries({
-    token: grant.token,
-    refreshToken: grant.refreshToken,
-    expiresAtMs: String(grant.expiresAtMs),
-    scopes: JSON.stringify(grant.scopes),
-  })) {
-    await store.set(key, value, { signal });
-  }
+  await Promise.all([
+    store.set('token', grant.token, { signal }),
+    store.set('refreshToken', grant.refreshToken, { signal }),
+    store.set('expiresAtMs', String(grant.expiresAtMs), { signal }),
+    store.set('scopes', JSON.stringify(grant.scopes), { signal }),
+  ]);
 }
 async function retainedScopes(
   store: Pick<ConnectedAccountCredentialStore, 'get'>,
@@ -458,7 +456,14 @@ export const supabaseOAuthMode: Extract<
     const signal = signalOf(context, options?.signal);
     signal.throwIfAborted();
     try {
-      const token = await context.attemptCredentials.get('token', { signal });
+      const [token, pendingClientResult, scopes] = await Promise.all([
+        context.attemptCredentials.get('token', { signal }),
+        pendingClient(context, signal).then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        ),
+        retainedScopes(context.attemptCredentials, signal),
+      ]);
       if (!text(token))
         throw new OAuthFailure(rejected('supabase_oauth_reconnect_required'));
       const organization = chosen(
@@ -467,11 +472,9 @@ export const supabaseOAuthMode: Extract<
       );
       if (!organization)
         throw new OAuthFailure(rejected('supabase_organization_unavailable'));
-      await stageClient(context, await pendingClient(context, signal), organization, signal);
-      return connected(
-        organization,
-        await retainedScopes(context.attemptCredentials, signal),
-      );
+      if (!pendingClientResult.ok) throw pendingClientResult.error;
+      await stageClient(context, pendingClientResult.value, organization, signal);
+      return connected(organization, scopes);
     } catch (error) {
       return failure(error, signal);
     }
@@ -487,10 +490,11 @@ export async function refreshSupabaseOAuth(
   const signal = signalOf(context, options?.signal);
   signal.throwIfAborted();
   try {
-    const client = await storedClient(context, signal);
-    const refreshToken = await context.credentials.get('refreshToken', {
-      signal,
-    });
+    const [client, refreshToken, scopes] = await Promise.all([
+      storedClient(context, signal),
+      context.credentials.get('refreshToken', { signal }),
+      retainedScopes(context.credentials, signal),
+    ]);
     if (!client || !text(refreshToken))
       throw new OAuthFailure(rejected('supabase_oauth_reconnect_required'));
     const grant = await exchange(
@@ -500,7 +504,7 @@ export async function refreshSupabaseOAuth(
       signal,
       {
         refreshToken,
-        scopes: await retainedScopes(context.credentials, signal),
+        scopes,
       },
     );
     // A refresh may rotate the grant, so nothing may fail after the exchange
@@ -522,10 +526,10 @@ export async function revokeSupabaseOAuth(
   const signal = signalOf(context, options?.signal);
   signal.throwIfAborted();
   try {
-    const client = await storedClient(context, signal);
-    const refreshToken = await context.credentials.get('refreshToken', {
-      signal,
-    });
+    const [client, refreshToken] = await Promise.all([
+      storedClient(context, signal),
+      context.credentials.get('refreshToken', { signal }),
+    ]);
     if (!client || !text(refreshToken))
       return {
         status: 'remoteUnsupported',

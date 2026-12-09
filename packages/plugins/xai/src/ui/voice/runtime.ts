@@ -102,14 +102,26 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
         };
       }
       const resumableConversation = settings.resumptionEnabled ? providerConversation : null;
-      const conversationId = resumableConversation ? await resumableConversation.read() : null;
-      if (signal.aborted) return { kind: 'aborted' };
-      const auth = await credentialOperations.mintClientAuthWithAccountOperations({
+      const conversationRead = resumableConversation
+        ? resumableConversation.read().then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        )
+        : null;
+      const authMint = credentialOperations.mintClientAuthWithAccountOperations({
         accountOperations,
         audience: JSON.stringify({ platform: platform === 'web' ? 'web' : 'native' }),
         signal,
-      });
+      }).then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
+      const [conversationResult, authResult] = await Promise.all([conversationRead, authMint]);
       if (signal.aborted) return { kind: 'aborted' };
+      if (conversationResult && !conversationResult.ok) throw conversationResult.error;
+      if (!authResult.ok) throw authResult.error;
+      const conversationId = conversationResult ? conversationResult.value : null;
+      const auth = authResult.value;
       if (isClientAuthExpired(auth)) {
         return { kind: 'declined', code: 'voice_auth_expired' };
       }

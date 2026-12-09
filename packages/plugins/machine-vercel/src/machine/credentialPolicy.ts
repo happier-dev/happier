@@ -1,3 +1,4 @@
+import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import {
   defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject,
   defineProtocolString, defineProtocolUnion,
@@ -13,6 +14,7 @@ type Rule = Readonly<{
 }>;
 type Policy = Readonly<{ mode: 'allow-all' }> | Readonly<{ allow: Readonly<Record<string, readonly Rule[]>> }>;
 type Result = Readonly<{ kind: 'ready'; policy: Policy }> | Readonly<{ kind: 'refused'; code: string }>;
+const MAX_MATERIALIZE_CONCURRENCY = 8;
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString({ minLength: 1 });
 const exact = defineProtocolObject({ exact: text }, closed);
@@ -28,8 +30,17 @@ const responsePolicy = defineProtocolObject({
     match: defineProtocolJsonValue().optional() }, closed)).optional(),
   forwardRules: defineProtocolArray(defineProtocolJsonValue()).optional(),
 }, closed);
-const sameSet = (actual: readonly string[], expected: readonly string[]) =>
-  actual.length === expected.length && new Set(actual).size === actual.length && actual.every(value => expected.includes(value));
+type ParsedResponsePolicy = ProtocolSchemaOutput<typeof responsePolicy>;
+type IndexedRule = Readonly<{ methods: ReadonlySet<string>; headerNames: ReadonlySet<string> }>;
+const sameSet = (actual: ReadonlySet<string>, expected: readonly string[]) => {
+  if (actual.size !== expected.length) return false;
+  const seen = new Set<string>();
+  for (const value of expected) {
+    if (!actual.has(value) || seen.has(value)) return false;
+    seen.add(value);
+  }
+  return seen.size === actual.size;
+};
 function destinationFor(binding: MachineProvisionerNativeCredentialBindingV1) {
   try {
     const destination = new URL(binding.destination);
@@ -37,11 +48,7 @@ function destinationFor(binding: MachineProvisionerNativeCredentialBindingV1) {
       && !destination.hash && !destination.search && !destination.hostname.includes('*') ? destination : undefined;
   } catch { return undefined; }
 }
-
-export function credentialPolicyOwnership(value: unknown): 'owned' | 'conflict' | 'unknown' {
-  const result = responsePolicy.safeParse(value);
-  if (!result.success) return 'unknown';
-  const policy = result.data;
+function classifyParsedPolicyOwnership(policy: ParsedResponsePolicy): 'owned' | 'conflict' | 'unknown' {
   if (policy.mode !== 'allow-all' && !policy.allowedDomains?.includes('*')
     || policy.allowedCIDRs?.length || policy.deniedCIDRs?.length || policy.forwardRules?.length) return 'conflict';
   for (const rule of policy.injectionRules ?? []) {
@@ -51,25 +58,64 @@ export function credentialPolicyOwnership(value: unknown): 'owned' | 'conflict' 
   return 'owned';
 }
 
+export function credentialPolicyOwnership(value: unknown): 'owned' | 'conflict' | 'unknown' {
+  const result = responsePolicy.safeParse(value);
+  if (!result.success) return 'unknown';
+  return classifyParsedPolicyOwnership(result.data);
+}
+
 /** GET redacts injected values. Compare its published selectors and header
  * names with the admitted descriptors; never reconstruct private transforms. */
 export function credentialPolicyMatches(value: unknown, bindings: readonly MachineProvisionerNativeCredentialBindingV1[]): boolean {
   const result = responsePolicy.safeParse(value);
-  if (!result.success || credentialPolicyOwnership(value) !== 'owned') return false;
+  if (!result.success || classifyParsedPolicyOwnership(result.data) !== 'owned') return false;
   const rules = result.data.injectionRules ?? [];
-  if (rules.length !== bindings.reduce((count, binding) => count + binding.requests.length, 0)) return false;
-  return bindings.every(binding => binding.requests.every(request => rules.some(rule => {
+  let expectedRuleCount = 0;
+  for (const binding of bindings) expectedRuleCount += binding.requests.length;
+  if (rules.length !== expectedRuleCount) return false;
+
+  const indexed = new Map<string, IndexedRule[]>();
+  for (const rule of rules) {
     const parsed = ownedMatch.safeParse(rule.match);
-    if (!parsed.success || !rule.headerNames) return false;
+    if (!parsed.success || !rule.headerNames || parsed.data.headers.length !== 1) continue;
     const match = parsed.data;
-    const names = rule.headerNames.map(name => name.toLowerCase());
+    const methods = new Set(match.method);
+    if (methods.size !== match.method.length) continue;
+    const headerNames = new Set<string>();
+    let duplicateHeaderName = false;
+    for (const name of rule.headerNames) {
+      const lower = name.toLowerCase();
+      if (headerNames.has(lower)) { duplicateHeaderName = true; break; }
+      headerNames.add(lower);
+    }
+    if (duplicateHeaderName) continue;
+    const header = match.headers[0]!;
+    const key = `${rule.domain.toLowerCase()}\0${match.path.exact}\0${header.key.exact.toLowerCase()}\0${header.value.exact}`;
+    let bucket = indexed.get(key);
+    if (!bucket) {
+      bucket = [];
+      indexed.set(key, bucket);
+    }
+    bucket.push({ methods, headerNames });
+  }
+
+  for (const binding of bindings) {
     const destination = destinationFor(binding);
-    const expectedNames = [...new Set([binding.placeholder.header, 'host', ...(binding.attributionHeaders ?? []).map(header => header.name)].map(name => name.toLowerCase()))];
-    return Boolean(destination && rule.domain.toLowerCase() === destination.hostname
-      && match.path.exact === request.path && sameSet(match.method, request.methods)
-      && match.headers.length === 1 && match.headers[0]!.key.exact.toLowerCase() === binding.placeholder.header.toLowerCase()
-      && match.headers[0]!.value.exact === binding.placeholder.value && sameSet(names, expectedNames));
-  })));
+    if (!destination) return false;
+    const placeholderHeader = binding.placeholder.header.toLowerCase();
+    const expectedNames = [...new Set([
+      placeholderHeader,
+      'host',
+      ...(binding.attributionHeaders ?? []).map(header => header.name.toLowerCase()),
+    ])];
+    for (const request of binding.requests) {
+      const bucket = indexed.get(`${destination.hostname}\0${request.path}\0${placeholderHeader}\0${binding.placeholder.value}`);
+      if (!bucket || !bucket.some(rule => sameSet(rule.methods, request.methods) && sameSet(rule.headerNames, expectedNames))) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Encode complete admitted descriptors; never reconstruct secrets from GET. */
@@ -77,26 +123,76 @@ export async function encodeCredentialPolicy(input: MachineProvisionerNativeCred
   materializeHeaders: MaterializeHeaders): Promise<Result> {
   if (input.baseline.kind !== 'allow-all') return { kind: 'refused', code: 'vercel_egress_baseline_unsupported' };
   if (!input.bindings.length) return { kind: 'ready', policy: { mode: 'allow-all' } };
-  const allow = new Map<string, Rule[]>([['*', []]]);
-  try {
-    for (const binding of input.bindings) {
-      const destination = destinationFor(binding);
-      if (!destination || !binding.requests.length) return { kind: 'refused', code: 'vercel_native_destination_unsupported' };
-      const materialized = await materializeHeaders({ bindingKey: binding.bindingKey });
-      if (!materialized.ok) return { kind: 'refused', code: materialized.code };
-      const headers = new Headers(materialized.headers);
-      if (!headers.has(binding.placeholder.header)) return { kind: 'refused', code: 'vercel_native_credential_unavailable' };
-      for (const header of binding.attributionHeaders ?? []) headers.set(header.name, header.value);
-      headers.set('host', destination.host);
-      const transform = [{ headers: Object.fromEntries(headers.entries()) }];
-      for (const request of binding.requests) {
-        const rule = { match: { path: { exact: request.path }, method: request.methods,
-          headers: [{ key: { exact: binding.placeholder.header }, value: { exact: binding.placeholder.value } }] }, transform };
-        const siblings = allow.get(destination.hostname) ?? [];
-        siblings.push(rule);
-        allow.set(destination.hostname, siblings);
+  const destinations: URL[] = [];
+  let invalidIndex = input.bindings.length;
+  for (let index = 0; index < input.bindings.length; index += 1) {
+    const binding = input.bindings[index]!;
+    const destination = destinationFor(binding);
+    if (!destination || !binding.requests.length) {
+      invalidIndex = index;
+      break;
+    }
+    destinations.push(destination);
+  }
+  const transforms: Array<readonly Readonly<{ headers: Readonly<Record<string, string>> }>[]> = new Array(invalidIndex);
+  let earliestFailureIndex = Number.POSITIVE_INFINITY;
+  let earliestFailureCode = 'vercel_native_credential_unavailable';
+  const recordFailure = (index: number, code: string) => {
+    if (index < earliestFailureIndex) {
+      earliestFailureIndex = index;
+      earliestFailureCode = code;
+    }
+  };
+  let nextIndex = 0;
+  const workerCount = Math.min(MAX_MATERIALIZE_CONCURRENCY, invalidIndex);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      if (index >= invalidIndex || index >= earliestFailureIndex) return;
+      nextIndex = index + 1;
+      const binding = input.bindings[index]!;
+      const destination = destinations[index]!;
+      try {
+        const materialized = await materializeHeaders({ bindingKey: binding.bindingKey });
+        if (!materialized.ok) {
+          recordFailure(index, materialized.code);
+          continue;
+        }
+        const headers = new Headers(materialized.headers);
+        if (!headers.has(binding.placeholder.header)) {
+          recordFailure(index, 'vercel_native_credential_unavailable');
+          continue;
+        }
+        for (const header of binding.attributionHeaders ?? []) headers.set(header.name, header.value);
+        headers.set('host', destination.host);
+        transforms[index] = [{ headers: Object.fromEntries(headers.entries()) }];
+      } catch {
+        recordFailure(index, 'vercel_native_credential_unavailable');
       }
     }
-    return { kind: 'ready', policy: { allow: Object.fromEntries(allow) } };
-  } catch { return { kind: 'refused', code: 'vercel_native_credential_unavailable' }; }
+  }));
+  if (earliestFailureIndex < invalidIndex) return { kind: 'refused', code: earliestFailureCode };
+  if (invalidIndex < input.bindings.length) return { kind: 'refused', code: 'vercel_native_destination_unsupported' };
+  const allow = new Map<string, Rule[]>([['*', []]]);
+  for (let index = 0; index < input.bindings.length; index += 1) {
+    const binding = input.bindings[index]!;
+    const destination = destinations[index]!;
+    const transform = transforms[index]!;
+    let siblings = allow.get(destination.hostname);
+    if (!siblings) {
+      siblings = [];
+      allow.set(destination.hostname, siblings);
+    }
+    for (const request of binding.requests) {
+      siblings.push({
+        match: {
+          path: { exact: request.path },
+          method: request.methods,
+          headers: [{ key: { exact: binding.placeholder.header }, value: { exact: binding.placeholder.value } }],
+        },
+        transform,
+      });
+    }
+  }
+  return { kind: 'ready', policy: { allow: Object.fromEntries(allow) } };
 }

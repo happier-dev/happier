@@ -10,6 +10,8 @@ export type SendContext = Readonly<{ signal: AbortSignal; services: {
 } }>;
 
 type Provider = 'ntfy' | 'teams' | 'mattermost' | 'gotify' | 'pushover';
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
 
 /** Settings and Saved Secrets retain configuration custody; never put credentials in destination/data. */
 async function buildRequest(provider: Provider, request: NotificationSendRequest, context: SendContext) {
@@ -30,11 +32,17 @@ async function buildRequest(provider: Provider, request: NotificationSendRequest
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   switch (provider) {
     case 'ntfy': {
-      url = await setting('ntfy-url');
-      const topic = await setting('ntfy-topic');
-      const tokenStatus = await context.services.secrets.status('ntfy-token');
-      if (tokenStatus.state !== 'missing') headers.authorization = 'Bearer ' + await secret('ntfy-token');
-      payload = { topic, title: request.title, message };
+      const [urlResult, topicResult, tokenStatusResult] = await Promise.allSettled([
+        setting('ntfy-url'),
+        setting('ntfy-topic'),
+        context.services.secrets.status('ntfy-token'),
+      ]);
+      if (urlResult.status === 'rejected') throw urlResult.reason;
+      if (topicResult.status === 'rejected') throw topicResult.reason;
+      if (tokenStatusResult.status === 'rejected') throw tokenStatusResult.reason;
+      url = urlResult.value;
+      if (tokenStatusResult.value.state !== 'missing') headers.authorization = 'Bearer ' + await secret('ntfy-token');
+      payload = { topic: topicResult.value, title: request.title, message };
       break;
     }
     case 'mattermost':
@@ -51,24 +59,37 @@ async function buildRequest(provider: Provider, request: NotificationSendRequest
       }] };
       break;
     case 'gotify': {
-      const base = new URL(await setting('gotify-url'));
+      const [urlResult, tokenResult] = await Promise.allSettled([
+        setting('gotify-url'),
+        secret('gotify-token'),
+      ]);
+      if (urlResult.status === 'rejected') throw urlResult.reason;
+      const base = new URL(urlResult.value);
       base.pathname = base.pathname.replace(/\/+$/u, '') + '/message';
       url = base.toString();
-      headers['X-Gotify-Key'] = await secret('gotify-token');
+      if (tokenResult.status === 'rejected') throw tokenResult.reason;
+      headers['X-Gotify-Key'] = tokenResult.value;
       payload = { title: request.title, message };
       break;
     }
-    case 'pushover':
+    case 'pushover': {
+      const [tokenResult, userResult] = await Promise.allSettled([
+        secret('pushover-token'),
+        secret('pushover-user'),
+      ]);
+      if (tokenResult.status === 'rejected') throw tokenResult.reason;
+      if (userResult.status === 'rejected') throw userResult.reason;
       url = 'https://api.pushover.net/1/messages.json';
-      payload = { token: await secret('pushover-token'), user: await secret('pushover-user'), title: request.title, message };
+      payload = { token: tokenResult.value, user: userResult.value, title: request.title, message };
       break;
+    }
   }
   // URL parsing belongs at configuration ingress; no private-network or plugin trust policy here.
   const parsed = new URL(url);
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new PluginError({ code: 'notification_configuration_invalid' });
   }
-  return { url: parsed.toString(), method: 'POST' as const, headers, body: new TextEncoder().encode(JSON.stringify(payload)),
+  return { url: parsed.toString(), method: 'POST' as const, headers, body: TEXT_ENCODER.encode(JSON.stringify(payload)),
     // Never replay a credential-bearing POST to a redirect target.
     redirect: 'error' as const, responseBody: provider === 'pushover' ? 'buffer' as const : 'discard' as const };
 }
@@ -96,7 +117,7 @@ function sender(provider: Provider) {
         return { ...identity, status: 'failed', code: 'notification_http_' + response.status, retryable: false };
       }
       if (provider === 'pushover') {
-        const result: unknown = JSON.parse(new TextDecoder().decode(response.body));
+        const result: unknown = JSON.parse(TEXT_DECODER.decode(response.body));
         if (result === null || typeof result !== 'object' || !('status' in result)) {
           return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
         }

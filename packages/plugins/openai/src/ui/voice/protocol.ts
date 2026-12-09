@@ -24,75 +24,79 @@ import type {
 } from '@happier-dev/plugin-sdk/voice/client';
 
 const OpenAiIdSchema = z.string().check(z.minLength(1));
+const OpenAiJsonValueSchema = z.json();
 // Generated JSON Schema is metadata, not a live tool argument/result payload.
-const OpenAiToolParametersSchema = createVoiceRecordSchema(z.json());
+const OpenAiToolParametersSchema = createVoiceRecordSchema(OpenAiJsonValueSchema);
 // Ingress contract: OpenAI server events are an upstream-owned, additively
-// evolving wire. Each schema therefore requires exactly the fields this adapter
-// reads and tolerates everything else. A closed allowlist here fails silently in
-// the worst possible direction — `decodeOpenAiServerEvent` returns null and the
-// user's authoritative words are discarded with no error, no log, and no
-// distinction from an unrecognized event type. Billing (`usage`), positional
-// (`content_index`, `output_index`) and diagnostic (`logprobs`) fields are never
-// read, so their absence or evolution must never destroy transcript content.
-// Outbound client events below stay `.strict()`: Happier authors those payloads,
-// so an unexpected key there is our own bug and must fail loudly.
-const OpenAiSessionCreatedEventSchema = z.object({
-  type: z.enum(['session.created', 'conversation.created']),
-});
-const OpenAiOutputAudioDeltaEventSchema = z.object({
-  type: z.literal('response.output_audio.delta'),
-  item_id: OpenAiIdSchema,
-  delta: z.string().check(z.minLength(1)),
-});
-const OpenAiOutputAudioBufferStartedEventSchema = z.object({
-  type: z.literal('output_audio_buffer.started'),
-  response_id: z.optional(OpenAiIdSchema),
-});
-const OpenAiInputTranscriptionDeltaEventSchema = z.object({
-  type: z.literal('conversation.item.input_audio_transcription.delta'),
-  item_id: OpenAiIdSchema,
-  delta: z.optional(z.string()),
-});
-const OpenAiInputTranscriptionCompletedEventSchema = z.object({
-  type: z.literal('conversation.item.input_audio_transcription.completed'),
-  item_id: OpenAiIdSchema,
-  transcript: z.string(),
-});
-const OpenAiOutputTranscriptDeltaEventSchema = z.object({
-  type: z.literal('response.output_audio_transcript.delta'),
-  response_id: z.optional(OpenAiIdSchema),
-  item_id: OpenAiIdSchema,
-  delta: z.string(),
-});
-const OpenAiOutputTranscriptDoneEventSchema = z.object({
-  type: z.literal('response.output_audio_transcript.done'),
-  response_id: z.optional(OpenAiIdSchema),
-  item_id: OpenAiIdSchema,
-  transcript: z.string(),
-});
+// evolving wire. Each decoder branch therefore requires exactly the fields this
+// adapter reads and ignores everything else without enumerating or cloning
+// extraneous upstream properties (`usage`, `content_index`, `output_index`,
+// `logprobs`). Outbound client events below stay `.strict()`: Happier authors
+// those payloads, so an unexpected key there is our own bug and must fail loudly.
 const MAX_OUTPUT_ITEM_RESPONSE_IDENTITIES = 4_096;
 
-const OpenAiServerEventSchemaByType = Object.freeze({
-  'session.created': OpenAiSessionCreatedEventSchema,
-  'conversation.created': OpenAiSessionCreatedEventSchema,
-  'response.output_audio.delta': OpenAiOutputAudioDeltaEventSchema,
-  'output_audio_buffer.started': OpenAiOutputAudioBufferStartedEventSchema,
-  'conversation.item.input_audio_transcription.delta': OpenAiInputTranscriptionDeltaEventSchema,
-  'conversation.item.input_audio_transcription.completed': OpenAiInputTranscriptionCompletedEventSchema,
-  'response.output_audio_transcript.delta': OpenAiOutputTranscriptDeltaEventSchema,
-  'response.output_audio_transcript.done': OpenAiOutputTranscriptDoneEventSchema,
-});
-function isOpenAiServerEventType(
-  value: string,
-): value is keyof typeof OpenAiServerEventSchemaByType {
-  return Object.hasOwn(OpenAiServerEventSchemaByType, value);
+type OpenAiDecodedMediaEvent =
+  | Readonly<{ type: 'session.created' | 'conversation.created' }>
+  | Readonly<{ type: 'response.output_audio.delta'; item_id: string; delta: string }>
+  | Readonly<{ type: 'output_audio_buffer.started'; response_id?: string }>
+  | Readonly<{ type: 'conversation.item.input_audio_transcription.delta'; item_id: string; delta?: string }>
+  | Readonly<{ type: 'conversation.item.input_audio_transcription.completed'; item_id: string; transcript: string }>
+  | Readonly<{ type: 'response.output_audio_transcript.delta'; response_id?: string; item_id: string; delta: string }>
+  | Readonly<{ type: 'response.output_audio_transcript.done'; response_id?: string; item_id: string; transcript: string }>;
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
 }
-function decodeOpenAiMediaEvent(candidate: Record<string, unknown>, wireType: string) {
+
+function decodeOpenAiMediaEvent(
+  candidate: Record<string, unknown>,
+  wireType: string,
+): OpenAiDecodedMediaEvent | null {
   const type = normalizeOpenAiRealtimeEventType(wireType);
-  if (!isOpenAiServerEventType(type)) return null;
-  const schema = OpenAiServerEventSchemaByType[type];
-  const parsed = schema.safeParse(type === wireType ? candidate : { ...candidate, type });
-  return parsed.success ? parsed.data : null;
+  switch (type) {
+    case 'session.created':
+    case 'conversation.created':
+      return { type };
+    case 'response.output_audio.delta': {
+      const itemId = candidate.item_id;
+      const delta = candidate.delta;
+      if (!nonEmptyString(itemId) || !nonEmptyString(delta)) return null;
+      return { type, item_id: itemId, delta };
+    }
+    case 'output_audio_buffer.started': {
+      const responseId = candidate.response_id;
+      if (responseId !== undefined && !nonEmptyString(responseId)) return null;
+      return responseId === undefined ? { type } : { type, response_id: responseId };
+    }
+    case 'conversation.item.input_audio_transcription.delta': {
+      const itemId = candidate.item_id;
+      const delta = candidate.delta;
+      if (!nonEmptyString(itemId) || (delta !== undefined && typeof delta !== 'string')) return null;
+      return delta === undefined ? { type, item_id: itemId } : { type, item_id: itemId, delta };
+    }
+    case 'conversation.item.input_audio_transcription.completed': {
+      const itemId = candidate.item_id;
+      const transcript = candidate.transcript;
+      if (!nonEmptyString(itemId) || typeof transcript !== 'string') return null;
+      return { type, item_id: itemId, transcript };
+    }
+    case 'response.output_audio_transcript.delta': {
+      const itemId = candidate.item_id;
+      const delta = candidate.delta;
+      const responseId = candidate.response_id;
+      if (!nonEmptyString(itemId) || typeof delta !== 'string' || (responseId !== undefined && !nonEmptyString(responseId))) return null;
+      return responseId === undefined ? { type, item_id: itemId, delta } : { type, response_id: responseId, item_id: itemId, delta };
+    }
+    case 'response.output_audio_transcript.done': {
+      const itemId = candidate.item_id;
+      const transcript = candidate.transcript;
+      const responseId = candidate.response_id;
+      if (!nonEmptyString(itemId) || typeof transcript !== 'string' || (responseId !== undefined && !nonEmptyString(responseId))) return null;
+      return responseId === undefined ? { type, item_id: itemId, transcript } : { type, response_id: responseId, item_id: itemId, transcript };
+    }
+    default:
+      return null;
+  }
 }
 
 const OpenAiFunctionToolBaseSchema = z.strictObject({
@@ -212,7 +216,7 @@ export type OpenAiRealtimeClientToolDefinition = Readonly<{
 }>;
 
 export function encodeOpenAiRealtimeClientEvent(value: unknown): VoiceRealtimeJsonValue {
-  return z.json().parse(OpenAiClientEventSchema.parse(value));
+  return OpenAiJsonValueSchema.parse(OpenAiClientEventSchema.parse(value));
 }
 
 export function createOpenAiToolSessionUpdate(
@@ -240,7 +244,7 @@ export function createOpenAiPcmSessionUpdate(
   const toolUpdate = record(createOpenAiToolSessionUpdate(tools));
   const audio = record(settings.audio);
   const format = { type: 'audio/pcm', rate: 24_000 };
-  return z.json().parse({
+  return OpenAiJsonValueSchema.parse({
     type: 'session.update',
     session: {
       ...settings,

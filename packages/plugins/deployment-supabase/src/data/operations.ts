@@ -302,13 +302,21 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
     case 'projects-provision': return provision(input as Scope & Operands<'projects-provision'>, context);
     case 'projects-link': {
       const { projectRef } = input as Scope & Operands<'projects-link'>;
-      const observed = project(await request(context, `/v1/projects/${encode(projectRef)}`), account(input), projectRef);
       const branchRef = typeof input.providerEnvironment.selection.branchId === 'string'
         ? input.providerEnvironment.selection.branchId : projectRef;
-      if (branchRef !== projectRef) {
-        const response = await request(context, `/v1/projects/${encode(projectRef)}/branches`);
-        if (!Array.isArray(response)) return failure('provider_response_invalid');
-        const selected = response.map(value => branch(value, projectRef)).find(value => value.projectRef === branchRef);
+      const projectRead = request(context, `/v1/projects/${encode(projectRef)}`);
+      // Start both GETs together while keeping the Project's refusal authoritative.
+      const branchesRead = branchRef !== projectRef
+        ? request(context, `/v1/projects/${encode(projectRef)}/branches`).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error }),
+        ) : null;
+      const observed = project(await projectRead, account(input), projectRef);
+      if (branchesRead) {
+        const observedBranches = await branchesRead;
+        if (!observedBranches.ok) throw observedBranches.error;
+        if (!Array.isArray(observedBranches.value)) return failure('provider_response_invalid');
+        const selected = observedBranches.value.map(value => branch(value, projectRef)).find(value => value.projectRef === branchRef);
         if (!selected) return failure('deployment_unavailable', 'deployment.supabase.branch.link');
         return { ...facts(observed, branchRef), ready: selected.status === 'ACTIVE_HEALTHY', status: selected.status ?? 'unknown' };
       }

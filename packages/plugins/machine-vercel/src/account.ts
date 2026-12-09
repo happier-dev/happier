@@ -71,9 +71,11 @@ async function materialize(
   if ((wantsTeamHeader || wantsTeamQuery) && !scope) throw new PluginError({ code: 'credential_unavailable' });
   if (wantsTeamHeader && scope) headers[gatewayTeamHeader] = scope.teamId;
   try {
-    const token = await context.credentials.get('token', { signal });
     // Only a sign-in grant expires; personal tokens carry no expiry here.
-    const storedExpiry = await context.credentials.get('expiresAtMs', { signal });
+    const [token, storedExpiry] = await Promise.all([
+      context.credentials.get('token', { signal }),
+      context.credentials.get('expiresAtMs', { signal }),
+    ]);
     const expiresAt = storedExpiry === null ? undefined : Number(storedExpiry);
     signal.throwIfAborted();
     if (!validToken(token) || (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()))) {

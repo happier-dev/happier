@@ -29,10 +29,12 @@ type CodeRabbitCredentialStore = ConnectedAccountAuthenticationContext['attemptC
  */
 export async function stageCodeRabbitNativeAuth(store: CodeRabbitCredentialStore, auth: Uint8Array, options?: Readonly<{ signal?: AbortSignal }>) {
   const content = Buffer.from(auth);
-  await store.set('nativeAuth', content.toString('base64'), options);
   const text = content.toString('utf8');
-  await store.set(CODERABBIT_NATIVE_AUTH_CONTENT_KEY, text, options);
-  for (const [key, value] of readCodeRabbitLoginTokens(text)) await store.set(key, value, options);
+  await Promise.all([
+    store.set('nativeAuth', content.toString('base64'), options),
+    store.set(CODERABBIT_NATIVE_AUTH_CONTENT_KEY, text, options),
+    ...Array.from(readCodeRabbitLoginTokens(text), ([key, value]) => store.set(key, value, options)),
+  ]);
 }
 
 /** Token fields a CodeRabbit login file names, by canonical key; none when it is not JSON. */
@@ -102,14 +104,19 @@ export const CODERABBIT_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
     const auth = await context.credentials.get('nativeAuth', options);
     if (!auth) throw new PluginError({ code: 'plugin_connected_account_credentials_unavailable',
       message: 'Reconnect the selected CodeRabbit account.' });
+    const storedBytes = Buffer.from(auth, 'base64');
+    const existingFile = options?.existingFiles?.[CODERABBIT_AUTH_FILE];
+    const wantsAuthFile = request.fileIds.includes(CODERABBIT_AUTH_FILE);
     const files: Record<string, Uint8Array> = {};
-    if (request.fileIds.includes(CODERABBIT_AUTH_FILE)) {
-      files[CODERABBIT_AUTH_FILE] = options?.existingFiles?.[CODERABBIT_AUTH_FILE] ?? Buffer.from(auth, 'base64');
+    if (wantsAuthFile) {
+      files[CODERABBIT_AUTH_FILE] = existingFile ?? storedBytes;
     }
     // The login text and its token fields, stored and as delivered (the CLI may have refreshed its
     // own file), for records saved before they were stored as declared keys.
-    const texts = [...new Set([Buffer.from(auth, 'base64').toString('utf8'),
-      ...Object.values(files).map(bytes => Buffer.from(bytes).toString('utf8'))])];
+    const storedText = storedBytes.toString('utf8');
+    const texts = wantsAuthFile && existingFile
+      ? [...new Set([storedText, Buffer.from(existingFile).toString('utf8')])]
+      : [storedText];
     return { kind: 'files', files, secretValues: texts.flatMap(text => [text, ...readCodeRabbitLoginTokens(text).values()]) };
   },
 };
