@@ -1,18 +1,16 @@
-import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type {
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsResult,
   AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage,
-  AgentExternalSessionTranscriptItem,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createAgentExternalSessionsProducerOverflowFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { hashOrderedChatRecordPrefix, pageOrderedChatRecords } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import {
   CursorCliStoreFormatError, decodeCursorCliMessage, discoverCursorCliStores,
   readCursorCliStoreSignature, withReadOnlyCursorCliStoreIndex,
-  type CursorCliDecodedMessage, type CursorCliStoreConversation,
+  type CursorCliStoreConversation,
 } from './cliStore.js';
 
 type StoreCursor = Readonly<{
@@ -34,9 +32,6 @@ function decode(raw: string | undefined | null): StoreCursor | null {
     return data as StoreCursor;
   } catch { return null; }
 }
-
-/** Message blobs are content addressed, so the id list of a prefix proves that prefix is unchanged. */
-const prefixHash = (ids: readonly string[], end: number) => createHash('sha256').update(ids.slice(0, end).join(',')).digest('base64url');
 
 /** A transcript request belongs to the CLI store when its cursor is a store cursor. */
 export function isCursorCliStoreCursor(cursor: string | undefined): boolean {
@@ -97,7 +92,7 @@ export async function pageCursorCliStoreTranscript(
     return withReadOnlyCursorCliStoreIndex(store, (index) => {
       const { messageIds } = index;
       const total = messageIds.length;
-      if (previous && (previous.position > total || prefixHash(messageIds, previous.position) !== previous.prefix)) {
+      if (previous && (previous.position > total || hashOrderedChatRecordPrefix(messageIds, previous.position) !== previous.prefix)) {
         return { ok: false as const, code: 'source_invalid' as const };
       }
       const cursor = (position: number) => encode({
@@ -106,84 +101,23 @@ export async function pageCursorCliStoreTranscript(
         homeDir,
         id: store.id,
         position,
-        prefix: prefixHash(messageIds, position),
+        prefix: hashOrderedChatRecordPrefix(messageIds, position),
         signature,
         storePath: canonicalStorePath,
         origin: store.origin,
         metadataPath: store.metadataPath,
       });
-      const tailCursor = cursor(total);
-      const older = request.direction !== 'newer';
-      const maxMessages = Math.max(1, request.maxItems);
-      const rangeEnd = older ? previous?.position ?? total : Math.min(total, (previous?.position ?? 0) + maxMessages);
-      const rangeStart = older ? Math.max(0, rangeEnd - maxMessages) : previous?.position ?? 0;
-      const sampleNextCursor = cursor(older ? rangeStart : rangeEnd);
-      const envelopeBytes = Buffer.byteLength(JSON.stringify({
-        ok: true as const,
-        value: {
-          items: [],
-          nextCursor: sampleNextCursor,
-          tailCursor,
-          hasMore: true,
-          diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: total, positions: [] }],
+      return pageOrderedChatRecords({
+        request,
+        total,
+        position: previous?.position,
+        cursor,
+        readMessage(i) {
+          const id = messageIds[i]!;
+          return decodeCursorCliMessage(index.readMessage(id), `cursor:cli:${i}:${id.slice(0, 16)}`, index.head.createdAtMs);
         },
-      }), 'utf8');
-
-      const selected: CursorCliDecodedMessage[] = [];
-      let itemsBytes = 0;
-      let totalItemCount = 0;
-      const stepCount = rangeEnd - rangeStart;
-      for (let step = 0; step < stepCount; step += 1) {
-        request.signal.throwIfAborted();
-        const i = older ? rangeEnd - 1 - step : rangeStart + step;
-        const id = messageIds[i]!;
-        const decoded = decodeCursorCliMessage(index.readMessage(id), `cursor:cli:${i}:${id.slice(0, 16)}`, index.head.createdAtMs);
-        let sliceBytes = 0;
-        for (const item of decoded.items) sliceBytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
-        const commaBytes = decoded.items.length === 0 ? 0 : (totalItemCount > 0 ? decoded.items.length : decoded.items.length - 1);
-        if (selected.length > 0 && envelopeBytes + itemsBytes + commaBytes + sliceBytes > request.maxSerializedBytes) {
-          break;
-        }
-        selected.push(decoded);
-        itemsBytes += commaBytes + sliceBytes;
-        totalItemCount += decoded.items.length;
-      }
-
-      const buildResult = (count: number) => {
-        const start = older ? rangeEnd - count : rangeStart;
-        const end = older ? rangeEnd : rangeStart + count;
-        const items: AgentExternalSessionTranscriptItem[] = [];
-        let partial = 0;
-        if (older) {
-          for (let i = count - 1; i >= 0; i -= 1) {
-            const slice = selected[i]!;
-            items.push(...slice.items);
-            if (slice.partial) partial += 1;
-          }
-        } else {
-          for (let i = 0; i < count; i += 1) {
-            const slice = selected[i]!;
-            items.push(...slice.items);
-            if (slice.partial) partial += 1;
-          }
-        }
-        const hasMore = older ? start > 0 : end < total;
-        const value: AgentExternalSessionsTranscriptPage = {
-          items,
-          nextCursor: hasMore ? cursor(older ? start : end) : null,
-          tailCursor,
-          hasMore,
-          ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}),
-        };
-        return { ok: true as const, value };
-      };
-
-      for (let count = selected.length; count >= 0; count -= 1) {
-        const result = buildResult(count);
-        if (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) return result;
-        if (count <= 1) return createAgentExternalSessionsProducerOverflowFailure('Cursor transcript record exceeds the caller result budget.');
-      }
-      return createAgentExternalSessionsProducerOverflowFailure('Cursor transcript record exceeds the caller result budget.');
+        overflowMessage: 'Cursor transcript record exceeds the caller result budget.',
+      });
     });
   } catch (error) {
     if (error instanceof CursorCliStoreFormatError) return CURSOR_CLI_STORE_UNSUPPORTED;

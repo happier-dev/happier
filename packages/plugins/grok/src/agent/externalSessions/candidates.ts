@@ -10,6 +10,9 @@ import {
   listGrokSessions, readGrokSummary, record, resolvePhysicalGrokRoot,
   type GrokSession,
 } from './source.js';
+import {
+  isMissingGrokStore, listGrokHostSessions, readGrokHostSummary, withGrokHostIndex, type GrokHostSession,
+} from './agentHostStore.js';
 import { decodeGrokRecord, grokFileSnapshot } from './transcript.js';
 
 type Progress = { snapshot: string; offset: number; count: number; partial: boolean; match: { offset: number; index: number } | null };
@@ -82,8 +85,56 @@ async function searchSession(
   });
 }
 
+async function searchHostSession(
+  session: GrokHostSession,
+  summary: Awaited<ReturnType<typeof readGrokHostSummary>>,
+  request: AgentExternalSessionsListCandidatesRequest,
+  state: Progress,
+  query: string,
+) {
+  if (state.snapshot && state.snapshot !== summary.rootBlobId) throw new GrokSourceError('source_invalid');
+  state.snapshot = summary.rootBlobId;
+  const control = createExternalSessionContentSearchControl({
+    signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs,
+  });
+  let complete = false;
+  return searchExternalSessionContent({ query, control, isScanComplete: () => complete,
+    async decode(matchText) {
+      return withGrokHostIndex(session, summary, (ids, readMessage) => {
+        if (state.offset > ids.length) throw new GrokSourceError('source_invalid');
+        for (let position = state.offset; position < ids.length; position += 1) {
+          request.signal.throwIfAborted();
+          const message = readMessage(position);
+          if (!state.match) {
+            const match = message.textParts.find(part => matchText(part.text) !== null);
+            if (match) state.match = { offset: position, index: state.count + match.position };
+          }
+          state.offset = position + 1;
+          state.count += message.items.length;
+          state.partial ||= message.partial;
+          if (state.offset < ids.length) control.checkWork();
+        }
+        complete = true;
+        if (!state.match) return { records: [], partial: state.partial };
+        const position = state.match.offset;
+        const matchingParts = readMessage(position).textParts;
+        for (const part of matchingParts) {
+          const snippet = matchText(part.text);
+          if (snippet !== null) {
+            return { records: [{ id: part.id, snippet, messageIndex: state.match.index }], partial: state.partial };
+          }
+        }
+        throw new GrokSourceError('source_invalid');
+      });
+    },
+  });
+}
+
+type BrowseSession = ({ kind: 'legacy' } & GrokSession) | ({ kind: 'host' } & GrokHostSession);
+
 type PrefetchedSummary =
-  | Readonly<{ ok: true; summary: Awaited<ReturnType<typeof readGrokSummary>>; historyPath?: string; historyMissing?: boolean }>
+  | Readonly<{ ok: true; kind: 'legacy'; summary: Awaited<ReturnType<typeof readGrokSummary>>; historyPath?: string; historyMissing?: boolean }>
+  | Readonly<{ ok: true; kind: 'host'; summary: Awaited<ReturnType<typeof readGrokHostSummary>> }>
   | Readonly<{ ok: false; error: unknown }>;
 
 export async function listGrokCandidates(root: string, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
@@ -96,8 +147,24 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
     after = cursor.after;
     if (typeof cursor.pending === 'string') { pending = cursor.pending; state = progress(cursor.progress); }
   }
-  const physicalRoot = await resolvePhysicalGrokRoot(root);
-  const sessions = (await listGrokSessions(root, request.signal, physicalRoot)).filter(item => item.id > after);
+  const [physicalRoot, host] = await Promise.all([
+    resolvePhysicalGrokRoot(root).catch((error: unknown) => {
+      if (isMissingGrokStore(error)) return null;
+      throw error;
+    }),
+    listGrokHostSessions(root, request.signal),
+  ]);
+  if (!physicalRoot && !host) throw new GrokSourceError('source_unreachable');
+  const native = new Map<string, BrowseSession>();
+  if (physicalRoot) {
+    for (const session of await listGrokSessions(root, request.signal, physicalRoot)) {
+      if (session.id > after) native.set(session.id, { kind: 'legacy', ...session });
+    }
+  }
+  for (const session of host?.sessions ?? []) {
+    if (session.id > after) native.set(session.id, { kind: 'host', ...session });
+  }
+  const sessions = [...native.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   if (pending && sessions[0]?.id !== pending) throw new GrokSourceError('source_invalid');
   const candidates: AgentExternalSessionCandidate[] = [];
   let candidatesBytes = 0;
@@ -118,7 +185,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
   }));
 
   let prefilteredPaths: ReadonlySet<string> | null = null;
-  if (target === 'content' && query && request.ripgrep && sessions.length > 0 && !pending) {
+  if (target === 'content' && query && request.ripgrep && physicalRoot && sessions.some(session => session.kind === 'legacy') && !pending) {
     try {
       prefilteredPaths = await prefilterExternalSessionContentPaths({
         query,
@@ -151,18 +218,19 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
         GROK_IO_CONCURRENCY,
         async (session): Promise<PrefetchedSummary> => {
           try {
-            const summary = await readGrokSummary(root, session, physicalRoot);
+            if (session.kind === 'host') return { ok: true, kind: 'host', summary: await readGrokHostSummary(session) };
+            const summary = await readGrokSummary(root, session, physicalRoot!);
             if (prefilteredPaths !== null) {
               try {
-                const hist = await grokFileWithStat(root, session, 'chat_history.jsonl', physicalRoot);
-                return { ok: true, summary, historyPath: hist.path };
+                const hist = await grokFileWithStat(root, session, 'chat_history.jsonl', physicalRoot!);
+                return { ok: true, kind: 'legacy', summary, historyPath: hist.path };
               } catch (err) {
                 request.signal.throwIfAborted();
                 if (err instanceof GrokSourceError && err.code === 'source_invalid') return { ok: false, error: err };
-                return { ok: true, summary, historyMissing: true };
+                return { ok: true, kind: 'legacy', summary, historyMissing: true };
               }
             }
-            return { ok: true, summary };
+            return { ok: true, kind: 'legacy', summary };
           } catch (error) {
             return { ok: false, error };
           }
@@ -185,12 +253,16 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
         ...(summary.title ? { title: summary.title } : {}),
         ...(summary.createdAtMs === null ? {} : { createdAtMs: summary.createdAtMs }) };
       if (target === 'content') {
-        if (prefetched.historyMissing) {
-          partial = true;
-        } else if (prefilteredPaths !== null && prefetched.historyPath !== undefined && !prefilteredPaths.has(prefetched.historyPath)) {
-          // Proven non-match by ripgrep prefilter
-        } else {
-          const found = await searchSession(root, physicalRoot, session, request, content, query);
+        let found: Awaited<ReturnType<typeof searchSession>> | undefined;
+        if (session.kind === 'host' && prefetched.kind === 'host') {
+          found = await searchHostSession(session, prefetched.summary, request, content, query);
+        } else if (session.kind === 'legacy' && prefetched.kind === 'legacy') {
+          if (prefetched.historyMissing) partial = true;
+          else if (prefilteredPaths === null || prefetched.historyPath === undefined || prefilteredPaths.has(prefetched.historyPath)) {
+            found = await searchSession(root, physicalRoot!, session, request, content, query);
+          }
+        }
+        if (found) {
           partial ||= found.partial;
           if (found.match) addedCandidate = { ...candidate, match: found.match, ...(!found.partial ? { messageCount: content.count } : {}) };
         }

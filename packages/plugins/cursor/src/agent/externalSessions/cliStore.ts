@@ -2,10 +2,13 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import {
+  createOrderedChatBlobIndex,
+  OrderedChatBlobFormatError,
+  projectOrderedChatBlobMessage,
+  type OrderedChatBlobMessage,
+} from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { CURSOR_IO_CONCURRENCY } from './source.js';
 
 /**
@@ -181,42 +184,6 @@ export async function readCursorCliStoreWorkingDirectory(conversation: CursorCli
   } catch { return undefined; }
 }
 
-function readVarint(bytes: Uint8Array, start: number): readonly [number, number] {
-  let value = 0; let shift = 0; let index = start;
-  while (index < bytes.length && shift <= 49) {
-    const byte = bytes[index++]!;
-    value += (byte & 0x7f) * 2 ** shift;
-    if (byte < 0x80) return [value, index];
-    shift += 7;
-  }
-  throw new CursorCliStoreFormatError('root blob varint');
-}
-
-/** Ordered message blob ids: the root protobuf's repeated field 1, 32 bytes each. */
-export function readCursorCliRootMessageIds(root: Uint8Array): readonly string[] {
-  const ids: string[] = [];
-  let index = 0;
-  while (index < root.length) {
-    const [key, afterKey] = readVarint(root, index);
-    const field = Math.floor(key / 8); const wire = key % 8;
-    index = afterKey;
-    if (wire === 0) { index = readVarint(root, index)[1]; continue; }
-    if (wire === 1) { index += 8; continue; }
-    if (wire === 5) { index += 4; continue; }
-    if (wire !== 2) throw new CursorCliStoreFormatError('root blob wire type');
-    const [length, afterLength] = readVarint(root, index);
-    const end = afterLength + length;
-    if (end > root.length) throw new CursorCliStoreFormatError('root blob length');
-    if (field === 1) {
-      if (length !== 32) throw new CursorCliStoreFormatError('message reference length');
-      ids.push(Buffer.from(root.subarray(afterLength, end)).toString('hex'));
-    }
-    index = end;
-  }
-  if (index !== root.length) throw new CursorCliStoreFormatError('root blob trailing bytes');
-  return ids;
-}
-
 export type CursorCliStoreMessages = Readonly<{ head: CursorCliStoreHead; messageIds: readonly string[]; messages: readonly unknown[] }>;
 export type CursorCliStoreIndex = Readonly<{
   head: CursorCliStoreHead;
@@ -237,11 +204,13 @@ export function withReadOnlyCursorCliStoreIndex<T>(
       if (!isRecord(row) || !(row.data instanceof Uint8Array)) throw new CursorCliStoreFormatError('missing blob');
       return row.data;
     };
-    const messageIds = readCursorCliRootMessageIds(readBlob(head.rootBlobId));
-    const readMessage = (id: string): unknown => {
-      try { return JSON.parse(Buffer.from(readBlob(id)).toString('utf8')) as unknown; } catch { return undefined; }
-    };
-    return work({ head, messageIds, readMessage });
+    let index: ReturnType<typeof createOrderedChatBlobIndex>;
+    try { index = createOrderedChatBlobIndex(readBlob, head.rootBlobId); }
+    catch (error) {
+      if (error instanceof OrderedChatBlobFormatError) throw new CursorCliStoreFormatError(error.reason);
+      throw error;
+    }
+    return work({ head, ...index });
   });
 }
 
@@ -254,46 +223,8 @@ export function readCursorCliStoreMessages(conversation: CursorCliStoreConversat
   }));
 }
 
-export type CursorCliDecodedMessage = Readonly<{ items: readonly AgentExternalSessionTranscriptItem[]; text: string | null; partial: boolean }>;
+export type CursorCliDecodedMessage = OrderedChatBlobMessage;
 
-/**
- * Maps one AI-SDK style message. System prompts and reasoning are not
- * transcript body text; any other unknown shape becomes an unsupported row.
- */
 export function decodeCursorCliMessage(value: unknown, itemId: string, createdAtMs: number): CursorCliDecodedMessage {
-  const unsupported = (): CursorCliDecodedMessage => ({ partial: true, text: null,
-    items: [createExternalSessionUnsupportedTranscriptItem({ agentId: 'cursor', id: itemId, createdAtMs })] });
-  if (!isRecord(value) || typeof value.role !== 'string') return unsupported();
-  if (value.role === 'system') return { items: [], text: null, partial: false };
-  const parts: readonly unknown[] = typeof value.content === 'string' ? [{ type: 'text', text: value.content }]
-    : Array.isArray(value.content) ? value.content : [];
-  if (!Array.isArray(value.content) && typeof value.content !== 'string') return unsupported();
-  const items: AgentExternalSessionTranscriptItem[] = [];
-  const texts: string[] = [];
-  let partial = false;
-  parts.forEach((part, index) => {
-    const id = parts.length === 1 ? itemId : `${itemId}:${index}`;
-    if (!isRecord(part) || typeof part.type !== 'string') { partial = true; items.push(...unsupported().items.map((item) => ({ ...item, id }))); return; }
-    if (part.type === 'text' && typeof part.text === 'string' && (value.role === 'user' || value.role === 'assistant')) {
-      texts.push(part.text);
-      items.push(value.role === 'user'
-        ? { id, createdAtMs, messageRole: 'user', raw: { role: 'user', content: { type: 'text', text: part.text } } }
-        : { id, createdAtMs, messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId: 'cursor', data: { type: 'message', message: part.text } } } });
-      return;
-    }
-    if (part.type === 'reasoning' && value.role === 'assistant') return;
-    if (part.type === 'tool-call' && value.role === 'assistant' && typeof part.toolCallId === 'string' && typeof part.toolName === 'string') {
-      items.push({ id, createdAtMs, messageRole: 'event', raw: { role: 'agent', content: { type: 'acp', agentId: 'cursor',
-        data: { type: 'tool-call', callId: part.toolCallId, name: part.toolName, input: isRecord(part.args) ? projectNativeJsonValueForTransport(part.args) : {} } } } });
-      return;
-    }
-    if (part.type === 'tool-result' && value.role === 'tool' && typeof part.toolCallId === 'string' && typeof part.result === 'string') {
-      items.push({ id, createdAtMs, messageRole: 'event', raw: { role: 'agent', content: { type: 'acp', agentId: 'cursor',
-        data: { type: 'tool-result', callId: part.toolCallId, output: part.result } } } });
-      return;
-    }
-    partial = true;
-    items.push(...unsupported().items.map((item) => ({ ...item, id })));
-  });
-  return { items, text: texts.length ? texts.join('\n') : null, partial };
+  return projectOrderedChatBlobMessage('cursor', value, itemId, createdAtMs);
 }

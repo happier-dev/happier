@@ -403,6 +403,15 @@ the bearer in the child environment under the key referenced by the model,
 so Grok can advertise `xai.api_key` during ACP initialization.
 [Grok configuration reference](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/05-configuration.md)
 
+The local External Sessions source reads Grok Build 2.0.15 unified sessions
+from `agent-host/sessions` under the selected Grok home. Each session's
+`meta.json` points to an ordered root in its read-only SQLite blob store.
+The SDK owns root decoding, AI-SDK message projection and byte-budgeted pages
+for Grok and Cursor. Grok owns its file layout, stored query envelopes and
+injected context markers. Committed root changes advance the linked transcript
+and preserve the existing `grokHome` source identity and legacy JSONL cursors.
+[Grok Build session management](https://docs.grok.com/build/features/sessions)
+
 The admitted binding selects the advertised API-key method. Native Connected
 Account authentication keeps its selected subscription or API-key method.
 If the native CLI omits the selected method, the runtime returns

@@ -1,0 +1,49 @@
+{
+  "provenance": "Grok Build unified vendor binary 2.0.15 SHA-256 verified. Two headless turns using a lane-owned loopback model, second by --resume in the original vendor session. Exported ordered message blobs and retained root field 1. Local identity, workspace and two hidden content blobs were sanitized; user and assistant blob bytes preserved.",
+  "first": {
+    "meta": {
+      "schemaVersion": 1,
+      "sessionId": "22222222-2222-4222-8222-222222222222",
+      "origin": "host-native",
+      "createdAtMs": 1796817471245,
+      "updatedAtMs": 1796817471875,
+      "title": "Reply with requested marker. EXTERNAL_READER_CAPTURE_FIRST",
+      "isArchived": false,
+      "workspacePaths": [
+        "/fixture/grok-build"
+      ],
+      "latestRootBlobIdHex": "82e9c797009c5b0b4eb84e558c64bb0b1ab91bd16399f195bb40fa0b1d4d5c4e"
+    },
+    "rootHex": "0a20ca0d530d0c9764926bb0e467571872dfb51377996ff4e5a98f87b3d0f8e939330a20481aaf4ae8115f8b6a8a86acc4b1c24686af66d746dda3513d0e27217cad368c0a20e208cde58cc9bf6220a7e3279019841fe79e422cbd8c298fbc242ac1e2eff3af0a2064aa01c6a8b4cb50a39c692d9351a5d8886006fa7e6fc704ffd107fd5ce66ab9",
+    "messages": {
+      "ca0d530d0c9764926bb0e467571872dfb51377996ff4e5a98f87b3d0f8e93933": "{\"role\":\"system\",\"content\":\"Redacted native system instructions\",\"providerOptions\":{\"cursor\":{\"systemPromptFingerprint\":{\"content\":\"116914h\",\"mode\":\"1\",\"model\":\"grok-build\",\"agentType\":\"ide\",\"toolNames\":\"1m61ps3\",\"mcp\":\"ztntfp\",\"rules\":\"15a9u2g\",\"featureFlags\":\"454etb\",\"promptOptions\":\"false|false\",\"toolTags\":{\"ASK_QUESTION\":\"1:1sii8dm\",\"AWAIT\":\"1:10p2jvx\",\"CREATE_GOAL\":\"1:pyl0i6\",\"DELETE\":\"1:oay2cq\",\"EDIT_NOTEBOOK\":\"1:ozf50s\",\"EXECUTE\":\"1:ar367s\",\"FETCH_MCP_RESOURCE\":\"1:1k5owjl\",\"GET_MCP_TOOLS\":\"1:1x7fzrw\",\"GLOB\":\"1:1nrhn1v\",\"GREP\":\"1:gkqyup\",\"GROK_SEND_FEEDBACK\":\"1:ea30b8\",\"LIST_MCP_RESOURCES\":\"1:1smlbt4\",\"MCP\":\"1:1cbmeox\",\"READ\":\"1:lxkov9\",\"SHELL\":\"1:1fmw68x\",\"STR_REPLACE\":\"1:1npy2iw\",\"SWITCH_MODE\":\"1:1fxvjgu\",\"TODO_WRITE\":\"1:1cxfk2c\",\"UPDATE_GOAL\":\"1:13vc7j3\",\"WRITE\":\"1:seghdo\"}}}}}",
+      "481aaf4ae8115f8b6a8a86acc4b1c24686af66d746dda3513d0e27217cad368c": "{\"role\":\"user\",\"content\":\"Redacted native workspace context\",\"providerOptions\":{\"cursor\":{\"userInfoSummarizationEpoch\":0}}}",
+      "e208cde58cc9bf6220a7e3279019841fe79e422cbd8c298fbc242ac1e2eff3af": "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<user_query>\\nReply with requested marker. EXTERNAL_READER_CAPTURE_FIRST\\n</user_query>\"}],\"providerOptions\":{\"cursor\":{\"requestId\":\"266f9edf-5ef3-4a95-ad31-fa0cfee416bc\"}}}",
+      "64aa01c6a8b4cb50a39c692d9351a5d8886006fa7e6fc704ffd107fd5ce66ab9": "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"EXTERNAL_READER_REPLY_FIRST\"}],\"id\":\"msg-w8OLZQ009H1hzfy0wacbsmRP\"}"
+    }
+  },
+  "second": {
+    "meta": {
+      "schemaVersion": 1,
+      "sessionId": "22222222-2222-4222-8222-222222222222",
+      "origin": "host-native",
+      "createdAtMs": 1796817471245,
+      "updatedAtMs": 1796817474935,
+      "title": "EXTERNAL_READER_REPLY_SECOND",
+      "isArchived": false,
+      "workspacePaths": [
+        "/fixture/grok-build"
+      ],
+      "latestRootBlobIdHex": "0ffdd8fe1446dd5b0b1d9043c6a974e6be6debea33a326eaaf5d5b04362cd4d1"
+    },
+    "rootHex": "0a20ca0d530d0c9764926bb0e467571872dfb51377996ff4e5a98f87b3d0f8e939330a20481aaf4ae8115f8b6a8a86acc4b1c24686af66d746dda3513d0e27217cad368c0a20e208cde58cc9bf6220a7e3279019841fe79e422cbd8c298fbc242ac1e2eff3af0a2064aa01c6a8b4cb50a39c692d9351a5d8886006fa7e6fc704ffd107fd5ce66ab90a202d3b437c3e5286e7afcf42677f79ce8d20942de2642cbc8d010b0f6b992bfadc0a20b9712c4ab26a0272eef58df09fc2833d31a088cf1f5e01d519a0a2d855ac20ca",
+    "messages": {
+      "ca0d530d0c9764926bb0e467571872dfb51377996ff4e5a98f87b3d0f8e93933": "{\"role\":\"system\",\"content\":\"Redacted native system instructions\",\"providerOptions\":{\"cursor\":{\"systemPromptFingerprint\":{\"content\":\"116914h\",\"mode\":\"1\",\"model\":\"grok-build\",\"agentType\":\"ide\",\"toolNames\":\"1m61ps3\",\"mcp\":\"ztntfp\",\"rules\":\"15a9u2g\",\"featureFlags\":\"454etb\",\"promptOptions\":\"false|false\",\"toolTags\":{\"ASK_QUESTION\":\"1:1sii8dm\",\"AWAIT\":\"1:10p2jvx\",\"CREATE_GOAL\":\"1:pyl0i6\",\"DELETE\":\"1:oay2cq\",\"EDIT_NOTEBOOK\":\"1:ozf50s\",\"EXECUTE\":\"1:ar367s\",\"FETCH_MCP_RESOURCE\":\"1:1k5owjl\",\"GET_MCP_TOOLS\":\"1:1x7fzrw\",\"GLOB\":\"1:1nrhn1v\",\"GREP\":\"1:gkqyup\",\"GROK_SEND_FEEDBACK\":\"1:ea30b8\",\"LIST_MCP_RESOURCES\":\"1:1smlbt4\",\"MCP\":\"1:1cbmeox\",\"READ\":\"1:lxkov9\",\"SHELL\":\"1:1fmw68x\",\"STR_REPLACE\":\"1:1npy2iw\",\"SWITCH_MODE\":\"1:1fxvjgu\",\"TODO_WRITE\":\"1:1cxfk2c\",\"UPDATE_GOAL\":\"1:13vc7j3\",\"WRITE\":\"1:seghdo\"}}}}}",
+      "481aaf4ae8115f8b6a8a86acc4b1c24686af66d746dda3513d0e27217cad368c": "{\"role\":\"user\",\"content\":\"Redacted native workspace context\",\"providerOptions\":{\"cursor\":{\"userInfoSummarizationEpoch\":0}}}",
+      "e208cde58cc9bf6220a7e3279019841fe79e422cbd8c298fbc242ac1e2eff3af": "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<user_query>\\nReply with requested marker. EXTERNAL_READER_CAPTURE_FIRST\\n</user_query>\"}],\"providerOptions\":{\"cursor\":{\"requestId\":\"266f9edf-5ef3-4a95-ad31-fa0cfee416bc\"}}}",
+      "64aa01c6a8b4cb50a39c692d9351a5d8886006fa7e6fc704ffd107fd5ce66ab9": "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"EXTERNAL_READER_REPLY_FIRST\"}],\"id\":\"msg-w8OLZQ009H1hzfy0wacbsmRP\"}",
+      "2d3b437c3e5286e7afcf42677f79ce8d20942de2642cbc8d010b0f6b992bfadc": "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<user_query>\\nReply with requested marker. EXTERNAL_READER_CAPTURE_SECOND\\n</user_query>\"}],\"providerOptions\":{\"cursor\":{\"requestId\":\"d904e9b3-8a68-4009-a33c-5aae9c02f3da\"}}}",
+      "b9712c4ab26a0272eef58df09fc2833d31a088cf1f5e01d519a0a2d855ac20ca": "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"EXTERNAL_READER_REPLY_SECOND\"}],\"id\":\"msg-W7Ztg1udkOKY9Cf4FA2BCrZb\"}"
+    }
+  }
+}

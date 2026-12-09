@@ -1,8 +1,13 @@
 import type { BigIntStats } from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { computeFileAppendWitness, verifyFileAppendWitness } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import {
+  findGrokHostSession, grokHostWatchFiles, listGrokHostSessions, pageGrokHostTranscript,
+  readAfterGrokHostTranscript, readGrokHostCursor, readGrokHostSummary,
+} from './agentHostStore.js';
 import { listGrokCandidates } from './candidates.js';
 import {
   decode, discoverGrokAccountingSource, encode, fingerprint, findGrokSession,
@@ -33,10 +38,11 @@ type CursorV2 = Readonly<{
   partial: boolean;
   atEnd: boolean;
 }>;
-type Cursor = CursorV1 | CursorV2;
+type Cursor = CursorV1 | CursorV2 | ReturnType<typeof readGrokHostCursor>;
 
 function readCursor(raw: string): Cursor {
   const value = decode(raw);
+  if (value.v === 3) return readGrokHostCursor(value);
   if (value.v === 1) {
     if (typeof value.root !== 'string' || typeof value.id !== 'string' || typeof value.identity !== 'string'
       || typeof value.prefix !== 'string' || typeof value.count !== 'number' || !Number.isSafeInteger(value.count) || value.count < 0
@@ -105,19 +111,31 @@ function sampleCursorV2(root: string, id: string, sessionRelDir: string, identit
 export function createGrokExternalSessionsContribution(env: () => NodeJS.ProcessEnv = () => process.env): AgentExternalSessionsContribution {
   const identity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
     const root = grokSessionsRoot(request.source, env());
-    const physicalRoot = await resolvePhysicalGrokRoot(root);
-    const session = await findGrokSession(root, request.remoteSessionId, request.signal, physicalRoot);
-    await readGrokSummary(root, session, physicalRoot);
+    const host = await findGrokHostSession(root, request.remoteSessionId, request.signal);
+    if (host) await readGrokHostSummary(host);
+    else {
+      const physicalRoot = await resolvePhysicalGrokRoot(root);
+      const session = await findGrokSession(root, request.remoteSessionId, request.signal, physicalRoot);
+      await readGrokSummary(root, session, physicalRoot);
+    }
     return { source: { kind: 'grokHome' }, remoteSessionId: request.remoteSessionId, linkData: {} };
   });
   return {
     resolveSource: request => guarded(request, async () => {
       const root = grokSessionsRoot(request.source, env()); const source = { kind: 'grokHome' };
       if (request.includeAccountingSource === false) return { source };
-      const discovered = await discoverGrokAccountingSource(root, request.signal);
-      return { source, accountingSource: { rootPath: root, resourceKey: `grok:transcripts:${fingerprint(root)}`,
+      const host = await listGrokHostSessions(root, request.signal);
+      const legacy = await discoverGrokAccountingSource(root, request.signal).catch((error: unknown) => {
+        if (host && error instanceof GrokSourceError && error.code === 'source_unreachable') return null;
+        throw error;
+      });
+      return { source, accountingSource: { rootPath: host ? dirname(root) : root, resourceKey: `grok:transcripts:${fingerprint(root)}`,
         changeObservation: 'watch_file_changes' as const,
-        watchFileChanges: { files: discovered.files, topologyDirectories: discovered.topologyDirectories } } };
+        watchFileChanges: {
+          files: [...(legacy?.files ?? []), ...(host?.sessions.flatMap(grokHostWatchFiles) ?? [])],
+          topologyDirectories: [...(legacy?.topologyDirectories ?? []), ...(host ? [host.root, ...host.sessions.map(session => session.dir)] : [])],
+        },
+      } };
     }),
     listCandidates: request => guarded(request, async () => { validateMaxItems(request.maxItems); return listGrokCandidates(grokSessionsRoot(request.source, env()), request); }),
     resolveLinkIdentity: identity,
@@ -127,6 +145,11 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       const root = grokSessionsRoot(request.source, env());
       const prior = request.cursor ? readCursor(request.cursor) : null;
       if (prior && (prior.root !== root || prior.id !== request.remoteSessionId)) throw new GrokSourceError('source_invalid');
+      if (!prior || prior.v === 3) {
+        const host = await findGrokHostSession(root, request.remoteSessionId, request.signal);
+        if (host) return pageGrokHostTranscript(root, host, request, prior);
+        if (prior) throw new GrokSourceError('candidate_not_found');
+      }
       const physicalRoot = await resolvePhysicalGrokRoot(root);
       const session = prior?.v === 2
         ? await resolveGrokSessionByRelDir(root, physicalRoot, request.remoteSessionId, prior.sessionRelDir, request.signal)
@@ -280,6 +303,7 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       const root = grokSessionsRoot(request.source, env());
       const prior = readCursor(request.cursor);
       if (prior.root !== root || prior.id !== request.remoteSessionId) throw new GrokSourceError('source_invalid');
+      if (prior.v === 3) return readAfterGrokHostTranscript(root, request, prior);
 
       const physicalRoot = await resolvePhysicalGrokRoot(root);
       let session;

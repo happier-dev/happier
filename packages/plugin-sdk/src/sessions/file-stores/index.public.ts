@@ -50,3 +50,12 @@ export {
   type PiV3SessionTreeEntry,
   type PiV3SessionTreeFold,
 } from '../fileStores/piV3Session.js';
+
+export {
+  createOrderedChatBlobIndex,
+  hashOrderedChatRecordPrefix,
+  OrderedChatBlobFormatError,
+  pageOrderedChatRecords,
+  projectOrderedChatBlobMessage,
+  type OrderedChatBlobMessage,
+} from '../fileStores/orderedChatBlobs.js';

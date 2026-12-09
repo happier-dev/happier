@@ -76,6 +76,8 @@ Text-plus-image and image-only prompts use Happier's trusted attachment resolver
 
 Happier persists the provider session identity and can request resume after the Grok process restarts. Cancellation uses the shared ACP lifecycle, and the runtime accepts a later turn after cancellation instead of treating the whole Happier session as finished.
 
+In Happier 0.3 development, the External Sessions browser reads local Grok Build 2.0.15 unified sessions alongside older Grok CLI histories. Select the Machine where Grok wrote the session to find it by title or transcript text. Linked history follows new records committed to the local session.
+
 While a Grok turn is active, an ordinary follow-up can steer it through Grok's `x.ai/interject` ACP extension. **Send now** is the separate cancel-and-successor path. Happier also projects Grok workflow, goal, and subagent notifications through its existing activity and work-state surfaces, including the live and replay notification names used after resume.
 
 Grok usage metadata is projected into Happier without double-counting cached input or reasoning output. Provider-reported cost is used only when Grok marks it complete.
@@ -86,7 +88,7 @@ Standard ACP prompt completion remains primary. Happier can also accept a correl
 
 ## Current limits
 
-- Session listing, output media, and vendor-state handoff are not currently supported.
+- Native ACP session listing, output media, and vendor-state handoff are not currently supported.
 - Resume, steering, fork, rollback, activity notifications, MCP, structured questions, images, completion extensions, and model controls still depend on the installed Grok Build version and the capabilities it exposes.
 - Plan and Ask are available when the running Grok Build reports its standard mode catalog or identifies itself as a compatible Grok Shell. For current releases, Happier confirms the initial mode with Grok before publishing the running Session’s choices.
 

@@ -11,9 +11,8 @@ import type {
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
-  isAgentExternalSessionsResultWithinByteBudget,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, pageOrderedChatRecords } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { decodeCursorCliMessage, readCursorSqliteStoreSignature, type CursorConversationSource } from './cliStore.js';
 
@@ -295,9 +294,6 @@ function decodeStoreCursor(raw: string | undefined | null): StoreCursor | null {
     || typeof data.prefix !== 'string' || typeof data.signature !== 'string') return null;
   return data as unknown as StoreCursor;
 }
-/** Bubble ids are stable, so the id list of a prefix proves that prefix is unchanged. */
-const prefixHash = (ids: readonly string[], end: number) => createHash('sha256').update(ids.slice(0, end).join(',')).digest('base64url');
-
 export function resolveCursorAppConversation(store: CursorAppStore, id: string): boolean {
   return withStore(store, db => db.prepare('SELECT 1 AS found FROM cursorDiskKV WHERE key = ?').get(`composerData:${id}`) !== undefined);
 }
@@ -317,83 +313,21 @@ export async function pageCursorAppTranscript(store: CursorAppStore, request: Ag
       const conversation = readConversation(db, request.remoteSessionId);
       if (!conversation) return { ok: false, code: 'candidate_not_found' } as const;
       const { bubbleIds, settled: total } = conversation;
-      if (previous && (previous.position > total || prefixHash(bubbleIds, previous.position) !== previous.prefix)) return { ok: false, code: 'source_invalid' } as const;
+      if (previous && (previous.position > total || hashOrderedChatRecordPrefix(bubbleIds, previous.position) !== previous.prefix)) return { ok: false, code: 'source_invalid' } as const;
       const bubble = db.prepare(BUBBLE_FIELDS);
       const cursor = (position: number) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
-        position, prefix: prefixHash(bubbleIds, position), signature } satisfies StoreCursor);
-      const tailCursor = cursor(total);
-      const older = request.direction !== 'newer';
-      const maxBubbles = Math.max(1, request.maxItems);
-      const rangeEnd = older ? previous?.position ?? total : Math.min(total, (previous?.position ?? 0) + maxBubbles);
-      const rangeStart = older ? Math.max(0, rangeEnd - maxBubbles) : previous?.position ?? 0;
-      const sampleNextCursor = cursor(older ? rangeStart : rangeEnd);
-      const envelopeBytes = Buffer.byteLength(JSON.stringify({
-        ok: true as const,
-        value: {
-          items: [],
-          nextCursor: sampleNextCursor,
-          tailCursor,
-          hasMore: true,
-          diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: total, positions: [] }],
+        position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature } satisfies StoreCursor);
+      return pageOrderedChatRecords({
+        request,
+        total,
+        position: previous?.position,
+        cursor,
+        readMessage(index) {
+          const id = bubbleIds[index]!;
+          return decodeBubble(bubble.get(`bubbleId:${request.remoteSessionId}:${id}`), id, conversation.createdAtMs);
         },
-      }), 'utf8');
-
-      const selected: Array<Readonly<{ items: AgentExternalSessionTranscriptItem[]; partial: boolean }>> = [];
-      let itemsBytes = 0;
-      let totalItemCount = 0;
-      const stepCount = rangeEnd - rangeStart;
-      for (let step = 0; step < stepCount; step += 1) {
-        request.signal.throwIfAborted();
-        const index = older ? rangeEnd - 1 - step : rangeStart + step;
-        const decoded = decodeBubble(bubble.get(`bubbleId:${request.remoteSessionId}:${bubbleIds[index]}`), bubbleIds[index]!, conversation.createdAtMs);
-        let sliceBytes = 0;
-        for (const item of decoded.items) sliceBytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
-        const commaBytes = decoded.items.length === 0 ? 0 : (totalItemCount > 0 ? decoded.items.length : decoded.items.length - 1);
-        if (selected.length > 0 && envelopeBytes + itemsBytes + commaBytes + sliceBytes > request.maxSerializedBytes) {
-          break;
-        }
-        selected.push(decoded);
-        itemsBytes += commaBytes + sliceBytes;
-        totalItemCount += decoded.items.length;
-      }
-
-      const buildResult = (count: number) => {
-        const start = older ? rangeEnd - count : rangeStart;
-        const end = older ? rangeEnd : rangeStart + count;
-        const items: AgentExternalSessionTranscriptItem[] = [];
-        let partial = 0;
-        if (older) {
-          for (let i = count - 1; i >= 0; i -= 1) {
-            const slice = selected[i]!;
-            items.push(...slice.items);
-            if (slice.partial) partial += 1;
-          }
-        } else {
-          for (let i = 0; i < count; i += 1) {
-            const slice = selected[i]!;
-            items.push(...slice.items);
-            if (slice.partial) partial += 1;
-          }
-        }
-        const hasMore = older ? start > 0 : end < total;
-        return {
-          ok: true as const,
-          value: {
-            items,
-            nextCursor: hasMore ? cursor(older ? start : end) : null,
-            tailCursor,
-            hasMore,
-            ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}),
-          },
-        };
-      };
-
-      for (let count = selected.length; count >= 0; count -= 1) {
-        const result = buildResult(count);
-        if (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) return result;
-        if (count <= 1) return createAgentExternalSessionsProducerOverflowFailure('Cursor app transcript record exceeds the caller result budget.');
-      }
-      return createAgentExternalSessionsProducerOverflowFailure('Cursor app transcript record exceeds the caller result budget.');
+        overflowMessage: 'Cursor app transcript record exceeds the caller result budget.',
+      });
     });
   } catch (error) {
     if (error instanceof CursorAppStoreFormatError) return CURSOR_APP_STORE_UNSUPPORTED;
