@@ -1502,9 +1502,9 @@ const CFT_BUNDLE_ENTRIES = [
   },
 ];
 
-test('extractArchivePayloadToDirectory can materialize tar hardlinks to earlier regular files in the same archive', async () => {
+test('extractArchivePayloadToDirectory can stream a .tgz and materialize hardlinks to earlier regular files in the same archive', async () => {
   const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-hardlinks-'));
-  const archivePath = join(rootDir, 'payload.tar.gz');
+  const archivePath = join(rootDir, 'payload.tgz');
   const extractDir = join(rootDir, 'extract');
   try {
     // Published runtime archives (for example pnpm's Linux tarball) deduplicate
@@ -1515,7 +1515,7 @@ test('extractArchivePayloadToDirectory can materialize tar hardlinks to earlier 
     ]));
 
     await extractArchivePayloadToDirectory({
-      archiveName: 'payload.tar.gz',
+      archiveName: 'payload.tgz',
       archivePath,
       extractDir,
       tarLinkPolicy: 'allow-hard-links',

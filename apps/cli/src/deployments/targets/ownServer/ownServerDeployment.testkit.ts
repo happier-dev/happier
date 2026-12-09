@@ -418,7 +418,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     const archive = args[args.indexOf('--input') + 1];
     const unpacked = fs.mkdtempSync(path.join(__dirname, 'load-'));
     try {
-        tar.x({ cwd: unpacked, file: archive, sync: true });
+        tar.extractSync({ cwd: unpacked, file: archive });
         const manifest = JSON.parse(fs.readFileSync(path.join(unpacked, 'manifest.json'), 'utf8'));
         for (const entry of manifest) {
             const configuration = fs.readFileSync(path.join(unpacked, entry.Config));
@@ -511,7 +511,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     const configurationFile = image.image.configDigest.slice('sha256:'.length) + '.json';
     fs.writeFileSync(path.join(image.archiveDirectory, 'manifest.json'), JSON.stringify([
         { Config: configurationFile, RepoTags: [reference], Layers: [] }]));
-    tar.c({ cwd: image.archiveDirectory, file: output.slice('type=docker,dest='.length), sync: true }, [configurationFile, 'manifest.json']);
+    tar.createSync({ cwd: image.archiveDirectory, file: output.slice('type=docker,dest='.length) }, [configurationFile, 'manifest.json']);
     fs.writeFileSync(args[args.indexOf('--metadata-file') + 1], JSON.stringify({
         'containerimage.config.digest': image.image.configDigest, 'containerimage.digest': image.image.manifestDigest,
         'containerimage.descriptor': { digest: image.image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' },
@@ -548,7 +548,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             const configurationFile = image.image.configDigest.slice('sha256:'.length) + '.json';
             fs.writeFileSync(path.join(image.archiveDirectory, 'manifest.json'), JSON.stringify([
                 { Config: configurationFile, RepoTags: [reference], Layers: [] }]));
-            tar.c({ cwd: image.archiveDirectory, file: archive, sync: true }, [configurationFile, 'manifest.json']);
+            tar.createSync({ cwd: image.archiveDirectory, file: archive }, [configurationFile, 'manifest.json']);
             metadata[name] = { 'containerimage.config.digest': image.image.configDigest,
                 'containerimage.digest': image.image.manifestDigest, 'containerimage.descriptor': {
                     digest: image.image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' } };
