@@ -4,6 +4,11 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 
 import { QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT } from './approvalMode.js';
 
+// Qwen Code 0.29.7 SubAgentTracker and ToolCallEmitter publish this linkage in ACP _meta.
+function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null {
+  return isRecord(update) && isRecord(update._meta) ? update._meta : null;
+}
+
 export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
   permissionModeMapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
@@ -13,11 +18,15 @@ export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
   },
   mcp: { policy: 'pass_through' },
   sessionUpdates: {
+    readMessageLaunchToolCallId(update) {
+      const parentToolCallId = readQwenUpdateMetadata(update)?.parentToolCallId;
+      return typeof parentToolCallId === 'string' ? parentToolCallId : null;
+    },
     project(update) {
-      // Qwen Code 0.29.7 ToolCallEmitter includes this native lineage in ACP _meta.
-      if (!isRecord(update) || (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update')
-        || !isRecord(update._meta)) return null;
-      const { toolName, parentToolCallId } = update._meta;
+      if (!isRecord(update) || (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update')) return null;
+      const metadata = readQwenUpdateMetadata(update);
+      if (!metadata) return null;
+      const { toolName, parentToolCallId } = metadata;
       if (typeof parentToolCallId === 'string') {
         return { toolMetadata: { nativeSubagent: { kind: 'childTool', launchToolCallId: parentToolCallId } } };
       }

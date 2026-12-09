@@ -40,6 +40,7 @@ import {
   shouldSkipLegacyMessageChunkMirror,
 } from './legacyMessageChunkMirrorDedup';
 import { extractThinkingText, resolvePlanEntries } from './events';
+import { extractTextFromContentBlock } from './content';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -73,6 +74,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
   waitingForResponse: boolean;
   onResponseTrafficObserved: (observedPromptTurnEffect: boolean) => void;
   onAssistantMessageObserved: () => void;
+  readMessageLaunchToolCallId?: (update: unknown) => string | null;
   prepareToolUpdate?: (
     update: SessionUpdate,
     context: Readonly<{ toolCallCountSincePrompt: number }>,
@@ -131,10 +133,13 @@ export async function handleAcpSessionNotification(params: Readonly<{
       `inbound:${params.agentName}:${sessionUpdateType ?? 'unknown'}`,
       update,
     );
-    if (
+    const childLaunch = sessionUpdateType === 'agent_message_chunk' || sessionUpdateType === 'agent_thought_chunk'
+      ? readNonBlankOpaqueIdentifier(params.readMessageLaunchToolCallId?.(update))
+      : null;
+    if (!childLaunch && (
       sessionUpdateType === 'agent_message_chunk'
       || (update.messageChunk && typeof update.messageChunk.textDelta === 'string' && update.messageChunk.textDelta.length > 0)
-    ) {
+    )) {
       params.onAssistantMessageObserved();
     }
 
@@ -155,6 +160,17 @@ export async function handleAcpSessionNotification(params: Readonly<{
       if (suppress) {
         return;
       }
+    }
+
+    if (childLaunch) {
+      const text = extractTextFromContentBlock(update.content);
+      if (text) params.emit({
+        type: 'native-subagent-chunk',
+        launchToolCallId: childLaunch,
+        channel: sessionUpdateType === 'agent_message_chunk' ? 'assistant' : 'reasoning',
+        text,
+      });
+      return;
     }
 
     if (sessionUpdateType !== 'agent_message_chunk') {

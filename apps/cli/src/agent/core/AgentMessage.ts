@@ -182,6 +182,7 @@ export interface PatchApplyEndMessage {
  */
 export type AgentMessage =
   | ModelOutputMessage
+  | Readonly<{ type: 'native-subagent-chunk'; launchToolCallId: string; channel: 'assistant' | 'reasoning'; text: string }>
   | StatusMessage
   | ToolCallMessage
   | ToolResultMessage

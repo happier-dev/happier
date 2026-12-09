@@ -251,6 +251,30 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('commits unnamed drafts for the child whose launch settles while other drafts stay open', async () => {
+    vi.useFakeTimers();
+    try {
+      const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+      const fixture = createRuntimeToolProjectionFixture();
+      const bridge = createKeyedStreamedTranscriptBridge({ provider: 'qwen', initialCheckpointDelayMs: 60_000,
+        createSessionForStream: () => fixture.session });
+      const project = (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({
+        session: fixture.session, provider: 'qwen', runtimeMessageDeltaBridge: bridge,
+        event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', emittedAtMs: 1, ...event }),
+      });
+      const addText = (text: string, sidechainId?: string) => project({
+        kind: 'message-delta', channel: 'assistant', text, ...(sidechainId ? { sidechainId } : {}),
+      });
+      await addText('Parent');
+      await addText('Child', 'child-1');
+      await addText('Sibling', 'child-2');
+      await project({ kind: 'tool-result', toolCallId: 'launch-1', output: { sidechainId: 'child-1' } });
+      expect([...fixture.durableRows.values()].filter(body => body.type === 'message')).toEqual([
+        { type: 'message', message: 'Child', sidechainId: 'child-1' },
+      ]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('retires only the matching child stream after authoritative text commits durably', async () => {
     vi.useFakeTimers();
     try {

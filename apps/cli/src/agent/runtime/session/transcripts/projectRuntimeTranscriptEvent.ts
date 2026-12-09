@@ -55,7 +55,7 @@ type RuntimeMessageDeltaBridge = Readonly<{
   flushAll: (args: Readonly<{
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
-    selectStream?: (stream: Readonly<{ foregroundTurnId?: string; messageId?: string }>) => boolean;
+    selectStream?: (stream: Pick<RuntimeMessageStreamArgs, 'foregroundTurnId' | 'messageId' | 'sidechainId'>) => boolean;
   }>) => Promise<readonly StreamedTranscriptFlushSummary[]>;
   hasStream: (streamKey: string) => boolean;
 }>;
@@ -662,7 +662,7 @@ async function commitRequiredRuntimeTranscriptUserText(params: Readonly<{
 
 function assertStreamedTranscriptFlushDurability(
   summaries: readonly StreamedTranscriptFlushSummary[],
-  eventKind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled' | 'transcript-message-committed',
+  eventKind: 'tool-call' | 'tool-result' | 'turn-complete' | 'turn-failed' | 'turn-cancelled' | 'transcript-message-committed',
 ): void {
   const failedRequiredSegment = summaries
     .flatMap((summary) => summary.segments)
@@ -1010,6 +1010,16 @@ async function projectRuntimeTranscriptEventContent(
   if (event.kind === 'tool-result') {
     if (!params.provider) {
       return { projected: false, reason: 'unsupported_event' };
+    }
+    const launchSidechainId = !event.sidechainId && isRecord(event.output)
+      ? event.output.sidechainId
+      : undefined;
+    if (typeof launchSidechainId === 'string' && params.runtimeMessageDeltaBridge) {
+      const summaries = await params.runtimeMessageDeltaBridge.flushAll({
+        reason: 'turn-end',
+        selectStream: stream => stream.sidechainId === launchSidechainId && stream.messageId === undefined,
+      });
+      assertStreamedTranscriptFlushDurability(summaries, event.kind);
     }
     const localId = buildRuntimeToolLocalId(event, 'tool-result');
     const createdAt = params.toolResultCreatedAtMs ?? event.emittedAtMs;

@@ -96,7 +96,7 @@ describe('public ACP subagent activity', () => {
   });
 });
 
-it('projects Qwen child tools live under the native launch while keeping the parent turn open', async () => {
+it('projects Qwen child text and tools live under the native launch while keeping the parent turn open', async () => {
   await withTempDir('happier-acp-qwen-child-', async dir => {
     // Qwen Code v0.29.7 ToolCallEmitter and SubAgentTracker attach parentToolCallId
     // to child tool starts/results in _meta. The subprocess stands in for Qwen.
@@ -114,6 +114,10 @@ it('projects Qwen child tools live under the native launch while keeping the par
           promptId = message.id;
           update({ sessionUpdate: 'tool_call', toolCallId: 'launch', title: 'Agent', kind: 'other', status: 'in_progress',
             rawInput: { subagent_type: 'Explore' }, _meta: { toolName: 'agent', provenance: 'builtin' } });
+          update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Child thinking' },
+            _meta: { parentToolCallId: 'launch', subagentType: 'Explore' } });
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child inspecting' },
+            _meta: { parentToolCallId: 'launch', subagentType: 'Explore' } });
           update({ sessionUpdate: 'tool_call', toolCallId: 'child', title: 'ReadFile', kind: 'read', status: 'in_progress',
             rawInput: { file_path: 'README.md' }, _meta: child });
           send({ method: 'session/request_permission', id: 'release', params: { sessionId: 'native',
@@ -165,6 +169,10 @@ it('projects Qwen child tools live under the native launch while keeping the par
         const sidechainId = launch?.kind === 'tool-call' && launch.input && typeof launch.input === 'object'
           && 'sidechainId' in launch.input ? launch.input.sidechainId : undefined;
         expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'child', sidechainId }));
+        expect(events.filter(event => event.kind === 'message-delta')).toEqual([
+          expect.objectContaining({ kind: 'message-delta', channel: 'reasoning', text: 'Child thinking', sidechainId }),
+          expect.objectContaining({ kind: 'message-delta', channel: 'assistant', text: 'Child inspecting', sidechainId }),
+        ]);
         expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
         permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
         await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' })));

@@ -823,7 +823,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const attributeSubagentToolCall = options.definition?.subagentActivity?.createToolCallAttribution() ?? null;
   // The transcript identity each generic subagent launch threads its child output under.
   const subagentLaunchSidechainIds = new Map<string, string>();
-  const resolveSubagentSidechainId = (toolCallId: string, toolName: string, input: JsonValue | undefined): string | null => {
+  const parentLaunchSidechainId = (turnId: string, toolCallId: string): string | null =>
+    dependencies.sidechainSession && 'sessionId' in request
+      ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId }).callLocalId
+      : null;
+  const resolveLaunchSidechainId = (turnId: string, launchToolCallId: string): string =>
+    subagentLaunchSidechainIds.get(launchToolCallId) ?? parentLaunchSidechainId(turnId, launchToolCallId) ?? launchToolCallId;
+  const resolveSubagentSidechainId = (
+    turnId: string, toolCallId: string, toolName: string, input: JsonValue | undefined, launchToolCallId?: string,
+  ): string | null => {
+    if (launchToolCallId) return resolveLaunchSidechainId(turnId, launchToolCallId);
     if (!attributeSubagentToolCall) return null;
     let attribution: ReturnType<typeof attributeSubagentToolCall> = null;
     try {
@@ -834,7 +843,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
     if (!attribution) return null;
     const launch = attribution.launchToolCallId;
-    return launch ? subagentLaunchSidechainIds.get(launch) ?? launch : attribution.subagentId;
+    return launch ? resolveLaunchSidechainId(turnId, launch) : attribution.subagentId;
   };
   let pendingTransportTermination: AcpTransportTermination | null = null;
   let providerSessionId: string | null = null;
@@ -1029,7 +1038,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (!turnId) return;
       if (message.callLocalId) emittedToolCalls.delete(message.callLocalId);
       const toolName = origin?.toolName ?? message.toolName ?? '';
-      const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(message.callId, toolName, undefined);
+      const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(turnId, message.callId, toolName, undefined);
       if (subagentSidechainId) {
         publish({
           kind: 'tool-result',
@@ -1041,9 +1050,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }, message);
         return;
       }
-      const sidechainId = dependencies.sidechainSession && 'sessionId' in request
-        && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }))
-        ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId }).callLocalId
+      const sidechainId = isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }))
+        ? parentLaunchSidechainId(turnId, message.callId)
         : null;
       publish({
         kind: 'tool-result',
@@ -1115,12 +1123,22 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
         return;
       }
+      case 'native-subagent-chunk':
+        publish({
+          kind: 'message-delta',
+          turnId,
+          channel: message.channel,
+          text: message.text,
+          sidechainId: resolveLaunchSidechainId(turnId, message.launchToolCallId),
+        }, message);
+        return;
       case 'tool-call': {
         const input = AgentRuntimeJsonValueV1Schema.safeParse(message.args);
         const subagent = message.nativeSubagent;
-        const subagentSidechainId = subagent?.kind === 'childTool'
-          ? subagentLaunchSidechainIds.get(subagent.launchToolCallId) ?? null
-          : resolveSubagentSidechainId(message.callId, message.toolName, input.success ? input.data : undefined);
+        const subagentSidechainId = resolveSubagentSidechainId(
+          turnId, message.callId, message.toolName, input.success ? input.data : undefined,
+          subagent?.kind === 'childTool' ? subagent.launchToolCallId : undefined,
+        );
         if (!subagentSidechainId) {
           turn.assistantSegmentText = '';
           turn.lastModelOutputText = '';
@@ -1138,9 +1156,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             return;
           }
           const isSubagentLaunch = isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
-          const sidechainId = dependencies.sidechainSession && 'sessionId' in request && isSubagentLaunch
-            ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId }).callLocalId
-            : null;
+          const sidechainId = isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
           if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
             subagentLaunchSidechainIds.set(message.callId, sidechainId ?? message.callId);
           }
@@ -1557,7 +1573,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const dispatchBackendMessage = (message: ProjectedBackendMessage): void => {
     const replay = getHolderReplayRecord(message);
-    const durable = message.type === 'model-output' || message.type === 'tool-call'
+    const durable = message.type === 'model-output' || message.type === 'native-subagent-chunk' || message.type === 'tool-call'
       || message.type === 'tool-result' || message.type === 'fs-edit'
       || (message.type === 'event' && message.name === 'thinking');
     if (durable && replay) pendingHolderMessageProjections.set(message, replay.beginEffect());
@@ -1884,6 +1900,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             }) as SessionModel | null
           ),
         }
+      : {}),
+    ...(!executionRunRequest && options.definition?.sessionUpdates?.readMessageLaunchToolCallId
+      ? { readMessageLaunchToolCallId: options.definition.sessionUpdates.readMessageLaunchToolCallId }
       : {}),
     ...(awaitableAdapter.resolveToolName ? { resolveToolNameAwaitable: awaitableAdapter.resolveToolName } : {}),
     ...(toolUpdatePolicy || awaitableAdapter.sanitizeToolUpdate || awaitableAdapter.resolveToolName || options.definition?.sessionUpdates

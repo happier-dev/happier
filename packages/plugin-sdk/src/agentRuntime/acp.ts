@@ -317,6 +317,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>): PluginDiagnosticData | null;
     /** Translate an Agent extension to ACP v1; null leaves an unknown reason unclassified. */
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
+    /** Extract an ACP message chunk's vendor-native launch ID, if any. */
+    readMessageLaunchToolCallId?(update: unknown): string | null;
     project(update: JsonValue): Readonly<{
       toolMetadata?: Readonly<{
         internal?: boolean;

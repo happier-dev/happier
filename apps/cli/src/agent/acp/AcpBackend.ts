@@ -431,6 +431,8 @@ export interface AcpBackendOptions {
     input: Parameters<AcpSetModelResponseProjector>[0],
   ) => Promise<SessionModel | null>;
 
+  readMessageLaunchToolCallId?: (update: unknown) => string | null;
+
   /** Private child-host seam that awaits provider-owned tool projection before canonical handling. */
   prepareToolUpdate?: (
     update: SessionUpdate,
@@ -2220,6 +2222,9 @@ export class AcpBackend implements CatalogAcpBackend {
       onAssistantMessageObserved: () => {
         this.sawAssistantMessageSincePrompt = true;
       },
+      ...(this.options.readMessageLaunchToolCallId
+        ? { readMessageLaunchToolCallId: this.options.readMessageLaunchToolCallId }
+        : {}),
       ...(this.options.prepareToolUpdate
         ? { prepareToolUpdate: this.options.prepareToolUpdate }
         : {}),
