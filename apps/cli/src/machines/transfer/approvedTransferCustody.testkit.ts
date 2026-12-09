@@ -328,7 +328,24 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   const list = async (requester: boolean | string = true) => ActionOperationListV1ResponseSchema.parse(await machine.invokeLocalMachineAction(
     ACTION_OPERATION_RPC_METHODS_V2.list, {}, requester ? { rpcContext: typeof requester === 'string'
       ? { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: requester } } : context } : undefined));
-  return { directory, lifecycle, invoke, invokeUiConfirmed, readUiConfirmations: () => uiConfirmations, approvalCreated, list,
+  const invokeMountedDownload = async (pluginId: string, localId: string, viewId: string, input: unknown) => {
+    const occurrenceId = provider?.registry.readPluginOccurrenceId?.(pluginId);
+    if (!occurrenceId) throw new Error('Expected the mounted download occurrence');
+    const sourceCustody = provider?.registry.readPluginSourceCustody?.(pluginId);
+    const materializationRef = provider?.registry.resolveCurrentPluginMaterializationRef?.(pluginId);
+    return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse(await machine.invokeLocalMachineAction(
+      RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
+      DaemonPluginStructuredMessageActionExecuteRequestSchema.parse({
+        machineId: 'machine', requestId: 'mounted-csv-download', executionSurface: 'ui',
+        qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId, localId }),
+        expectedContributorOccurrenceId: occurrenceId, input, presentUserIntent: 'confirmed',
+        invocation: { kind: 'mountedPluginSurface', mountedBinding: {
+          pluginId, contributionLocalId: viewId, occurrenceId, sourceCustody, materializationRef,
+        } },
+      }), { rpcContext: { ...context, signal: cancellation.signal, callerAuthority: 'present_user' },
+        localActionContext: { surface: 'ui', authority: 'present_user' } }));
+  };
+  return { directory, lifecycle, invoke, invokeUiConfirmed, invokeMountedDownload, readUiConfirmations: () => uiConfirmations, approvalCreated, list,
     readActionPhaseDiagnostics: () => localFileWarnings.mock.calls
       .filter(([message]) => message === '[external-action-phase]').map(([, diagnostic]) => diagnostic),
     readProviderActivationFacts: () => provider?.registry.targetActivationFacts ?? [],

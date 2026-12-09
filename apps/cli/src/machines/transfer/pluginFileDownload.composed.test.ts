@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { createDatabaseActions } from '../../../../../packages/plugins/database-workbench/src/actions';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
@@ -28,6 +33,51 @@ import * as exports from './prepareWorkspaceFileExport';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('admitted plugin file download', () => {
+  it('delivers the exact CSV from a mounted Workbench Save confirmation to its requester', async () => {
+    const id = 'happier.database';
+    const localId = databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1);
+    const workbench = definePlugin({ id, version: '1.0.0', actions: { [localId]: createDatabaseActions({})[localId]! } });
+    const fixture = await setupApprovedTransfer(false, false, false, {
+      manifest: createPluginManifestV2Fixture({ id, contributes: {
+        actions: workbench.manifest.contributes.actions,
+        ui: {
+          renderers: [{ id: 'database-page', kind: 'declarative', root: { kind: 'text', text: 'Database' } }],
+          views: [{ id: 'workbench', container: 'appPage', target: { kind: 'app' }, renderer: 'database-page' }],
+        },
+      } }),
+      files: { 'daemon.mjs': 'export function activate() {}' },
+      instantiateCommittedModule: () => workbench,
+    });
+    try {
+      const csv = 'name\r\n"Élodie,""東京"""';
+      const receivedPath = join(fixture.directory, 'database-rows.csv');
+      const response = await fixture.invokeMountedDownload(id, localId, 'workbench', {
+        format: 'csv', destination: { destinationId: 'browser-receiver' },
+        result: {
+          columns: [{ name: 'name', nativeType: 'text', semanticType: 'text' }],
+          rows: [{ cells: [{ type: 'text', value: 'Élodie,"東京"' }] }],
+          completeness: { complete: false, reason: 'page' },
+        },
+      });
+      if (!response.ok) throw new Error(response.code);
+      const receipt = FilesystemDownloadOutputSchema.parse(response.result);
+      expect(receipt.status, JSON.stringify(receipt)).toBe('accepted');
+      if (!receipt.success || receipt.status !== 'accepted') throw new Error('Expected a browser transfer receipt');
+      expect(receipt.destinationId).toBe('browser-receiver');
+      expect((await fixture.list()).items).toMatchObject([{ operationId: receipt.operationId, state: 'running' }]);
+      expect((await fixture.list('alice')).items).toEqual([]);
+      const receiver = createPreparedFilesystemTransferClient({
+        executeAction: async () => ({ ok: true, result: receipt }),
+        openMachineTunnel: async () => ({ localPort: await fixture.lifecycle.ensureListening(), observedPath: 'direct', close: async () => {} }),
+      });
+      expect(await receiver.download({ targetMachineId: 'machine', rootPath: fixture.directory, path: 'selected-rows', asZip: false,
+        destinationId: 'browser-receiver', destinationPath: receivedPath })).toMatchObject({ success: true, status: 'completed' });
+      expect(await readFile(receivedPath, 'utf8')).toBe(csv);
+      expect(await fixture.read(receipt.operationId)).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
+      expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
+    } finally { await fixture.close(); }
+  });
+
   it('runs the registered release download through native approval and operation acceptance until receiver ACK', async () => {
     const localId = 'github/releases/asset-download';
     const bytes = new Uint8Array([0, 255, 137, 80, 78, 71, 0]);

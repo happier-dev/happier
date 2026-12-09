@@ -2341,7 +2341,7 @@ export class ApiMachineClient {
                 observePluginExecution: this.actionOperationRuntime.observePluginExecution,
                 createFileDownloadPublisher: context => this.createFileDownloadPublisher(this.machineRuntimeServerId,
                     buildActionExecutorContextForRpc({ ...context, serverId: this.machineRuntimeServerId,
-                        externalActionTarget: { kind: 'machine', machineId: this.machine.id } })),
+                        externalActionTarget: { kind: 'machine', machineId: this.machine.id } }), context),
                 resolveServerFeaturesSnapshot: () => this.readObservedServerFeaturesSnapshot(
                     () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
                 resolvePluginProjectionExecutionOriginContext: async () =>
@@ -3283,16 +3283,25 @@ export class ApiMachineClient {
     }
 
     /** Private byte effect of an admitted provider Action, not a nested filesystem Action. */
-    createFileDownloadPublisher(serverId: string, context: RpcActionExecutorContext): NonNullable<RpcActionExecutorContext['prepareFileDownload']> {
+    createFileDownloadPublisher(serverId: string, context: RpcActionExecutorContext,
+        structuredIngress?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'>,
+    ): NonNullable<RpcActionExecutorContext['prepareFileDownload']> {
         return async (input, options) => {
             const lifecycle = this.lifecycleDependencies.directPeerServerLifecycle;
             const owner = this.externalActionIngressOwner;
             const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
-            const requesterAccountId = requester?.authorization.binding.accountId;
+            // Mounted Action RPCs already carry the Home-admitted requester.
+            // Signed Action ingress continues to use its opened Account context.
+            const machineAdmission = !context.externalActionExecutionAuthorization && !structuredIngress?.callerInputAuthorization
+                && structuredIngress?.machineAdmission?.machineId === this.machine.id
+                ? structuredIngress.machineAdmission : undefined;
+            const requesterAccountId = requester?.authorization.binding.accountId ?? machineAdmission?.actorAccountId;
+            const isRequesterCurrent = requester ? () => requester.isCurrent()
+                : machineAdmission ? structuredIngress?.verifyMachineAdmissionCurrent : undefined;
             const target = context.externalActionTarget;
             const acceptance = options.operationAcceptance;
             const ownerUpdate = options.operationOwnerUpdate;
-            if (!lifecycle || !owner || !requester || !requesterAccountId || !acceptance || !ownerUpdate || target?.kind !== 'machine' || target.machineId !== this.machine.id) {
+            if (!lifecycle || !owner || !isRequesterCurrent || !requesterAccountId || !acceptance || !ownerUpdate || target?.kind !== 'machine' || target.machineId !== this.machine.id) {
                 return { success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required', error: 'File download custody is unavailable.' };
             }
             const recordOutcome = (outcome: import('@happier-dev/protocol/actions/filesystemActionFamily').FileDownloadResultV1) => {
@@ -3301,7 +3310,7 @@ export class ApiMachineClient {
                         : outcome.status === 'unknown' ? 'indeterminate' : outcome.errorCode ?? 'filesystem_transfer_failed', error: outcome.error } });
                 return outcome;
             };
-            const release = requester.retain();
+            const release = requester?.retain();
             // The RPC receipt caller can end after early acceptance. Per-read
             // authority follows the retained requester and occurrence instead;
             // options.signal still carries the actual operation cancellation.
@@ -3310,9 +3319,9 @@ export class ApiMachineClient {
             const receipt = await prepareAcquiredFileDownload({ lifecycle, input, requesterAccountId,
                 sourceId, operationId: acceptance.operationId,
                 retirementSignal: options.retirementSignal, ...(options.signal ? { signal: options.signal } : {}),
-                onDispose: release, assertCurrentAuthority: async () => {
+                ...(release ? { onDispose: release } : {}), assertCurrentAuthority: async () => {
                     if (!options.isOccurrenceCurrent() || this.externalActionIngressOwner !== owner || this.projectionSchedulingClosed
-                        || !await requester.isCurrent()
+                        || !await isRequesterCurrent()
                         || !await this.isNativeWorkspaceHomeCurrent(serverId, retainedContext)) {
                         throw new Error('File download authority is no longer current');
                     }
