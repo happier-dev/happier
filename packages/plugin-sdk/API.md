@@ -4158,6 +4158,7 @@
 | `./sessions/file-stores` | `hashFileBoundaryWitness` | value | daemon |
 | `./sessions/file-stores` | `hashOrderedChatRecordPrefix` | value | daemon |
 | `./sessions/file-stores` | `isBareSessionFileId` | value | daemon |
+| `./sessions/file-stores` | `isOrderedChatSnapshotTailCurrent` | value | daemon |
 | `./sessions/file-stores` | `isPiV3SessionFileRecord` | value | daemon |
 | `./sessions/file-stores` | `isPiV3SessionJsonValue` | value | daemon |
 | `./sessions/file-stores` | `listSessionFileStoreRoots` | value | daemon |

@@ -4,7 +4,7 @@ import type {
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsResult,
   AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { hashOrderedChatRecordPrefix, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import {
@@ -15,6 +15,7 @@ import {
 
 type StoreCursor = Readonly<{
   v: 1; kind: 'cursorCliStore'; homeDir: string; id: string; position: number; prefix: string; signature: string;
+  atEnd?: boolean;
   storePath?: string; origin?: CursorCliStoreConversation['origin']; metadataPath?: string;
 }>;
 
@@ -25,7 +26,8 @@ function decode(raw: string | undefined | null): StoreCursor | null {
     const data: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString());
     if (!isRecord(data) || data.v !== 1 || data.kind !== 'cursorCliStore' || typeof data.homeDir !== 'string' || typeof data.id !== 'string'
       || typeof data.position !== 'number' || !Number.isSafeInteger(data.position) || data.position < 0
-      || typeof data.prefix !== 'string' || typeof data.signature !== 'string') return null;
+      || typeof data.prefix !== 'string' || typeof data.signature !== 'string'
+      || (data.atEnd !== undefined && typeof data.atEnd !== 'boolean')) return null;
     if (data.storePath !== undefined && (typeof data.storePath !== 'string' || !data.storePath)) return null;
     if (data.origin !== undefined && data.origin !== 'chat' && data.origin !== 'acp') return null;
     if (data.metadataPath !== undefined && (typeof data.metadataPath !== 'string' || !data.metadataPath)) return null;
@@ -103,6 +105,7 @@ export async function pageCursorCliStoreTranscript(
         position,
         prefix: hashOrderedChatRecordPrefix(messageIds, position),
         signature,
+        atEnd: position === total,
         storePath: canonicalStorePath,
         origin: store.origin,
         metadataPath: store.metadataPath,
@@ -135,8 +138,7 @@ export async function readAfterCursorCliStoreTranscript(
   const store = await resolveCursorCliStoreFromCursor(homeDir, previous, request.signal);
   if (!store) return done({ outcome: 'source_unavailable' as const });
   const signature = await readCursorCliStoreSignature(store);
-  // No committed write reached the database or its WAL since this cursor.
-  if (signature === previous.signature) return done({ outcome: 'already_current' as const });
+  if (isOrderedChatSnapshotTailCurrent(previous.signature, signature, previous.atEnd)) return done({ outcome: 'already_current' as const });
   // The page re-verifies the delivered prefix; a changed prefix is a replacement.
   const page = await pageCursorCliStoreTranscript(homeDir, { ...request, direction: 'newer' } as AgentExternalSessionsPageTranscriptRequest, store);
   if (!page.ok) return page.code === 'source_invalid' ? done({ outcome: 'source_replaced' as const }) : page;

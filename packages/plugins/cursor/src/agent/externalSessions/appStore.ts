@@ -12,7 +12,7 @@ import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, verifyOrderedChatRecordPrefix } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { decodeCursorCliMessage, readCursorSqliteStoreSignature, type CursorConversationSource } from './cliStore.js';
 
@@ -286,12 +286,13 @@ function decodeBubble(row: unknown, bubbleId: string, fallbackMs: number): Reado
   return { items, partial };
 }
 
-type StoreCursor = Readonly<{ v: 1; kind: 'cursorAppStore'; dataDir: string; id: string; position: number; prefix: string; signature: string }>;
+type StoreCursor = Readonly<{ v: 1; kind: 'cursorAppStore'; dataDir: string; id: string; position: number; prefix: string; signature: string; atEnd?: boolean }>;
 function decodeStoreCursor(raw: string | undefined | null): StoreCursor | null {
   const data = decodeJson(raw);
   if (!data || data.v !== 1 || data.kind !== 'cursorAppStore' || typeof data.dataDir !== 'string' || typeof data.id !== 'string'
     || typeof data.position !== 'number' || !Number.isSafeInteger(data.position) || data.position < 0
-    || typeof data.prefix !== 'string' || typeof data.signature !== 'string') return null;
+    || typeof data.prefix !== 'string' || typeof data.signature !== 'string'
+    || (data.atEnd !== undefined && typeof data.atEnd !== 'boolean')) return null;
   return data as unknown as StoreCursor;
 }
 export function resolveCursorAppConversation(store: CursorAppStore, id: string): boolean {
@@ -316,7 +317,7 @@ export async function pageCursorAppTranscript(store: CursorAppStore, request: Ag
       if (previous && !verifyOrderedChatRecordPrefix(bubbleIds, previous, total)) return { ok: false, code: 'source_invalid' } as const;
       const bubble = db.prepare(BUBBLE_FIELDS);
       const cursor = (position: number) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
-        position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature } satisfies StoreCursor);
+        position, prefix: hashOrderedChatRecordPrefix(bubbleIds, position), signature, atEnd: position === total } satisfies StoreCursor);
       return pageOrderedChatRecords({
         request,
         total,
@@ -343,8 +344,7 @@ export async function readAfterCursorAppTranscript(
   const previous = decodeStoreCursor(request.cursor);
   if (!previous || previous.dataDir !== store.dataDir || previous.id !== request.remoteSessionId) return done({ outcome: 'gap_or_cursor_expired' as const });
   if (!await storeExists(store)) return done({ outcome: 'source_unavailable' as const });
-  // No committed app write reached the database or its WAL since this cursor.
-  if (await readCursorSqliteStoreSignature(store.dbPath) === previous.signature) return done({ outcome: 'already_current' as const });
+  if (isOrderedChatSnapshotTailCurrent(previous.signature, await readCursorSqliteStoreSignature(store.dbPath), previous.atEnd)) return done({ outcome: 'already_current' as const });
   const page = await pageCursorAppTranscript(store, { ...request, direction: 'newer' } as AgentExternalSessionsPageTranscriptRequest);
   if (!page.ok) return page.code === 'source_invalid' ? done({ outcome: 'source_replaced' as const })
     : page.code === 'candidate_not_found' ? done({ outcome: 'source_unavailable' as const }) : page;

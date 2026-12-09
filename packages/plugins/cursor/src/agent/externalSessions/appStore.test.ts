@@ -111,6 +111,32 @@ describe('Cursor app state.vscdb conversations', () => {
       .toMatchObject({ ok: false, code: 'format_unsupported', retryable: false, message: 'cursor_app_store_format_unsupported' });
   });
 
+  it('drains a paginated append from the same committed native snapshot', async () => {
+    const directory = await app();
+    const bubbles = cursorAppSampleBubbles();
+    const store = await writeCursorAppStore(directory.dataDir, { keepOpen: true,
+      conversations: [{ id: 'continued', bubbles }] });
+    try {
+      const request = { ...directory.base, remoteSessionId: 'continued', maxItems: 1 };
+      const before = value(await contribution.pageTranscript({ ...request, direction: 'older' }));
+      store.putConversation({ id: 'continued', bubbles: [...bubbles,
+        { id: 'append-request', type: 1, text: 'request' },
+        { id: 'append-reply', type: 2, text: 'reply' }] });
+      const first = value(await contribution.readAfterTranscript({ ...request, cursor: before.tailCursor! }));
+      expect(first).toMatchObject({ outcome: 'advanced', hasMore: true, items: [{ id: 'cursor:app:append-request' }] });
+      if (first.outcome !== 'advanced') throw new Error('Expected first native delta page');
+      const next = value(await contribution.readAfterTranscript({ ...request, cursor: first.nextCursor }));
+      expect(next).toMatchObject({ outcome: 'advanced', hasMore: false, items: [{ id: 'cursor:app:append-reply' }] });
+      if (next.outcome !== 'advanced') throw new Error('Expected second native delta page');
+      const predecessor = JSON.parse(Buffer.from(first.nextCursor, 'base64url').toString('utf8'));
+      delete predecessor.atEnd;
+      const predecessorCursor = Buffer.from(JSON.stringify(predecessor)).toString('base64url');
+      expect(value(await contribution.readAfterTranscript({ ...request, cursor: predecessorCursor }))).toEqual(next);
+      expect(value(await contribution.readAfterTranscript({ ...request, cursor: next.nextCursor })))
+        .toEqual({ outcome: 'already_current' });
+    } finally { store.db.close(); }
+  });
+
   it('watches the database and its WAL, links with the app source label, and resolves each platform data root', async () => {
     const a = await app();
     const store = await writeCursorAppStore(a.dataDir, { conversations: [{ id: 'c-1', name: 'App title', bubbles: cursorAppSampleBubbles() }] });

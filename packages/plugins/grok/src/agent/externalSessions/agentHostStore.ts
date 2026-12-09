@@ -5,6 +5,7 @@ import {
   createOrderedChatBlobIndex,
   hashOrderedChatRecordPrefix,
   OrderedChatBlobFormatError,
+  isOrderedChatSnapshotTailCurrent,
   pageOrderedChatRecords,
   projectOrderedChatBlobMessage,
   verifyOrderedChatRecordPrefix,
@@ -211,7 +212,7 @@ export async function readAfterGrokHostTranscript(
     const [summary, database] = await Promise.all([readGrokHostSummary(session), resolveDatabase(session)]);
     if (prior.identity !== database.identity) return { outcome: 'source_replaced' };
     // A native root addresses an immutable list, even after a title-only edit.
-    if (prior.atEnd && summary.rootBlobId === prior.rootBlobId) return { outcome: 'already_current' };
+    if (isOrderedChatSnapshotTailCurrent(prior.rootBlobId, summary.rootBlobId, prior.atEnd)) return { outcome: 'already_current' };
 
     const page = await pageHostSnapshot(root, session, summary, database, { ...request, direction: 'newer' }, prior);
     if (!page) return { outcome: 'gap_or_cursor_expired' };

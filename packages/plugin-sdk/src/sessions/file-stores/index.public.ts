@@ -55,6 +55,7 @@ export {
 export {
   createOrderedChatBlobIndex,
   hashOrderedChatRecordPrefix,
+  isOrderedChatSnapshotTailCurrent,
   OrderedChatBlobFormatError,
   pageOrderedChatRecords,
   projectOrderedChatBlobMessage,

@@ -89,6 +89,29 @@ describe('Cursor CLI store.db conversations', () => {
       .toMatchObject({ ok: false, code: 'format_unsupported', retryable: false, message: 'cursor_cli_store_format_unsupported' });
   });
 
+  it('drains a paginated append from the same committed native snapshot', async () => {
+    const directory = await home();
+    const store = await writeCursorCliStore(join(directory.homeDir, 'acp-sessions', 'continued'), { id: 'continued', keepOpen: true });
+    try {
+      const request = { ...directory.base, remoteSessionId: 'continued', maxItems: 1 };
+      const before = value(await contribution.pageTranscript({ ...request, direction: 'older' }));
+      store.setMessages([...cursorCliSampleMessages(),
+        { role: 'user', content: 'request' }, { role: 'assistant', content: 'reply' }]);
+      const first = value(await contribution.readAfterTranscript({ ...request, cursor: before.tailCursor! }));
+      expect(first).toMatchObject({ outcome: 'advanced', hasMore: true, items: [{ messageRole: 'user' }] });
+      if (first.outcome !== 'advanced') throw new Error('Expected first native delta page');
+      const next = value(await contribution.readAfterTranscript({ ...request, cursor: first.nextCursor }));
+      expect(next).toMatchObject({ outcome: 'advanced', hasMore: false, items: [{ messageRole: 'agent' }] });
+      if (next.outcome !== 'advanced') throw new Error('Expected second native delta page');
+      const predecessor = JSON.parse(Buffer.from(first.nextCursor, 'base64url').toString('utf8'));
+      delete predecessor.atEnd;
+      const predecessorCursor = Buffer.from(JSON.stringify(predecessor)).toString('base64url');
+      expect(value(await contribution.readAfterTranscript({ ...request, cursor: predecessorCursor }))).toEqual(next);
+      expect(value(await contribution.readAfterTranscript({ ...request, cursor: next.nextCursor })))
+        .toEqual({ outcome: 'already_current' });
+    } finally { store.db.close(); }
+  });
+
   it('watches each store database and its WAL for follow', async () => {
     const h = await home();
     const store = await writeCursorCliStore(join(h.homeDir, 'acp-sessions', 'acp-1'), { id: 'acp-1' });

@@ -64,6 +64,13 @@ export function createOrderedChatBlobIndex(readBlob: (id: string) => Uint8Array,
 /** Fingerprint an ordered prefix of stable native chat record IDs. */
 export const hashOrderedChatRecordPrefix = (ids: readonly string[], end: number) => createHash('sha256').update(ids.slice(0, end).join(',')).digest('base64url');
 
+/** An unchanged native snapshot only proves idleness after its full tail was delivered. */
+export function isOrderedChatSnapshotTailCurrent(
+  previousSnapshot: string, currentSnapshot: string, atEnd: boolean | undefined,
+): boolean {
+  return atEnd === true && previousSnapshot === currentSnapshot;
+}
+
 export function verifyOrderedChatRecordPrefix(
   ids: readonly string[], cursor: Readonly<{ position: number; prefix: string }>, settled = ids.length,
 ): boolean {
