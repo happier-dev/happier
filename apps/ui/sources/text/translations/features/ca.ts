@@ -4795,7 +4795,10 @@ const committedMessageActionTranslations = { "ca": {
             "moreReactions": "Més reaccions",
             "reactionsAll": "Totes",
             "removeOwnReaction": "Prem la teva reacció per treure-la",
-            "reactionFailed": "No s’ha pogut desar la reacció. Torna-ho a provar."
+            "reactionFailed": "No s’ha pogut desar la reacció. Torna-ho a provar.",
+            "reactionWakeDeliveryUnknown": "S’ha eliminat la reacció, però pot ser que l’agent ja l’hagi rebuda.",
+            "reacted": ({ emoji }: { emoji: string }) => `Has reaccionat amb ${emoji}`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `Has reaccionat amb ${emoji} a «${quote}»`,
         }
     } };
 

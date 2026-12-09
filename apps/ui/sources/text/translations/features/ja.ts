@@ -4753,7 +4753,10 @@ const committedMessageActionTranslations = { "ja": {
             "moreReactions": "ほかのリアクション",
             "reactionsAll": "すべて",
             "removeOwnReaction": "自分のリアクションを押すと取り消せます",
-            "reactionFailed": "リアクションを保存できませんでした。もう一度お試しください。"
+            "reactionFailed": "リアクションを保存できませんでした。もう一度お試しください。",
+            "reactionWakeDeliveryUnknown": "リアクションは削除されましたが、エージェントがすでに受信している可能性があります。",
+            "reacted": ({ emoji }: { emoji: string }) => `${emoji} でリアクションしました`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `「${quote}」に ${emoji} でリアクションしました`,
         }
     } };
 

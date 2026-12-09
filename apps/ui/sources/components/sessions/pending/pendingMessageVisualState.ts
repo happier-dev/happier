@@ -12,6 +12,7 @@ import { resolveSessionStartFailureNotice } from '@/components/sessions/startFai
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
+import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 
 export type PendingMessageVisualStateKind =
@@ -139,10 +140,12 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const contentOpen = message.pendingDecryptFailure?.kind !== 'decrypt_failed' && message.pendingDecryption?.kind !== 'loading';
     const followInput = contentOpen ? readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput) : null;
     const hostOnboarding = contentOpen && isHostOnboardingInputMeta(message.rawRecord?.meta);
+    const reactionWake = contentOpen && readSessionReactionWakeMetaV1(message.rawRecord?.meta) !== null;
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
-        isHostInput: hostOnboarding || (contentOpen && (isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)
+        // A reaction wake is similarly presented as a compact event row rather than a user bubble.
+        isHostInput: hostOnboarding || reactionWake || (contentOpen && (isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)
             || readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null)),
         hostOnboarding,
         followInput,

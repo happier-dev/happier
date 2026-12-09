@@ -9,6 +9,7 @@ const GUEST_QUICK_REACTIONS: readonly string[] = ['👍', '❤️', '🎉', '�
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
     comments_disabled: 'The owner turned off new comments on this link.',
+    rate_limited: 'Too many requests. Wait a moment and try again.',
     unavailable: 'This link is no longer available.',
     network_error: 'Happier could not be reached. Try again.',
     invalid: 'That did not work. Try again.',

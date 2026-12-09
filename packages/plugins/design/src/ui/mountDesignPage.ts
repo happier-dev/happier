@@ -13,6 +13,7 @@ import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
+import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
 import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
@@ -130,8 +131,10 @@ export async function mountDesignPage(context: RenderContext) {
         }, watchOptions);
         return sub;
     };
+    const expressionHost = createDesignExpressionHost({ executeAction, binary, signal });
     const baseEditor = {
         executeAction, watchDiscussion, watchOperation, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        expressionHost,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
         selfAccountId: accountId, onStatus: (message: string) => {

@@ -5,6 +5,7 @@ import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@hap
 import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER, readPublicShareGuestSecret } from './publicShareReviewClient';
+import { decodeMarkdownTextQuoteAnchor, encodeMarkdownTextQuoteAnchor } from './markdownReviewAnchors';
 
 // One browser HTTP signature keeps URL admission typed (the network is the boundary under test).
 type BrowserFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -200,5 +201,57 @@ describe('public share guest review client', () => {
         });
         const removeBody = JSON.parse(String(fetch.mock.calls[2]![1]?.body));
         expect(removeBody).toEqual({ operation: 'remove', equalityToken: guestToken });
+    });
+
+    it('round-trips Markdown text_quote review anchors through E2EE sealing and opening', async () => {
+        const key = new Uint8Array(32).fill(5);
+        const review = {
+            commentMode: 'open' as const,
+            commentVisibility: 'everyone' as const,
+            sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: key, secret: fragmentSecret, randomBytes: (n) => new Uint8Array(n).fill(7) }),
+            email: { mode: 'hidden' as const },
+        };
+        const quote = { kind: 'text_quote' as const, exact: 'reversible', prefix: 'deployments ', suffix: ' and observable' };
+        const pin = encodeMarkdownTextQuoteAnchor(quote, { start: 12, end: 22, totalLength: 40 });
+        let savedContent: unknown = null;
+        const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+            if (init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as { content: { t: string; c?: string } };
+                expect(body.content.t).toBe('encrypted');
+                expect(body.content.c).not.toContain('reversible');
+                savedContent = body.content;
+                return Response.json({ comment: { id: 'c-md', mine: true, createdAt: 100, content: savedContent } });
+            }
+            return Response.json({ ...review, comments: [{ id: 'c-md', mine: true, createdAt: 100, content: savedContent }], nextBeforeSeq: null });
+        });
+        const reviews = client(review, fetch);
+        const posted = await reviews.post({ name: 'Sam', text: 'Check rollback timing.', pin });
+        expect(posted.ok).toBe(true);
+        const listed = await reviews.list();
+        expect(listed.ok).toBe(true);
+        if (!listed.ok) return;
+        const reopenedPin = listed.value.comments[0]!.opened!.pin;
+        expect(reopenedPin).toEqual(pin);
+        expect(decodeMarkdownTextQuoteAnchor(reopenedPin!)).toEqual(quote);
+    });
+
+    it('preserves typed rate_limited failures on HTTP 429 responses instead of collapsing to invalid', async () => {
+        const review = {
+            commentMode: 'open' as const,
+            commentVisibility: 'everyone' as const,
+            sealedDiscussionKey: null,
+            email: { mode: 'hidden' as const },
+        };
+        const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+            new Response(JSON.stringify({ error: 'rate_limited' }), {
+                status: 429,
+                headers: { 'content-type': 'application/json' },
+            }),
+        );
+        const reviews = client(review, fetch, false);
+        expect(await reviews.post({ name: 'Sam', text: 'Fast post' })).toEqual({
+            ok: false,
+            failure: 'rate_limited',
+        });
     });
 });

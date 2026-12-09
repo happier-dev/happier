@@ -4694,7 +4694,10 @@ const committedMessageActionTranslations = { "zh-Hant": {
             "moreReactions": "更多回應",
             "reactionsAll": "全部",
             "removeOwnReaction": "點按你的回應即可移除",
-            "reactionFailed": "無法儲存你的回應，請再試一次。"
+            "reactionFailed": "無法儲存你的回應，請再試一次。",
+            "reactionWakeDeliveryUnknown": "你的回應已移除，但代理程式可能已經收到。",
+            "reacted": ({ emoji }: { emoji: string }) => `你回應了 ${emoji}`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `你對「${quote}」回應了 ${emoji}`,
         }
     } };
 

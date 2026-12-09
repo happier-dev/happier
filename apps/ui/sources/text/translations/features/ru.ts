@@ -4821,7 +4821,10 @@ const committedMessageActionTranslations = { "ru": {
             "moreReactions": "Другие реакции",
             "reactionsAll": "Все",
             "removeOwnReaction": "Нажмите свою реакцию, чтобы убрать её",
-            "reactionFailed": "Не удалось сохранить реакцию. Попробуйте ещё раз."
+            "reactionFailed": "Не удалось сохранить реакцию. Попробуйте ещё раз.",
+            "reactionWakeDeliveryUnknown": "Ваша реакция удалена, но агент мог уже получить её.",
+            "reacted": ({ emoji }: { emoji: string }) => `Вы отреагировали ${emoji}`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `Вы отреагировали ${emoji} на «${quote}»`,
         }
     } };
 

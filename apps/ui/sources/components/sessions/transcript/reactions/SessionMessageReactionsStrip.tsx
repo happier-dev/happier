@@ -5,6 +5,8 @@ import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reacti
 import { SESSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { storage } from '@/sync/domains/state/storage';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import {
     reactToSessionMessageOnHome,
@@ -64,11 +66,21 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     // The actor, Session key and write all come from this Home's captured authority, never the focused Home.
     const mutate = React.useCallback(async (change: MessageReactionChange) => {
         if (!homeServerId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+        const loadedSession = selectHomeQualifiedSession(
+            storage.getState(),
+            sessionId,
+            homeServerId,
+            getAppliedActiveServerSnapshot().serverId,
+        );
+        const encryptionMode = loadedSession?.encryptionMode === 'plain' || loadedSession?.encryptionMode === 'e2ee'
+            ? loadedSession.encryptionMode
+            : undefined;
         return reactToSessionMessageOnHome({
             home: { serverId: homeServerId, ...(viewerAccountId ? { accountId: viewerAccountId } : {}) },
             sessionId,
             messageId,
             change,
+            ...(encryptionMode ? { encryptionMode } : {}),
             ...(quote ? { quote } : {}),
         });
     }, [homeServerId, messageId, quote, sessionId, viewerAccountId]);

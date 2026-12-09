@@ -235,6 +235,8 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
     sessionId: string;
     messageId: string;
     change: MessageReactionChangeV1;
+    /** Already-admitted Session encryption mode from the loaded Session context, avoiding a redundant pre-action read. */
+    encryptionMode?: 'plain' | 'e2ee';
     quote?: string;
     signal?: AbortSignal;
 }>): Promise<SessionMessageReactionMutationOutcome> {
@@ -247,16 +249,25 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
             activeRequest: async () => { throw new Error('Session reactions require captured Account authority'); },
             ...(signal ? { signal } : {}),
         }, async (authority) => {
-            const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
-                ...(signal ? { signal } : {}) });
-            const encryptionMode = session.encryptionMode;
+            let encryptionMode = input.encryptionMode;
+            let encryption = encryptionMode === 'e2ee'
+                ? authority.context.encryption?.getSessionEncryption(sessionId) ?? null
+                : null;
+            if (encryptionMode === undefined || (encryptionMode === 'e2ee' && !encryption)) {
+                const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+                    ...(signal ? { signal } : {}) });
+                encryptionMode = session.encryptionMode;
+                encryption = encryptionMode === 'e2ee'
+                    ? authority.context.encryption?.getSessionEncryption(sessionId) ?? null
+                    : null;
+            }
             if (encryptionMode !== 'plain' && encryptionMode !== 'e2ee') return { kind: 'failed', errorCode: 'session_content_unavailable' };
             return mutateSessionMessageReaction({
                 sessionId,
                 messageId,
                 actorId: authority.scope.accountId,
                 encryptionMode,
-                encryption: encryptionMode === 'e2ee' ? authority.context.encryption?.getSessionEncryption(sessionId) ?? null : null,
+                encryption,
                 request: authority.request,
                 change,
                 ...(quote ? { quote } : {}),

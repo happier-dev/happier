@@ -100,6 +100,7 @@ export type DesignCommentExpressionHost = Readonly<{
         ref: Extract<DesignCommentExpression, { kind: 'linked_gif' }>,
     ) => Promise<Readonly<{ url: string; alt: string; attribution?: string }> | Readonly<{ unavailable: true }>>;
     availableExpressions?: readonly DesignCommentExpressionOption[];
+    loadAvailableExpressions?: () => Promise<readonly DesignCommentExpressionOption[]>;
     openExpressionPicker?: () => Promise<DesignCommentExpression | null>;
 }>;
 
@@ -291,6 +292,8 @@ export function DesignCommentPopover(props: {
     const [draft, setDraft] = useState('');
     const [pendingExpressions, setPendingExpressions] = useState<readonly DesignCommentExpression[]>([]);
     const [pickerOpen, setPickerOpen] = useState(false);
+    const [loadedExpressions, setLoadedExpressions] = useState<readonly DesignCommentExpressionOption[] | null>(null);
+    const [loadingExpressions, setLoadingExpressions] = useState(false);
     const hasContent = Boolean(draft.trim() || pendingExpressions.length > 0);
     const send = (ask: boolean) => {
         const text = draft.trim();
@@ -304,8 +307,11 @@ export function DesignCommentPopover(props: {
         setPendingExpressions([]);
         setPickerOpen(false);
     };
+    const pickerOptions = props.expressionHost?.availableExpressions ?? loadedExpressions ?? [];
     const canAttachExpression = Boolean(
-        props.expressionHost?.availableExpressions?.length || props.expressionHost?.openExpressionPicker,
+        props.expressionHost?.availableExpressions?.length
+        || props.expressionHost?.loadAvailableExpressions
+        || props.expressionHost?.openExpressionPicker,
     );
     const openPicker = () => {
         if (props.expressionHost?.openExpressionPicker) {
@@ -314,7 +320,15 @@ export function DesignCommentPopover(props: {
             });
             return;
         }
-        setPickerOpen((current) => !current);
+        const nextOpen = !pickerOpen;
+        setPickerOpen(nextOpen);
+        if (nextOpen && !props.expressionHost?.availableExpressions && props.expressionHost?.loadAvailableExpressions && loadedExpressions === null && !loadingExpressions) {
+            setLoadingExpressions(true);
+            void props.expressionHost.loadAvailableExpressions().then(
+                (items) => { setLoadedExpressions(items); setLoadingExpressions(false); },
+                () => { setLoadedExpressions([]); setLoadingExpressions(false); },
+            );
+        }
     };
     return (
         <div className={props.placement === 'sheet' ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={props.placement === 'sheet' ? 'group' : 'dialog'} aria-label={`Comments on ${props.where}`} style={props.style}>
@@ -360,9 +374,11 @@ export function DesignCommentPopover(props: {
                     ))}
                 </div>
             ) : null}
-            {pickerOpen && props.expressionHost?.availableExpressions?.length ? (
+            {pickerOpen && (pickerOptions.length > 0 || loadingExpressions) ? (
                 <div className="dce-expr-picker" role="listbox" aria-label="Expressions">
-                    {props.expressionHost.availableExpressions.map((option, index) => (
+                    {loadingExpressions && pickerOptions.length === 0 ? (
+                        <span className="dce-empty">Loading expressions…</span>
+                    ) : pickerOptions.map((option, index) => (
                         <button
                             key={index}
                             type="button"

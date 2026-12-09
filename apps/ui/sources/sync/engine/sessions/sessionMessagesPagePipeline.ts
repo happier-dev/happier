@@ -695,7 +695,7 @@ export async function runSessionMessagesPagePipeline(params: {
         throw new SessionMessagePageDecryptionError(params.sessionId);
     }
     params.onMessagesPage?.(data);
-    if (data.messages.some((message) => message.reactions && message.reactions.length > 0)) {
+    if (data.messages.length > 0) {
         const reactionEncryption = encryption && typeof (encryption as Partial<SessionReactionEncryption>).openMessageReaction === 'function'
             ? (encryption as unknown as SessionReactionEncryption)
             : null;

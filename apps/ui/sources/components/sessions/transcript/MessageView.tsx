@@ -23,6 +23,7 @@ import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsFor
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 import { presentsSettledPetImportApproval } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { readApprovalResultReceipt } from './references/approvalResultInput';
+import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
 import { ApprovalCheckRunLink, readDeclinedApprovalCheckRunId } from '@/components/approvals/ApprovalAutomaticChecks';
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
@@ -623,6 +624,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     props.message,
     props.messageDisplayCommon.debugInformationEnabled,
   ) === 'hidden') return null;
+  const reactionWake = props.message.kind === 'user-text' ? readSessionReactionWakeMetaV1(props.message.meta) : null;
   const isHostFollowInput = props.message.kind === 'user-text' && isHostAuthoredInputMeta(props.message.meta);
   // An exact correlated card already presents this source. Otherwise keep the
   // admitted source visible, even when historical acceptance is unknown.
@@ -633,7 +635,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     <View style={messageContentStyle} renderToHardwareTextureAndroid={true}>
         <RecoveredHistoryIndicator message={props.message} />
         {/* A relayed Discussion message is written by the host's Account; its Discussion names the origin. */}
-        {props.message.kind === 'user-text' && !isHostFollowInput && !readHostDiscussionInputMeta(props.message.meta) && (
+        {props.message.kind === 'user-text' && !isHostFollowInput && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
           <SessionMessageAccountByline
             messageId={props.message.id}
             actor={props.message.accountActor}
@@ -734,6 +736,9 @@ function RenderBlock(props: {
   const transcriptSource = useSessionTranscriptSource();
   switch (props.message.kind) {
     case 'user-text':
+      if (!props.returnedAnswer && readSessionReactionWakeMetaV1(props.message.meta) !== null) {
+        return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
+      }
       if (props.isHostFollowInput && !props.returnedAnswer) {
         if (isHostOnboardingInputMeta(props.message.meta)) {
           return <HostOnboardingNotice message={props.message} sessionId={props.sessionId} serverId={props.serverId}

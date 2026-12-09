@@ -38,6 +38,7 @@ export type MessageReactionMutateOutcome = Readonly<{
   kind: string;
   errorCode?: string;
   message?: string;
+  wakeStatus?: 'fact_only' | 'queued' | 'removed' | 'already_delivered' | 'delivery_unknown';
 }>;
 export type MessageReactionMutate = (
   change: MessageReactionChange,
@@ -116,6 +117,13 @@ export function useMessageReactionToggle(
         if (outcome.kind !== 'succeeded') {
           const notice = presentReactionFailureNotice(messageId, outcome);
           if (notice) publishPresentationNotice(notice);
+        } else if (outcome.wakeStatus === 'delivery_unknown') {
+          publishPresentationNotice({
+            key: `message-reaction-wake-unknown:${messageId}`,
+            severity: 'warning',
+            code: 'delivery_unknown',
+            message: t('committedMessageActions.reactionWakeDeliveryUnknown'),
+          });
         }
       } finally {
         setPending(null);

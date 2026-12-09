@@ -272,4 +272,25 @@ describe('reactToSessionMessageOnHome', () => {
     expect(homes.requestsFor(reactionsPath(session.id))).toEqual([]);
     expect(homes.requestsFor(`/v2/sessions/${session.id}`)).toEqual([]);
   });
+
+  it('skips the pre-action Session read when the already-admitted encryptionMode is supplied', async () => {
+    const serverId = await addFocusedPlainHome();
+    const sessionId = 'plain-loaded-session';
+    answerReactionWrite(serverId, sessionId, 'bob');
+
+    expect(
+      await reactToSessionMessageOnHome({
+        home: { serverId, accountId: 'bob' },
+        sessionId,
+        messageId: 'msg-1',
+        encryptionMode: 'plain',
+        change: { operation: 'add', reaction },
+      }),
+    ).toMatchObject({
+      kind: 'succeeded',
+      value: [{ actorId: 'bob', reaction }],
+    });
+    expect(homes.requestsFor(`/v2/sessions/${sessionId}`)).toEqual([]);
+    expect(homes.requestsFor(reactionsPath(sessionId))).toHaveLength(1);
+  });
 });

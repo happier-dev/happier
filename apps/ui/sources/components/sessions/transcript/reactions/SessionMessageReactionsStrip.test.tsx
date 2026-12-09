@@ -14,7 +14,12 @@ import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/d
 import {
     clearSessionMessageReactions,
     readSessionMessageReactions,
+    setSessionMessageReactions,
 } from '@/sync/api/session/sessionMessageReactions';
+import {
+    readPresentationNotices,
+    retirePresentationNotice,
+} from '@/components/sessions/presentation/presentationNotices';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,6 +89,7 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
 
     afterEach(() => {
         clearSessionMessageReactions();
+        retirePresentationNotice();
         standardCleanup();
     });
 
@@ -166,5 +172,47 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(writes()[1]!.input).toEqual({ operation: 'remove', equalityToken: token });
         expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);
         expect(openScreen.findByTestId('session-message-reactions:msg-1')).toBeNull();
+    });
+
+    it('surfaces a typed delivery_unknown warning notice when removal settles with wakeStatus delivery_unknown', async () => {
+        const { SessionMessageReactionsStrip } = await import('./SessionMessageReactionsStrip');
+        const serverId = await homes.addHome({ name: 'Focused', serverUrl: 'https://strip-unknown.test', accountId: 'alice', currentAccount: true });
+        const session = createSessionFixture({ id: 'sess-1', encryptionMode: 'plain' });
+        homes.answer(serverId, '/v2/sessions/sess-1', { body: createPlainSessionByIdResponseFixture(session) });
+        const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+        const token = deriveMessageReactionEqualityTokenV1(
+            { targetKind: 'session_message', targetId: 'msg-1', actorId: 'alice' },
+            reaction,
+            null,
+        );
+        setSessionMessageReactions('sess-1', 'msg-1', [{
+            targetKind: 'session_message',
+            targetId: 'msg-1',
+            actorId: 'alice',
+            equalityToken: token,
+            reaction,
+        }]);
+        homes.answer(serverId, REACTIONS_PATH, { body: { facts: [], wakeStatus: 'delivery_unknown' } });
+
+        const screen = await renderScreen(
+            <SessionMessageReactionsStrip sessionId="sess-1" serverId={serverId} messageId="msg-1" />,
+        );
+        const pill = screen.findByTestId('session-message-reactions:msg-1:pill:unicode:👍');
+        expect(pill).not.toBeNull();
+
+        await act(async () => {
+            await pill!.props.onPress();
+        });
+
+        expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);
+        expect(readPresentationNotices()).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    severity: 'warning',
+                    code: 'delivery_unknown',
+                    message: 'committedMessageActions.reactionWakeDeliveryUnknown',
+                }),
+            ]),
+        );
     });
 });

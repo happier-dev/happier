@@ -111,7 +111,6 @@ export async function loadPreviousLinkReviewHistory(input: Readonly<{
 }
 
 function toHistoricalReviewMessage(row: DiscussionOpenedMessageV1): HistoricalReviewMessageInput {
-    const raw = row as Readonly<Record<string, unknown>>;
     const content = row.content && 'parts' in row.content
         ? {
             parts: row.content.parts,
@@ -120,11 +119,7 @@ function toHistoricalReviewMessage(row: DiscussionOpenedMessageV1): HistoricalRe
                 : {}),
         }
         : null;
-    const replyTo = typeof raw.replyTo === 'string'
-        ? raw.replyTo
-        : typeof raw.parentMessageId === 'string'
-            ? raw.parentMessageId
-            : null;
+    const replyTo = row.replyTarget?.kind === 'message' ? row.replyTarget.messageId : null;
     return {
         id: row.id,
         createdAt: row.createdAt,
@@ -152,10 +147,25 @@ export async function loadDesignStudioPreviousLinkReviews(input: Readonly<{
         activeDiscussionIds: input.activeDiscussionIds,
         fetchHistory: input.fetchHistory,
         readDiscussion: async (discussionId) => {
-            const page = DiscussionReadResultV1Schema.parse(
-                await input.executeAction('discussion.read', { discussionId }, { signal: input.signal }),
-            );
-            return { messages: page.messages.map(toHistoricalReviewMessage) };
+            const messages: HistoricalReviewMessageInput[] = [];
+            let throughSeq: number | undefined;
+            let beforeSeq: number | undefined;
+            for (;;) {
+                const payload: Record<string, unknown> = { discussionId };
+                if (beforeSeq !== undefined) payload.beforeSeq = beforeSeq;
+                if (throughSeq !== undefined) payload.throughSeq = throughSeq;
+                const page = DiscussionReadResultV1Schema.parse(
+                    await input.executeAction('discussion.read', payload as JsonValue, { signal: input.signal }),
+                );
+                throughSeq ??= page.messageSeq;
+                messages.push(...page.messages.map(toHistoricalReviewMessage));
+                const oldest = page.messages[0]?.seq;
+                if (!page.hasMoreOlder || oldest === undefined || (beforeSeq !== undefined && oldest >= beforeSeq)) {
+                    break;
+                }
+                beforeSeq = oldest;
+            }
+            return { messages };
         },
         after: input.after,
         limit: input.limit,

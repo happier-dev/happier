@@ -4818,7 +4818,10 @@ const committedMessageActionTranslations = { "pl": {
             "moreReactions": "Więcej reakcji",
             "reactionsAll": "Wszystkie",
             "removeOwnReaction": "Naciśnij swoją reakcję, aby ją usunąć",
-            "reactionFailed": "Nie udało się zapisać reakcji. Spróbuj ponownie."
+            "reactionFailed": "Nie udało się zapisać reakcji. Spróbuj ponownie.",
+            "reactionWakeDeliveryUnknown": "Twoja reakcja została usunięta, ale agent mógł ją już otrzymać.",
+            "reacted": ({ emoji }: { emoji: string }) => `Zareagowano: ${emoji}`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `Zareagowano ${emoji} na „${quote}”`,
         }
     } };
 

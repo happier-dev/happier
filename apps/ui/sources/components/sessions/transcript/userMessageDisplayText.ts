@@ -2,6 +2,7 @@ import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
@@ -25,6 +26,14 @@ export type PreparedTranscriptMessageBody = Readonly<{
     text: string | null;
     isVoiceAgentTurn: boolean;
 }>;
+
+function readSessionReactionWakeDisplayText(meta: unknown): string | null {
+    const reaction = readSessionReactionWakeMetaV1(meta);
+    if (!reaction) return null;
+    return reaction.quote
+        ? t('committedMessageActions.reactedToMessage', { emoji: reaction.emoji, quote: reaction.quote })
+        : t('committedMessageActions.reacted', { emoji: reaction.emoji });
+}
 
 function readHostOnboardingDisplayText(meta: unknown): string | null {
     const provenance = readSessionMessageProvenance(meta, 'stored');
@@ -52,6 +61,8 @@ export function prepareUserTextMessageBody(
         || readSessionMessageProvenance(message.meta, 'stored')?.kind === 'voice';
     const hostOnboarding = readHostOnboardingDisplayText(message.meta);
     if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
+    const reactionWake = readSessionReactionWakeDisplayText(message.meta);
+    if (reactionWake !== null) return { text: reactionWake, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.
     const approvalReceipt = readApprovalResultReceiptText(message);
     if (approvalReceipt !== null) return { text: approvalReceipt, isVoiceAgentTurn };
@@ -71,6 +82,8 @@ export function prepareUserTextMessageBody(
 export function readableMessageText(text: string, meta?: unknown): string {
     const hostOnboarding = readHostOnboardingDisplayText(meta);
     if (hostOnboarding !== null) return hostOnboarding;
+    const reactionWake = readSessionReactionWakeDisplayText(meta);
+    if (reactionWake !== null) return reactionWake;
     if (meta == null) return projectInlineReferenceLabelsV1(text);
     return readableMessageTextWithReferences(text, resolveMessageStructuredReferences({ text, meta }).inline);
 }

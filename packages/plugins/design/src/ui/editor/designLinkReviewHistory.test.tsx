@@ -229,4 +229,84 @@ describe('designLinkReviewHistory', () => {
         expect(mounted.container.textContent).toContain('Historical note from disc-rotated-1');
         await mounted.unmount();
     });
+
+    it('groups canonical replyTarget replies across multi-page discussion.read continuations', async () => {
+        const { loadDesignStudioPreviousLinkReviews } = await import('./designLinkReviewHistory.js');
+        const fetchHistory = vi.fn(async () => ({
+            discussions: [{ id: 'disc-paged' }],
+            next: null,
+        }));
+        const executeAction = vi.fn(async (actionId: string, input: Record<string, unknown>) => {
+            if (actionId !== 'discussion.read') throw new Error(`Unexpected action ${actionId}`);
+            if (input.beforeSeq === undefined) {
+                return {
+                    v: 1,
+                    serverId: 'home',
+                    discussionId: 'disc-paged',
+                    messageSeq: 2,
+                    hasMoreOlder: true,
+                    incomplete: false,
+                    messages: [{
+                        id: 'm-reply',
+                        discussionId: 'disc-paged',
+                        seq: 2,
+                        localId: null,
+                        authorAccountId: 'owner-1',
+                        accountActor: null,
+                        mentionedAccountIds: [],
+                        createdAt: 1_700_000_060_000,
+                        replyTarget: { kind: 'message', messageId: 'm-root' },
+                        messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'disc-paged' }, messageId: 'm-reply' },
+                        producerV1: null,
+                        content: {
+                            v: 1,
+                            parts: [{ t: 'text', text: 'Owner reply on page 1' }],
+                            publicReview: { name: 'Owner' },
+                        },
+                    }],
+                };
+            }
+            expect(input).toEqual({ discussionId: 'disc-paged', beforeSeq: 2, throughSeq: 2 });
+            return {
+                v: 1,
+                serverId: 'home',
+                discussionId: 'disc-paged',
+                messageSeq: 2,
+                hasMoreOlder: false,
+                incomplete: false,
+                messages: [{
+                    id: 'm-root',
+                    discussionId: 'disc-paged',
+                    seq: 1,
+                    localId: null,
+                    authorAccountId: null,
+                    accountActor: null,
+                    mentionedAccountIds: [],
+                    createdAt: 1_700_000_000_000,
+                    messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'disc-paged' }, messageId: 'm-root' },
+                    producerV1: { v: 1, kind: 'public_share_guest', shareId: 'old-share' },
+                    content: {
+                        v: 1,
+                        parts: [{ t: 'text', text: 'Guest root on page 2' }],
+                        publicReview: { name: 'Samira' },
+                    },
+                }],
+            };
+        });
+
+        const result = await loadDesignStudioPreviousLinkReviews({
+            artifactId: 'preview-1',
+            fetchHistory,
+            executeAction,
+            signal: new AbortController().signal,
+        });
+
+        expect(executeAction).toHaveBeenCalledTimes(2);
+        expect(result.entries).toHaveLength(1);
+        expect(result.entries[0]!.threads).toHaveLength(1);
+        expect(result.entries[0]!.threads[0]!.messages.map((m) => m.text)).toEqual([
+            'Guest root on page 2',
+            'Owner reply on page 1',
+        ]);
+    });
 });

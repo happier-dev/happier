@@ -4693,7 +4693,10 @@ const committedMessageActionTranslations = { "zh-Hans": {
             "moreReactions": "更多回应",
             "reactionsAll": "全部",
             "removeOwnReaction": "点按你的回应即可移除",
-            "reactionFailed": "无法保存你的回应，请重试。"
+            "reactionFailed": "无法保存你的回应，请重试。",
+            "reactionWakeDeliveryUnknown": "你的回应已移除，但智能体可能已经收到。",
+            "reacted": ({ emoji }: { emoji: string }) => `你回应了 ${emoji}`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `你对“${quote}”回应了 ${emoji}`,
         }
     } };
 

@@ -35,6 +35,9 @@ export const committedMessageActionTranslationsEnglish = { "en": {
             "moreReactions": "More reactions",
             "reactionsAll": "All",
             "removeOwnReaction": "Press your reaction to remove it",
-            "reactionFailed": "Your reaction couldn’t be saved. Try again."
+            "reactionFailed": "Your reaction couldn’t be saved. Try again.",
+            "reactionWakeDeliveryUnknown": "Your reaction was removed, but the agent may already have received it.",
+            "reacted": ({ emoji }: { emoji: string }) => `You reacted ${emoji}`,
+            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `You reacted ${emoji} to “${quote}”`
         }
     } };

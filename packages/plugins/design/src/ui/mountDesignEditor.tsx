@@ -280,27 +280,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let projected: typeof emptyProjection | undefined = emptyProjection;
   let projectedWork = work;
   let projectedBodyVersion = artifact?.revision.bodyVersion;
-  // Guest comments on the Work's newest preview link: read when the comment list opens and after the owner acts on one.
+  // Guest comments on all associated preview links of this Work: read when the comment list opens and after the owner acts on one.
   let linkReview: readonly { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
   let linkReviewReading = false;
   let linkReviewInvalidated = false;
   let previousLinkReviewEntries: readonly DesignLinkReviewHistoryEntry[] = [];
-  let previousLinkReviewNext: string | null = null;
+  let previousLinkReviewNextByArtifact = new Map<string, string | null>();
   let previousLinkReviewLoading = false;
   let previousLinkReviewError: string | null = null;
-  let previousLinkReviewArtifactId: string | null = null;
+  let previousLinkReviewArtifactIds: readonly string[] = [];
   let previousLinkReviewActiveIds: ReadonlySet<string> = new Set();
+  const hasMorePreviousLinkReviews = () => [...previousLinkReviewNextByArtifact.values()].some((next) => next !== null);
   const linkReviewDemand = artifact && !input.frozenPreview && !input.readOnly ? { openLinkReview } : {};
   function currentDiscussionDemand() {
+    const hasMore = hasMorePreviousLinkReviews();
     const previousLinkReviews =
       artifact && !input.frozenPreview && !input.readOnly &&
       (input.fetchPublicReviewDiscussions || previousLinkReviewEntries.length > 0 || previousLinkReviewLoading || previousLinkReviewError)
         ? {
             entries: previousLinkReviewEntries,
-            hasMore: previousLinkReviewNext !== null,
+            hasMore,
             loading: previousLinkReviewLoading,
             error: previousLinkReviewError,
-            ...(previousLinkReviewNext ? { loadMore: loadMorePreviousLinkReviews } : {}),
+            ...(hasMore ? { loadMore: loadMorePreviousLinkReviews } : {}),
           }
         : undefined;
     return {
@@ -433,42 +435,66 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const { ref } = artifactBasis();
     const signal = observationSignal;
     const listed = await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref }, { signal });
-    const newest = isRecord(listed) && Array.isArray(listed.previews) ? listed.previews[0] : undefined;
-    const artifactId = isRecord(newest) && typeof newest.artifactId === 'string' ? newest.artifactId : null;
-    if (!artifactId) return { artifactId: null, reviews: [], activeDiscussionIds: new Set<string>() };
-    const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
-      await input.executeAction('artifact.public_link.list', { artifactId }, { signal }));
+    const previewArtifactIds = isRecord(listed) && Array.isArray(listed.previews)
+      ? listed.previews.flatMap((entry) => (isRecord(entry) && typeof entry.artifactId === 'string' ? [entry.artifactId] : []))
+      : [];
+    if (previewArtifactIds.length === 0) {
+      return { previewArtifactIds, reviews: [], activeDiscussionIds: new Set<string>() };
+    }
     const reviews: { link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[] }[] = [];
     const activeDiscussionIds = new Set<string>();
-    for (const share of publicShares) {
-      const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
-        await input.executeAction('artifact.public_link.comments.list', { artifactId, shareId: share.id }, { signal }));
-      if (page.discussionId) activeDiscussionIds.add(page.discussionId);
-      if (page.comments.length) reviews.push({ link: { artifactId, shareId: share.id }, comments: page.comments });
+    for (const artifactId of previewArtifactIds) {
+      const { publicShares } = StoredContentPublicSharesListResponseV1Schema.parse(
+        await input.executeAction('artifact.public_link.list', { artifactId }, { signal }));
+      for (const share of publicShares) {
+        const comments: DesignLinkReviewComment[] = [];
+        let beforeSeq: number | undefined;
+        for (;;) {
+          const page = PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
+            await input.executeAction(
+              'artifact.public_link.comments.list',
+              beforeSeq === undefined ? { artifactId, shareId: share.id } : { artifactId, shareId: share.id, beforeSeq },
+              { signal },
+            ));
+          if (page.discussionId) activeDiscussionIds.add(page.discussionId);
+          comments.push(...page.comments);
+          if (page.nextBeforeSeq === null || (beforeSeq !== undefined && page.nextBeforeSeq >= beforeSeq)) break;
+          beforeSeq = page.nextBeforeSeq;
+        }
+        if (comments.length) reviews.push({ link: { artifactId, shareId: share.id }, comments });
+      }
     }
-    return { artifactId, reviews, activeDiscussionIds };
+    return { previewArtifactIds, reviews, activeDiscussionIds };
   }
   async function loadPreviousLinkReviewsPage(append: boolean) {
     const fetchHistory = input.fetchPublicReviewDiscussions;
-    const previewArtifactId = previousLinkReviewArtifactId;
-    if (!fetchHistory || !previewArtifactId || previousLinkReviewLoading || !root || input.signal.aborted) return;
+    if (!fetchHistory || previousLinkReviewArtifactIds.length === 0 || previousLinkReviewLoading || !root || input.signal.aborted) return;
     previousLinkReviewLoading = true;
     previousLinkReviewError = null;
     render();
     try {
-      const page = await loadDesignStudioPreviousLinkReviews({
-        artifactId: previewArtifactId,
-        activeDiscussionIds: previousLinkReviewActiveIds,
-        fetchHistory: (query) => fetchHistory(query, { signal: observationSignal }),
-        executeAction: input.executeAction,
-        signal: observationSignal,
-        ...(append && previousLinkReviewNext ? { after: previousLinkReviewNext } : {}),
-      });
+      const nextEntries: DesignLinkReviewHistoryEntry[] = [];
+      const nextCursors = append ? new Map(previousLinkReviewNextByArtifact) : new Map<string, string | null>();
+      for (const previewArtifactId of previousLinkReviewArtifactIds) {
+        const after = append ? (previousLinkReviewNextByArtifact.get(previewArtifactId) ?? undefined) : undefined;
+        if (append && !after) continue;
+        const page = await loadDesignStudioPreviousLinkReviews({
+          artifactId: previewArtifactId,
+          activeDiscussionIds: previousLinkReviewActiveIds,
+          fetchHistory: (query) => fetchHistory(query, { signal: observationSignal }),
+          executeAction: input.executeAction,
+          signal: observationSignal,
+          ...(after ? { after } : {}),
+        });
+        if (!root || input.signal.aborted) return;
+        nextEntries.push(...page.entries);
+        nextCursors.set(previewArtifactId, page.next);
+      }
       if (!root || input.signal.aborted) return;
       previousLinkReviewEntries = append
-        ? [...previousLinkReviewEntries, ...page.entries]
-        : page.entries;
-      previousLinkReviewNext = page.next;
+        ? [...previousLinkReviewEntries, ...nextEntries]
+        : nextEntries;
+      previousLinkReviewNextByArtifact = nextCursors;
     } catch (error) {
       if (root && !input.signal.aborted) {
         previousLinkReviewError = error instanceof Error ? error.message : 'Previous link reviews could not be read.';
@@ -479,20 +505,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
   function loadMorePreviousLinkReviews() {
-    if (previousLinkReviewNext) void loadPreviousLinkReviewsPage(true);
+    if (hasMorePreviousLinkReviews()) void loadPreviousLinkReviewsPage(true);
   }
   function openLinkReview() {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
-    void readLinkReview().then(({ artifactId: previewArtifactId, reviews, activeDiscussionIds }) => {
+    void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussionIds }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
-      previousLinkReviewArtifactId = previewArtifactId;
+      previousLinkReviewArtifactIds = previewArtifactIds;
       previousLinkReviewActiveIds = activeDiscussionIds;
       projected = undefined;
       render();
-      if (previewArtifactId && input.fetchPublicReviewDiscussions) {
+      if (previewArtifactIds.length > 0 && input.fetchPublicReviewDiscussions) {
         void loadPreviousLinkReviewsPage(false);
       }
     }).catch((error: unknown) => {
