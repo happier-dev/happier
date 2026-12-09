@@ -157,7 +157,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
-      id: 'token', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
+      id: 'token', browserReachability: 'unreachable', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
       setup: { url: 'https://boat.dev/dashboard', createKeyTitle: 'Open Boat dashboard',
         // https://docs.boat.dev/api-keys/scopes does not enumerate ci's
         // account.read membership; old ci keys do not acquire newer permissions.

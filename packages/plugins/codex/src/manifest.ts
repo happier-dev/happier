@@ -136,6 +136,7 @@ export const CODEX_PLUGIN = definePlugin({
           defaultModeId: 'oauth',
           modes: [{
             id: 'oauth',
+            browserReachability: 'unreachable',
             kind: 'oauthAuthorizationCode',
             title: 'Sign in with ChatGPT',
             callbackUrl: 'http://localhost:1455/auth/callback',
@@ -144,6 +145,7 @@ export const CODEX_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
           }, {
             id: 'device',
+            browserReachability: 'unreachable',
             kind: 'oauthDeviceCode',
             scopes: [...OPENAI_CODEX_OAUTH_PROFILE.scopes],
             outcomeReconciliation: 'none',

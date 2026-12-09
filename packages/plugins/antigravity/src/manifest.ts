@@ -68,7 +68,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'oauth-personal',
           modes: [{
-            id: 'oauth-personal', kind: 'oauthAuthorizationCode', title: 'Sign in with Google',
+            id: 'oauth-personal', browserReachability: 'unreachable', kind: 'oauthAuthorizationCode', title: 'Sign in with Google',
             callbackUrl: ANTIGRAVITY_OAUTH_PROFILE.callbackUrl,
             scopes: [...ANTIGRAVITY_OAUTH_PROFILE.scopes], pkce: 'required', outcomeReconciliation: 'none',
             allowRawAuthorizationCode: ANTIGRAVITY_OAUTH_PROFILE.allowRawAuthorizationCode,

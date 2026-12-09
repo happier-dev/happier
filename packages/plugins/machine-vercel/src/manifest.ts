@@ -77,13 +77,13 @@ export const PLUGIN = definePlugin({
     declaration: { title: label('account'), description: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The Home advertises the public client.
-      id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: [...vercelOAuthScopes], pkce: 'required',
+      id: 'oauth', browserReachability: 'unreachable', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: [...vercelOAuthScopes], pkce: 'required',
       outcomeReconciliation: 'none', postAuthenticationFieldIds: ['teamId', 'projectId'],
       configuration: { scope: 'account', changeBehavior: 'reconnect', scopeSelectionFieldId: scopeFields[0].id, fields: [
         { ...scopeFields[0], description: label('signInTeamIdDescription') }, scopeFields[1],
       ] },
     }, {
-      id: 'token', title: label('token'), kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+      id: 'token', browserReachability: 'unreachable', title: label('token'), kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
       setup: { url: 'https://vercel.com/account/tokens', signupUrl: 'https://vercel.com/signup', createKeyTitle: 'Create a Vercel access token',
         checklist: ['Create an access token in [Vercel account settings] and give it a name.', 'Choose the team you will deploy to. Select All Projects to create projects, or select an existing project to limit the token to that project. Choose an expiration and create the token.', 'Copy the token and paste it here, then connect the account.'] },
       credentialFieldKeys: { token: 'token' },

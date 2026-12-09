@@ -218,10 +218,10 @@ Antigravity, Devin and Cursor delivery remain pending their native-mode proofs.
 
 Portable authentication shares one plugin exchange and one authentication-attempt
 owner across the app, daemon and CLI. The UI authentication host chooses placement
-at attempt start. Expo and Tauri use their native HTTP host locally. A web browser
-uses its existing local OAuth path unless the mode explicitly declares
-`browserReachability: 'unreachable'`. Only that declaration uses the existing
-selected online Machine owned by the person and its authentication admission. The Machine must
+at attempt start. Expo and Tauri use their native HTTP host locally. On web the
+[Account authentication placement rule](./plugin-platform.md) sends credential
+exchange and verification through the selected online Machine owned by the
+person. The Machine must
 advertise `connectedAccountAuthentication` V1 in its existing operation-capability
 record; its installed authentication runtime owns that advertisement. Package
 versions do not establish this support. Unsupported picker rows show the existing

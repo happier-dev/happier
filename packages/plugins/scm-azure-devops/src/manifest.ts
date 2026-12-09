@@ -422,6 +422,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
           defaultModeId: AZURE_DEVOPS_MANUAL_MODE_ID,
           modes: [{
             id: AZURE_DEVOPS_MANUAL_MODE_ID,
+            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate?view=azure-devops',

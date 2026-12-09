@@ -14072,9 +14072,10 @@ unchanged; no alternate parser or provider-specific target path is introduced.
 Unreleased 0.3 Account authentication-mode declarations may carry the closed
 `browserReachability: 'unreachable'` field. Omission preserves browser execution;
 there is no separate reachable/unknown wire state. The existing UI authentication
-host consumes this declaration only at sign-in/reauth start: native HTTP stays
-local; an explicitly browser-unreachable mode uses the existing selected Machine
-attempt owner on web. Established refresh placement is unchanged. Matching Protocol,
+host consumes this declaration at sign-in, reauthentication and connection-test
+admission. Native HTTP stays local. On web the selected Machine owns outbound
+credential verification and addressed attempts. Established refresh retains
+its existing placement. Matching Protocol,
 SDK projections, bundled plugin declarations and UI refresh together; older
 strict readers reject the new declaration. This is a direct development-contract
 evolution, with no alternate parser, new wire epoch or Home token proxy.

@@ -32,7 +32,7 @@ export const museAccountDescriptor = {
       // Meta's device endpoint rejects the browser preflight; native apps keep Account execution.
       { id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Meta', scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
         secretCredentialKeys: [...MUSE_SECRET_CREDENTIAL_KEYS] },
-      { id: 'api-key', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+      { id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
         // Meta documents dashboard keys at dev.meta.ai: shown once, prefixed LLM_ (research/MUSE-AUTH-REFERENCES-1112 §F).
         setup: { url: 'https://dev.meta.ai/', checklist: ['Sign in at [dev.meta.ai] and create an API key.', 'Copy it now, Meta shows it only once, and paste it here.'] },
         credentialFieldKeys: { apiKey: 'inferenceKey' },

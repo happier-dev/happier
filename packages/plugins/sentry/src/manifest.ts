@@ -370,6 +370,8 @@ export const SENTRY_PLUGIN = definePlugin({
               createKeyTitle: 'Open Sentry',
             },
             credentialOrigin: 'authentication',
+            // Sentry rejects a browser Origin (HTTP 400), so confirmation runs on a Machine.
+            browserReachability: 'unreachable',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             title: { key: 'plugins.sentry.auth.cloud.title', fallback: 'Sentry Cloud token' },
             outcomeReconciliation: 'none',
@@ -391,6 +393,8 @@ export const SENTRY_PLUGIN = definePlugin({
               createKeyTitle: 'Read Sentry authentication instructions',
             },
             credentialOrigin: 'authentication',
+            // Sentry rejects a browser Origin (HTTP 400), so confirmation runs on a Machine.
+            browserReachability: 'unreachable',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             title: {
               key: 'plugins.sentry.auth.selfHosted.title',

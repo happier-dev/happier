@@ -27,6 +27,12 @@ function jsonResponse(status: number, body: unknown): ResponseStub {
 
 const ONE_ORGANIZATION = jsonResponse(200, [{ id: '42', slug: 'acme' }]);
 
+function sentryOrganizationEndpoint(headers: Headers): ResponseStub {
+  return headers.has('origin')
+    ? jsonResponse(400, { detail: 'Origin header is not allowed' })
+    : ONE_ORGANIZATION;
+}
+
 /**
  * A mutable configuration snapshot, because the whole point of these tests is
  * what happens when the persisted configuration changes *after* a connection was
@@ -37,11 +43,14 @@ function createHarness(input: Readonly<{
   modeId: string;
   values: Readonly<Record<string, unknown>>;
   responses?: readonly ResponseStub[];
+  organizationEndpoint?: (headers: Headers) => ResponseStub;
   credentials?: Readonly<Record<string, string>>;
 }>) {
   const responses = [...(input.responses ?? [ONE_ORGANIZATION])];
-  const request = vi.fn(async () => {
-    const next = responses.length > 1 ? responses.shift() : responses[0];
+  const request = vi.fn(async (request: Readonly<{ headers?: HeadersInit }> = {}) => {
+    const next = input.organizationEndpoint
+      ? input.organizationEndpoint(new Headers(request.headers))
+      : responses.length > 1 ? responses.shift() : responses[0];
     if (next === undefined) throw new Error('Sentry test harness ran out of responses');
     return {
       status: next.status,
@@ -184,7 +193,8 @@ describe('Sentry connected-account confirmation lifetime', () => {
 
 describe('Sentry connected-account runtime — Cloud region choice', () => {
   it('confirms a Cloud connection on the origin its closed region choice declares', async () => {
-    const harness = createHarness({ modeId: SENTRY_CLOUD_MODE_ID, values: { region: 'de' } });
+    const harness = createHarness({ modeId: SENTRY_CLOUD_MODE_ID, values: { region: 'de' },
+      organizationEndpoint: sentryOrganizationEndpoint });
 
     const result = await completeConnection(harness);
 
@@ -265,8 +275,11 @@ describe('Sentry connected-account runtime — confirmation outcomes', () => {
   });
 
   it('reports HTTP 400 as an upstream request rejection and keeps the token unstaged', async () => {
-    const harness = createHarness({ modeId: SENTRY_CLOUD_MODE_ID, values: { region: 'us' },
-      responses: [jsonResponse(400, { detail: 'Origin header is not allowed' })] });
+    const harness = createHarness({ modeId: SENTRY_CLOUD_MODE_ID, values: { region: 'de' },
+      organizationEndpoint(headers) {
+        headers.set('origin', 'https://happier.example');
+        return sentryOrganizationEndpoint(headers);
+      } });
     await expect(completeConnection(harness)).resolves.toMatchObject({
       status: 'unavailable', diagnostic: { code: 'sentry-verification-request-rejected' },
     });

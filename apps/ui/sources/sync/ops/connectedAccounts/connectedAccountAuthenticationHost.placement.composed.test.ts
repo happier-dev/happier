@@ -61,20 +61,28 @@ const blockedManualProviders = [
     { name: 'Railway', directory: 'machine-railway', load: () => import('../../../../../../packages/plugins/machine-railway/src/manifest') },
     { name: 'Superserve', directory: 'machine-superserve', load: () => import('../../../../../../packages/plugins/machine-superserve/src/manifest') },
     { name: 'Supabase', directory: 'deployment-supabase', load: () => import('../../../../../../packages/plugins/deployment-supabase/src/manifest') },
+    { name: 'PostHog', directory: 'posthog', modeId: 'personal-api-key', load: () => import('../../../../../../packages/plugins/posthog/src/manifest') },
+    // Sentry rejects a browser Origin with HTTP 400, so its identity confirmation never runs in the browser.
+    { name: 'Sentry Cloud', directory: 'sentry', modeId: 'auth-token', load: () => import('../../../../../../packages/plugins/sentry/src/manifest') },
+    { name: 'Sentry self-hosted', directory: 'sentry', modeId: 'self-hosted-auth-token', load: () => import('../../../../../../packages/plugins/sentry/src/manifest') },
 ] as const;
 // Packaged app inventory is immutable after its first load. Prepare every real
 // provider before an Account activates it, rather than appending between cases.
-const blockedManualInventories: Readonly<{ name: string; service: typeof service }>[] = [];
+const blockedManualInventories: Readonly<{ name: string; modeId: string; service: typeof service }>[] = [];
 for (const provider of blockedManualProviders) {
     const manifest = (await provider.load()).PLUGIN_MANIFEST;
     const declared = manifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
     const target = declared?.authentication.account;
     if (!declared || !target) throw new Error('Missing actual manual Account authentication artifact');
-    await prepareAuthenticationInventory(packaged, { manifest, target,
-        projectPath: `packages/plugins/${provider.directory}`,
-        entryPath: `packages/plugins/${provider.directory}/src/${provider.directory === 'deployment-supabase' ? 'accountRuntime' : 'account'}.ts`,
-        packageName: `@happier-dev/plugins-${provider.directory}` });
-    blockedManualInventories.push({ name: provider.name, service: { pluginId: manifest.id, localId: declared.id } });
+    // The same package may contribute several modes; its inventory is prepared once.
+    if (!blockedManualInventories.some(prepared => prepared.service.pluginId === manifest.id)) {
+        await prepareAuthenticationInventory(packaged, { manifest, target,
+            projectPath: `packages/plugins/${provider.directory}`,
+            entryPath: `packages/plugins/${provider.directory}/src/${['deployment-supabase', 'posthog', 'sentry'].includes(provider.directory) ? 'accountRuntime' : 'account'}.ts`,
+            packageName: `@happier-dev/plugins-${provider.directory}` });
+    }
+    blockedManualInventories.push({ name: provider.name, modeId: 'modeId' in provider ? provider.modeId : 'token',
+        service: { pluginId: manifest.id, localId: declared.id } });
 }
 const { PLUGIN_MANIFEST: boatManifest } = await import('../../../../../../packages/plugins/machine-boat/src/manifest');
 const boatDescriptor = boatManifest.contributes.connectedAccountDescriptors?.find(value => value.authentication.account);
@@ -283,7 +291,8 @@ it('keeps browser-allowed Claude setup-token local without reading a Machine pro
     } finally { captured.dispose(); }
 });
 
-it('preserves the Account readiness cause for Vercel paste-token after a successful Machine describe', async () => {
+it('preserves the native Account readiness cause for Vercel paste-token after a successful Machine describe', async () => {
+    Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: 'ios' });
     const machineId = 'vercel-fixture';
     const fixture = await restorePlacementAccount({ service: vercelService, modeId: 'token', kind: 'manual',
         machineId, supportsAuthentication: true, deferAvailability: true });
@@ -298,7 +307,7 @@ it('preserves the Account readiness cause for Vercel paste-token after a success
             accountAuthenticationModes: { status: 'available', modeIds: ['oauth', 'token'] },
         });
         expect(await host.authenticationCommand(undefined, command))
-            .toMatchObject({ status: 'unavailable', code: 'account_availability_not_loaded' });
+            .toMatchObject({ status: 'unavailable', code: 'plugin_availability_unavailable' });
         expect(fixture.transactions.size).toBe(0);
         await fixture.publishAvailability();
         expect(await host.readAccountAuthenticationModes(vercelService)).toMatchObject({ status: 'available', modeIds: ['oauth', 'token'] });
@@ -446,21 +455,21 @@ it.each([false, true])('admits the browser-blocked description fallback only wit
 
 it.each(blockedManualInventories)('routes $name manual Connect through the selected Machine and retains its attempt address', async provider => {
     const selectedService = provider.service;
-    const fixture = await restorePlacementAccount({ service: selectedService, modeId: 'token', kind: 'manual',
+    const fixture = await restorePlacementAccount({ service: selectedService, modeId: provider.modeId, kind: 'manual',
         machineId: 'manual-executor', supportsAuthentication: true });
     const captured = await captureLazyActionAccountContext(fixture.serverId);
     try {
         const host = createUiConnectedAccountAuthenticationHost(captured);
         const modes = await host.readAccountAuthenticationModes(selectedService);
         expect(modes, JSON.stringify(modes)).toMatchObject({
-            status: 'available', browserRequiredModeIds: expect.arrayContaining(['token']),
+            status: 'available', browserRequiredModeIds: expect.arrayContaining([provider.modeId]),
         });
-        const refused = await host.authenticationCommand(undefined, { operation: 'beginConnect', service: selectedService, modeId: 'token' });
+        const refused = await host.authenticationCommand(undefined, { operation: 'beginConnect', service: selectedService, modeId: provider.modeId });
         expect(refused).toEqual({ status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' });
         expect(fixture.transactions.size).toBe(0);
         const machineId = 'manual-executor';
         const result = await createDefaultActionExecutor().execute('connectedServices.authentication.beginConnect', {
-            service: selectedService, modeId: 'token', machineId,
+            service: selectedService, modeId: provider.modeId, machineId,
         }, fixture.context);
         const response = result.ok && result.result && typeof result.result === 'object' ? result.result : {};
         expect({ ok: result.ok, status: 'status' in response ? response.status : undefined }).toEqual({ ok: true, status: 'awaitingManual' });
@@ -471,7 +480,9 @@ it.each(blockedManualInventories)('routes $name manual Connect through the selec
                 operation, attemptId: 'machine-attempt',
             })).status).toBe('awaitingManual');
         }
-        expect(fixture.outgoing.map(value => value.method)).toEqual(Array(3).fill(`${machineId}:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`));
+        expect((await host.authenticationCommand('new-selection', { operation: 'submitManual',
+            attemptId: 'machine-attempt', fields: {} })).status).toBe('awaitingManual');
+        expect(fixture.outgoing.map(value => value.method)).toEqual(Array(4).fill(`${machineId}:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`));
         expect(fixture.vendorRequests()).toBe(0);
     } finally { captured.dispose(); }
 });

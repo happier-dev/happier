@@ -69,7 +69,7 @@ export const KIMI_PLUGIN = definePlugin({
             browserReachability: 'unreachable', outcomeReconciliation: 'none', scopes: [],
             configuration: regionConfiguration,
           }, {
-            id: 'api-key', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+            id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
             credentialOrigin: 'authentication',
             fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
             configuration: { ...regionConfiguration, fields: [...regionConfiguration.fields, {

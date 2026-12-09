@@ -45,6 +45,7 @@ export const plugin = definePlugin({
                     defaultModeId: DATAFORSEO_MANUAL_MODE,
                     modes: [{
                         id: DATAFORSEO_MANUAL_MODE,
+                        browserReachability: 'unreachable',
                         kind: 'manual',
                         title: 'DataForSEO API credentials',
                         credentialOrigin: 'authentication',
