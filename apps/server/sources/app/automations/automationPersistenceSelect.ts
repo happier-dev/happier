@@ -164,6 +164,7 @@ export const automationRunItemSelect = {
 
 export const automationRunDetailSelect = {
     ...automationRunItemSelect,
+    cloudDataViewId: true, cloudDataViewRevision: true,
     events: {
         select: { ts: true, type: true, payload: true },
         orderBy: [{ ts: "desc" }, { id: "desc" }],

@@ -38,6 +38,7 @@ describe('hosted view edits through the Artifact transaction', () => {
             v: 1, source, presentation: { kind: 'table' }, hostedDataViewId,
         });
         let body = originalBody;
+        let publishes = 0;
         const plugin = registeredPlugin;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
@@ -57,6 +58,7 @@ describe('hosted view edits through the Artifact transaction', () => {
                 body = update.body;
                 return { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } };
             }
+            if (action === 'dataViews.hosted.publish') publishes += 1;
             throw new Error(`Unexpected fixture Action ${action}`);
         };
         const parameters = [{ type: 'text', value: 'paid' }];
@@ -83,6 +85,7 @@ describe('hosted view edits through the Artifact transaction', () => {
                 await expect(result).rejects.toMatchObject({ code: 'version_mismatch' });
                 expect(body).toBe(originalBody);
             }
+            expect(publishes).toBe(0);
         } finally {
             await kit.dispose();
         }

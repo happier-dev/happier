@@ -12018,6 +12018,15 @@ ID and revision for Automation placement. Home's typed delivery refusal
 passes through the View Action. Use matching UI, daemon, Protocol, plugin, and
 Home builds for this development cut.
 
+In unreleased 0.3, the Account-scoped V3 Automation Run detail can include the
+exact `hostedDataViewArtifactId` from a hosted Run's publication pin. It lets
+the person open the saved View through the existing Artifact path and renew
+Cloud publication for its exact revision. Ordinary View writes invalidate the
+publication, and the next scheduled Run reports the existing
+`data_view_revision_invalidated` cause. The Account can still read results
+retained at that publication revision until it is superseded or withdrawn.
+Load matching UI, Protocol, and Home builds for this strict development response.
+
 The unreleased 0.3 Database Workbench saved-query `statement.run` read input
 accepts an optional `range` with integer `from` and `to` epoch milliseconds.
 The Workbench reads the pinned revision for the requester and binds the range

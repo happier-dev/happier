@@ -328,9 +328,11 @@ type PreparedAutomationRunAdmission = Readonly<{
         assignments: readonly Readonly<{ machineId: string; priority: number; admittedMachineRole?: MachineAccessRoleV1;
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
-    missedReason: "machine_offline" | "machine_presence_at_due_unavailable" | null;
     presetTarget?: AdmittedManagedPresetTarget;
-    botPaused: boolean;
+    terminal: { state: "skipped"; errorCode: "bot_paused" }
+        | { state: "missed"; errorCode: "machine_offline" | "machine_presence_at_due_unavailable" }
+        | { state: "failed"; errorCode: "data_view_revision_invalidated" }
+        | null;
 }>;
 
 type PreparedAutomationRunAdmissionResult =
@@ -462,15 +464,18 @@ function prepareAutomationRunAdmission(params: Readonly<{
     parsedTemplate?: ParsedAutomationTemplate;
     presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget }
         | { kind: "unavailable"; reason: AutomationRunAdmissionIneligibleReason }>;
-    cloudPlacementRefusal: 'target_unavailable' | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE | null;
+    cloudPlacementRefusal: 'target_unavailable' | 'data_view_revision_invalidated' | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE | null;
 }>): PreparedAutomationRunAdmissionResult {
     const cause = params.cause;
     const automation = params.automationsById.get(params.request.automationId);
     if (!automation) return { kind: "ineligible", reason: "automationNotFound" };
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
     const cloud = automation.cloudJobKind !== null;
+    const cloudPlacementRefusal = params.cloudPlacementRefusal;
     if (cloud) {
-        if (params.cloudPlacementRefusal) return { kind: 'ineligible', reason: params.cloudPlacementRefusal };
+        if (cloudPlacementRefusal && cloudPlacementRefusal !== 'data_view_revision_invalidated') {
+            return { kind: 'ineligible', reason: cloudPlacementRefusal };
+        }
         if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
         }
@@ -618,9 +623,11 @@ function prepareAutomationRunAdmission(params: Readonly<{
             executionInputEnvelope: frozen.executionInputEnvelope,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
             automation: admissionAutomation,
-            missedReason: params.request.runTargetMachineId === undefined ? missedReason : null,
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset } : {}),
-            botPaused,
+            terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
+                : cloudPlacementRefusal === 'data_view_revision_invalidated' ? { state: "failed", errorCode: cloudPlacementRefusal }
+                : missedReason !== null && params.request.runTargetMachineId === undefined ? { state: "missed", errorCode: missedReason }
+                : null,
         },
     };
 }
@@ -637,10 +644,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     admission: PreparedAutomationRunAdmission;
     batchCache?: AutomationRunBatchAdmissionCache;
 }>): Promise<AutomationRunAdmissionResult> {
-    const { request, cause, workflowDefinitionEnvelope, automation, missedReason, presetTarget, botPaused } = params.admission;
+    const { request, cause, workflowDefinitionEnvelope, automation, presetTarget, terminal } = params.admission;
+    const botPaused = terminal?.state === 'skipped';
     const executionInputEnvelope = botPaused ? null : params.admission.executionInputEnvelope;
-    const terminal = botPaused ? { state: "skipped", errorCode: "bot_paused" } as const
-        : missedReason !== null ? { state: "missed", errorCode: missedReason } as const : null;
     const triggerId = cause.kind === "manual" ? undefined : cause.triggerId;
     // Material Action requests and PR feedback are distinct immutable occurrences,
     // including while the Session is busy. Other scoped triggers keep their existing
@@ -794,7 +800,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         runId: run.id,
     });
     if (terminal) await params.tx.automationRunEvent.create({ data: {
-        runId: run.id, ts: request.now, type: terminal.state === "skipped" ? "run_skipped" : "run_missed",
+        runId: run.id, ts: request.now, type: `run_${terminal.state}`,
         payload: { errorCode: terminal.errorCode },
     } });
     if (!terminal && automation.cloudJobKind === null) {
@@ -1107,11 +1113,12 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const dataViewIds = [...new Set(automations.flatMap(row => row.cloudDataViewId ? [row.cloudDataViewId] : []))];
     const dataViews = dataViewIds.length === 0 ? [] : await collectTxChunks(
         automationPortableQueryChunks({ values: dataViewIds, bindingsPerValue: 1, fixedBindings: 1 }),
-        chunk => params.tx.dataView.findMany({ where: { id: { in: [...chunk] }, accountId: params.accountId,
-            invalidatedAt: null }, select: { id: true, revision: true, sourceKind: true } }),
+        chunk => params.tx.dataView.findMany({ where: { id: { in: [...chunk] }, accountId: params.accountId },
+            select: { id: true, revision: true, sourceKind: true, invalidatedAt: true } }),
     );
     const dataViewAdmissionsById = new Map(dataViews.map(view => [view.id, {
-        revision: view.revision, refusal: readHostedDataViewAdmissionRefusal(view.sourceKind),
+        revision: view.revision,
+        refusal: view.invalidatedAt !== null ? 'data_view_revision_invalidated' : readHostedDataViewAdmissionRefusal(view.sourceKind),
     }] as const));
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));

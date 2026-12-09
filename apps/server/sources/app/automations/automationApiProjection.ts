@@ -413,6 +413,7 @@ type AutomationRunApiListInput = Omit<AutomationRunV3ListItem, 'state'> & Readon
 type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state'> & Readonly<{
     state: string;
     events?: readonly AutomationRunEventRow[];
+    hostedDataViewArtifactId?: string;
 }>;
 
 /** Sole public projection of immutable Run cause. */
@@ -515,6 +516,7 @@ export function toAutomationRunV3DetailApiDto(
         executionNativeSidechainId: item.executionNativeSidechainId,
         events: projectRunEvents(item.events),
         ...(item.cloudJobKind === 'data_view_run' ? { hostedDataViewRun: true as const } : {}),
+        ...(item.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: item.hostedDataViewArtifactId }),
     };
     if (item.workflowCustodyState != null) {
         if (item.resultEnvelope !== null) {

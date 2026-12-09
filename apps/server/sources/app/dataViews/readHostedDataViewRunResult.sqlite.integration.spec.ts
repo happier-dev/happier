@@ -115,10 +115,15 @@ describe('readHostedDataViewRunResult', () => {
         expect(requests[0]?.transactionId).toBeUndefined();
     });
 
-    it('refuses missing, foreign-account, invalidated, and revision-mismatched runs with their typed codes', async () => {
+    it('keeps the completed result readable to its owner while a View edit awaits consent', async () => {
+        const seed = await seedRunAndView({ invalidatedAt: new Date() });
+        expect(await readHostedDataViewRunResult({ actorAccountId: seed.accountId, runId: seed.runId }))
+            .toMatchObject({ ok: true, runId: seed.runId });
+    });
+
+    it('refuses missing, foreign-account, and revision-mismatched runs with their typed codes', async () => {
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const okSeed = await seedRunAndView();
-        const invalidatedSeed = await seedRunAndView({ invalidatedAt: new Date() });
         const mismatchedSeed = await seedRunAndView({ viewRevision: 3, runRevision: 2 });
         const failedSeed = await seedRunAndView({ state: 'failed' });
 
@@ -126,8 +131,6 @@ describe('readHostedDataViewRunResult', () => {
             .toEqual({ ok: false, code: 'data_view_result_not_found' });
         expect(await readHostedDataViewRunResult({ actorAccountId: other.id, runId: okSeed.runId }))
             .toEqual({ ok: false, code: 'data_view_result_not_found' });
-        expect(await readHostedDataViewRunResult({ actorAccountId: invalidatedSeed.accountId, runId: invalidatedSeed.runId }))
-            .toEqual({ ok: false, code: 'data_view_result_unavailable' });
         expect(await readHostedDataViewRunResult({ actorAccountId: mismatchedSeed.accountId, runId: mismatchedSeed.runId }))
             .toEqual({ ok: false, code: 'data_view_result_unavailable' });
         expect(await readHostedDataViewRunResult({ actorAccountId: failedSeed.accountId, runId: failedSeed.runId }))

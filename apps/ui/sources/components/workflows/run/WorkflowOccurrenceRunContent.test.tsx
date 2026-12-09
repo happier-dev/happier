@@ -11,7 +11,7 @@ import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStor
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
@@ -35,6 +35,7 @@ const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
+const RUN_HOME_IDENTITY = 'srv_run_detail';
 let serverId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const DETAIL_PATH = '/v3/automations/a1/runs/run-1';
@@ -273,8 +274,32 @@ async function respond(row: AutomationV3RunListItem, overrides: Partial<Automati
     return screen;
 }
 
+async function seedHostedViewOccurrence(errorCode: string) {
+    const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } =
+        await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { AnalyticsViewDefinitionInputV1Schema, encodeAnalyticsViewArtifact, SavedDatabaseQueryRefV1Schema } =
+        await import('@happier-dev/database-protocol/v1');
+    const artifactId = '11c490a5-79b2-4c64-be98-5fae7ad9e093';
+    const hostedDataViewId = 'hosted-revenue';
+    const view = AnalyticsViewDefinitionInputV1Schema.parse({ title: 'Revenue by day',
+        source: { kind: 'database-query', savedQuery: SavedDatabaseQueryRefV1Schema.parse({
+            ownerAccountId: 'account-a', rowId: 'query-revenue', revision: 1,
+        }) }, presentation: { kind: 'table' }, parameters: [{ type: 'text', value: 'settled' }] });
+    const { header, body } = encodeAnalyticsViewArtifact({ ...view, hostedDataViewId });
+    const response = await harness.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+        id: artifactId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
+        header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
+    }) });
+    expect(response?.ok).toBe(true);
+    const row = run({ errorCode });
+    harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
+    return { row, artifactId, hostedDataViewId, view };
+}
+
 async function connectAccount(accountId: string) {
     const restored = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', accountId,
+        serverIdentityId: RUN_HOME_IDENTITY, credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
         additionalRequestOrigins: ['https://run-detail-b.test'], request: harness.request });
     connection = restored;
     const { storage } = await import('@/sync/domains/state/storage');
@@ -292,7 +317,8 @@ describe('canonical Run page occurrence target', () => {
     beforeEach(async () => {
         await harness.reset();
         await loadSyncSingletonForTests();
-        serverId = await harness.addHome({ name: 'Run detail', serverUrl: 'https://run-detail.test', accountId: 'account-a' });
+        serverId = await harness.addHome({ name: 'Run detail', serverUrl: 'https://run-detail.test', accountId: 'account-a',
+            serverIdentityId: RUN_HOME_IDENTITY, currentAccount: true });
         await connectAccount('account-a');
         routeParamsState.id = 'a1';
         routeParamsState.runId = 'run-1';
@@ -347,6 +373,126 @@ describe('canonical Run page occurrence target', () => {
         await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('2026-12-01'));
         expect(harness.requestsFor(path)).toHaveLength(1);
+    });
+
+    it('offers renewal for a stale hosted login and leaves the existing schedule alone if the person declines', async () => {
+        const { row, artifactId } = await seedHostedViewOccurrence('resource_changed');
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
+        await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-cancel')).toBeTruthy());
+        await screen.pressByTestIdAsync('hosted-terms-cancel');
+        expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
+        expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
+    });
+
+    it('saves the same View, grants Cloud access to the saved revision, and reconciles the existing schedule on Renew', async () => {
+        const { row, artifactId, hostedDataViewId, view } = await seedHostedViewOccurrence('hosted_worker_use_not_allowed');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { HAPPIER_CLOUD_TERMS_VERSION } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
+        const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { AnalyticsViewUpdateInputV1Schema, AnalyticsViewHostedConsentInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+        const { AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const machineId = 'view-controller';
+        const pluginId = ANALYTICS_VIEWS_PLUGIN_ID;
+        const executionOrigin = { serverIdentityId: RUN_HOME_IDENTITY,
+            materializationRef: { machineId, pluginId, materializationId: 'view-current' } };
+        const projected = (id: string, dangerLevel: 'writesRemote' | 'externalSideEffect') => ({
+            ...PluginProjectedActionV2Schema.parse({ id, pluginId, title: 'Saved View', confirmation: { title: 'Confirm' },
+                dangerLevel, scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, occurrenceId: 'view-current', available: true }),
+            executionOrigin, hostOrigin: { serverId, machineId, executionOrigin, phase: 'current' as const, interactionEnabled: true },
+        });
+        const actionsById = {
+            [`${pluginId}/${ANALYTICS_VIEW_ACTION_IDS.update}`]: projected(ANALYTICS_VIEW_ACTION_IDS.update, 'writesRemote'),
+            [`${pluginId}/${ANALYTICS_VIEW_ACTION_IDS.hostedConsent}`]: projected(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, 'externalSideEffect'),
+        };
+        const savedRevision = { headerVersion: 1, bodyVersion: 2 };
+        const publication = { id: hostedDataViewId, revision: 7 };
+        const effects: unknown[] = [];
+        await answerExternalActionAccountForHome(harness, serverId, { actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, machineId,
+            execute(input, context) {
+                const invocation = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(input);
+                const { authority, surface } = context.invocation;
+                const { accountId } = context.authorization.binding;
+                effects.push({ action: invocation.action, input: invocation.input, accountId, authority, surface });
+                if (invocation.action.localId === ANALYTICS_VIEW_ACTION_IDS.update) {
+                    return { artifactId, revision: savedRevision, executableChanged: false };
+                }
+                return publication;
+            },
+        });
+        await harness.setActionPolicy(serverId, [ACTION_INVOKE_ACTION_ID_V1], 'ui', 'allowed');
+        const schedule = { id: '8322b1f8-07e8-44ab-bbc1-4d284e41f72f', revision: 4, kind: 'schedule', enabled: true,
+            createdAt: 1, updatedAt: 2, nextRunAt: 60_000, triggerDefinitionEnvelope: null,
+            schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
+        const definition = AutomationDefinitionDetailSchema.parse({ id: row.automationId, name: 'Morning revenue', description: 'Existing schedule',
+            enabled: true, templateVersion: 5, assignments: [], lastRunAt: 20, createdAt: 1, updatedAt: 20,
+            observationOnly: { kind: 'observationOnly', templateVersion: 5 }, targetType: null, existingSessionId: null, triggers: [schedule] });
+        const definitionPath = `/v3/automations/${row.automationId}`;
+        harness.answer(serverId, `GET ${definitionPath}`, { body: definition });
+        harness.answer(serverId, `PUT ${definitionPath}`, { select: input => {
+            effects.push({ reconciliation: input });
+            return { body: { ...definition, templateVersion: 6 } };
+        } });
+        const withdraw = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION, actionsById }));
+        try {
+            const screen = await open(row);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
+            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
+            expect(effects).toEqual([]);
+            await screen.pressByTestIdAsync('hosted-terms-accept');
+            await screen.pressByTestIdAsync('hosted-terms-continue');
+            const requester = { accountId: 'account-a', authority: 'present_user', surface: 'ui' };
+            await waitForHomeGovernance(() => expect(effects, JSON.stringify({
+                renew: screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle,
+                termsOpen: screen.findByTestId('hosted-terms-continue') !== null,
+                requests: harness.requests.map(request => `${request.method} ${request.path}`),
+            })).toEqual([
+                { ...requester, action: { pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.update },
+                    input: AnalyticsViewUpdateInputV1Schema.parse({ artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, ...view }) },
+                { ...requester, action: { pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
+                    input: AnalyticsViewHostedConsentInputV1Schema.parse({ viewRef: { artifactId, revision: savedRevision },
+                        consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true }, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } }) },
+                { reconciliation: AutomationDefinitionReconcileRequestSchema.parse({ expectedTemplateVersion: 5,
+                    name: definition.name, description: definition.description, enabled: true, assignments: [],
+                    cloudDataView: { dataViewId: publication.id, revision: publication.revision },
+                    triggers: [{ kind: 'existing', triggerId: schedule.id, expectedRevision: schedule.revision }], removedTriggers: [],
+                }) },
+            ]));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
+        } finally {
+            withdraw();
+        }
+    });
+
+    it('opens the preceding successful projection beside the failed hosted occurrence', async () => {
+        const artifactId = '11c490a5-79b2-4c64-be98-5fae7ad9e093';
+        const row = run({ createdAt: 20, updatedAt: 21, errorCode: 'data_view_revision_invalidated' });
+        const previous = run({ id: 'run-before', state: 'succeeded', errorCode: null });
+        const newer = run({ id: 'run-after', state: 'succeeded', createdAt: 30, updatedAt: 31, errorCode: null });
+        const previousResultPath = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', previous.id);
+        const previousDetailPath = `/v3/automations/a1/runs/${previous.id}`;
+        await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
+        harness.answer(serverId, LIST_PATH, { body: { runs: [newer, row, previous], nextCursor: null } });
+        harness.answer(serverId, previousDetailPath, { body: detail(previous, { hostedDataViewRun: true, hostedDataViewArtifactId: artifactId }) });
+        harness.answer(serverId, previousResultPath, { body: { ok: true, runId: previous.id, viewId: 'view-1',
+            viewRevision: 3, sourceKind: 'analytics_view', rowCount: 1, projection: { values: [{ date: '2026-12-01', value: 42 }] } } });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
+        expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync('hosted-data-view-result-open');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('2026-12-01'));
+        expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy();
+        expect(harness.requestsFor(previousDetailPath)).toHaveLength(1);
+        expect(harness.requestsFor(previousResultPath)).toHaveLength(1);
+        expect(harness.requestsFor(HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', newer.id))).toHaveLength(0);
     });
 
     it('shows hosted SQL values under their returned column names', async () => {

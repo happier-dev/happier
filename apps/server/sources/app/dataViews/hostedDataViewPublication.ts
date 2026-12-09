@@ -91,8 +91,8 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
         if (existing && existing.viewArtifactId !== input.viewArtifactId) {
             return { ok: false, code: 'data_view_revision_conflict' };
         }
-        if (existing && input.expectedRevision === undefined) {
-            if (existing.invalidatedAt || existing.revision !== input.viewRevision
+        if (existing?.invalidatedAt === null && input.expectedRevision === undefined) {
+            if (existing.revision !== input.viewRevision
                 || existing.visibleTeamId !== (input.visibleTeamId === undefined ? existing.visibleTeamId : input.visibleTeamId)
                 || existing.sourceKind !== input.source.kind
                 || existing.sourceContentDigest !== sourceContentDigest
@@ -114,7 +114,8 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
             }
             return confirmPublication();
         }
-        if (existing && (existing.invalidatedAt === null || input.expectedRevision !== existing.revision
+        if (existing && (existing.invalidatedAt === null
+            || (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision)
             || input.viewRevision <= existing.revision)) return { ok: false, code: 'data_view_revision_conflict' };
         if (!existing && input.expectedRevision !== undefined) return { ok: false, code: 'data_view_revision_conflict' };
         const id = input.id;
@@ -140,7 +141,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
         };
         if (existing) {
             const changed = await tx.dataView.updateMany({ where: { id, accountId: input.actorAccountId,
-                revision: input.expectedRevision, invalidatedAt: { not: null } }, data });
+                revision: existing.revision, invalidatedAt: { not: null } }, data });
             if (changed.count !== 1) return { ok: false, code: 'data_view_revision_conflict' };
         } else {
             await tx.dataView.create({ data: { id, ...data } });

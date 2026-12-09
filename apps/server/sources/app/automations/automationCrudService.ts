@@ -7417,12 +7417,22 @@ export async function getAutomationRun(params: {
         select: automationRunDetailSelect,
     });
     if (!row) return null;
-    const triggerRetired = row.triggerId === null
-        ? false
-        : await db.automationTrigger.findFirst({
+    const { resultEnvelopeBytes, cloudDataViewId, cloudDataViewRevision, ...run } = row;
+    const [currentTrigger, hostedView] = await Promise.all([
+        row.triggerId === null ? null : db.automationTrigger.findFirst({
             where: { id: row.triggerId, deletedAt: null },
             select: { id: true },
-        }) === null;
-    const { resultEnvelopeBytes, ...run } = row;
-    return { ...run, resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes), triggerRetired } as AutomationRunDetailItem;
+        }),
+        // Use the publication frozen at Run admission, rather than the mutable schedule target.
+        cloudDataViewId === null || cloudDataViewRevision === null ? null : db.dataView.findFirst({
+            where: { id: cloudDataViewId, revision: cloudDataViewRevision, accountId: params.accountId },
+            select: { viewArtifactId: true },
+        }),
+    ]);
+    return {
+        ...run,
+        resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes),
+        triggerRetired: row.triggerId !== null && currentTrigger === null,
+        ...(hostedView ? { hostedDataViewArtifactId: hostedView.viewArtifactId } : {}),
+    } as AutomationRunDetailItem;
 }

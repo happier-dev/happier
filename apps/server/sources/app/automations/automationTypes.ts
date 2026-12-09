@@ -433,6 +433,7 @@ export type AutomationRunEventRow = Readonly<{
 export type AutomationRunDetailItem = Omit<AutomationRunItem, 'state'> & Readonly<{
     state: WorkflowRunStateV1;
     events: readonly AutomationRunEventRow[];
+    hostedDataViewArtifactId?: string;
 }>;
 
 export type AutomationRunWithAutomation = AutomationRunItem & Readonly<{

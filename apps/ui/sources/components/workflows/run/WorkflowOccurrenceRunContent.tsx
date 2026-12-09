@@ -44,7 +44,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { TriggerFromActivityEvent } from '@/components/workflows/triggers/TriggerFromActivityEvent';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
-import { HostedDataViewRunResult } from './HostedDataViewRunResult';
+import { getHostedDataViewRenewalReason, HostedDataViewRunResult } from './HostedDataViewRunResult';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -554,6 +554,10 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const nativeExecutionCallId = currentDetail?.detail.executionNativeCallId ?? null;
     const nativeExecutionSidechainId = currentDetail?.detail.executionNativeSidechainId ?? null;
     const runHistory = currentDetail?.detail.events ?? [];
+    const hostedViewArtifactId = currentDetail?.detail.hostedDataViewArtifactId;
+    const hostedRenewalReason = run?.state === 'failed' ? getHostedDataViewRenewalReason(run.errorCode) : null;
+    const hostedViewRenewal = automationId && hostedViewArtifactId && run && hostedRenewalReason
+        ? { automationId, artifactId: hostedViewArtifactId, runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
 
@@ -739,9 +743,9 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 />
                             ) : null}
                             <WorkflowOccurrenceDeliveryItems detail={detail} />
-                            {currentDetail?.detail.hostedDataViewRun && run.state === 'succeeded' && accountLifetime ? (
+                            {currentDetail?.detail.hostedDataViewRun && (run.state === 'succeeded' || hostedViewRenewal) && accountLifetime ? (
                                 <HostedDataViewRunResult key={serverAccountScopedResourceKey(accountLifetime.scope, run.id)}
-                                    runId={run.id} accountLifetime={accountLifetime} focused={props.active} />
+                                    runId={run.id} accountLifetime={accountLifetime} focused={props.active} renewal={hostedViewRenewal} />
                             ) : null}
                             {producedSessionId ? (
                                 <Item

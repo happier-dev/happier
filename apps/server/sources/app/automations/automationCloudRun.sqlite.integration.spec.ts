@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
+import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { reserveCloudGrowthOccurrenceUsage } from './automationCloudGrowthUsage';
@@ -12,6 +13,8 @@ import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteS
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { encryptString } from '@/modules/encrypt';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
+import { mintDataViewSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { createSavedSecretResourceInTx, readHostedWorkerSavedSecretInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { auth } from '@/app/auth/auth';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
@@ -49,12 +52,179 @@ describe('Cloud Automation occurrence', () => {
             () => db.automation.deleteMany(),
             () => db.dataView.deleteMany(),
             () => db.artifact.deleteMany(),
+            () => db.team.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it.each(['edit', 'rotation'] as const)('uses the renewed View on the next Cloud occurrence after %s', async mode => {
+        harness.resetEnv({ HAPPIER_HOSTED_SQL_CONCURRENCY: '1' });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const id = randomUUID();
+        const title = 'Scheduled database view';
+        const interval = 15 * 60_000;
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
+            kind: 'fixture', headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1', title })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'original' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const resourceId = randomUUID();
+        const displayName = 'Database login';
+        const storedContent = (value: string) => ({ t: 'plain' as const, v: { v: 1 as const, name: displayName,
+            kind: 'password' as const, value,
+            hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'data_view_query' as const }] } });
+        const secret = { accountId: account.id, resourceId, displayName, kind: 'password' as const };
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            ...secret, encryptionMode: 'plain', storedContent: storedContent('fixture-old-login'),
+        }))).toMatchObject({ ok: true, value: { revision: 1 } });
+
+        const connectionRef = { ownerAccountId: account.id, connectionId: 'connection' };
+        const savedQuery = { ownerAccountId: account.id, rowId: 'query', revision: 1 };
+        const publishBody = (viewRevision: number, credentialRevision: number, sql: string) => ({
+            id, viewArtifactId: artifact.id, viewRevision,
+            consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
+            sourceJson: JSON.stringify({ kind: 'database_query', savedQuery: { ...savedQuery,
+                revision: mode === 'edit' ? viewRevision : 1 },
+                contentDigest: computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters: [] }),
+                engine: 'postgresql', credentialResourceId: resourceId, credentialRevision,
+                definition: { statement: { sql, parameters: [] }, connectionRef, parameters: [] } }),
+        });
+        const workerId = randomUUID();
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const foreign = mode === 'rotation'
+            ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })
+            : null;
+        const presentUserHeaders = async (accountId: string) => ({
+            authorization: `Bearer ${await auth.createToken(accountId, undefined, {
+                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            })}`,
+        });
+        const headers = await presentUserHeaders(account.id);
+        const foreignHeaders = foreign ? await presentUserHeaders(foreign.id) : null;
+        const tick = async () => {
+            const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+            expect(trigger.nextRunAt).not.toBeNull();
+            vi.setSystemTime(new Date(trigger.nextRunAt!.getTime() + 1));
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const claim = await claimNextCloudAutomationRun({ workerId });
+            expect(claim).toMatchObject({ automationId, dataViewId: id });
+            const { runId, attempt, leaseExpiresAt } = claim!;
+            const worker = { runId, attempt, workerId };
+            expect(await startCloudAutomationRun(worker)).toBe(true);
+            const login = await inTx(async tx => {
+                const minted = await mintDataViewSecretUseInTx(tx, { runId, requesterAccountId: account.id,
+                    workerIdentity: workerId, expiresAt: leaseExpiresAt });
+                return minted.ok ? readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
+            });
+            // Replace the external database response with a fixture and use the real Home settlement.
+            const ciphertext = encryptString(['storage', 'dataViews', account.id, id, 'result'], JSON.stringify({ rows: [{}] }));
+            expect(await settleCloudAutomationRun({ ...worker, ...(login.ok
+                ? { outcome: { kind: 'succeeded' as const }, projection: { ciphertext, rowCount: 1 } }
+                : { outcome: { kind: 'failed' as const, errorCode: login.error } }) })).toBe(true);
+            return { claim: claim!, login };
+        };
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            await withAuthenticatedTestApp(app => {
+                registerHostedDataViewRoutes(app);
+                registerAutomationV3Routes(app);
+            }, async app => {
+                const publish = (payload: ReturnType<typeof publishBody>) => app.inject({ method: 'POST',
+                    url: '/v3/data-views/hosted', headers, payload });
+                const initial = await publish(publishBody(1, 1, 'select 1'));
+                expect(initial.statusCode, initial.body).toBe(200);
+                const created = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                    automationId, name: title, enabled: true, cloudDataView: { dataViewId: id, revision: 1 },
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1 }, assignments: [],
+                    triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'interval', everyMs: interval, scheduleExpr: null, timezone: null } } }],
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+                const first = await tick();
+                expect(first).toMatchObject({ claim: { dataViewRevision: 1 }, login: { ok: true, value: { revision: 1 } } });
+
+                if (foreignHeaders) {
+                    expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { ...secret, expectedRevision: 1,
+                        storedContent: storedContent('fixture-current-login') }))).toMatchObject({ ok: true, value: { revision: 2 } });
+                    const stale = await tick();
+                    expect(stale.login).toEqual({ ok: false, error: 'resource_changed' });
+                    expect(await db.automationRun.findUnique({ where: { id: stale.claim.runId } }))
+                        .toMatchObject({ state: 'failed', errorCode: 'resource_changed', cloudDataViewRevision: 1 });
+                    const staleDetailUrl = `/v3/automations/${automationId}/runs/${stale.claim.runId}`;
+                    const refused = await app.inject({ method: 'GET', headers: foreignHeaders, url: staleDetailUrl });
+                    expect(refused.statusCode, refused.body).toBe(404);
+                    expect(refused.json()).toEqual({ error: 'automation_run_not_found' });
+                    const detail = await app.inject({ method: 'GET', headers, url: staleDetailUrl });
+                    expect(detail.statusCode, detail.body).toBe(200);
+                    expect(detail.json()).toMatchObject({ errorCode: 'resource_changed',
+                        hostedDataViewRun: true, hostedDataViewArtifactId: artifact.id });
+                    const lastGood = await app.inject({ method: 'GET', headers,
+                        url: `/v3/data-views/hosted/runs/${first.claim.runId}/result` });
+                    expect(lastGood.statusCode, lastGood.body).toBe(200);
+                }
+
+                const editor = mode === 'edit'
+                    ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })
+                    : account;
+                if (editor !== account) {
+                    const team = await db.team.create({ data: { name: 'View editors' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: 'member' } });
+                    await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
+                        teamId: team.id, accessLevel: 'edit', createdByAccountId: account.id } });
+                }
+                expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: editor.id, artifactId: artifact.id,
+                    body: { expectedVersion: 1, bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+                        value: mode === 'rotation' ? 'original' : 'edited query',
+                    })) } }))).toMatchObject({ ok: true });
+                let revision = 2;
+                if (mode === 'edit') {
+                    expect(await db.dataView.findUnique({ where: { id }, select: { revision: true, invalidatedAt: true } }))
+                        .toEqual({ revision: 1, invalidatedAt: expect.any(Date) });
+                    const lastGood = await app.inject({ method: 'GET', headers,
+                        url: `/v3/data-views/hosted/runs/${first.claim.runId}/result` });
+                    expect.soft(lastGood.statusCode, lastGood.body).toBe(200);
+                    const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                    vi.setSystemTime(new Date(trigger.nextRunAt!.getTime() + 1));
+                    await runAutomationScheduleWorkerPass({ now: new Date() });
+                    const refused = await db.automationRun.findFirst({ where: { automationId, state: 'failed' } });
+                    expect(refused).toMatchObject({ errorCode: 'data_view_revision_invalidated', cloudDataViewRevision: 1 });
+                    const detail = await app.inject({ method: 'GET', headers,
+                        url: `/v3/automations/${automationId}/runs/${refused!.id}` });
+                    expect(detail.statusCode, detail.body).toBe(200);
+                    expect(detail.json()).toMatchObject({ errorCode: 'data_view_revision_invalidated',
+                        hostedDataViewRun: true, hostedDataViewArtifactId: artifact.id });
+                    expect(await claimNextCloudAutomationRun({ workerId })).toBeNull();
+                    expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: account.id, artifactId: artifact.id,
+                        body: { expectedVersion: 2, bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+                            value: 'edited query',
+                        })) } }))).toMatchObject({ ok: true });
+                    revision = 3;
+                }
+                const renewed = await publish(publishBody(revision, mode === 'rotation' ? 2 : 1, mode === 'edit' ? 'select 2' : 'select 1'));
+                expect(renewed.statusCode, renewed.body).toBe(200);
+                const pin = renewed.json();
+                expect(pin).toEqual({ ok: true, id, revision });
+                const automation = await db.automation.findUniqueOrThrow({ where: { id: automationId }, include: { triggers: true } });
+                const rearmed = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
+                    expectedTemplateVersion: automation.templateVersion, name: automation.name,
+                    description: automation.description, enabled: automation.enabled,
+                    cloudDataView: { dataViewId: pin.id, revision: pin.revision }, assignments: [], removedTriggers: [],
+                    triggers: [{ kind: 'existing', triggerId, expectedRevision: automation.triggers[0]!.revision }],
+                } });
+                expect(rearmed.statusCode, rearmed.body).toBe(200);
+                expect(await tick()).toMatchObject({ claim: { dataViewRevision: revision },
+                    login: { ok: true, value: { revision: mode === 'rotation' ? 2 : 1 } } });
+                expect(await db.automationRun.findUnique({ where: { id: first.claim.runId } }))
+                    .toMatchObject({ state: 'succeeded', cloudDataViewRevision: 1 });
+            }, { authentication: 'real' });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('refuses Cloud Social scheduling immediately for a Free Account while admitting Pro', async () => {
@@ -491,6 +661,7 @@ describe('Cloud Automation occurrence', () => {
         await withAuthenticatedTestApp(app => {
             registerHostedDataViewRoutes(app);
             registerRemoteMcpRoutes(app);
+            registerAutomationV3Routes(app);
         }, async app => {
             const read = (token: string) => app.inject({
                 method: 'GET', url: `/v3/data-views/hosted/runs/${run.id}/result`,
@@ -523,7 +694,12 @@ describe('Cloud Automation occurrence', () => {
             expect(refusedAccount.json().result.isError).toBe(true);
             expect(JSON.parse(refusedAccount.json().result.content[0].text))
                 .toMatchObject({ errorCode: 'data_view_result_not_found' });
-            await db.dataView.update({ where: { id: view.id }, data: { invalidatedAt: now } });
+            const present = await auth.createToken(account.id, undefined, {
+                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            });
+            const withdrawn = await app.inject({ method: 'POST', url: '/v3/data-views/hosted/remove',
+                headers: { authorization: `Bearer ${present}` }, payload: { viewArtifactId: artifact.id } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
             const revoked = await read(full);
             expect(revoked.statusCode).toBe(409);
             expect(revoked.json()).toEqual({ ok: false, code: 'data_view_result_unavailable' });

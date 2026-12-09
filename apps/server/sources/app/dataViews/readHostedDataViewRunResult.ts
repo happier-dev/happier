@@ -27,7 +27,7 @@ function decodeRawBytes(value: ArrayBufferView | ArrayBuffer | string): Uint8Arr
     return Uint8Array.from(Buffer.from(value, 'base64'));
 }
 
-/** A hosted projection is private to the Account that admitted the Run. */
+/** Editing the source leaves completed results readable at the retained publication revision. */
 export async function readHostedDataViewRunResult(input: Readonly<{
     actorAccountId: string;
     runId: string;
@@ -46,7 +46,6 @@ export async function readHostedDataViewRunResult(input: Readonly<{
             ON v.${id('id')} = r.${id('cloudDataViewId')}
             AND v.${id('accountId')} = r.${id('accountId')}
             AND v.${id('revision')} = r.${id('cloudDataViewRevision')}
-            AND v.${id('invalidatedAt')} IS NULL
         WHERE r.${id('id')} = ${input.runId}
             AND r.${id('accountId')} = ${input.actorAccountId}
             AND r.${id('cloudJobKind')} = ${'data_view_run'}
