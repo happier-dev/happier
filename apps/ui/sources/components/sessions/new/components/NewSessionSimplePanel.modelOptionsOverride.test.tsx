@@ -71,9 +71,11 @@ vi.mock('@/components/sessions/agentInput', () => ({
     AgentInput: AgentInputMock,
 }));
 
+// Load after boundary setup so cold module work cannot outlive a test deadline.
+const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
+
 describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     it('passes modelOptions to AgentInput as modelOptionsOverride', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
@@ -136,7 +138,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     });
 
     it('passes the shared profile popover to AgentInput and suppresses separate env/profile click handlers', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
@@ -194,7 +195,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     });
 
     it('passes the core machine, path, and resume popover configs through to AgentInput when provided', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
@@ -248,7 +248,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     });
 
     it('passes the resume popover config through to AgentInput when resume selection is available', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
@@ -304,7 +303,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     });
 
     it('passes ACP session mode overrides through to AgentInput when provided', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
@@ -368,7 +366,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     });
 
     it('passes ACP config option overrides through to AgentInput when provided', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
@@ -463,7 +460,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
     });
 
     it('passes engine picker popover props through to AgentInput when provided', async () => {
-        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
 
         AgentInputMock.mockClear();
         let tree: renderer.ReactTestRenderer | undefined;
