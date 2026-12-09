@@ -67,6 +67,41 @@ export type AgentSessionConversationRollbackResult =
   | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>
   | AgentSessionControlFailure;
 
+type AppliedSessionRollback = Extract<AgentSessionConversationRollbackResult, { status: 'applied' }>;
+type RejectedSessionRollback = Readonly<{ status: 'rejected'; retryable: false; diagnostic: PluginDiagnosticData }>;
+
+/** Projects the admitted scopes from a confirmed vendor rewind and its workspace evidence. */
+export function projectAgentSessionRollbackReceipt(
+  mode: Exclude<SessionRollbackMode, 'workspace_only'> | undefined,
+  workspace: true | PluginDiagnosticData,
+): AppliedSessionRollback;
+export function projectAgentSessionRollbackReceipt(
+  mode: SessionRollbackMode | undefined,
+  workspace: true | PluginDiagnosticData,
+): AppliedSessionRollback | RejectedSessionRollback;
+export function projectAgentSessionRollbackReceipt(
+  mode: SessionRollbackMode | undefined,
+  workspace: true | PluginDiagnosticData,
+): AppliedSessionRollback | RejectedSessionRollback {
+  switch (mode) {
+    case undefined:
+      return { status: 'applied' };
+    case 'conversation_only':
+      return { status: 'applied', effects: { restoredScopes: ['conversation'] } };
+    case 'workspace_only':
+      return workspace === true
+        ? { status: 'applied', effects: { restoredScopes: ['workspace'] } }
+        : { status: 'rejected', retryable: false, diagnostic: workspace };
+    case 'conversation_and_workspace':
+      return workspace === true
+        ? { status: 'applied', effects: { restoredScopes: ['conversation', 'workspace'] } }
+        : { status: 'applied', effects: {
+            restoredScopes: ['conversation'],
+            failedScopes: [{ scope: 'workspace', code: workspace.code, ...(workspace.message ? { message: workspace.message } : {}) }],
+          } };
+  }
+}
+
 export type AgentSessionConversationRollbackReconciliationRequest =
   AgentSessionConversationRollbackRequest;
 

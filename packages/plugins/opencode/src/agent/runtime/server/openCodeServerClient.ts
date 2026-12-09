@@ -1,7 +1,7 @@
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
-import type { AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectAgentSessionRollbackReceipt, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   normalizeOpenCodeV2InstanceEvent,
   OPEN_CODE_V2_EVENT_PATH,
@@ -799,7 +799,8 @@ export function createOpenCodeServerClient(input: Readonly<{
       }
       const sessionPath = v2SessionPath(request.providerSessionId);
       const signal = options?.signal;
-      const files = request.mode === 'conversation_and_workspace';
+      const mode = request.mode === 'conversation_and_workspace' ? request.mode : 'conversation_only';
+      const files = mode === 'conversation_and_workspace';
       let phase: 'read' | 'stage' | 'commit' = 'read';
       try {
         const session = await readV2Session(request.providerSessionId, signal);
@@ -821,14 +822,9 @@ export function createOpenCodeServerClient(input: Readonly<{
         await requestJson({
           fetch: params.fetch, method: 'POST', path: `${sessionPath}/revert/commit`, signal, expectJson: false,
         });
-        if (!files) return { status: 'applied', effects: { restoredScopes: ['conversation'] } };
-        if (readNonBlankOpaqueIdentifier(stage.snapshot)) {
-          return { status: 'applied', effects: { restoredScopes: ['conversation', 'workspace'] } };
-        }
-        return { status: 'applied', effects: {
-          restoredScopes: ['conversation'],
-          failedScopes: [{ scope: 'workspace', code: 'opencode_rollback_snapshot_unavailable' }],
-        } };
+        return projectAgentSessionRollbackReceipt(mode, readNonBlankOpaqueIdentifier(stage.snapshot) ? true : {
+          code: 'opencode_rollback_snapshot_unavailable', severity: 'error',
+        });
       } catch (error) {
         if (phase === 'read') {
           return { status: 'unavailable', retryable: true,
@@ -876,12 +872,10 @@ export function createOpenCodeServerClient(input: Readonly<{
               || error.missingMessage.messageId !== checkpoint.messageId) throw error;
           // A lost commit reply can be verified against native history, but
           // the vendor clears the stage receipt together with the commit.
-          return { status: 'applied', effects: {
-            restoredScopes: ['conversation'],
-            ...(request.mode === 'conversation_and_workspace'
-              ? { failedScopes: [{ scope: 'workspace', code: 'opencode_rollback_workspace_unconfirmed' }] }
-              : {}),
-          } };
+          return projectAgentSessionRollbackReceipt(
+            request.mode === 'conversation_and_workspace' ? request.mode : 'conversation_only',
+            { code: 'opencode_rollback_workspace_unconfirmed', severity: 'error' },
+          );
         }
       } catch {
         return { status: 'unavailable', retryable: true,

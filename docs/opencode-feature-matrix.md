@@ -2,7 +2,7 @@
 
 > **Historical snapshot — not current implementation guidance.** This matrix predates the completed Agent/Provider vocabulary split and plugin-owned UI migration. Its `provider` terminology and retired `apps/ui/sources/agents/providers/**` paths are preserved only to explain older migration decisions. Use [Agents catalog](./agents-catalog.md) for executable Agent ownership and [Providers](./providers.md) for model-source architecture.
 
-The V2 limitations recorded below are also historical. See the [current-development OpenCode V2 status](../apps/docs/content/docs/agents/opencode.mdx#opencode-v2) for the released API integration and its remaining blocked paths.
+The V2 limitations recorded below are also historical. See the [current-development OpenCode V2 status](../apps/docs/content/docs/agents/opencode.mdx#opencode-v2) for the released API integration, turn rewind through `session.rollback`, and its remaining limits.
 
 For the unreleased 0.3 server-mode manual and opt-in idle compaction contract,
 including unsupported ACP controls, see

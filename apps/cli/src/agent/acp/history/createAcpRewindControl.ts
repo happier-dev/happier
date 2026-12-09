@@ -1,5 +1,5 @@
 import { RequestError } from '@agentclientprotocol/sdk';
-import type { AgentAcpRuntimeDefinition, AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectAgentSessionRollbackReceipt, type AgentAcpRuntimeDefinition, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type History = NonNullable<AgentAcpRuntimeDefinition['history']>;
 type HistorySession = Parameters<NonNullable<History['createConversationRollback']>>[0];
@@ -71,25 +71,13 @@ export function createAcpRewindControl(
           status: 'rejected', retryable: false,
           diagnostic: diagnostic('acp_rollback_rejected', 'The ACP Agent rejected the requested rewind.'),
         };
-        if (mode === 'conversation_only') return { status: 'applied' };
-        if (mode === 'workspace_only') {
-          if (receipt.workspaceRestored === undefined) return outcomeUnknown();
-          return receipt.workspaceRestored
-            ? { status: 'applied', effects: { restoredScopes: ['workspace'] } }
-            : {
-                status: 'rejected', retryable: false,
-                diagnostic: diagnostic('provider_workspace_restore_failed', 'The ACP Agent could not restore the workspace.'),
-              };
-        }
-        return {
-          status: 'applied',
-          effects: receipt.workspaceRestored === true
-            ? { restoredScopes: ['conversation', 'workspace'] }
-            : {
-                restoredScopes: ['conversation'],
-                failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
-              },
-        };
+        if (mode === 'workspace_only' && receipt.workspaceRestored === undefined) return outcomeUnknown();
+        return projectAgentSessionRollbackReceipt(
+          request.mode,
+          receipt.workspaceRestored === true
+            ? true
+            : diagnostic('provider_workspace_restore_failed', 'The ACP Agent could not restore the workspace.'),
+        );
       } catch (error) {
         if (error instanceof RequestError) {
           if (error.code === -32601) return unavailable;

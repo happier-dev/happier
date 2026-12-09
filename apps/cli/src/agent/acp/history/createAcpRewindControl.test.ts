@@ -24,6 +24,7 @@ describe('ACP rewind control with the Grok contribution', () => {
     const result = await control.rollback({
       operationId: 'operation-1',
       target: { kind: 'beforeTurn', turnId: 'turn-2' },
+      mode: 'conversation_only',
       affectedTurns: [{
         turnId: 'turn-2',
         providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 4 },
@@ -32,7 +33,10 @@ describe('ACP rewind control with the Grok contribution', () => {
       runtimeIncarnationId: 'runtime-1',
     });
 
-    expect(result).toEqual({ status: 'applied' });
+    expect(result).toEqual({
+      status: 'applied',
+      effects: { restoredScopes: ['conversation'] },
+    });
     expect(requestExtension).toHaveBeenCalledTimes(2);
     expect(requestExtension).toHaveBeenNthCalledWith(1, [
       'x.ai/rewind/points',

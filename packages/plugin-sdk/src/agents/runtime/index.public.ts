@@ -248,6 +248,7 @@ export type { AgentSessionContinuationProbeResult } from '../../agentRuntime/pro
 export type { AgentSessionControlContext } from '../../agentRuntime/projections.js';
 export type { AgentSessionControlFailure } from '../../agentRuntime/projections.js';
 export type { AgentSessionConversationRollbackControl } from '../../agentRuntime/projections.js';
+export { projectAgentSessionRollbackReceipt } from '../../agentRuntime/controls.js';
 export type { AgentSessionConversationRollbackReconciliationResult } from '../../agentRuntime/projections.js';
 export type { AgentSessionConversationRollbackRequest } from '../../agentRuntime/projections.js';
 export type { AgentSessionConversationRollbackResult } from '../../agentRuntime/projections.js';
