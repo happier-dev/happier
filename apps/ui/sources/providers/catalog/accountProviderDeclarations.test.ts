@@ -10,6 +10,7 @@ import {
     readAccountAgentBrokeredUse,
     readAccountAgentConnectedAccountServiceKeys,
     readAccountProviderDeclarations,
+    readAccountProviderDeclaration,
     readProviderConnectionPickerKind,
     readProviderContributionIcon,
     resolveAccountAgentProviderRequirements,
@@ -17,6 +18,22 @@ import {
 } from './accountProviderDeclarations';
 
 describe('admitted Provider declarations', () => {
+    it('can configure current Cloudflare account routes and Kilo billing without a Machine projection', () => {
+        const account = { kind: 'account' } as const;
+        const cloudflare = 'happier.provider.cloudflare-ai-gateway/cloudflare-ai-gateway';
+        const routes = [
+            ...(readAccountProviderDeclaration(cloudflare, account)?.definition.endpointTemplates ?? []),
+            ...(readAccountProviderDeclaration(`${cloudflare}-account`, account)?.definition.endpointTemplates ?? []),
+        ].filter(endpoint => endpoint.addressConstraint?.origin === 'https://api.cloudflare.com');
+        expect(routes.map(endpoint => endpoint.protocol)).toEqual(['openai-chat', 'openai-responses', 'anthropic']);
+        for (const route of routes) expect(Object.keys(route.publicHeaderHints ?? {})).toEqual(expect.arrayContaining([
+            'cf-aig-request-timeout', 'cf-aig-max-attempts', 'cf-aig-retry-delay', 'cf-aig-backoff',
+        ]));
+        expect(readAccountProviderDeclaration('happier.agent.kilo/kilo-gateway', account)?.definition.usageSources).toMatchObject([
+            { id: 'account-credits', billingCredential: { origin: 'https://api.kilo.ai', slotId: 'billingKey' } },
+        ]);
+    });
+
     it('derives installed native-login constraints from the same exact declaration as brokered selection', () => {
         const service = { pluginId: 'acme.login', localId: 'subscription' };
         const requirements = readAccountAgentProviderRequirements('agent:happier.agent.codex/codex', { kind: 'account' })!;

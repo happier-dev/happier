@@ -16,6 +16,7 @@ import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/
 import { getSavedSecretCatalogSnapshot, readSavedSecretCatalogEntry, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { observeSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
+import { projectProviderUsageSourceSecurityFactsV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import type { ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
@@ -44,9 +45,7 @@ export function providerConnectionUsageAuthority(input: Readonly<{
       for (const transport of transports) for (const additional of transport.additionalCredentials ?? []) slots.add(additional.slotId);
     }
     return {
-      id: source.id, endpointTemplateId: source.endpointTemplateId, path: source.path, parser: source.parser,
-      billingCredential: source.billingCredential
-        ? { slotId: source.billingCredential.slotId, destination: source.billingCredential.destination } : null,
+      source: projectProviderUsageSourceSecurityFactsV1(source),
       endpoint: endpoint ? { id: endpoint.id, protocol: endpoint.protocol, baseUrl: endpoint.baseUrl,
         localUrlCandidates: endpoint.localUrlCandidates, publicHeaders: endpoint.publicHeaders,
         requiresEndpointOverride: endpoint.requiresEndpointOverride, addressConstraint: endpoint.addressConstraint,

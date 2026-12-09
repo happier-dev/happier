@@ -175,7 +175,7 @@ describe('Provider usage presentation demand', () => {
         await screen.unmount();
     });
 
-    it.each(['endpoint', 'parser', 'key', 'key revision'] as const)('retires and cancels the shared read for a real %s change, then reads the new authority once', async change => {
+    it.each(['endpoint', 'parser', 'key', 'key revision', 'billing origin', 'billing headers'] as const)('retires and cancels the shared read for a real %s change, then reads the new authority once', async change => {
         const contributionKey = 'happier.provider.vercel-ai-gateway/vercel-ai-gateway';
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey }, role: 'named', displayName: 'Gateway',
@@ -194,7 +194,13 @@ describe('Provider usage presentation demand', () => {
         applySavedSecretCatalogPage({ scope, entries: [], observedAt: 1 });
         const declaration = readAccountProviderDeclaration(contributionKey, { kind: 'account' })!;
         type IdentityInput = Parameters<typeof providerConnectionUsageAuthority>[0];
-        const initial: IdentityInput = { sources: declaration.definition.usageSources!, declaration,
+        const billingCredential = { slotId: 'apiKey', origin: 'https://billing.example', forwardPublicHeaders: ['x-organization'],
+            destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+        const allSources = declaration.definition.usageSources!;
+        const initialSources = change === 'billing origin' || change === 'billing headers'
+            ? allSources.map(({ connectedAccount: _connectedAccount, ...source }) => ({ ...source, billingCredential: { ...billingCredential,
+                forwardPublicHeaders: [...billingCredential.forwardPublicHeaders] } })) : allSources;
+        const initial: IdentityInput = { sources: initialSources, declaration,
             connection: catalog.connections[0], machineId: 'machine-a', secretBindings: { account: { apiKey: 'secret-a', unused: 'unused-a' } } };
         const method = RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH;
         const finishes: Array<(value: unknown) => void> = [];
@@ -219,7 +225,12 @@ describe('Provider usage presentation demand', () => {
         expect(hook.getCurrent().view).toBe(beforeUnrelatedChange);
         await act(async () => { hook.getCurrent().refresh!(); });
         await waitForHomeGovernance(() => expect(finishes).toHaveLength(2));
-        const sources = change === 'parser' ? initial.sources.map(source => ({ ...source, parser: 'updated-credits' })) : initial.sources;
+        const sources = initial.sources.map(source => {
+            if (change === 'parser') return { ...source, parser: 'updated-credits' };
+            if (change === 'billing origin') return { ...source, billingCredential: { ...source.billingCredential!, origin: 'https://next-billing.example' } };
+            if (change === 'billing headers') return { ...source, billingCredential: { ...source.billingCredential!, forwardPublicHeaders: ['x-region'] } };
+            return source;
+        });
         const next: IdentityInput = { ...initial, sources,
             declaration: { ...declaration, definition: { ...declaration.definition, usageSources: [...sources] } },
             connection: change === 'endpoint' ? { ...initial.connection!, endpointOverrides: [{

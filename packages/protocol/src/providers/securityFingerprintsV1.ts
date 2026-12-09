@@ -227,7 +227,7 @@ function projectUsageBillingDisclosure(billing: NonNullable<ProviderUsageSourceV
   };
 }
 
-function projectUsageSourceSecurityFacts(source: ProviderUsageSourceV1) {
+export function projectProviderUsageSourceSecurityFactsV1(source: ProviderUsageSourceV1) {
   const parsed = ProviderUsageSourceV1Schema.parse(source);
   return { id: parsed.id, endpointTemplateId: parsed.endpointTemplateId, path: parsed.path, parser: parsed.parser,
     ...(parsed.billingCredential ? { billingCredential: projectUsageBillingDisclosure(parsed.billingCredential) } : {}) };
@@ -274,7 +274,7 @@ export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
     credentialTransports,
     modelLoad: input.modelLoad ? ProviderModelLoadDescriptorV1Schema.parse(input.modelLoad) : null,
     ...(input.inlineCompletion?.length ? { inlineCompletion: input.inlineCompletion.map(operation => ProviderInlineCompletionOperationV1Schema.parse(operation)) } : {}),
-    ...(input.usageSources?.length ? { usageSources: input.usageSources.map(projectUsageSourceSecurityFacts)
+    ...(input.usageSources?.length ? { usageSources: input.usageSources.map(projectProviderUsageSourceSecurityFactsV1)
       .sort((left, right) => compareProviderCanonicalStringsV1(left.id, right.id)) } : {}),
   };
   if (input.managedDeployment === undefined) {
@@ -677,7 +677,7 @@ export function createProviderUsageRequestFingerprintV1(input: Readonly<{
   source: ProviderUsageSourceV1;
   publicHeaders: Readonly<Record<string, string>>;
 }>): ProviderProbeRequestFingerprintV1 {
-  const source = projectUsageSourceSecurityFacts(input.source);
+  const source = projectProviderUsageSourceSecurityFactsV1(input.source);
   const endpointUrl = ProviderEndpointUrlSyntaxSchema.parse(input.endpointUrl);
   return ProviderProbeRequestFingerprintV1Schema.parse(createProviderFingerprintV1('probe-request', {
     purpose: 'usage', method: 'GET', exactRequestUrl: new URL(source.path, endpointUrl).toString(),
