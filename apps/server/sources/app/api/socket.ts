@@ -721,12 +721,14 @@ export function startSocket(app: Fastify): () => Promise<void> {
             socket.data.authTokenKind = verified.authTokenKind;
             socket.data.signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
             socket.data.authMachineId = verified.terminalCredential?.machineId ?? verified.signIn?.machineId
+                ?? verified.predecessorMachine?.machineId
                 ?? (verified.legacySignIn && verifiedMachineInstallationId ? machineId : undefined);
             socket.data.signedCredential = {
                 accountId: verified.userId,
                 tokenEpoch: verified.tokenEpoch,
                 signInId: verified.signIn?.id,
                 legacySignIn: verified.legacySignIn,
+                ...(verified.predecessorMachine ? { predecessorMachine: verified.predecessorMachine } : {}),
                 ...(verified.terminalCredential ? { terminal: { extras: verified.extras } } : {}),
             };
             socket.data.signIn = verified.signIn;

@@ -115,6 +115,45 @@ describe('stored CLI refresh credential', () => {
     expect(result?.refreshCredential).toBe('hpr1.signin.first');
     await expect(readStoredCredentials()).resolves.toMatchObject({ token: next, refreshCredential: 'hpr1.signin.first' });
   });
+  it('upgrades a retained terminal on reconnect and keeps the selected Machine and encryption material', async () => {
+    const { ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/refreshCredential');
+    const { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } = await import('@happier-dev/protocol');
+    const { randomUUID, createHash } = await import('node:crypto');
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+    const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+    const { readStoredCredentials, writeCredentialsLegacy } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const issue = (claims: object) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', ...claims })).toString('base64url')}.signature`;
+    const old = issue({ session: 'released-pairing' });
+    const machineId = randomUUID();
+    const identity = await readOrCreateInstallationIdentity();
+    await updateMachineRegistration(() => ({ machineId, accountId: 'account' }));
+    const secret = new Uint8Array(32).fill(5);
+    await writeCredentialsLegacy({ token: old, secret });
+
+    const next = issue({
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+      predecessorMachine: { machineId, installationId: identity.installationId },
+    });
+    const request = vi.fn(async (path: string, init: RequestInit) => {
+      expect(path).toBe(ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1);
+      expect(JSON.parse(String(init.body))).toEqual({
+        legacyCredentialDigest: createHash('sha256').update(old).digest('base64url'),
+      });
+      const headers = new Headers(init.headers);
+      expect(headers.get('Authorization')).toBe(`Bearer ${old}`);
+      const signed = headers.get(PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1);
+      expect(JSON.parse(Buffer.from(signed!, 'base64url').toString('utf8')).proof).toMatchObject({
+        machineId, installationId: identity.installationId, path,
+      });
+      return Response.json({ token: next });
+    });
+    await expect(renewStoredCredentialsForActiveHome({ request })).resolves.toMatchObject({ token: next });
+    await expect(readStoredCredentials()).resolves.toMatchObject({ token: next, encryption: { type: 'legacy', secret } });
+    await expect(renewStoredCredentialsForActiveHome({ request })).resolves.toMatchObject({ token: next });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('lets a live Session reuse its rotated sign-in without adopting another Account', async () => {
     const { writeCredentialsTokenOnly } = await import('@/persistence');
     const { createAccountSessionClientTransport } = await import('@/api/client/createAccountSessionClientTransport');

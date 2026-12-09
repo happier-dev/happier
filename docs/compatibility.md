@@ -17319,8 +17319,13 @@ advances the Account epoch.
 The 0.2 issuer at `4df6e9e1a1c` has no device claim in its Account or terminal
 tokens. A 0.3 Home accepts those credentials under the existing Account and
 Machine rules. The 0.3 app can exchange its valid old bearer for a recorded
-sign-in through key-challenge redemption. A CLI that still has an older
-credential can sign in again to appear in Devices.
+sign-in through key-challenge redemption. On reconnect, a 0.3 terminal with
+a retained predecessor installation proves that installation to its Home.
+The proof binds the exact legacy bearer to the Home's Machine record.
+The resulting bearer carries that Machine identity and remains subject to
+legacy-group revocation. With no configured reach policy, it can drive
+only its own Machine. The retained crypto state and Machine ID continue
+through the upgrade. A CLI can sign in again to appear in Devices.
 
 An Account with no recorded group revocation may still have active unrecorded
 bearers. The Devices list reports that possibility even when it cannot enumerate

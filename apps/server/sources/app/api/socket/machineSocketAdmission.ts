@@ -8,7 +8,7 @@ import { resolveMachineSocketInstallationIdentity } from "./machineSocketInstall
 /** Resolve the Machine and its proof before the socket can claim ownership or publish state. */
 export async function admitMachineSocket({ accountId, credential, machineId, runner, socketAuth }: Readonly<{
     accountId: string;
-    credential: Pick<VerifiedAuthToken, "signIn" | "terminalCredential" | "legacySignIn">;
+    credential: Pick<VerifiedAuthToken, "signIn" | "terminalCredential" | "legacySignIn" | "predecessorMachine">;
     machineId: string;
     runner: VerifiedEphemeralSessionRunnerPrincipal | null;
     socketAuth: unknown;
@@ -19,7 +19,8 @@ export async function admitMachineSocket({ accountId, credential, machineId, run
     const predecessor = credential.legacySignIn === true && !boundMachineId;
     const invalidMachine = (reason: string) => ({ ok: false, statusCode: 403, error: "invalid-machine", reason } as const);
 
-    if (!predecessor && (boundMachineId !== machineId || (!runner && !signInId))) {
+    if ((credential.predecessorMachine && credential.predecessorMachine.machineId !== machineId)
+        || (!predecessor && (boundMachineId !== machineId || (!runner && !signInId)))) {
         return invalidMachine("credential_binding");
     }
 

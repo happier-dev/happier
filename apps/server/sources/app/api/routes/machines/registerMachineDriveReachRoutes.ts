@@ -12,7 +12,7 @@ import {
 import { auth } from '@/app/auth/auth';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { readEffectiveMachineDriveReachInTx, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { machineDriveReachFields, readEffectiveMachineDriveReachInTx, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { getActivePrismaRuntime } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { Fastify } from '../../types';
@@ -38,12 +38,12 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const row = await inReadSnapshot(tx => tx.machine.findFirst({
             where: { id: request.params.id, accountId: request.userId, ...ownership },
-            select: { driveReach: true, account: { select: { machineDriveReach: true } } },
+            select: machineDriveReachFields,
         }));
         if (!row) return reply.code(404).send({ error: 'not_found' });
         return reply.send({
-            rule: resolveStoredMachineDriveReach(row.driveReach, row.account.machineDriveReach),
-            accountDefault: resolveStoredMachineDriveReach(row.account.machineDriveReach, null),
+            rule: resolveMachineDriveReach(row),
+            accountDefault: resolveMachineDriveReach({ ...row, driveReach: null }),
             override: row.driveReach == null ? null : resolveStoredMachineDriveReach(row.driveReach, null),
         });
     });
@@ -63,11 +63,12 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
                 data: { driveReach: rule ?? getActivePrismaRuntime().DbNull },
             });
             if (update.count === 0) return { error: 'not_found' } as const;
-            const account = await tx.account.findUniqueOrThrow({
-                where: { id: accountId }, select: { machineDriveReach: true },
+            const row = await tx.machine.findUniqueOrThrow({
+                where: { accountId_id: { accountId, id: request.params.id } },
+                select: machineDriveReachFields,
             });
-            const accountDefault = resolveStoredMachineDriveReach(account.machineDriveReach, null);
-            return { rule: rule ?? accountDefault, override: rule, accountDefault };
+            const accountDefault = resolveMachineDriveReach({ ...row, driveReach: null });
+            return { rule: resolveMachineDriveReach(row), override: rule, accountDefault };
         });
         if ('error' in result) return result.error === 'present_user_required'
             ? reply.code(403).send({ error: result.error }) : reply.code(404).send({ error: result.error });

@@ -9010,7 +9010,10 @@ limited. Only that app sign-in can read or change the rules
 (`/v1/account/machine-drive-reach`, `/v1/machines/:id/drive-reach`); any other
 caller gets `present_user_required`. The daemon reads the same rule from
 `/v1/machines/self/drive-reach` for an early local refusal and fails closed when
-it cannot read it; Home still decides. Workflows carry the admitted rule and its
+it cannot read it; Home still decides. A terminal with a retained predecessor
+installation proves the installation during credential bootstrap. When no
+Machine or Account rule is configured, that predecessor defaults to This machine.
+Workflows carry the admitted rule and its
 caller Machine to every step, including Machines chosen at run time. The
 resolved target is checked even when it was inherited or chosen by placement; a
 denied target returns `machine_reach_denied` with the refusing rule. Permission

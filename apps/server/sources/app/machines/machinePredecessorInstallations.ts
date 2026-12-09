@@ -17,7 +17,7 @@ type PredecessorInstallation = Readonly<{
     installationPublicKey: Uint8Array;
 }>;
 
-function readIncumbentPredecessorRows(tx: Tx, accountId: string, machineId?: string) {
+function readIncumbentPredecessorRows(tx: Pick<Tx, "machine">, accountId: string, machineId?: string) {
     return tx.machine.findMany({
         where: {
             accountId, id: machineId, ...ownPersistentMachineContentReaderWhere,
@@ -47,7 +47,7 @@ export async function readMachinePredecessorInstallationsInTx(tx: Tx, accountId:
 
 /** Read one live member for an already admitted holder or installation. */
 export async function readMachinePredecessorInstallationInTx(
-    tx: Tx, accountId: string, machineId: string,
+    tx: Pick<Tx, "machine">, accountId: string, machineId: string,
 ): Promise<PredecessorInstallation | null> {
     const [row] = await readIncumbentPredecessorRows(tx, accountId, machineId);
     return row ? readIncumbentPredecessor(row) : null;

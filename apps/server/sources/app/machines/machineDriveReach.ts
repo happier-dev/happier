@@ -7,6 +7,7 @@ import type { Tx } from '@/storage/inTx';
 
 const unrestricted: MachineReachV1 = { kind: 'any' };
 const denied: MachineReachV1 = { kind: 'machines', machineIds: [] };
+const ownMachine: MachineReachV1 = { kind: 'own_machine' };
 
 export type VerifiedMachineDriveReach = Readonly<{
     machineId: string;
@@ -49,6 +50,23 @@ export function resolveStoredMachineDriveReach(override: unknown, accountDefault
     return parsed.success ? parsed.data : denied;
 }
 
+export const machineDriveReachFields = {
+    driveReach: true,
+    installationKeyIsPredecessor: true,
+    signInId: true,
+    account: { select: { machineDriveReach: true } },
+} as const;
+
+export function resolveMachineDriveReach(row: Readonly<{
+    driveReach: unknown;
+    installationKeyIsPredecessor: boolean;
+    signInId: string | null;
+    account: Readonly<{ machineDriveReach: unknown }>;
+}>): MachineReachV1 {
+    const defaultRule = row.installationKeyIsPredecessor && row.signInId === null ? ownMachine : null;
+    return resolveStoredMachineDriveReach(row.driveReach, row.account.machineDriveReach ?? defaultRule);
+}
+
 /**
  * Resolve the effective Machine drive-reach rule from raw joined Machine/Account columns
  * already read by `readSignedAccountSignIn`. Mirrors `readEffectiveMachineDriveReachInTx`:
@@ -79,9 +97,9 @@ export async function readEffectiveMachineDriveReachInTx(
     if (verified !== undefined && verified.machineId === callerMachineId) return verified.rule;
     const row = await reader.machine.findFirst({
         where: { id: callerMachineId, revokedAt: null, replacedByMachineId: null },
-        select: { driveReach: true, account: { select: { machineDriveReach: true } } },
+        select: machineDriveReachFields,
     });
-    return row ? resolveStoredMachineDriveReach(row.driveReach, row.account.machineDriveReach) : denied;
+    return row ? resolveMachineDriveReach(row) : denied;
 }
 
 export function projectMachineDriveReachDenial(

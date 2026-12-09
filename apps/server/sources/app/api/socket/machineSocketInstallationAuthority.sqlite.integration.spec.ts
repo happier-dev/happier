@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { io } from "socket.io-client";
 import { createPersistentTokenGenerator } from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -10,9 +10,11 @@ import {
     encodeBase64,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1,
     signMachineInstallationProof,
 } from "@happier-dev/protocol";
+import { ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/refreshCredential";
 import { buildMachineScopedSocketAuth } from "@happier-dev/protocol/machines/ownership/daemonOwnership";
 import {
     TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1,
@@ -20,6 +22,9 @@ import {
 } from "@happier-dev/protocol/teams";
 import { auth } from "@/app/auth/auth";
 import { startSocket } from "@/app/api/socket";
+import { registerRefreshCredentialRoute } from "@/app/api/routes/auth/registerRefreshCredentialRoute";
+import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from "@/app/machines/machineDriveReach";
+import { createSignedPluginInstallationPublisherHeader } from "@/testkit/pluginInstallationPublisherTestkit";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { db } from "@/storage/db";
@@ -32,24 +37,24 @@ const PUBLISHED_METADATA = {
 };
 const authSeed = "machine-socket-installation-authority-test";
 
-async function createPredecessorSocketMachine() {
-    const account = await db.account.create({ data: { encryptionMode: "e2ee" } });
+async function createPredecessorSocketMachine(accountId?: string) {
+    const ownerId = accountId ?? (await db.account.create({ data: { encryptionMode: "e2ee" } })).id;
     const issuer = await createPersistentTokenGenerator({ service: "handy", seed: authSeed });
-    const token = await issuer.new({ user: account.id, extras: { session: randomUUID() } });
+    const token = await issuer.new({ user: ownerId, extras: { session: randomUUID() } });
     const keys = tweetnacl.sign.keyPair();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: randomUUID(), accountId: ownerId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
         installationKeyIsPredecessor: true, metadata: "opaque-predecessor-metadata", active: false,
     } });
     const machineAuth = buildMachineScopedSocketAuth({
         token, machineId: machine.id, installationId,
         installationPublicKey: encodeBase64(keys.publicKey, "base64url"),
         installationProof: signMachineInstallationProof({
-            privateKey: keys.secretKey, payload: { version: 1, accountId: account.id, machineId: machine.id, installationId },
+            privateKey: keys.secretKey, payload: { version: 1, accountId: ownerId, machineId: machine.id, installationId },
         }),
     });
-    return { accountId: account.id, machineId: machine.id, machineAuth };
+    return { accountId: ownerId, machineId: machine.id, token, installationId, keys, machineAuth };
 }
 
 async function createSocketMachine(owner?: { accountId: string; token: string }) {
@@ -75,8 +80,16 @@ async function createSocketMachine(owner?: { accountId: string; token: string })
     return { accountId, token, machineId: machine.id, machineAuth };
 }
 
-async function withSocketIngress(run: (connect: (auth: Record<string, unknown>) => Promise<SocketClient>) => Promise<void>) {
+async function withSocketIngress(run: (connect: (auth: Record<string, unknown>) => Promise<SocketClient>, app: ReturnType<typeof createAuthenticatedTestApp>) => Promise<void>) {
     const app = createAuthenticatedTestApp({ authentication: "real" });
+    registerRefreshCredentialRoute(app);
+    app.post<{ Params: { machineId: string } }>("/test/drive/:machineId", { preHandler: app.authenticate }, async (request, reply) => {
+        const callerMachineId = readMachineDriveCallerId(request);
+        const refusal = await readMachineDriveRefusalInTx(db, {
+            callerMachineId: callerMachineId ?? null, targetMachineId: request.params.machineId,
+        });
+        return refusal ? reply.code(403).send(refusal) : reply.send({ machineId: callerMachineId });
+    });
     const closeSockets = startSocket(app);
     try {
         const origin: string = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -97,7 +110,7 @@ async function withSocketIngress(run: (connect: (auth: Record<string, unknown>) 
                 socket.disconnect();
                 throw error;
             }
-        });
+        }, app);
     } finally {
         try { await closeSockets(); }
         finally { await app.close(); }
@@ -158,6 +171,40 @@ describe("Machine installation authority through the Home socket", () => {
         expect(published).toEqual({ v: 1, result: "success", revision: 1 });
         expect(await db.machine.findUniqueOrThrow({ where: { id: fixture.machineId }, select: { signInId: true } }))
             .toEqual({ signInId: null });
+        admitted.disconnect();
+    }));
+
+    it("upgrades released 0.2 terminal reach after proof of the retained Machine", () => withSocketIngress(async (connect, app) => {
+        const fixture = await createPredecessorSocketMachine();
+        const foreign = await createPredecessorSocketMachine();
+        const other = await createPredecessorSocketMachine(fixture.accountId);
+        const admitted = await connect(fixture.machineAuth);
+        const drive = (token: string, machineId: string) => app.inject({
+            method: "POST", url: `/test/drive/${machineId}`, headers: { authorization: `Bearer ${token}` },
+        });
+        expect((await drive(fixture.token, fixture.machineId)).statusCode).toBe(403);
+        const path = ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1;
+        const bootstrap = (token: string, signedBy?: typeof fixture) => {
+            const body = { legacyCredentialDigest: createHash("sha256").update(token).digest("base64url") };
+            return app.inject({ method: "POST", url: path, payload: body, headers: {
+                authorization: `Bearer ${token}`,
+                ...(signedBy ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair: signedBy.keys, machineId: signedBy.machineId, installationId: signedBy.installationId, path, body,
+                }) } : {}),
+            } });
+        };
+        const upgraded = await bootstrap(fixture.token, fixture);
+        expect(upgraded.statusCode, upgraded.body).toBe(200);
+        const { token } = upgraded.json<{ token: string }>();
+        expect((await drive(token, fixture.machineId)).json()).toEqual({ machineId: fixture.machineId });
+        expect((await drive(token, other.machineId)).statusCode).toBe(403);
+        expect((await drive(token, foreign.machineId)).statusCode).toBe(403);
+        await expect(connect({ ...other.machineAuth, token })).rejects.toMatchObject({ data: { error: "invalid-machine" } });
+        expect((await drive(fixture.token, fixture.machineId)).statusCode).toBe(403);
+        expect((await bootstrap(fixture.token)).statusCode).toBe(401);
+        expect((await bootstrap(foreign.token, fixture)).statusCode).toBe(401);
+        await db.machine.update({ where: { id: fixture.machineId }, data: { revokedAt: new Date() } });
+        expect((await drive(token, fixture.machineId)).statusCode).toBe(401);
         admitted.disconnect();
     }));
 

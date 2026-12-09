@@ -5,6 +5,7 @@ import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
+import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -150,6 +151,7 @@ type DecodedAuthToken = Readonly<{
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
     signInId?: string;
+    predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn: boolean;
     legacy: boolean;
 }>;
@@ -197,6 +199,7 @@ export type ExternalActionExecutionAuthorizationMintInput =
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineReachV1 };
     terminalCredential?: CurrentTerminalCredential;
+    predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: true;
 }>;
 
@@ -205,6 +208,7 @@ type SignedCredentialIdentity = Readonly<{
     tokenEpoch: number | undefined;
     signInId?: string;
     terminal?: { extras: unknown };
+    predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: boolean;
     expectedAccountMode?: 'plain' | 'e2ee';
 }>;
@@ -213,6 +217,7 @@ export class AccountSignInMissingError extends Error {}
 
 export type VerifiedAuthToken = Readonly<{
     signIn?: SignedCredentialCurrentness["signIn"];
+    predecessorMachine?: SignedCredentialCurrentness["predecessorMachine"];
     legacySignIn?: true;
     userId: string;
     /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
@@ -1492,6 +1497,31 @@ class AuthModule {
         return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, issued.signInId, issued.refreshContext) };
     }
 
+    /** Preserve legacy revocation and custody while proving exactly one retained installation. */
+    async createPredecessorMachineTokenInTx(
+        tx: Tx,
+        credential: VerifiedAuthToken,
+        scope: PredecessorMachineCredentialScopeV1,
+    ): Promise<string | null> {
+        if (!this.tokens || credential.authTokenKind !== "terminal" || credential.signIn
+            || credential.terminalCredential?.machineId || credential.predecessorMachine
+            || !credential.legacySignIn || credential.tokenEpoch === undefined) return null;
+        const current = await this.isSignedCredentialCurrent(tx, {
+            accountId: credential.userId, tokenEpoch: credential.tokenEpoch, legacySignIn: true, predecessorMachine: scope,
+        });
+        if (!current) return null;
+        return await this.tokens.generator.new({
+            user: credential.userId,
+            extras: {
+                provenance: AuthTokenProvenanceSchema.parse({
+                    v: 1, kind: "terminal", authority: "account_automation",
+                }),
+                tokenEpoch: credential.tokenEpoch,
+                predecessorMachine: scope,
+            },
+        });
+    }
+
     async createRefreshAccessTokenInTx(tx: Tx, userId: string, signInId: string, context: RefreshCredentialMintContext): Promise<string> {
         return (await this.createTokenInternalInTx(tx, userId, context.extras, {
             signIn: { existing: signInId }, kind: context.provenance.kind, authority: context.provenance.authority,
@@ -1592,6 +1622,7 @@ class AuthModule {
                 provenance,
                 tokenEpoch,
                 sid,
+                predecessorMachine: undefined,
                 // Readiness proves signing locally, without issuing a device sign-in.
                 readinessProbe: typeof signIn === "object" && "none" in signIn && signIn.none === "readiness"
                     ? true : undefined,
@@ -2090,7 +2121,7 @@ class AuthModule {
         const currentCredential = await inTx(
             tx => this.isSignedCredentialCurrent(tx, {
                 accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
-                legacySignIn: decoded.legacySignIn,
+                legacySignIn: decoded.legacySignIn, predecessorMachine: decoded.predecessorMachine,
             }),
             { readOnly: true, singleStatementRead: !requiresTerminalLookup },
         );
@@ -2127,7 +2158,7 @@ class AuthModule {
     /** One currentness owner for signed bearers and admitted epoch-only work. */
     async isSignedCredentialCurrent(
         reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
-        { accountId, tokenEpoch, signInId, terminal, expectedAccountMode, legacySignIn }: SignedCredentialIdentity,
+        { accountId, tokenEpoch, signInId, terminal, predecessorMachine, expectedAccountMode, legacySignIn }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
         if (tokenEpoch === undefined || (signInId !== undefined && expectedAccountMode !== undefined)) return null;
         const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
@@ -2138,6 +2169,13 @@ class AuthModule {
         });
         if (!isSignedCredentialRecordCurrent({ tokenEpoch, signInId, expectedAccountMode, legacySignIn }, account)) return null;
         const legacyScope = legacySignIn ? { legacySignIn: true as const } : {};
+        if (predecessorMachine) {
+            if (!legacySignIn || signInId) return null;
+            const { readMachinePredecessorInstallationInTx } = await import("@/app/machines/machinePredecessorInstallations");
+            const installation = await readMachinePredecessorInstallationInTx(reader, accountId, predecessorMachine.machineId);
+            return installation?.installationId === predecessorMachine.installationId
+                ? { ...legacyScope, predecessorMachine } : null;
+        }
         const signIn = joined?.signIn;
         if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
             const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
@@ -2384,7 +2422,11 @@ class AuthModule {
             return null;
         }
 
-        const { sid, readinessProbe, ...publicExtras } = tokenExtras;
+        const { sid, readinessProbe, predecessorMachine: rawPredecessorMachine, ...publicExtras } = tokenExtras;
+        const predecessorMachine = rawPredecessorMachine === undefined
+            ? undefined : PredecessorMachineCredentialScopeV1Schema.safeParse(rawPredecessorMachine);
+        if (predecessorMachine && (!predecessorMachine.success || legacy || sid !== undefined
+            || readinessProbe === true || provenance.kind !== "terminal")) return null;
         if (sid !== undefined && (typeof sid !== "string" || sid.length === 0 || legacy)) return null;
         const legacySignIn = sid === undefined && (legacy || readinessProbe !== true)
             && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
@@ -2392,6 +2434,7 @@ class AuthModule {
             userId,
             ...(typeof payload.expiresAt === 'number' ? { expiresAt: payload.expiresAt } : {}),
             ...(sid !== undefined ? { signInId: sid } : {}),
+            ...(predecessorMachine?.success ? { predecessorMachine: predecessorMachine.data } : {}),
             legacySignIn,
             extras: this.withoutProvenance(
                 this.withoutTokenEpoch(publicExtras),

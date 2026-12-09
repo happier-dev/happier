@@ -399,7 +399,8 @@ export function enableAuthentication(app: Fastify) {
         const tokenKind = principal.kind;
         request.authTokenEpoch = principal.tokenEpoch;
         request.authSignInId = principal.signIn?.id;
-        request.authMachineId = principal.terminalCredential?.machineId ?? principal.signIn?.machineId;
+        request.authMachineId = principal.terminalCredential?.machineId ?? principal.predecessorMachine?.machineId
+            ?? principal.signIn?.machineId;
         recordRequestMachineDriveReach(
             request,
             !principal.terminalCredential && principal.signIn?.machineId && principal.signIn.machineDriveReach

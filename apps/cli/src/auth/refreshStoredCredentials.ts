@@ -1,8 +1,21 @@
+import { createHash } from "node:crypto";
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
-  AccountRefreshCredentialResponseV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
+import {
+  ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
+  ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
+  ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+  AccountMachineRefreshBootstrapResponseV1Schema,
+  AccountRefreshCredentialResponseV1Schema,
+  PredecessorMachineCredentialScopeV1Schema,
+} from '@happier-dev/protocol/auth/refreshCredential';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
-import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { logger } from '@/ui/logger';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
 
@@ -13,18 +26,70 @@ export function tokenExpiresSoon(token: string): boolean {
   return typeof exp === 'number' && exp <= Math.floor(Date.now() / 1000) + RENEW_BEFORE_EXPIRY_SECONDS;
 }
 
+function readPredecessorMachineClaim(claims: Record<string, unknown> | null) {
+  const extras = claims?.extras;
+  return PredecessorMachineCredentialScopeV1Schema.safeParse(claims?.predecessorMachine
+    ?? (extras && typeof extras === 'object' && 'predecessorMachine' in extras ? extras.predecessorMachine : undefined));
+}
+
+async function bootstrapRetainedTerminal(
+  serverId: string,
+  current: StoredCredentials,
+  request: (path: string, init: RequestInit) => Promise<Response>,
+): Promise<StoredCredentials | null> {
+  const claims = decodeJwtPayload(current.token);
+  const accountId = readAccountIdFromToken(current.token);
+  const provenance = readAuthTokenProvenance(claims, { allowLegacyHome: true });
+  if (!accountId || provenance?.provenance.kind !== 'terminal' || readPredecessorMachineClaim(claims).success) return current;
+
+  const registration = await readMachineRegistration(serverId);
+  const machineId = resolveRegisteredMachineId(registration);
+  if (!machineId || (registration.accountId && registration.accountId !== accountId)) return current;
+  const identity = await readInstallationIdentityIfExists();
+  if (!identity) return current;
+
+  const path = ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1;
+  const body = { legacyCredentialDigest: createHash('sha256').update(current.token).digest('base64url') };
+  const signed = signPluginInstallationPublisherHeader({ identity, machineId, path, body });
+  const response = await request(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${current.token}`,
+      [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signed,
+    },
+    body: JSON.stringify(body),
+  }).catch(() => null);
+  if (!response?.ok) {
+    // Older Homes do not offer this mode. Keep their existing reconnect behavior.
+    if (response?.status !== 404) logger.warn('[AUTH] Retained Machine credential bootstrap unavailable', { status: response?.status });
+    return current;
+  }
+  const parsed = AccountMachineRefreshBootstrapResponseV1Schema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) return current;
+  const token = parsed.data.token;
+  const scoped = readPredecessorMachineClaim(decodeJwtPayload(token));
+  if (readAccountIdFromToken(token) !== accountId || !scoped.success
+    || scoped.data.machineId !== machineId || scoped.data.installationId !== identity.installationId) return current;
+  return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current, { ...current, token });
+}
+
 export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
 }> = {}): Promise<StoredCredentials | null> {
-  const current = await readStoredCredentialsForServerId(configuration.activeServerId);
+  const serverId = configuration.activeServerId;
+  const current = await readStoredCredentialsForServerId(serverId);
   if (!current) return null;
   const refreshCredential = current.refreshCredential;
   if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
-  if (!refreshCredential && current.encryption?.type === 'legacy') return current;
-  if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) return current;
+  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const request = input.request ?? ((path: string, init: RequestInit) =>
-    fetchWithCredentialRedirectRefusal(`${resolveServerHttpBaseUrl()}${path}`, init,
-      undefined, new Set(['authorization'])));
+    fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
+      undefined, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
+  if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) {
+    return await bootstrapRetainedTerminal(serverId, current, request);
+  }
+  if (!refreshCredential && current.encryption?.type === 'legacy') return current;
   const response = await request(refreshCredential ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
     : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, {
     method: 'POST',
@@ -35,6 +100,6 @@ export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   if (!response?.ok) return current;
   const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(await response.json().catch(() => null));
   if (!parsed.success) return current;
-  return await replaceStoredCredentialsForServerIdIfCurrent(configuration.activeServerId, current,
+  return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current,
     { ...current, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
 }
