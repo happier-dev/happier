@@ -744,6 +744,59 @@ describe('machine resource visibility and demand', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('normalizes only new demand inputs and reuses equivalent daemon identities', async () => {
+        const { useMachineDaemonReadIdentities } = await import('../useMachineDaemonReadTarget');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const normalize = profiles.resolveServerProfileScopeIdForIdentifier;
+        let visits = 0;
+        const resolution = vi.spyOn(profiles, 'resolveServerProfileScopeIdForIdentifier').mockImplementation(server => {
+            if (new Error().stack?.includes('resolveMachineDaemonReadServerId')) visits++;
+            return normalize(server);
+        });
+        const inputs = Array.from({ length: 400 }, (_, index) => ({ serverId: homeA, machineId: `meter-${index}` }));
+        const hook = await renderHook(({ targets }: { targets: readonly typeof inputs[number][] }) =>
+            useMachineDaemonReadIdentities(targets), { initialProps: { targets: inputs as readonly typeof inputs[number][] } });
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().filter(identity => identity.enabled)).toHaveLength(400));
+            const initial = hook.getCurrent();
+            visits = 0;
+            const successor = { serverId: homeA, machineId: 'joined' };
+            const targets = [...inputs.slice(1), successor];
+            await hook.rerender({ targets });
+            expect(visits).toBe(1);
+            expect(hook.getCurrent()[0]).toBe(initial[1]);
+            const held = hook.getCurrent();
+            const equivalents = targets.map(target => ({ ...target }));
+            await hook.rerender({ targets: equivalents });
+            expect(hook.getCurrent()).toBe(held);
+            visits = 0;
+            await act(async () => {
+                await profiles.upsertServerProfile({ serverUrl: 'https://resource-home-a.test', name: 'New Home A label' });
+            });
+            await hook.rerender({ targets: equivalents });
+            expect(visits).toBe(400);
+            expect(hook.getCurrent().map(identity => identity.key)).toEqual(held.map(identity => identity.key));
+        } finally { resolution.mockRestore(); await hook.unmount(); }
+    });
+
+    it('re-resolves the same implicit demand input when the active Home changes', async () => {
+        const { useMachineDaemonReadIdentities } = await import('../useMachineDaemonReadTarget');
+        const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        await act(async () => setActiveServerId(homeA));
+        const targets = [{ machineId: 'meter' }] as const;
+        const hook = await renderHook(() => useMachineDaemonReadIdentities(targets));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent()[0]).toMatchObject({
+                enabled: true, key: { serverId: homeA, expectedAccountId: 'owner' },
+            }));
+            await act(async () => setActiveServerId(homeB));
+            await hook.rerender();
+            await waitForHomeGovernance(() => expect(hook.getCurrent()[0]).toMatchObject({
+                enabled: true, key: { serverId: homeB, expectedAccountId: 'owner-b' },
+            }));
+        } finally { await hook.unmount(); }
+    });
+
     it('re-reads only the machines that join the demanded set when another machine comes or goes', async () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const sampledAt = Date.now();

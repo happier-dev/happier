@@ -45,6 +45,42 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
+  it('keeps keyed grid items through column reflow and omits pinned items from the prebuild range', async () => {
+    const listeners = new Set<() => void>();
+    let viewport = { top: 0, bottom: 80 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {},
+    };
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'flat', items: Array.from({ length: 400 }, (_, index) => `row-${index}`), keyForItem: item => item,
+      renderItem: item => <Text testID={item}>{item}</Text>, onHandle() {}, role: 'group',
+    };
+    const report = vi.fn<(items: readonly string[]) => void>();
+    const pinned = new Set(['row-1']);
+    const widget = (columns: number) => <PageCollectionVirtualizer request={request} tracker={tracker}
+      geometry={{ rowHeight: () => 40, headerHeight: 0, width: 390, defaultRowHeight: 40,
+        directory: { columns, columnGapPx: 10, flatItems: true } }}
+      retainedKeys={pinned} tabStopKey={null} onWindowItemsChange={report} />;
+    const mount = mountThroughReactNativeWeb(widget(1));
+    try {
+      await act(async () => {});
+      const retained = mount.container.querySelector('[data-testid="row-1"]');
+      expect(retained).not.toBeNull();
+      await mount.render(widget(2));
+      expect(mount.container.querySelector('[data-testid="row-1"]')).toBe(retained);
+      viewport = { top: 7200, bottom: 7280 };
+      await act(async () => { for (const listener of listeners) listener(); });
+      expect(mount.container.querySelector('[data-testid="row-1"]')).toBe(retained);
+      const near = report.mock.lastCall?.[0] ?? [];
+      expect(near).toContain('row-360');
+      expect(near).not.toContain('row-1');
+      expect(near.length).toBeLessThan(12);
+    } finally { mount.unmount(); }
+  });
+
   it('pages through unequal row heights and section headings using the visible viewport height', () => {
     const viewport = { top: 0, bottom: 110 };
     const overscan = { top: -500, bottom: 1000 };

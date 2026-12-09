@@ -9,7 +9,7 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
  * removing it would drop focus to the document and cancel its drag (a drag source's node retiring ends the carry).
  * Capture phase: the entity drag binding stops its `dragstart` from bubbling.
  */
-function useHeldByInteraction(shellRef: React.RefObject<View | null>): boolean {
+export function useHeldByInteraction(shellRef: React.RefObject<View | null>): boolean {
     const [focused, setFocused] = React.useState(false);
     const [dragging, setDragging] = React.useState(false);
     React.useEffect(() => {

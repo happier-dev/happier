@@ -19,7 +19,11 @@ import { CatalogDirectory } from './CatalogDirectory.js';
 export type PageCollectionGeometry = Readonly<{
   rowHeight(key: string): number; headerHeight: number; width: number | null; defaultRowHeight: number;
   rowGapPx?: number;
-  directory?: Readonly<{ columns: number; columnGapPx: number; lineTestID?: string }>;
+  directory?: Readonly<{
+    columns: number; columnGapPx: number; lineTestID?: string;
+    /** Keep a flat directory's interactive items under one parent across column reflow. */
+    flatItems?: boolean;
+  }>;
 }>;
 /**
  * `unit`: the cells drawn together whenever any of them is near, around one sheet (a section's, a part's, or the flat
@@ -273,18 +277,22 @@ type PageCollectionVirtualizerProps<Item> = Readonly<{
   tabStopKey: string | null;
   /** Rows a live interaction anchors to (a deep link's popover); they stay mounted wherever the viewport is. */
   retainedKeys?: ReadonlySet<string>;
+  /** A host may pause a retained widget independently of tab navigation. */
+  active?: boolean;
+  /** Items in the prebuild range, excluding cells mounted only for a retained interaction. */
+  onWindowItemsChange?(items: readonly Item[]): void;
 }>;
 
 /** List's positioning adapter for rows inside an already-owned physical page, never another scroller. */
 export function PageCollectionVirtualizer<Item>(props: PageCollectionVirtualizerProps<Item>) {
-  const presented = useOptionalHappierTabPanelActivityInternal()?.active !== false;
+  const presented = useOptionalHappierTabPanelActivityInternal()?.active !== false && props.active !== false;
   const lastPresented = useRef(props);
   useLayoutEffect(() => { if (presented) lastPresented.current = props; }, [presented, props]);
   const content = presented ? props : lastPresented.current;
   return useMemo(() => <PageCollectionWindow {...content} presented={presented} />, [content, presented]);
 }
 
-function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, presented }:
+function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, onWindowItemsChange, presented }:
   PageCollectionVirtualizerProps<Item> & Readonly<{ presented: boolean }>) {
   const scroller = useContext(HappierRetainedScrollContextInternal);
   const scroll = scroller?.tracker === tracker ? scroller : null;
@@ -294,7 +302,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   // Measured cell heights, kept in one Map that an accepted measurement updates in place; the revision is what tells
   // the offset pass it changed. Recomposition and text scaling change the owning geometry, and old cell measurements
   // no longer describe it, so a measurement under a new geometry starts a new Map.
-  const [measurements] = useState(() => ({ geometry, heights: new Map<string, number>() }));
+  const [measurements] = useState(() => ({ geometry, heights: new Map<string, number>(), itemHeights: new Map<string, number>() }));
   const [measurementRevision, setMeasurementRevision] = useState(0);
   const measuredHeights: ReadonlyMap<string, number> = sameMeasuredGeometry(measurements.geometry, geometry)
     ? measurements.heights : NO_MEASUREMENTS;
@@ -474,21 +482,31 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     retainedKeys?.forEach(pin);
     return [...pinned].sort((left, right) => left - right);
   }, [cellIndex, retainedKeys, tabStopKey]);
+  const flatDirectory = request.kind === 'flat' && request.renderRows === undefined && geometry.directory?.flatItems === true
+    ? geometry.directory : undefined;
+  const halfColumnGap = flatDirectory && flatDirectory.columns > 1 ? flatDirectory.columnGapPx / 2 : 0;
+  const recordHeight = (at: number, height: number, key?: string) => {
+    if (!presented || height <= 0) return;
+    if (!sameMeasuredGeometry(measurements.geometry, geometry)) {
+      measurements.geometry = geometry;
+      measurements.heights = new Map();
+      measurements.itemHeights = new Map();
+    }
+    const cell = cells[at]!;
+    if (key !== undefined) {
+      measurements.itemHeights.set(key, height);
+      height = Math.max(...cell.keys.map(itemKey => measurements.itemHeights.get(itemKey) ?? geometry.rowHeight(itemKey) + (cell.gap ?? 0)));
+    }
+    if (height === placementHeightAt(placement, at)) return;
+    measurements.heights.set(cell.key, height);
+    pendingMeasurements.current.set(at, height);
+    setMeasurementRevision(revision => revision + 1);
+  };
   const renderCell = (at: number) => {
     const cell = cells[at]!;
     return (
-    <View key={cell.key} style={cell.gap ? { paddingBottom: cell.gap } : undefined} onLayout={(event: HappierLayoutChangeEvent) => {
-      if (!presented) return;
-      const height = event.nativeEvent.layout.height;
-      if (height <= 0 || height === placementHeightAt(placement, at)) return;
-      if (!sameMeasuredGeometry(measurements.geometry, geometry)) {
-        measurements.geometry = geometry;
-        measurements.heights = new Map();
-      }
-      measurements.heights.set(cell.key, height);
-      pendingMeasurements.current.set(at, height);
-      setMeasurementRevision(revision => revision + 1);
-    }}>
+    <View key={cell.key} style={cell.gap ? { paddingBottom: cell.gap } : undefined}
+      onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
       {cell.header && request.kind === 'sections'
         ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)
         : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex))
@@ -500,11 +518,20 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     );
   };
   const spacer = (key: string, height: number) => (
-    <View key={key} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height }} />
+    <View key={key} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height, ...(flatDirectory === undefined ? {} : { width: '100%' }) }} />
   );
 
   // The window's cells, from the ordered offsets (`usePageWindow` `nearRange`).
   const [first, last] = nearRange(cells.length, at => placementOffsetAt(placement, at), at => placementHeightAt(placement, at));
+  const windowItems = useMemo(() => {
+    if (onWindowItemsChange === undefined) return null;
+    const items: Item[] = [];
+    for (let at = first; at <= last; at += 1) items.push(...cells[at]!.items);
+    return items;
+  }, [cells, first, last, onWindowItemsChange]);
+  useLayoutEffect(() => {
+    if (presented && windowItems !== null) onWindowItemsChange?.(windowItems);
+  }, [onWindowItemsChange, presented, windowItems]);
   const inRange = (at: number) => at >= first && at <= last;
   const visit: number[] = [];
   if (first <= last) for (let segment = cellIndex.segmentOf[first]!; segment <= cellIndex.segmentOf[last]!; segment += 1) visit.push(segment);
@@ -522,7 +549,21 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     const lead = segment.start;
     if (segment.unit === null) {
       gapTo(cells[lead]!.key, placementOffsetAt(placement, lead));
-      content.push(renderCell(lead));
+      if (flatDirectory === undefined) {
+        content.push(renderCell(lead));
+      } else {
+        const cell = cells[lead]!;
+        cell.items.forEach((item, index) => {
+          const key = cell.keys[index]!;
+          content.push(
+            <View key={key} style={{ width: `${100 / cell.columns}%`, minWidth: 0,
+              paddingHorizontal: halfColumnGap, paddingBottom: cell.gap }}
+              onLayout={(event: HappierLayoutChangeEvent) => recordHeight(lead, event.nativeEvent.layout.height, key)}>
+              {request.renderItem(item, cell.index + index, null)}
+            </View>,
+          );
+        });
+      }
       renderedEnd = placementOffsetAt(placement, lead) + placementHeightAt(placement, lead);
       continue;
     }
@@ -559,6 +600,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     );
     renderedEnd = placementOffsetAt(placement, tail) + placementHeightAt(placement, tail);
   }
+  if (totalHeight > renderedEnd) content.push(spacer('end', totalHeight - renderedEnd));
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;
   return (
@@ -570,8 +612,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       accessibilityCollection={semantics?.nativeCollection} accessibilityLabel={semantics?.accessibilityLabel}
       testID={request.testID} style={[request.style, request.contentContainerStyle,
         Platform.OS === 'web' && scroll?.claimPageScrollAnchor === undefined ? webKeyedAnchorStyle : undefined]}>
-      {content}
-      {totalHeight <= renderedEnd ? null : <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: totalHeight - renderedEnd }} />}
+      {flatDirectory === undefined ? content
+        : <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -halfColumnGap }}>{content}</View>}
       {request.endContent}
     </View>
   );

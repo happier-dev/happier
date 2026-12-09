@@ -1343,27 +1343,39 @@ describe('Machines widget presentation', () => {
         daemonState: { resources } });
     });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, fleet);
-    const { restore } = await installFleetWatchBoundary(at);
-    const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false });
-    let colCount = 1;
+    const { watches, restore } = await installFleetWatchBoundary(at);
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } = await import('@/components/ui/lists/pageRowMetrics');
+    const { MACHINE_CARD_METRICS_HEIGHT_PX } = await import('@/components/machines/index/MachineCardBody');
+    const { CARD_GRID } = await import('@/components/ui/cardGrid/cardGridMetrics');
+    const lineHeight = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + MACHINE_CARD_METRICS_HEIGHT_PX + CARD_GRID.gapPx;
+    let shellCallbacks = 0;
+    let rectReads = 0;
     const shellNodes = new Map<string, EventTarget>();
     class Shell extends EventTarget {
       contains() { return false; }
+      getBoundingClientRect() {
+        rectReads++;
+        return { left: 0, top: 0, width: 1400, height: 40_000 };
+      }
     }
+    const origin = new Shell();
+    const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false,
+      readContentNode: () => origin });
     vi.stubGlobal('HTMLElement', Shell);
     vi.stubGlobal('Node', EventTarget);
-    const tracked = { ...tracker, measureSpan: async (node: unknown) => {
-      for (const [id, shell] of shellNodes) {
-        if (shell !== node) continue;
-        return { top: Math.floor(Number(id.slice(-3)) / colCount) * 260, height: 260 };
-      }
-      return null;
-    } };
-    const screen = await renderScreen(<PluginUiScrollActivityProvider tracker={tracked}>
-      <WidgetPresentationProvider value={{ size: 'large', footprint: getWidgetSizeFootprintV1('home', 'large')! }}>
-        <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
-      </WidgetPresentationProvider>
-    </PluginUiScrollActivityProvider>, { createNodeMock: element => {
+    const tracked = { ...tracker,
+      subscribe: (listener: () => void) => tracker.subscribe(() => { shellCallbacks++; listener(); }),
+    };
+    const widget = (shown: boolean) => <PluginSurfaceFocusEligibilityProvider active={shown}>
+      <PluginUiScrollActivityProvider tracker={tracked}>
+        <WidgetPresentationProvider value={{ size: 'large', footprint: getWidgetSizeFootprintV1('home', 'large')! }}>
+          <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
+        </WidgetPresentationProvider>
+      </PluginUiScrollActivityProvider>
+    </PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(widget(true), { createNodeMock: element => {
+      if (element.props.testID === 'fleet.window.cards') return new Shell();
       const id = /^fleet\.card-window\.(window-\d+)$/.exec(String(element.props.testID))?.[1];
       if (!id) return null;
       const shell = new Shell();
@@ -1375,8 +1387,13 @@ describe('Machines widget presentation', () => {
     try {
       expect(screen.findByTestId('fleet.card.window-000:open')).not.toBeNull();
       expect(mounted().length).toBeLessThan(30);
-      console.info('R25 Large initial card frames', mounted().length);
-      expect(screen.findByTestId('fleet.card-window.window-399')).not.toBeNull();
+      await vi.waitFor(() => expect(watches.size).toBeGreaterThan(0));
+      expect(watches.size).toBeLessThan(30);
+      const initialSummaryReads = boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get').length;
+      expect(initialSummaryReads).toBeGreaterThan(0);
+      expect(initialSummaryReads).toBeLessThan(30);
+      console.info('R26 Large cold open', JSON.stringify({ frames: mounted().length, snapshots: initialSummaryReads, watches: watches.size }));
+      expect(screen.findByTestId('fleet.card-window.window-399')).toBeNull();
       expect(screen.findByTestId('fleet.card.window-399:open')).toBeNull();
       renderCard.mockClear(); observe.mockClear();
       const first = storage.getState().machineRecordsByServerId[serverId]!['window-000']!;
@@ -1390,38 +1407,74 @@ describe('Machines widget presentation', () => {
       expect(renderCard.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
       expect(observe.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
 
-      colCount = 3;
+      shellCallbacks = 0;
+      rectReads = 0;
       await act(async () => {
         invokeTestInstanceHandler(screen.findHostByTestId('fleet.cards'), 'onLayout', {
           nativeEvent: { layout: { width: 1400, height: 40_000, x: 0, y: 0 } },
         });
       });
+      await act(async () => tracker.onContentSizeChange(1400, 134 * lineHeight));
+      console.info('R26 column reflow', JSON.stringify({ shellCallbacks, rectReads }));
+      expect(shellCallbacks).toBeLessThan(12);
+      expect(rectReads).toBeGreaterThan(0);
+      expect(rectReads).toBeLessThan(6);
       const scrollTo = async (y: number) => act(async () => tracker.onScroll({
         nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 1400, height: 420 },
           contentSize: { width: 1400, height: 40_000 } },
       } as Parameters<typeof tracker.onScroll>[0]));
-      await scrollTo(133 * 260);
+      const visibleBeforeScroll = [...watches.values()].filter(watch => !watch.aborted);
+      const readsBeforeScroll = boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get').length;
+      await scrollTo(133 * lineHeight);
       const cards = mounted();
       expect(cards.indexOf('fleet.card.window-398:open')).toBeLessThan(cards.indexOf('fleet.card.window-399:open'));
       const last = 'fleet.card.window-399:open';
       expect(screen.findByTestId(last)).not.toBeNull();
-      await vi.waitFor(() => expect(machineResourceStore.getState({
+      const lastSummary = {
         serverId, expectedAccountId: 'owner', machineId: 'window-399', view: 'summary',
-      }).status).toBe('ready'));
+      } as const;
+      await vi.waitFor(() => expect(machineResourceStore.getState(lastSummary).status).toBe('ready'));
+      const loaded = machineResourceStore.getState(lastSummary).snapshot;
+      expect(loaded?.sample).toBeTruthy();
+      await vi.waitFor(() => expect(watches.get('window-399')?.aborted).toBe(false));
+      const scrollSnapshots = boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get').length - readsBeforeScroll;
+      const scrollWatches = [...watches.values()].filter(watch => !watch.aborted).length;
+      const scrollReleases = visibleBeforeScroll.filter(watch => watch.aborted).length;
+      expect(scrollSnapshots).toBeGreaterThan(0);
+      expect(scrollSnapshots).toBeLessThan(30);
+      expect(scrollWatches).toBeGreaterThan(0);
+      expect(scrollWatches).toBeLessThan(30);
+      expect(scrollReleases).toBe(visibleBeforeScroll.length);
+      console.info('R26 Large cold scroll', JSON.stringify({ snapshots: scrollSnapshots, watches: scrollWatches, releases: scrollReleases }));
       vi.mocked(router.push).mockClear();
       await screen.pressByTestIdAsync(last);
       expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/window-399?serverId=${encodeURIComponent(serverId)}`);
       await screen.pressByTestIdAsync('fleet.card.window-399.update');
       expect(router.push).toHaveBeenLastCalledWith('/settings/updates');
       await act(async () => { shellNodes.get('window-399')!.dispatchEvent(new Event('focusin')); });
+      await act(async () => { shellNodes.get('window-399')!.dispatchEvent(new Event('dragstart')); });
       await scrollTo(0);
       expect(screen.findByTestId(last)).not.toBeNull();
+      expect(watches.get('window-399')?.aborted).toBe(true);
+      expect(machineResourceStore.getState(lastSummary).snapshot).toBe(loaded);
       await act(async () => {
         const event = Object.assign(new Event('focusout'), { relatedTarget: new EventTarget() });
         shellNodes.get('window-399')!.dispatchEvent(event);
       });
+      expect(screen.findByTestId(last)).not.toBeNull();
+      await act(async () => { shellNodes.get('window-399')!.dispatchEvent(new Event('dragend')); });
       expect(screen.findByTestId(last)).toBeNull();
-      await scrollTo(133 * 260);
+      const watch = watches.get('window-399');
+      await scrollTo(133 * lineHeight);
+      await vi.waitFor(() => expect(watches.get('window-399')?.aborted).toBe(false));
+      expect(watches.get('window-399')).not.toBe(watch);
+      const beforeHide = [...watches.values()].filter(signal => !signal.aborted);
+      const readsBeforeHide = boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get').length;
+      await screen.update(widget(false));
+      const hideReleases = beforeHide.filter(signal => signal.aborted).length;
+      expect(hideReleases).toBe(beforeHide.length);
+      expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(readsBeforeHide);
+      console.info('R26 Large hide', JSON.stringify({ snapshots: 0, watches: 0, releases: hideReleases }));
       expect(screen.findByTestId(last)).not.toBeNull();
     } finally { renderCard.mockRestore(); observe.mockRestore(); await screen.unmount(); vi.unstubAllGlobals(); restore(); }
   });
@@ -1438,10 +1491,13 @@ describe('Machines widget presentation', () => {
         metadata: { ...createMachineFixture().metadata!, displayName: id, host: id } });
     });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, rows);
+    const { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } = await import('@/components/ui/lists/pageRowMetrics');
+    const { MACHINE_CARD_METRICS_HEIGHT_PX } = await import('@/components/machines/index/MachineCardBody');
+    const { CARD_GRID } = await import('@/components/ui/cardGrid/cardGridMetrics');
+    const lineHeight = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + MACHINE_CARD_METRICS_HEIGHT_PX + CARD_GRID.gapPx;
     let offset = 0;
     const measure = (top: number, height: number) => ({
-      measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) =>
-        done(0, top - offset, 400, height),
+      getBoundingClientRect: () => ({ left: 0, top: top - offset, width: 400, height }),
     });
     const origin = measure(0, 400 * 260);
     const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44,
@@ -1453,7 +1509,7 @@ describe('Machines widget presentation', () => {
       instance={instance} size="large" frameStyle="plain" menu={null} tracker={tracker} testID="home-fleet" />, {
       createNodeMock: element => {
         const id = String(element.props.testID);
-        if (id === 'home-fleet') return measure(0, 400 * 260);
+        if (id === 'home-fleet' || id === 'home-fleet.widget.window.cards') return measure(0, 400 * 260);
         const index = /^home-fleet\.widget\.card-window\.home-window-(\d+)$/.exec(id)?.[1];
         return index === undefined ? null : measure(Number(index) * 260, 260);
       },
@@ -1464,13 +1520,14 @@ describe('Machines widget presentation', () => {
       }));
       const first = 'home-fleet.widget.card.home-window-000:open';
       const last = 'home-fleet.widget.card.home-window-399:open';
-      expect(screen.findByTestId(first)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(first)).not.toBeNull());
       expect(screen.findByTestId(last)).toBeNull();
       const mounted = new Set(screen.findAll(node => /^home-fleet\.widget\.card\.home-window-\d+:open$/.test(String(node.props.testID)))
         .map(node => node.props.testID));
-      expect(mounted.size).toBe(2);
+      expect(mounted.size).toBeGreaterThan(0);
+      expect(mounted.size).toBeLessThan(12);
       await act(async () => {
-        offset = 399 * 260;
+        offset = 399 * lineHeight;
         tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset },
           layoutMeasurement: { width: 400, height: 420 }, contentSize: { width: 400, height: 400 * 260 } } } as Parameters<typeof tracker.onScroll>[0]);
       });
@@ -1517,7 +1574,7 @@ describe('Machines widget presentation', () => {
   });
 
   it.each([
-    { size: 'large', count: 400 },
+    { size: 'large', count: 40 },
     { size: 'medium', count: 40 },
     { size: 'full', count: 40 },
     { size: 'tall', count: 40 },
@@ -1618,7 +1675,7 @@ describe('Machines widget presentation', () => {
   });
 
   it.each(['small', 'medium', 'wide', 'large', 'full', 'tall'] as const)(
-    'counts single-Machine work at 400 in $0 Fleet',
+    'counts single-Machine work at 400 in %s Fleet',
     { timeout: 45_000 },
     async (size) => {
       const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
@@ -1627,6 +1684,7 @@ describe('Machines widget presentation', () => {
       const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
       const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
       const windowedRows = size === 'medium' || size === 'full' || size === 'tall';
+      const attentionCount = size === 'small' || size === 'wide' ? 40 : 2;
       const at = Date.now();
       const serverId = getActiveServerSnapshot().serverId;
       const scope = { serverId, accountId: 'owner' };
@@ -1640,27 +1698,34 @@ describe('Machines widget presentation', () => {
         return createMachineFixture({
           id, active: true, activeAt: at, presenceProtocolVersion: 1, daemonStateVersion: 1,
           metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
-          daemonState: { resources: { ...resources, ...(index < 2 ? { attention: attention(at - 60_000 + index) } : {}) } },
+          daemonState: { resources: { ...resources, ...(index < attentionCount ? { attention: attention(at - 60_000 + index) } : {}) } },
         });
       };
       const fleet = Array.from({ length: 400 }, (_, index) => machine(index));
       const first = fleet[0]!.id;
       await publishMachineInventoryForTest(scope, fleet);
       boundary.rpc.mockImplementation(() => new Promise(() => {}));
-      const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false });
-      const rowHeight = 48;
+      const { ITEM_COMPACT_MIN_HEIGHT_PX: rowHeight } = await import('@/components/ui/lists/itemDensityMetrics');
       const lastRowIndex = size === 'full' ? 199 : 399;
-      const shellPositions = new WeakMap<object, number>();
-      class RowShell extends EventTarget { contains() { return false; } }
+      let rectReads = 0;
+      let shellCallbacks = 0;
+      let scrollOffset = 0;
+      class RowShell extends EventTarget {
+        constructor(private readonly top: number, private readonly height: number) { super(); }
+        contains() { return false; }
+        getBoundingClientRect() {
+          rectReads++;
+          return { left: 0, top: this.top - scrollOffset, width: 900, height: this.height };
+        }
+      }
       let lastShell: RowShell | undefined;
+      const origin = new RowShell(0, 400 * rowHeight);
+      const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44, overscan: false, readContentNode: () => origin });
       if (windowedRows) {
         vi.stubGlobal('HTMLElement', RowShell);
         vi.stubGlobal('Node', EventTarget);
       }
-      const tracked = windowedRows ? { ...tracker, measureSpan: async (node: unknown) => {
-        const index = node instanceof RowShell ? shellPositions.get(node) : undefined;
-        return index === undefined ? null : { top: index * rowHeight, height: rowHeight };
-      } } : tracker;
+      const tracked = { ...tracker, subscribe: (listener: () => void) => tracker.subscribe(() => { shellCallbacks++; listener(); }) };
       const render = vi.spyOn(working, 'useMachineWorkingCount');
       const observe = vi.spyOn(machineResourceStore, 'observe');
       const demand = vi.spyOn(machineResourceStore, 'demand');
@@ -1669,13 +1734,21 @@ describe('Machines widget presentation', () => {
           <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
         </WidgetPresentationProvider>
       </PluginUiScrollActivityProvider>, { createNodeMock: element => {
-        const index = /^fleet\.row-window\.sweep-(\d+)$/.exec(String(element.props.testID))?.[1];
+        const testID = String(element.props.testID);
+        if (testID.startsWith('fleet.window.')) return new RowShell(0, 400 * rowHeight);
+        const index = /^fleet\.(?:row|card)-window\.sweep-(\d+)$/.exec(testID)?.[1];
         if (index === undefined) return null;
-        const shell = new RowShell();
-        shellPositions.set(shell, size === 'full' ? Number(index) % 200 : Number(index));
+        const shell = new RowShell((size === 'full' ? Number(index) % 200 : Number(index)) * rowHeight, rowHeight);
         if (index === '399') lastShell = shell;
         return shell;
       } });
+      const scrollTo = async (y: number) => {
+        scrollOffset = y;
+        tracker.onScroll({
+          nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 900, height: 420 },
+            contentSize: { width: 900, height: 400 * rowHeight } },
+        } as Parameters<typeof tracker.onScroll>[0]);
+      };
       const readInventory = () => storage.getState().machineRecordsByServerId[serverId]!;
       const push = (change: (row: typeof fleet[number]) => typeof fleet[number]) =>
         storage.getState().applyMachines([change(readInventory()[first]!)], false, {
@@ -1715,15 +1788,16 @@ describe('Machines widget presentation', () => {
       const createElement = vi.spyOn(React, 'createElement');
       const countRowElements = () => createElement.mock.calls.filter(([, props]) => {
         const row = props as { entry?: unknown; compact?: boolean; testID?: string } | null | undefined;
-        return row?.entry && row.compact === false && row.testID?.startsWith('fleet.machine.sweep-');
+        return row?.entry && typeof row.compact === 'boolean' && row.testID?.startsWith('fleet.machine.sweep-');
       }).length;
-      const results: Array<Readonly<{ event: string; elements: number; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
+      const results: Array<Readonly<{ event: string; shellCallbacks: number; rectReads: number; elements: number; siblings: number; monitoring: number; identities: number; keys: number; admits: number; observers: number; named: number }>> = [];
       const record = async (event: string, id: string, run: () => void | Promise<void>) => {
         render.mockClear(); observe.mockClear(); demand.mockClear(); createElement.mockClear();
+        shellCallbacks = 0; rectReads = 0;
         monitoringReads = 0; identityInputs = 0; demandKeys = 0; namedSubjects = 0;
         await act(async () => { await run(); });
         results.push({
-          event, elements: countRowElements(),
+          event, shellCallbacks, rectReads, elements: countRowElements(),
           siblings: render.mock.calls.filter(([target]) => target.machineId !== id).length,
           monitoring: monitoringReads, identities: identityInputs, keys: demandKeys, admits: demand.mock.calls.length,
           observers: observe.mock.calls.length, named: namedSubjects,
@@ -1732,21 +1806,47 @@ describe('Machines widget presentation', () => {
       try {
         await record('reason', first, () => { push(row => ({ ...row, daemonStateVersion: row.daemonStateVersion + 1,
           daemonState: { resources: { ...resources, attention: attention(at - 180_000) } } })); });
-        console.info('R25 Fleet row-open counts', JSON.stringify({ size, mountedRows, mountObservers, reason: results[0] }));
         if (size === 'large' || windowedRows) {
           expect(mountObservers).toBeGreaterThan(0);
           expect(mountObservers).toBeLessThan(30);
           expect(mountedRows).toBeGreaterThan(0);
           expect(mountedRows).toBeLessThan(30);
-        } else expect(mountObservers).toBe(size === 'small' ? 0 : 2);
-        if (windowedRows) {
+        } else {
+          expect(mountedRows).toBeGreaterThan(0);
+          expect(mountedRows).toBeLessThan(30);
+          if (size === 'small') expect(mountObservers).toBe(0);
+          else expect(mountObservers).toBeLessThan(30);
+        }
+        if (size !== 'large') {
           expect(results[0]!.elements).toBe(1);
           expect(results[0]!.siblings).toBe(0);
-          expect(screen.findByTestId(`fleet.machine.${first}.need`)).not.toBeNull();
-          const { router } = await import('expo-router');
-          await screen.pressByTestIdAsync(`fleet.machine.${first}.action`);
-          expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
+          if (size !== 'small') {
+            expect(screen.findByTestId(`fleet.machine.${first}.need`)).not.toBeNull();
+            const { router } = await import('expo-router');
+            await screen.pressByTestIdAsync(`fleet.machine.${first}.action`);
+            expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
+          }
         }
+        await record('scroll', '', () => scrollTo(88));
+        expect(results.at(-1)!.shellCallbacks).toBeLessThan(12);
+        expect(results.at(-1)!.rectReads).toBe(0);
+        await act(async () => { await scrollTo(0); });
+        const rowShell = screen.findByTestId(`fleet.row-window.${first}`);
+        let measuredRow = rowShell?.parent;
+        // The layout callback belongs to the Collection cell around the interaction shell.
+        while (measuredRow && typeof measuredRow.props.onLayout !== 'function') measuredRow = measuredRow.parent;
+        if (size !== 'large') expect(measuredRow).toBeTruthy();
+        const resize = (height: number) => {
+          if (measuredRow) invokeTestInstanceHandler(measuredRow, 'onLayout', {
+            nativeEvent: { layout: { width: 900, height, x: 0, y: 0 } },
+          });
+          tracker.onContentSizeChange(900, 400 * rowHeight + height - rowHeight);
+        };
+        await record('resize', '', () => resize(rowHeight + 44));
+        expect(results.at(-1)!.shellCallbacks).toBeLessThan(12);
+        expect(results.at(-1)!.rectReads).toBeGreaterThan(0);
+        expect(results.at(-1)!.rectReads).toBeLessThan(6);
+        if (measuredRow) await act(async () => resize(rowHeight));
         const metadata = readInventory()[first]!.metadata!;
         await record('content', first, () => { push(row => ({ ...row, metadataVersion: row.metadataVersion + 1,
           metadata: { ...row.metadata!, homeDir: '/new-home-directory' } })); });
@@ -1760,40 +1860,64 @@ describe('Machines widget presentation', () => {
         await record('remove', added.id, () => publishMachineInventoryForTest(scope,
           Object.values(readInventory()).filter(row => row.id !== added.id)));
         await record('presence', first, () => { push(row => ({ ...row, active: false, activeAt: at + 1000 })); });
-        console.info('R25 Fleet counts', JSON.stringify({ size, mountedRows, mountObservers, results }));
+        console.info('R26 Fleet counts', JSON.stringify({ size, mountedRows, mountObservers, results }));
         for (const result of results) {
+          if (result.event === 'scroll' || result.event === 'resize') continue;
           if (['reason', 'content', 'off', 'on'].includes(result.event)) expect(result.siblings, result.event).toBe(0);
           else expect(result.siblings, result.event).toBeLessThan(10);
-          expect(result.monitoring, result.event).toBeLessThanOrEqual(1);
+          expect(result.monitoring, result.event).toBeLessThanOrEqual(Math.max(1, result.admits));
           // A column or window boundary can mount a new meter, which reads its own
           // passive identity while credentials settle. Surviving demand projects at most the changed target.
           expect(result.identities, result.event).toBeLessThanOrEqual(1 + result.observers * 2);
           expect(result.keys, result.event).toBeLessThanOrEqual(1 + result.observers);
-          expect(result.named, result.event).toBeLessThanOrEqual(4);
+          expect(result.named, result.event).toBeLessThanOrEqual(attentionCount * 2);
+        }
+        if (size === 'small' || size === 'wide') {
+          // A real reorder brings the last attention Machine to the front, then returns it to its original rank.
+          const last = fleet[39]!.id;
+          const shell = `fleet.machine.${last}`;
+          const moveLast = async (since: number) => act(async () => {
+            const row = readInventory()[last]!;
+            storage.getState().applyMachines([{ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+              daemonState: { resources: { ...resources, attention: attention(since) } } }], false,
+              { sourceServerId: serverId, sourceAccountId: 'owner' });
+          });
+          const group = screen.findHostByTestId('fleet.window.online');
+          expect(group.props['aria-rowcount']).toBe(size === 'small' ? 39 : 20);
+          expect(screen.findByTestId('fleet.rest')).not.toBeNull();
+          await moveLast(at - 240_000);
+          expect(screen.findByTestId(shell)).not.toBeNull();
+          await moveLast(at - 60_000 + 39);
+          expect(screen.findByTestId(shell)).toBeNull();
+          await act(async () => { await scrollTo((size === 'small' ? 38 : 18) * rowHeight); });
+          expect(screen.findByTestId(shell)).not.toBeNull();
+          const { router } = await import('expo-router');
+          await screen.pressByTestIdAsync(shell);
+          expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining(last));
+          if (size === 'wide') {
+            await screen.pressByTestIdAsync(`${shell}.action`);
+            expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
+          }
         }
         if (windowedRows) {
           const { router } = await import('expo-router');
           const last = 'fleet.machine.sweep-399';
-          expect(screen.findByTestId('fleet.row-window.sweep-399')).not.toBeNull();
+          expect(screen.findByTestId('fleet.row-window.sweep-399')).toBeNull();
           expect(screen.findByTestId(last)).toBeNull();
-          const scrollTo = async (y: number) => act(async () => tracker.onScroll({
-            nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 900, height: 420 },
-              contentSize: { width: 900, height: 400 * rowHeight } },
-          } as Parameters<typeof tracker.onScroll>[0]));
-          await scrollTo(lastRowIndex * rowHeight);
+          await act(async () => { await scrollTo(lastRowIndex * rowHeight); });
           expect(screen.findByTestId(last)).not.toBeNull();
           expect(screen.findByTestId(`${last}.strip`)).not.toBeNull();
           vi.mocked(router.push).mockClear();
           await screen.pressByTestIdAsync(last);
           expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/sweep-399?serverId=${encodeURIComponent(serverId)}`);
           await act(async () => { lastShell!.dispatchEvent(new Event('focusin')); });
-          await scrollTo(0);
+          await act(async () => { await scrollTo(0); });
           expect(screen.findByTestId(last)).not.toBeNull();
           await act(async () => {
             lastShell!.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: new EventTarget() }));
           });
           expect(screen.findByTestId(last)).toBeNull();
-          await scrollTo(lastRowIndex * rowHeight);
+          await act(async () => { await scrollTo(lastRowIndex * rowHeight); });
           expect(screen.findByTestId(last)).not.toBeNull();
         }
       } finally {

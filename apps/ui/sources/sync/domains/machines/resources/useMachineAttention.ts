@@ -42,18 +42,25 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
         return selectMachineInventoryRowsById(machines, group.machineIds).filter(machine => machine !== null);
     }, [store]);
     const readMachines = React.useCallback(() => groupTargets.flatMap(readGroup), [groupTargets, readGroup]);
-    const readDemandedInputs = React.useMemo(() => {
-        // Language changes recreate the named projection so translated fallback names are refreshed.
+    const groupScopesKey = React.useMemo(() => JSON.stringify(groupTargets.map(({ serverId, accountScope }) =>
+        ({ serverId, accountScope }))), [groupTargets]);
+    const readers = React.useMemo(() => {
+        // Membership rebuilds the subscription, while unchanged subjects keep their reports.
+        // Language changes recreate the reader so translated fallback names are refreshed.
         void language;
-        const readers = groupTargets.map(group => {
-            const read = createMachineAttentionGroupReader(group, projection);
+        const scopes: Pick<AttentionGroupTarget, 'serverId' | 'accountScope'>[] = JSON.parse(groupScopesKey);
+        return scopes.map(group => createMachineAttentionGroupReader(group, projection));
+    }, [groupScopesKey, language, projection]);
+    const readDemandedInputs = React.useMemo(() => {
+        const readGroups = groupTargets.map((group, index) => {
             const readRoster = () => readGroup(group);
+            const read = readers[index]!;
             return (nowMs: number, changed: ReadonlySet<Machine> | undefined, replacement?: PresenceInventoryReplacement<Machine>) =>
                 read(nowMs, changed, readRoster, replacement);
         });
         return (nowMs: number, changed: ReadonlySet<Machine> | undefined, _previous: unknown, replacement?: PresenceInventoryReplacement<Machine>) =>
-            readers.map(read => read(nowMs, changed, replacement));
-    }, [groupTargets, language, projection, readGroup]);
+            readGroups.map(read => read(nowMs, changed, replacement));
+    }, [groupTargets, readGroup, readers]);
     const namedReports = React.useMemo(() => new WeakMap<MachineAttentionReport, MachineAttentionEntry>(), []);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>,
         groups?: ReturnType<typeof readDemandedInputs>) => {
