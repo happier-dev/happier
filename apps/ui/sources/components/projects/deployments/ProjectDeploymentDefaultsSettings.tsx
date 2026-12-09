@@ -22,7 +22,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
-import { renderDeploymentDefaultsEditorRows } from './DeploymentCreationDefaultsRows';
+import { renderDeploymentDefaultsEditorRows } from './DeploymentExtraDefaultsRows';
 import { useDeploymentAccountDefaults } from './useDeploymentAccountDefaults';
 
 /** Project overrides use the existing Source leaf and encrypted Artifact Actions. */

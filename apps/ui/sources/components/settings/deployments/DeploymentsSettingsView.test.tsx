@@ -35,7 +35,7 @@ vi.mock('@/components/projects/deployments/useDeploymentAccountDefaults', () => 
         accept: vi.fn(),
     }),
 }));
-vi.mock('@/components/projects/deployments/DeploymentCreationDefaultsRows', () => ({
+vi.mock('@/components/projects/deployments/DeploymentExtraDefaultsRows', () => ({
     renderDeploymentDefaultsEditorRows: () => null,
 }));
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {

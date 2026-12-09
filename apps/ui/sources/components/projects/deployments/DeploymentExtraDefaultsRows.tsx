@@ -23,6 +23,7 @@ import { SessionMachineField } from '@/components/sessions/new/placement/Session
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { deploymentBackupKeepFields, deploymentBackupKeepLabels, deploymentBackupRetentionDraftFrom,
   retentionFromDraft } from './deploymentBackupRetention';
+import { sourceWord } from './DeploymentCreationDefaultsRows';
 
 const destinationSections = Object.freeze(['familiesById.backupDestinations']);
 type Preferences = DeploymentCreationDefaultsV1;
@@ -35,6 +36,13 @@ type Source = DeploymentCreationDefaultSourceV1 | undefined;
  * from the Account or Project says where it came from. One reset at the foot clears every value set here
  * (UI refinements 2026-11-18); a row's own menu keeps its default as a choice.
  */
+/** DK.defaultSections: the same preference sections on Account and Project pages, each default saying its source. */
+export function renderDeploymentDefaultsEditorRows(
+  props: Omit<React.ComponentProps<typeof DeploymentDefaultsEditorSections>, 'sourceLabel'>,
+) {
+  return <DeploymentDefaultsEditorSections {...props} sourceLabel={sourceWord} />;
+}
+
 export function DeploymentDefaultsEditorSections(props: Readonly<{
   serverId: string;
   preferences: Preferences;

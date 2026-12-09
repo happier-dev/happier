@@ -11,7 +11,7 @@ import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useDeploymentAccountDefaults } from '@/components/projects/deployments/useDeploymentAccountDefaults';
-import { renderDeploymentDefaultsEditorRows } from '@/components/projects/deployments/DeploymentCreationDefaultsRows';
+import { renderDeploymentDefaultsEditorRows } from '@/components/projects/deployments/DeploymentExtraDefaultsRows';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';

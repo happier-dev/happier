@@ -3,27 +3,12 @@ import type { DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protoco
 
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
-import { DeploymentDefaultsEditorSections } from './DeploymentExtraDefaultsRows';
-import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 
 type CreationDefaults =
   DeploymentEnvironmentCreationReviewV1['creationDefaults'];
 type DefaultSource = NonNullable<
   CreationDefaults['sources']['controllerMachineId']
 >;
-
-/** DK.defaultSections: the same preference sections on Account and Project pages (DeploymentDefaultsEditorSections). */
-export function renderDeploymentDefaultsEditorRows(props: Readonly<{
-  serverId: string;
-  preferences: DeploymentCreationDefaultsV1;
-  resolved: CreationDefaults;
-  inheritLabel: string;
-  resetLabel: string;
-  disabled: boolean;
-  onChange: React.Dispatch<React.SetStateAction<DeploymentCreationDefaultsV1>>;
-}>) {
-  return <DeploymentDefaultsEditorSections {...props} sourceLabel={sourceWord} />;
-}
 
 export function sourceWord(from: DefaultSource | undefined): string | undefined {
   if (from === undefined) return undefined;
