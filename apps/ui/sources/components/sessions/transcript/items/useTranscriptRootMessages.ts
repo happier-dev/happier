@@ -71,22 +71,28 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     React.useEffect(() => {
         if (source.kind !== 'app') return;
         if (!scope) return;
-        const state = storage.getState();
-        const references = new Map<string, Set<string>>();
-        for (const id of messageIdsOldestFirst) {
-            const message = messagesById[id];
-            const provenance = message && readSessionMessageProvenance(message.meta, 'stored');
+        if (messageIdsOldestFirst.length === 0) return;
+        let state: ReturnType<typeof storage.getState> | null = null;
+        let references: Map<string, Set<string>> | null = null;
+        for (let index = 0; index < messageIdsOldestFirst.length; index += 1) {
+            const message = messagesById[messageIdsOldestFirst[index]!];
+            if (!message?.meta) continue;
+            const provenance = readSessionMessageProvenance(message.meta, 'stored');
             if (provenance?.kind !== 'workflow_invocation') continue;
-            const needsTitle = !state.workflowRunsById[workflowRunStoreKey(provenance.runId)]?.summary;
-            const fact = state.workflowRunInvocationsByRunId[workflowRunStoreKey(provenance.runId)]?.factsById[provenance.invocationRecordId];
+            state ??= storage.getState();
+            const runKey = workflowRunStoreKey(provenance.runId);
+            const needsTitle = !state.workflowRunsById[runKey]?.summary;
+            const fact = state.workflowRunInvocationsByRunId[runKey]?.factsById[provenance.invocationRecordId];
             const needsStep = !provenance.stepOrdinal
                 && !fact?.stepOrdinal;
             const needsProvenance = !fact?.provenanceLoaded;
             if (!needsTitle && !needsStep && !needsProvenance) continue;
+            references ??= new Map<string, Set<string>>();
             const invocations = references.get(provenance.runId) ?? new Set<string>();
             if (needsStep || needsProvenance) invocations.add(provenance.invocationRecordId);
             references.set(provenance.runId, invocations);
         }
+        if (references === null || references.size === 0) return;
         const batch = [...references].sort(([a], [b]) => a.localeCompare(b))
             .map(([runId, ids]) => ({ runId, invocationRecordIds: [...ids].sort() }));
         fireAndForget(refreshWorkflowRunSummaries(batch), { tag: 'transcript.workflowProvenance' });

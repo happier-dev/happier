@@ -276,6 +276,8 @@ const EMPTY_OLDER_ROWS_INPUT = Object.freeze({
     }),
 });
 const EMPTY_KNOWN_TAGS: ReadonlyArray<string> = [];
+const EMPTY_SESSION_TAG_IDS_BY_SESSION_KEY: Record<string, string[]> = Object.freeze({});
+const EMPTY_WORKSPACE_LABELS: Record<string, string> = Object.freeze({});
 const EMPTY_LOCAL_TAG_SELECTIONS = Object.freeze({ include: Object.freeze([]), exclude: Object.freeze([]) });
 const EMPTY_MEMORY_MATCHED_SESSION_TARGETS: ReadonlyArray<SessionListMemorySearchTarget> = [];
 
@@ -712,27 +714,28 @@ export function useSessionListViewStateFromPaneState(
     // Home-local tag ids per loaded Session. The legacy adapter filters by these
     // opaque ids rather than by the labels beside them, so renaming a tag keeps the
     // selection and two Homes' same-label tags never match each other's rows.
-    const sessionTagIdsBySessionKey = React.useMemo(
-        () => Object.fromEntries(
-            Object.entries(organizationListViewState.sessionTagsV1).map(
-                ([sessionKey, tags]) => [sessionKey, tags.map((tag) => tag.tagId)],
-            ),
-        ),
-        [organizationListViewState.sessionTagsV1],
-    );
-    const workspaceLabelsV1 = React.useMemo(
-        () => Object.fromEntries(
-            Object.entries(organizationListViewState.workspaceLabelsV1).map(
-                ([scopeKey, display]) => [
-                    scopeKey,
-                    display.status === 'available'
-                        ? display.value
-                        : t('common.unavailable'),
-                ],
-            ),
-        ),
-        [organizationListViewState.workspaceLabelsV1],
-    );
+    const sessionTagIdsBySessionKey = React.useMemo(() => {
+        const entries = Object.entries(organizationListViewState.sessionTagsV1);
+        if (entries.length === 0) return EMPTY_SESSION_TAG_IDS_BY_SESSION_KEY;
+        const result: Record<string, string[]> = {};
+        for (let i = 0; i < entries.length; i += 1) {
+            const [sessionKey, tags] = entries[i]!;
+            result[sessionKey] = tags.map((tag) => tag.tagId);
+        }
+        return result;
+    }, [organizationListViewState.sessionTagsV1]);
+    const workspaceLabelsV1 = React.useMemo(() => {
+        const entries = Object.entries(organizationListViewState.workspaceLabelsV1);
+        if (entries.length === 0) return EMPTY_WORKSPACE_LABELS;
+        const result: Record<string, string> = {};
+        for (let i = 0; i < entries.length; i += 1) {
+            const [scopeKey, display] = entries[i]!;
+            result[scopeKey] = display.status === 'available'
+                ? display.value
+                : t('common.unavailable');
+        }
+        return result;
+    }, [organizationListViewState.workspaceLabelsV1]);
     const availableWorkspaceLabelsV1 = React.useMemo(
         () => Object.fromEntries(
             Object.entries(organizationListViewState.workspaceLabelsV1)
@@ -2292,15 +2295,16 @@ export function useSessionListViewStateFromPaneState(
 
     // A Run's glyph tells it from the Sessions beside it; showing Runs alone, every row would repeat it.
     const runsAmongSessions = filterController.displayFilters.show !== 'runs';
+    const selectedWorkflowRunPathname = effectivePathname.startsWith('/workflows/runs/') ? effectivePathname : null;
     const renderWorkflowRunItem = React.useCallback((item: Extract<SessionListIndexItem, { type: 'workflow_run' }>) => (
         <SessionListViewportWorkflowRunItem rowViewport={rowViewport} nodeId={buildSessionListIndexNodeId(item)}
             runId={item.runId} serverId={item.serverId}
             density="minimal"
-            selected={effectivePathname === `/workflows/runs/${encodeURIComponent(item.runId)}`}
+            selected={selectedWorkflowRunPathname !== null && selectedWorkflowRunPathname === `/workflows/runs/${encodeURIComponent(item.runId)}`}
             reportsDepth={item.reportsDepth} treeLevel={resolveSessionListTreeLevel(item)} statusWords={sessionListStatusWords === true}
             activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)}
             kindMark={runsAmongSessions} />
-    ), [effectivePathname, rowViewport, runsAmongSessions, sessionListActiveColorMode, sessionListStatusWords]);
+    ), [rowViewport, runsAmongSessions, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
 
     const virtualizedProjection = useSessionListVirtualizedProjection({
         renderedListItems, olderRows, expandedOlderGroups, isSidebar,

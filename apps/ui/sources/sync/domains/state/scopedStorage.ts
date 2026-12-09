@@ -5,20 +5,46 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { StorageState } from '@/sync/store/types';
 import { publishStoragePaths, storageScopePaths, subscribeStoragePaths, type StorageSubscriptionScope } from './storageSubscriptions';
 
+const TRACKING_INACTIVE = Symbol('trackingInactive');
+const NO_TRACKED_KEY = Symbol('noTrackedKey');
+const WHOLE_STATE_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([Object.freeze(['state'])]);
+const singleRootPathByKey = new Map<PropertyKey, readonly (readonly PropertyKey[])[]>();
+
+function getSingleRootPath(key: PropertyKey): readonly (readonly PropertyKey[])[] {
+    let cached = singleRootPathByKey.get(key);
+    if (!cached) {
+        cached = Object.freeze([Object.freeze(['state', key])]);
+        singleRootPathByKey.set(key, cached);
+    }
+    return cached;
+}
+
 let selectorReader: ((state: StorageState) => StorageState) | undefined;
-let activeTrackedKeys: PropertyKey[] | null = null;
+let activeFirstKey: PropertyKey | typeof TRACKING_INACTIVE | typeof NO_TRACKED_KEY = TRACKING_INACTIVE;
+let activeExtraKeys: PropertyKey[] | null = null;
 let activeWholeState = false;
 
 const proxyByState = new WeakMap<StorageState, StorageState>();
+let lastProxyState: StorageState | null = null;
+let lastProxyView: StorageState | null = null;
 
 function recordTrackedKey(key: PropertyKey): void {
-    const keys = activeTrackedKeys;
-    if (!keys) return;
-    // Most selectors touch 1-3 root keys; linear dedup avoids Set allocation per read.
-    for (let i = 0; i < keys.length; i += 1) {
-        if (keys[i] === key) return;
+    const first = activeFirstKey;
+    if (first === TRACKING_INACTIVE || first === key) return;
+    if (first === NO_TRACKED_KEY) {
+        activeFirstKey = key;
+        return;
     }
-    keys.push(key);
+    const extras = activeExtraKeys;
+    if (extras === null) {
+        activeExtraKeys = [key];
+        return;
+    }
+    // Most selectors touch 1-3 root keys; linear dedup avoids Set allocation per read.
+    for (let i = 0; i < extras.length; i += 1) {
+        if (extras[i] === key) return;
+    }
+    extras.push(key);
 }
 
 const rootProxyHandler: ProxyHandler<StorageState> = {
@@ -31,24 +57,96 @@ const rootProxyHandler: ProxyHandler<StorageState> = {
         return key in target;
     },
     ownKeys(target) {
-        activeWholeState = true;
+        if (activeFirstKey !== TRACKING_INACTIVE) activeWholeState = true;
         return Reflect.ownKeys(target);
     },
 };
 
 function getTrackedStateProxy(state: StorageState): StorageState {
+    if (state === lastProxyState && lastProxyView !== null) {
+        return lastProxyView;
+    }
     let proxy = proxyByState.get(state);
     if (!proxy) {
         proxy = new Proxy(state, rootProxyHandler);
         proxyByState.set(state, proxy);
     }
+    lastProxyState = state;
+    lastProxyView = proxy;
     return proxy;
 }
 
-function sameTrackedKeys(a: readonly PropertyKey[], b: readonly PropertyKey[]): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-        if (a[i] !== b[i]) return false;
+function sameTrackedKeyList(
+    firstKey: PropertyKey,
+    extraKeys: readonly PropertyKey[] | null,
+    lastKeys: readonly PropertyKey[],
+): boolean {
+    const extraLen = extraKeys ? extraKeys.length : 0;
+    if (lastKeys.length !== 1 + extraLen) return false;
+    if (lastKeys[0] !== firstKey) return false;
+    for (let i = 0; i < extraLen; i += 1) {
+        if (lastKeys[i + 1] !== extraKeys![i]) return false;
+    }
+    return true;
+}
+
+function appendScopePaths(
+    out: (readonly PropertyKey[])[],
+    key: PropertyKey,
+    entry: true | readonly PropertyKey[] | undefined,
+): void {
+    if (entry === undefined || entry === true) {
+        out.push(['state', key]);
+        return;
+    }
+    for (let i = 0; i < entry.length; i += 1) {
+        out.push(['state', key, entry[i]!]);
+    }
+}
+
+function buildNextPathsForScopedRead(
+    firstKey: PropertyKey | typeof NO_TRACKED_KEY,
+    extraKeys: readonly PropertyKey[] | null,
+    scope: StorageSubscriptionScope,
+): readonly (readonly PropertyKey[])[] {
+    const out: (readonly PropertyKey[])[] = [];
+    if (firstKey !== NO_TRACKED_KEY) {
+        appendScopePaths(out, firstKey, scope[firstKey as keyof StorageState]);
+        if (extraKeys !== null) {
+            for (let i = 0; i < extraKeys.length; i += 1) {
+                const key = extraKeys[i]!;
+                appendScopePaths(out, key, scope[key as keyof StorageState]);
+            }
+        }
+    }
+    for (const key in scope) {
+        if (!Object.hasOwn(scope, key)) continue;
+        if (key === firstKey) continue;
+        if (extraKeys !== null && extraKeys.includes(key)) continue;
+        const entry = scope[key as keyof StorageState];
+        if (entry !== undefined) {
+            appendScopePaths(out, key, entry);
+        }
+    }
+    return out;
+}
+
+function arePathsEqual(
+    prev: readonly (readonly PropertyKey[])[],
+    next: readonly (readonly PropertyKey[])[],
+): boolean {
+    if (prev === next) return true;
+    const len = prev.length;
+    if (len !== next.length) return false;
+    for (let i = 0; i < len; i += 1) {
+        const left = prev[i]!;
+        const right = next[i]!;
+        if (left === right) continue;
+        const partLen = left.length;
+        if (partLen !== right.length) return false;
+        for (let j = 0; j < partLen; j += 1) {
+            if (left[j] !== right[j]) return false;
+        }
     }
     return true;
 }
@@ -99,6 +197,8 @@ function areStorageScopesEqual(
     return leftCount === rightCount;
 }
 
+const EMPTY_PATHS: readonly (readonly PropertyKey[])[] = Object.freeze([]);
+
 /** Keep Zustand's state/setter and make its existing subscribe path route by consumed keys. */
 export function scopeStorageSubscriptions(store: StoreApi<StorageState>): ScopedStorage {
     store.subscribe((state, previous) => {
@@ -114,76 +214,119 @@ export function scopeStorageSubscriptions(store: StoreApi<StorageState>): Scoped
     function useStorage<T>(selector?: (state: StorageState) => T, scope?: StorageSubscriptionScope, equal?: (a: T | StorageState, b: T | StorageState) => boolean): T | StorageState {
         const select = selector ?? identity;
         const source = React.useMemo(() => {
-            let paths: readonly (readonly PropertyKey[])[] = [];
+            let paths: readonly (readonly PropertyKey[])[] = EMPTY_PATHS;
             let stop: (() => void) | undefined;
             let notify: Parameters<StoreApi<StorageState>['subscribe']>[0] | undefined;
             let lastScope: StorageSubscriptionScope | undefined;
-            let lastTrackedKeys: PropertyKey[] | null = null;
-            let lastWholeState = false;
-            const scratchKeys: PropertyKey[] = [];
+            // 0 = uninitialized, 1 = whole state, 2 = 0 keys, 3 = single key, 4 = multi keys
+            let lastTrackedMode = 0;
+            let lastSingleKey: PropertyKey | typeof NO_TRACKED_KEY = NO_TRACKED_KEY;
+            let lastMultiKeys: PropertyKey[] | null = null;
             const bind = () => paths.length > 0
                 ? subscribeStoragePaths(paths, event => { if (event.kind === 'state') notify?.(event.state, event.previous); })
                 : undefined;
             const read = (state: StorageState, select: (state: StorageState) => T | StorageState, scope?: StorageSubscriptionScope) => {
-                // Reuse the hook-local scratch buffer on non-reentrant reads to avoid per-read array churn.
-                const useScratch = activeTrackedKeys !== scratchKeys;
-                const keys = useScratch ? scratchKeys : [];
-                if (useScratch) keys.length = 0;
-                const previousKeys = activeTrackedKeys;
+                const previousFirstKey = activeFirstKey;
+                const previousExtraKeys = activeExtraKeys;
                 const previousWholeState = activeWholeState;
-                activeTrackedKeys = keys;
+                activeFirstKey = NO_TRACKED_KEY;
+                activeExtraKeys = null;
                 activeWholeState = false;
                 // Reuse one root Proxy per StorageState snapshot across all mounted selectors.
                 const view = getTrackedStateProxy(state);
                 const previousReader = selectorReader;
                 selectorReader = getTrackedStateProxy;
                 let value: T | StorageState;
+                let firstKey: PropertyKey | typeof NO_TRACKED_KEY = NO_TRACKED_KEY;
+                let extraKeys: PropertyKey[] | null = null;
                 let wholeState = false;
                 try {
                     value = select(view);
+                    firstKey = activeFirstKey as PropertyKey | typeof NO_TRACKED_KEY;
+                    extraKeys = activeExtraKeys;
                     wholeState = activeWholeState;
                 } finally {
                     selectorReader = previousReader;
-                    activeTrackedKeys = previousKeys;
+                    activeFirstKey = previousFirstKey;
+                    activeExtraKeys = previousExtraKeys;
                     activeWholeState = previousWholeState;
                 }
                 const whole = value === view || wholeState;
-                // Steady-state fast path: skip demandedKeys/Object.fromEntries/storageScopePaths
-                // whenever the selector accessed the exact same root keys under the same scope.
-                if (
-                    lastTrackedKeys !== null
-                    && whole === lastWholeState
-                    && scope === lastScope
-                    && (whole || sameTrackedKeys(keys, lastTrackedKeys))
-                ) {
-                    return value === view ? state : value;
+                // Steady-state fast path: single-key selectors check identity with zero array allocations.
+                if (scope === lastScope) {
+                    if (whole) {
+                        if (lastTrackedMode === 1) return value === view ? state : value;
+                    } else if (extraKeys === null) {
+                        if (firstKey === NO_TRACKED_KEY) {
+                            if (lastTrackedMode === 2) return value;
+                        } else if (lastTrackedMode === 3 && firstKey === lastSingleKey) {
+                            return value;
+                        }
+                    } else if (
+                        lastTrackedMode === 4
+                        && lastMultiKeys !== null
+                        && firstKey !== NO_TRACKED_KEY
+                        && sameTrackedKeyList(firstKey, extraKeys, lastMultiKeys)
+                    ) {
+                        return value;
+                    }
                 }
+                const trackedExtraKeys = extraKeys as PropertyKey[] | null;
                 let nextPaths: readonly (readonly PropertyKey[])[];
                 if (whole) {
-                    nextPaths = [['state']];
+                    nextPaths = WHOLE_STATE_PATHS;
+                    lastTrackedMode = 1;
+                    lastSingleKey = NO_TRACKED_KEY;
+                    lastMultiKeys = null;
                 } else if (scope === undefined) {
-                    nextPaths = keys.map(key => ['state', key]);
-                } else {
-                    const scopeObj: Record<PropertyKey, true | readonly PropertyKey[]> = {};
-                    for (let i = 0; i < keys.length; i += 1) {
-                        const key = keys[i] as keyof StorageState;
-                        scopeObj[key] = scope[key] ?? true;
-                    }
-                    for (const key in scope) {
-                        if (!Object.hasOwn(scope, key)) continue;
-                        if (!(key in scopeObj)) {
-                            const entry = scope[key as keyof StorageState];
-                            if (entry !== undefined) scopeObj[key] = entry;
+                    if (firstKey === NO_TRACKED_KEY) {
+                        nextPaths = EMPTY_PATHS;
+                        lastTrackedMode = 2;
+                        lastSingleKey = NO_TRACKED_KEY;
+                        lastMultiKeys = null;
+                    } else if (trackedExtraKeys === null) {
+                        nextPaths = getSingleRootPath(firstKey);
+                        lastTrackedMode = 3;
+                        lastSingleKey = firstKey;
+                        lastMultiKeys = null;
+                    } else {
+                        const multiPaths: (readonly PropertyKey[])[] = new Array(1 + trackedExtraKeys.length);
+                        const multiKeys: PropertyKey[] = new Array(1 + trackedExtraKeys.length);
+                        multiPaths[0] = ['state', firstKey];
+                        multiKeys[0] = firstKey;
+                        for (let i = 0; i < trackedExtraKeys.length; i += 1) {
+                            const key = trackedExtraKeys[i]!;
+                            multiPaths[i + 1] = ['state', key];
+                            multiKeys[i + 1] = key;
                         }
+                        nextPaths = multiPaths;
+                        lastTrackedMode = 4;
+                        lastSingleKey = NO_TRACKED_KEY;
+                        lastMultiKeys = multiKeys;
                     }
-                    nextPaths = storageScopePaths(scopeObj as StorageSubscriptionScope);
+                } else {
+                    nextPaths = buildNextPathsForScopedRead(firstKey, trackedExtraKeys, scope);
+                    if (firstKey === NO_TRACKED_KEY) {
+                        lastTrackedMode = 2;
+                        lastSingleKey = NO_TRACKED_KEY;
+                        lastMultiKeys = null;
+                    } else if (trackedExtraKeys === null) {
+                        lastTrackedMode = 3;
+                        lastSingleKey = firstKey;
+                        lastMultiKeys = null;
+                    } else {
+                        const multiKeys: PropertyKey[] = new Array(1 + trackedExtraKeys.length);
+                        multiKeys[0] = firstKey;
+                        for (let i = 0; i < trackedExtraKeys.length; i += 1) {
+                            multiKeys[i + 1] = trackedExtraKeys[i]!;
+                        }
+                        lastTrackedMode = 4;
+                        lastSingleKey = NO_TRACKED_KEY;
+                        lastMultiKeys = multiKeys;
+                    }
                 }
                 lastScope = scope;
-                lastWholeState = whole;
-                lastTrackedKeys = useScratch ? keys.slice() : keys;
-                const changed = paths.length !== nextPaths.length || paths.some((path, index) =>
-                    path.length !== nextPaths[index].length || path.some((key, part) => key !== nextPaths[index][part]));
-                if (changed) {
+                if (!arePathsEqual(paths, nextPaths)) {
                     paths = nextPaths;
                     if (notify) { stop?.(); stop = bind(); }
                 }

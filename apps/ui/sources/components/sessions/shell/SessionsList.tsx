@@ -553,13 +553,17 @@ function VisibleSessionsListViewContent(
     const queryVisibleSessionCount = viewState.visibleEntityCount;
     const activeSpace = props.filterController.activeSpace;
     const emptySpaceName = activeSpace && activeSpace.id !== getDefaultCollectionSpaceIdV1('sessionWork') ? activeSpace.name : null;
+    const selectedHomeServerIds = React.useMemo(
+        () => props.filterController.queryHomes.map((home) => home.serverId),
+        [props.filterController.queryHomes],
+    );
     const queryPresentationState = React.useMemo(() => {
         const presentation = props.paneState.queryPresentation;
         if (!presentation) return undefined;
         return {
             presentation,
             visibleSessionCount: queryVisibleSessionCount,
-            selectedHomeServerIds: props.filterController.queryHomes.map((home) => home.serverId),
+            selectedHomeServerIds,
             filters: props.filterController.filters,
             defaults: props.filterController.defaultFilters,
             viewContext: props.filterController.viewContext,
@@ -582,7 +586,7 @@ function VisibleSessionsListViewContent(
         props.filterController.defaultFilters,
         props.filterController.filters,
         props.filterController.includeInactive,
-        props.filterController.queryHomes,
+        selectedHomeServerIds,
         props.filterController.viewContext,
         props.paneState.queryPresentation,
         props.paneState.query?.active,
@@ -590,12 +594,13 @@ function VisibleSessionsListViewContent(
         queryVisibleSessionCount,
     ]);
     const { theme } = useUnistyles();
+    const coordinatorFilterActive = props.filterController.filters.coordinator === 'coordinator';
     const filterChips = React.useMemo(
         () => buildSessionListActiveFilterChips(
             props.filterController,
-            <Icon name="tree-structure" size={14} color={theme.colors.text.secondary} />,
+            coordinatorFilterActive ? <Icon name="tree-structure" size={14} color={theme.colors.text.secondary} /> : null,
         ),
-        [props.filterController, theme.colors.text.secondary],
+        [coordinatorFilterActive, props.filterController, theme.colors.text.secondary],
     );
     const filterSummaryLabel = isSessionListWorkFilterDefault(props.filterController) ? null : readSessionListWorkFilterSummary(props.filterController);
     const filterSummary = React.useMemo(

@@ -77,20 +77,35 @@ export type TranscriptBrowserActionReference = Readonly<{
     watch: Readonly<{ browserSessionId: string; viewId: string; target?: BrowserViewTargetV1 }> | null;
 }>;
 
-const BROWSER_ACTION_IDS: readonly string[] = listActionSpecs()
-    .map((spec) => spec.id as string)
-    .filter((id) => id.startsWith('browser.'));
-const BROWSER_ACTION_ID_SET = new Set(BROWSER_ACTION_IDS);
-const BROWSER_ACTION_ID_BY_TOOL_NAME = createHappierActionToolNameIndex<string>(BROWSER_ACTION_IDS);
+type BrowserActionIndex = Readonly<{
+    idSet: ReadonlySet<string>;
+    idByToolName: ReadonlyMap<string, string>;
+}>;
+
+let cachedBrowserActionIndex: BrowserActionIndex | null = null;
+
+function readBrowserActionIndex(): BrowserActionIndex {
+    if (cachedBrowserActionIndex === null) {
+        const ids = listActionSpecs()
+            .map((spec) => spec.id as string)
+            .filter((id) => id.startsWith('browser.'));
+        cachedBrowserActionIndex = {
+            idSet: new Set(ids),
+            idByToolName: createHappierActionToolNameIndex<string>(ids),
+        };
+    }
+    return cachedBrowserActionIndex;
+}
 
 export function isBrowserActionId(actionId: string): actionId is string {
-    return BROWSER_ACTION_ID_SET.has(actionId);
+    if (!actionId.startsWith('browser.')) return false;
+    return readBrowserActionIndex().idSet.has(actionId);
 }
 
 /** Identity only: discovery does not need labels, locators, screenshots or result traversal. */
 export function readTranscriptBrowserActionIdentity(input: Readonly<{ toolName: string; input: unknown }>):
     Readonly<{ actionId: string; generic: boolean }> | null {
-    const directActionId = readHappierActionId(input.toolName, BROWSER_ACTION_ID_BY_TOOL_NAME);
+    const directActionId = readHappierActionId(input.toolName, readBrowserActionIndex().idByToolName);
     if (directActionId) return { actionId: directActionId, generic: false };
     const actionId = readHappierActionExecuteActionId(input.toolName, input.input, isBrowserActionId);
     return actionId ? { actionId, generic: true } : null;

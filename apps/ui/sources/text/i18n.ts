@@ -55,6 +55,13 @@ const MISSING_TRANSLATION = Symbol('missingTranslation');
 const defaultLanguageCacheByBundle = new WeakMap<LocaleBundle, Map<string, unknown>>();
 const pairedLanguageCacheByActiveBundle = new WeakMap<LocaleBundle, WeakMap<LocaleBundle, Map<string, unknown>>>();
 
+let cachedActiveLanguage: SupportedLanguage | null = null;
+let cachedActiveBundle: LocaleBundle | undefined;
+let cachedDefaultBundle: LocaleBundle | undefined;
+let cachedResolutionCache: Map<string, unknown> | null = null;
+let cachedSentenceCommonNoun: string | null = null;
+let cachedSentenceCommonNounFirstChar = -1;
+
 function isTranslationFunction(value: unknown): value is TranslationFunction {
     return typeof value === 'function';
 }
@@ -121,12 +128,32 @@ function getResolutionCache(
 function resolveRawTranslationValue(key: string): unknown {
     const activeLanguage = getPreferredLanguage();
     const activeBundle = readLocaleBundle(activeLanguage);
-    const defaultBundle = activeLanguage === DEFAULT_LANGUAGE ? activeBundle : readLocaleBundle(DEFAULT_LANGUAGE);
-    const cache = getResolutionCache(activeBundle, defaultBundle);
-    if (cache) {
+    let cache = cachedResolutionCache;
+    let defaultBundle: LocaleBundle | undefined;
+    if (
+        activeLanguage === cachedActiveLanguage
+        && activeBundle === cachedActiveBundle
+        && cache !== null
+    ) {
         const cached = cache.get(key);
         if (cached !== undefined) {
             return cached === MISSING_TRANSLATION ? undefined : cached;
+        }
+        defaultBundle = cachedDefaultBundle;
+    } else {
+        defaultBundle = activeLanguage === DEFAULT_LANGUAGE ? activeBundle : readLocaleBundle(DEFAULT_LANGUAGE);
+        cache = getResolutionCache(activeBundle, defaultBundle);
+        cachedActiveLanguage = activeLanguage;
+        cachedActiveBundle = activeBundle;
+        cachedDefaultBundle = defaultBundle;
+        cachedResolutionCache = cache;
+        cachedSentenceCommonNoun = null;
+        cachedSentenceCommonNounFirstChar = -1;
+        if (cache) {
+            const cached = cache.get(key);
+            if (cached !== undefined) {
+                return cached === MISSING_TRANSLATION ? undefined : cached;
+            }
         }
     }
 
@@ -239,13 +266,31 @@ export function areTranslationsReadyForSettings(value: unknown): boolean {
  */
 const SENTENCE_COMMON_NOUN_KEYS = ['machine.thisMachineInSentence'] as const;
 
-function capitalizeLeadingCommonNoun(text: string, params: unknown): string {
-    if (!params || typeof params !== 'object') return text;
-    for (const nounKey of SENTENCE_COMMON_NOUN_KEYS) {
-        const noun = resolveStringValue(nounKey);
-        if (noun && text.startsWith(noun) && Object.values(params).includes(noun)) {
-            return noun.charAt(0).toLocaleUpperCase() + text.slice(1);
+function paramsContainValue(params: object, target: string): boolean {
+    const record = params as Record<string, unknown>;
+    for (const key in record) {
+        if (Object.prototype.hasOwnProperty.call(record, key) && record[key] === target) {
+            return true;
         }
+    }
+    return false;
+}
+
+function capitalizeLeadingCommonNoun(text: string, params: unknown): string {
+    if (!params || typeof params !== 'object' || text.length === 0) return text;
+    let noun = cachedSentenceCommonNoun;
+    if (noun === null) {
+        noun = resolveStringValue(SENTENCE_COMMON_NOUN_KEYS[0]);
+        cachedSentenceCommonNoun = noun;
+        cachedSentenceCommonNounFirstChar = noun.length > 0 ? noun.charCodeAt(0) : -1;
+    }
+    if (
+        cachedSentenceCommonNounFirstChar !== -1
+        && text.charCodeAt(0) === cachedSentenceCommonNounFirstChar
+        && text.startsWith(noun)
+        && paramsContainValue(params, noun)
+    ) {
+        return noun.charAt(0).toLocaleUpperCase() + text.slice(1);
     }
     return text;
 }
@@ -253,10 +298,11 @@ function capitalizeLeadingCommonNoun(text: string, params: unknown): string {
 export function t<K extends TranslationKey>(
     key: K,
     ...params: TranslationParams<K> extends never ? [] : [params: TranslationParams<K>]
-): string {
+): string;
+export function t(key: string, params?: unknown): string {
     const value = resolveRawTranslationValue(key);
     if (isTranslationFunction(value)) {
-        return capitalizeLeadingCommonNoun(value(params[0] as never), params[0]);
+        return capitalizeLeadingCommonNoun(value(params as never), params);
     }
     return typeof value === 'string' ? value : key;
 }

@@ -24,6 +24,10 @@ const LEGEND_LIST_WEB_FILL_STYLE = {
     width: '100%',
 } as const;
 
+const LEGEND_LIST_WEB_CELL_STYLE: React.CSSProperties = {
+    display: 'contents',
+};
+
 // RN-web's public StyleSheet is also its DOM resolver; React Native's type
 // declaration omits that web-only call signature. Flatten first so registered
 // styles resolve to inline CSS rather than classes Legend cannot attach here.
@@ -128,27 +132,54 @@ function LegendListBackendInner<T>(
     // The web runtime publishes virtual extents through its state listeners rather than the native
     // ScrollView callback. Adapt that push here so panels and page scrollers consume one size contract.
     // Follow the imperative ref's layout lifecycle: Suspense disconnects it while retaining passive effects.
+    // Keep callback identity in a ref and reuse the last cross-axis size across main-axis extent ticks so
+    // `totalSize` updates during row measurement never force synchronous `clientWidth`/`clientHeight` layouts.
+    const onContentSizeChangeRef = React.useRef(onContentSizeChange);
+    onContentSizeChangeRef.current = onContentSizeChange;
+    const hasOnContentSizeChange = Boolean(onContentSizeChange);
     React.useLayoutEffect(() => {
-        if (Platform.OS !== 'web' || !onContentSizeChange) return;
+        if (Platform.OS !== 'web' || !hasOnContentSizeChange) return;
         const list = innerRef.current;
         if (!list) return;
+        let cachedNode: unknown = null;
+        let cachedOtherAxisSize: number | null = null;
+        let otherAxisDirty = true;
+        let lastPublishedWidth = Number.NaN;
+        let lastPublishedHeight = Number.NaN;
         const publishSize = () => {
             const node = list.getScrollableNode();
             if (!node) return;
-            const length = list.getState().contentLength;
-            onContentSizeChange(shared.horizontal ? length : node.clientWidth,
-                shared.horizontal ? node.clientHeight : length);
+            let otherAxisSize: number;
+            if (node !== cachedNode || otherAxisDirty || cachedOtherAxisSize === null || cachedOtherAxisSize === 0) {
+                cachedNode = node;
+                otherAxisSize = (shared.horizontal ? node.clientHeight : node.clientWidth) ?? 0;
+                cachedOtherAxisSize = otherAxisSize;
+                otherAxisDirty = false;
+            } else {
+                otherAxisSize = cachedOtherAxisSize;
+            }
+            const length = list.getState().contentLength ?? 0;
+            const width = shared.horizontal ? length : otherAxisSize;
+            const height = shared.horizontal ? otherAxisSize : length;
+            if (width === lastPublishedWidth && height === lastPublishedHeight) return;
+            lastPublishedWidth = width;
+            lastPublishedHeight = height;
+            onContentSizeChangeRef.current?.(width, height);
+        };
+        const handleOtherAxisSize = () => {
+            otherAxisDirty = true;
+            publishSize();
         };
         const state = list.getState();
         const remove = [
             state.listen('totalSize', publishSize),
             state.listen('headerSize', publishSize),
             state.listen('footerSize', publishSize),
-            state.listen('otherAxisSize', publishSize),
+            state.listen('otherAxisSize', handleOtherAxisSize),
         ];
         publishSize();
         return () => { for (const unsubscribe of remove) unsubscribe(); };
-    }, [onContentSizeChange, shared.horizontal]);
+    }, [hasOnContentSizeChange, shared.horizontal]);
 
     // A browser retains keyboard focus while a person scrolls. Keep that cell in Legend's
     // existing pinned inventory so recycling cannot silently move focus to the document body.
@@ -160,12 +191,13 @@ function LegendListBackendInner<T>(
         const items = cell?.closest(`.${LEGEND_LIST_CONTENT_CONTAINER_CLASS} > *`);
         if (items && items.getAttribute('role') !== itemsRole) items.setAttribute('role', itemsRole);
     }, [itemsRole]);
+    const cellRef = itemsRole ? markItemsContainer : undefined;
     const renderWebItem = React.useCallback((info: VirtualizedListRenderItemInfo<T>) => {
         const key = keyExtractor(info.item, info.index);
-        return <div ref={markItemsContainer} style={{ display: 'contents' }} onFocus={() => setFocusedItemKey(key)} onBlur={(event) => {
+        return <div ref={cellRef} style={LEGEND_LIST_WEB_CELL_STYLE} onFocus={() => setFocusedItemKey(key)} onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocusedItemKey(null);
         }}>{renderRow(info)}</div>;
-    }, [keyExtractor, markItemsContainer, renderRow]);
+    }, [cellRef, keyExtractor, renderRow]);
     const renderItem = Platform.OS === 'web' ? renderWebItem : renderRow;
     const alwaysRender = React.useMemo(() => {
         if (!focusedItemKey) {

@@ -60,6 +60,47 @@ import {
 type CurrentUiContextMountOwner = Readonly<{ workspaceHosted?: true; modalId?: string }>;
 
 /**
+ * Lazy retirement handle: avoids allocating Blink/Node `AbortController` instances and dispatching
+ * DOM abort events for mounted records and commands whose `AbortSignal` is never observed.
+ */
+type LazyRetirement = {
+    aborted: boolean;
+    controller: AbortController | null;
+};
+
+let sharedAbortedRetirementSignal: AbortSignal | null = null;
+
+function getSharedAbortedRetirementSignal(): AbortSignal {
+    if (!sharedAbortedRetirementSignal) {
+        const controller = new AbortController();
+        controller.abort();
+        sharedAbortedRetirementSignal = controller.signal;
+    }
+    return sharedAbortedRetirementSignal;
+}
+
+function createLazyRetirement(): LazyRetirement {
+    return { aborted: false, controller: null };
+}
+
+function readLazyRetirementSignal(retirement: LazyRetirement): AbortSignal {
+    if (retirement.controller) return retirement.controller.signal;
+    if (retirement.aborted) return getSharedAbortedRetirementSignal();
+    const controller = new AbortController();
+    retirement.controller = controller;
+    return controller.signal;
+}
+
+function abortLazyRetirement(retirement: LazyRetirement): void {
+    if (retirement.aborted) return;
+    retirement.aborted = true;
+    const controller = retirement.controller;
+    if (controller) {
+        controller.abort();
+    }
+}
+
+/**
  * The semantic command records remain private to the sole current mount
  * record. The snapshot receives `projection` only; EU06 resolves an opaque
  * descriptor through this same owner without exposing a callback or command
@@ -69,16 +110,19 @@ type CurrentUiContextMountRecord = Readonly<{
     owner: CurrentUiContextMountOwner;
     enrichment: CurrentUiContextMountedEnrichment;
     projection: CurrentUiContextMountProjection;
-    retirement: AbortController;
+    retirement: LazyRetirement;
     semanticCommands: readonly Readonly<{
         id: string;
         command: CurrentUiContextMountedCommand;
         actionInputKeys?: readonly string[];
-        retirement: AbortController;
+        retirement: LazyRetirement;
         foreground?: Readonly<{ modalId: string | null }>;
         workspaceHosted?: true;
     }>[];
 }>;
+
+const EMPTY_SEMANTIC_COMMANDS: CurrentUiContextMountRecord['semanticCommands'] = Object.freeze([]);
+const EMPTY_COMMAND_DESCRIPTORS: NonNullable<CurrentUiContextMountProjection['commands']> = Object.freeze([]);
 
 type CurrentUiContextLocation = Readonly<{
     navigation: CurrentUiContextSnapshotV1['navigation'];
@@ -170,13 +214,21 @@ function retireCurrentUiContextMountRecord(
     record: CurrentUiContextMountRecord | null,
     replacement?: CurrentUiContextMountRecord | null,
 ): void {
-    if (record !== null && !record.retirement.signal.aborted) {
-        record.retirement.abort();
-        // A Set keeps a Session switch linear in its commands (it was a nested scan per command).
-        const kept = replacement ? new Set(replacement.semanticCommands) : null;
-        for (const command of record.semanticCommands) {
-            if (!kept?.has(command)) command.retirement.abort();
+    if (record === null || record.retirement.aborted) return;
+    abortLazyRetirement(record.retirement);
+    const commands = record.semanticCommands;
+    if (commands.length === 0) return;
+    if (!replacement || replacement.semanticCommands.length === 0) {
+        for (let i = 0; i < commands.length; i += 1) {
+            abortLazyRetirement(commands[i]!.retirement);
         }
+        return;
+    }
+    // A Set keeps a Session switch linear in its commands (it was a nested scan per command).
+    const kept = new Set(replacement.semanticCommands);
+    for (let i = 0; i < commands.length; i += 1) {
+        const command = commands[i]!;
+        if (!kept.has(command)) abortLazyRetirement(command.retirement);
     }
 }
 
@@ -197,46 +249,85 @@ function createMountRecord(input: Readonly<{
     nextCommandId: () => string;
     previous: CurrentUiContextMountRecord | null;
 }>): CurrentUiContextMountRecord {
-    const retirement = new AbortController();
-    const prior = input.previous;
-    const sameOwner = prior?.owner === input.owner;
-    const sameEntity = sameOwner && sameStrictJsonValue(prior?.enrichment.entity, input.enrichment.entity)
-        && sameStrictJsonValue(prior?.enrichment.recordRef, input.enrichment.recordRef)
-        && sameStrictJsonValue(prior?.enrichment.recordScope, input.enrichment.recordScope);
-    const retained = new Set<CurrentUiContextMountRecord['semanticCommands'][number]>();
-    const priorByTitle = new Map<string, number[]>();
-    prior?.projection.commands.forEach((descriptor, index) => {
-        const candidates = priorByTitle.get(descriptor.title);
-        if (candidates) candidates.push(index);
-        else priorByTitle.set(descriptor.title, [index]);
-    });
-    const semanticCommands = Object.freeze((input.enrichment.commands ?? []).map((entry) => {
-        const unchangedIndex = priorByTitle.get(entry.title)?.find(index => {
-            const candidate = prior!.semanticCommands[index]!;
-            const descriptor = prior!.projection.commands[index]!;
-            return !retained.has(candidate) && !candidate.retirement.signal.aborted
-                && descriptor.title === entry.title && descriptor.description === entry.description
-                && sameStrictJsonValue(candidate.foreground, entry.foreground)
-                && candidate.workspaceHosted === entry.workspaceHosted
-                && sameStrictJsonValue(candidate.actionInputKeys, entry.actionInputKeys)
-                // Host-local declarations own their semantic lifetime and resolve the latest handler,
-                // so the same declaration keeps its address across entity updates and record owners
-                // (a focused field's publication taking or releasing the record). Each address is a
-                // reverse-RPC room per reachable Machine; re-minting it is pure transport churn.
-                && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'))
-                    || (sameEntity && (entry.command.kind === 'openSurface' || entry.command.kind === 'executeAction')
-                        && sameStrictJsonValue(candidate.command, entry.command)));
-        });
-        const unchanged = unchangedIndex === undefined ? undefined : prior!.semanticCommands[unchangedIndex];
-        if (unchanged) {
-            retained.add(unchanged);
-            return unchanged;
+    const retirement = createLazyRetirement();
+    const rawCommands = input.enrichment.commands;
+    let semanticCommands: CurrentUiContextMountRecord['semanticCommands'];
+    let projectedCommands: NonNullable<CurrentUiContextMountProjection['commands']>;
+    if (!rawCommands || rawCommands.length === 0) {
+        semanticCommands = EMPTY_SEMANTIC_COMMANDS;
+        projectedCommands = EMPTY_COMMAND_DESCRIPTORS;
+    } else {
+        const prior = input.previous;
+        const hasPriorCommands = prior !== null && prior.projection.commands.length > 0;
+        let sameEntity = false;
+        let retained: Set<CurrentUiContextMountRecord['semanticCommands'][number]> | null = null;
+        let priorByTitle: Map<string, number[]> | null = null;
+        if (hasPriorCommands) {
+            const sameOwner = prior.owner === input.owner;
+            sameEntity = sameOwner && sameStrictJsonValue(prior.enrichment.entity, input.enrichment.entity)
+                && sameStrictJsonValue(prior.enrichment.recordRef, input.enrichment.recordRef)
+                && sameStrictJsonValue(prior.enrichment.recordScope, input.enrichment.recordScope);
+            retained = new Set();
+            priorByTitle = new Map();
+            const priorDescriptors = prior.projection.commands;
+            for (let index = 0; index < priorDescriptors.length; index += 1) {
+                const title = priorDescriptors[index]!.title;
+                const candidates = priorByTitle.get(title);
+                if (candidates) candidates.push(index);
+                else priorByTitle.set(title, [index]);
+            }
         }
-        return Object.freeze({ id: input.nextCommandId(), command: entry.command, retirement: new AbortController(),
-            ...(entry.actionInputKeys === undefined ? {} : { actionInputKeys: entry.actionInputKeys }),
-            ...(entry.foreground === undefined ? {} : { foreground: entry.foreground }),
-            ...(entry.workspaceHosted === undefined ? {} : { workspaceHosted: entry.workspaceHosted }) });
-    }));
+        const nextSemantic: Array<CurrentUiContextMountRecord['semanticCommands'][number]> = new Array(rawCommands.length);
+        const nextDescriptors: Array<NonNullable<CurrentUiContextMountProjection['commands']>[number]> = new Array(rawCommands.length);
+        for (let index = 0; index < rawCommands.length; index += 1) {
+            const entry = rawCommands[index]!;
+            let unchanged: CurrentUiContextMountRecord['semanticCommands'][number] | undefined;
+            if (priorByTitle !== null && retained !== null && prior !== null) {
+                const candidates = priorByTitle.get(entry.title);
+                if (candidates) {
+                    for (let c = 0; c < candidates.length; c += 1) {
+                        const priorIndex = candidates[c]!;
+                        const candidate = prior.semanticCommands[priorIndex]!;
+                        const descriptor = prior.projection.commands[priorIndex]!;
+                        if (
+                            !retained.has(candidate) && !candidate.retirement.aborted
+                            && descriptor.title === entry.title && descriptor.description === entry.description
+                            && sameStrictJsonValue(candidate.foreground, entry.foreground)
+                            && candidate.workspaceHosted === entry.workspaceHosted
+                            && sameStrictJsonValue(candidate.actionInputKeys, entry.actionInputKeys)
+                            // Host-local declarations own their semantic lifetime and resolve the latest handler,
+                            // so the same declaration keeps its address across entity updates and record owners
+                            // (a focused field's publication taking or releasing the record). Each address is a
+                            // reverse-RPC room per reachable Machine; re-minting it is pure transport churn.
+                            && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'))
+                                || (sameEntity && (entry.command.kind === 'openSurface' || entry.command.kind === 'executeAction')
+                                    && sameStrictJsonValue(candidate.command, entry.command)))
+                        ) {
+                            unchanged = candidate;
+                            retained.add(candidate);
+                            break;
+                        }
+                    }
+                }
+            }
+            const semantic = unchanged ?? Object.freeze({
+                id: input.nextCommandId(),
+                command: entry.command,
+                retirement: createLazyRetirement(),
+                ...(entry.actionInputKeys === undefined ? {} : { actionInputKeys: entry.actionInputKeys }),
+                ...(entry.foreground === undefined ? {} : { foreground: entry.foreground }),
+                ...(entry.workspaceHosted === undefined ? {} : { workspaceHosted: entry.workspaceHosted }),
+            });
+            nextSemantic[index] = semantic;
+            nextDescriptors[index] = Object.freeze({
+                id: semantic.id,
+                title: entry.title,
+                ...(entry.description === undefined ? {} : { description: entry.description }),
+            });
+        }
+        semanticCommands = Object.freeze(nextSemantic);
+        projectedCommands = Object.freeze(nextDescriptors);
+    }
     const projection: CurrentUiContextMountProjection = Object.freeze({
         recordRef: input.enrichment.recordRef,
         recordScope: input.enrichment.recordScope,
@@ -244,11 +335,7 @@ function createMountRecord(input: Readonly<{
         selectedActionTargets: input.enrichment.selectedActionTargets,
         ...(input.enrichment.entity === undefined ? {} : { entity: input.enrichment.entity }),
         ...(input.enrichment.detail === undefined ? {} : { detail: input.enrichment.detail }),
-        commands: Object.freeze((input.enrichment.commands ?? []).map((entry, index) => Object.freeze({
-            id: semanticCommands[index]!.id,
-            title: entry.title,
-            ...(entry.description === undefined ? {} : { description: entry.description }),
-        }))),
+        commands: projectedCommands,
     });
     return Object.freeze({
         owner: input.owner,
@@ -486,12 +573,20 @@ function CurrentUiContextProviderContent(props: Readonly<{
         }
     }, []);
     const composeRecord = React.useCallback((owner: object, enrichment: CurrentUiContextMountedEnrichment) => {
-        const commands = enrichment.commands ?? [];
+        const commands = enrichment.commands;
         const local = localCommands.read();
         publishedLocalCommands.current = local;
-        const record = createMountRecord({ owner, enrichment: { ...enrichment, commands: [
-            ...commands, ...local.filter(command => !commands.some(entry => entry.command === command.command)),
-        ] }, previous: currentMountRecordRef.current, nextCommandId: () => `current-ui-command:${randomUUID()}` });
+        const mergedCommands = !commands || commands.length === 0
+            ? local
+            : local.length === 0
+                ? commands
+                : [...commands, ...local.filter(command => !commands.some(entry => entry.command === command.command))];
+        const record = createMountRecord({
+            owner,
+            enrichment: mergedCommands === enrichment.commands ? enrichment : { ...enrichment, commands: mergedCommands },
+            previous: currentMountRecordRef.current,
+            nextCommandId: () => `current-ui-command:${randomUUID()}`,
+        });
         return Object.freeze({ ...record, enrichment });
     }, [localCommands]);
     const replaceMountRecord = React.useCallback((record: CurrentUiContextMountRecord | null) => {
@@ -671,7 +766,7 @@ function CurrentUiContextProviderContent(props: Readonly<{
                     actionInputKeys: semantic.actionInputKeys,
                     onActionResult: record.enrichment.onActionResult,
                 }),
-                retirementSignal: semantic.retirement.signal,
+                retirementSignal: readLazyRetirementSignal(semantic.retirement),
             });
         },
         subscribe: (listener: () => void) => {
@@ -727,15 +822,16 @@ function CurrentUiContextProviderContent(props: Readonly<{
                 // Effect callers wait for the same composer's commit, rather than
                 // treating a newly written private record as a public descriptor.
                 return new Promise(resolve => {
+                    const retirementSignal = readLazyRetirementSignal(record.retirement);
                     const finish = (accepted: boolean) => {
                         readerListenersRef.current.delete(check);
-                        record.retirement.signal.removeEventListener('abort', cancelled);
+                        retirementSignal.removeEventListener('abort', cancelled);
                         signal?.removeEventListener('abort', cancelled);
                         resolve(accepted);
                     };
                     const cancelled = () => finish(false);
                     const check = () => {
-                        if (!canUseProvider() || signal?.aborted || record.retirement.signal.aborted
+                        if (!canUseProvider() || signal?.aborted || record.retirement.aborted
                             || currentMountRecordRef.current !== record) { finish(false); return; }
                         if (committedSnapshotRef.current?.mountRecord !== record) return;
                         const committed = readCurrentUiContext();
@@ -743,7 +839,7 @@ function CurrentUiContextProviderContent(props: Readonly<{
                             && record.semanticCommands.every(command => committed?.commands.some(({ id }) => id === command.id))));
                     };
                     readerListenersRef.current.add(check);
-                    record.retirement.signal.addEventListener('abort', cancelled, { once: true });
+                    retirementSignal.addEventListener('abort', cancelled, { once: true });
                     signal?.addEventListener('abort', cancelled, { once: true });
                     check();
                 });

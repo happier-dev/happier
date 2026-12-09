@@ -7,10 +7,17 @@ import { isVoiceToolResultBlockedByPrivacy, redactVoiceActionExecutionResultForP
   type VoiceToolResultRedactionPrefs } from './redactVoiceToolResult';
 import { resolveVoiceExecutionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 
-const PROVIDER_RESULT_ARGUMENT_OMITTED_TOOL_NAMES = new Set([
-  getActionSpec('action.invoke').bindings?.voiceClientToolName,
-  getActionSpec('ui.current_context.command.invoke').bindings?.voiceClientToolName,
-].filter((value): value is string => typeof value === 'string' && value.length > 0));
+let cachedProviderResultArgumentOmittedToolNames: ReadonlySet<string> | null = null;
+
+function readProviderResultArgumentOmittedToolNames(): ReadonlySet<string> {
+  if (cachedProviderResultArgumentOmittedToolNames === null) {
+    cachedProviderResultArgumentOmittedToolNames = new Set([
+      getActionSpec('action.invoke').bindings?.voiceClientToolName,
+      getActionSpec('ui.current_context.command.invoke').bindings?.voiceClientToolName,
+    ].filter((value): value is string => typeof value === 'string' && value.length > 0));
+  }
+  return cachedProviderResultArgumentOmittedToolNames;
+}
 
 /** Preserve the owner's selection, paging and completeness; only privacy projects its data. */
 export function projectVoiceToolResultsForFollowUp(
@@ -25,7 +32,7 @@ export function projectVoiceToolResultsForFollowUp(
     const result = entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME
       ? redactVoiceActionExecutionResultForProvider(resultOwner, entry.result, prefs)
       : redactVoiceToolResultForProvider(resultOwner, entry.result, prefs);
-    const args = PROVIDER_RESULT_ARGUMENT_OMITTED_TOOL_NAMES.has(entry.t) ? null : redactVoiceToolResultValue(entry.args, prefs);
+    const args = readProviderResultArgumentOmittedToolNames().has(entry.t) ? null : redactVoiceToolResultValue(entry.args, prefs);
     const summary = resolveVoiceToolResultHumanSummary({ toolName: entry.t, toolInput: args,
       toolResult: result, shareFilePaths: prefs.shareFilePaths, shareSessionSummary: prefs.shareSessionSummary });
     return {

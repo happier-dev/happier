@@ -211,11 +211,13 @@ export function readSessionListWorkFilterSummary(
  * Facets that narrow the list without a word in the title ("Only coordinators"): each is a chip beneath the
  * title that names it, and pressing it turns just that facet off.
  */
+const EMPTY_SESSION_LIST_ACTIVE_FILTER_CHIPS: readonly SelectionListFilter[] = Object.freeze([]);
+
 export function buildSessionListActiveFilterChips(
     controller: Pick<SessionListViewFilterController, 'filters' | 'updateFilters'>,
     icon: React.ReactNode,
 ): readonly SelectionListFilter[] {
-    if (controller.filters.coordinator !== 'coordinator') return [];
+    if (controller.filters.coordinator !== 'coordinator') return EMPTY_SESSION_LIST_ACTIVE_FILTER_CHIPS;
     return [{
         id: 'coordinator',
         testID: 'session-list-filter-chip-coordinator',
