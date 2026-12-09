@@ -635,7 +635,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
         throw error;
       }
     },
-    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, includeNarrationCapabilities, scope, profileSelections, includeExecutionRunProfiles }, context = {}) => {
+    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, includeNarrationCapabilities,
+      scope, profileSelections, includeExecutionRunProfiles, requireNativeStartReadiness }, context = {}) => {
       const captured = await readAcpCatalogSnapshot(context.signal);
       const selectedMachineId = machineId ?? params.localMachineId;
       const authorization = context.externalActionExecutionAuthorization;
@@ -651,6 +652,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         includeDisabled,
         engineIds,
         includeNarrationCapabilities,
+        requireNativeStartReadiness,
         scope,
         profileSelections,
         accountSettings: captured.account.settings,

@@ -68,7 +68,7 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
     const { engineId } = input as AdmittedActionInputById[typeof REVIEW_IMPORT_ACTION_ID_V1];
     const inventory = await deps.reviewEnginesList?.({
       sessionId: null, includeDisabled: true, machineId: machineId ?? undefined,
-      engineIds: [engineId], includeNarrationCapabilities: false,
+      engineIds: [engineId], includeNarrationCapabilities: false, requireNativeStartReadiness: false,
     }, context);
     const item = selectReviewEngineItemV1(engineId, undefined, readReviewNarratorOptions(inventory), []);
     if (item?.capabilities.savedReviewImport !== true || item.disabled === true) {

@@ -122,6 +122,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   limit?: unknown;
   includeDisabled?: boolean;
   includeNarrationCapabilities?: boolean;
+  requireNativeStartReadiness?: boolean;
   engineIds?: readonly string[];
   accountSettings?: AccountSettings | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
@@ -182,7 +183,8 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   const allowedEngineIds = params.engineIds ? new Set(params.engineIds) : null;
   const roster = [...agentItems, ...configuredItems]
     .filter(item => !allowedEngineIds || allowedEngineIds.has(item.engineId) || allowedEngineIds.has(item.value));
-  const readiness = roster.length > 0 ? await params.readReadiness?.(roster.map(item => item.value)) : null;
+  const readiness = params.requireNativeStartReadiness !== false && roster.length > 0
+    ? await params.readReadiness?.(roster.map(item => item.value)) : null;
   const visible = roster
     .map((item, index) => ({ item, state: readiness?.[index] }))
     .filter(({ item }) => includeDisabled || item.enabled);

@@ -6,6 +6,7 @@ import { projectManifestAgentContribution } from '@/plugins/projection/registry/
 import { readReviewNarratorOptions } from '@happier-dev/protocol/inputs/inputOptions';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -44,6 +45,44 @@ function runCapableDefinition(definition: Record<string, unknown>) {
 }
 
 describe('buildReviewEngineInventoryItems', () => {
+  it.each([false, true])('admits a saved Review import without its native launcher subject to Account policy (disabled: %s)', async disabled => {
+    const agent = projectManifestAgentContribution({
+      pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
+      definition: PluginAgentContributionV2Schema.parse({ id: 'reviewer', title: 'Reviewer',
+        primary: 'executionRuns', runtime: { kind: 'custom' },
+        capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } } }),
+    });
+    const profileCatalog = buildExecutionRunProfileCatalog([{
+      pluginId: 'acme.review', sourceCustody: { kind: 'managed', immutableGenerationId: 'saved-review', installSource: 'archive' },
+      definition: { id: 'review', intent: 'review', title: 'Saved review', promptAsset: 'prompt', compatibleAgents: ['reviewer'],
+        defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' }, metadata: { savedReviewImport: true } },
+    }], { resolveAgentIdentity: id => id === agent.id || id === 'reviewer' ? agent.identity ?? null : null });
+    const inventory: Parameters<typeof buildReviewEngineInventory>[0] = {
+      acpCatalogSnapshot: emptyCatalog, profileCatalog,
+      registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
+      readReadiness: async () => ['notInstalled'],
+    };
+    const records = createInMemoryReviewRecordPortV1();
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async args => buildReviewEngineInventory({ ...inventory, ...args,
+        ...(disabled ? { accountSettings: AccountSettingsSchema.parse({ backendEnabledByTargetKey: {
+          [buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity! })]: false,
+        } }) } : {}),
+      }),
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'review-machine' }),
+      executionRunStart: async () => ({ runId: 'import-run', callId: 'import-call', sidechainId: 'import-call' }),
+    });
+    const launchInventory = await buildReviewEngineInventory(inventory);
+    expect(launchInventory.items[0]).toMatchObject({ available: false, unavailableCode: 'notInstalled',
+      capabilities: { savedReviewImport: true } });
+    const outcome = await executor.execute(REVIEW_IMPORT_ACTION_ID_V1, { engineId: agent.id, document: '{"findings":[]}' }, {
+      surface: 'cli', authority: 'present_user', runtimeAccountId: 'requester', executionRunTargetMachineId: 'review-machine',
+    });
+    expect(outcome).toMatchObject(disabled ? { ok: false, errorCode: 'account_disabled' }
+      : { ok: true, result: { results: [{ ok: true, result: { runId: 'import-run' } }] } });
+  });
+
   it('projects declared runner targets and Provider protocols without replacing standard Agent readiness', async () => {
     const runnerAgents = [{
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
