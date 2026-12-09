@@ -42,11 +42,37 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
         })
         : {};
 
+    const entriesByServiceKey = new Map<string, ConnectedServiceRegistryEntry>();
+    for (const candidate of params.entries) {
+        if (!candidate.service) continue;
+        const key = buildQualifiedPluginContributionKey(candidate.service);
+        if (!entriesByServiceKey.has(key)) entriesByServiceKey.set(key, candidate);
+    }
+
+    const accountsV4ByKey = params.accountTransport === 'advertised-v4'
+        ? (() => {
+            const map = new Map<string, Profile['connectedAccountsV4'][number]>();
+            for (const candidate of params.profile.connectedAccountsV4) {
+                const key = `${buildQualifiedPluginContributionKey(candidate.ref.service)}\0${candidate.ref.accountId}`;
+                if (!map.has(key)) map.set(key, candidate);
+            }
+            return map;
+        })()
+        : null;
+
+    const servicesV2ByServiceId = params.accountTransport === 'advertised-v4'
+        ? null
+        : (() => {
+            const map = new Map<string, Profile['connectedServicesV2'][number]>();
+            for (const candidate of params.profile.connectedServicesV2) {
+                if (!map.has(candidate.serviceId)) map.set(candidate.serviceId, candidate);
+            }
+            return map;
+        })();
+
     return Object.fromEntries(params.agents.map((agent) => [agent.agentId, (agent.connectedAccounts ?? []).map((declaration) => {
         const serviceId = buildQualifiedPluginContributionKey(declaration.service);
-        const entry = params.entries.find((candidate) => candidate.service
-            && candidate.service.pluginId === declaration.service.pluginId
-            && candidate.service.localId === declaration.service.localId);
+        const entry = entriesByServiceKey.get(serviceId);
         const projectedTitle = entry?.projectedTitle ?? entry?.projectedDescriptor?.title;
         const title = entry && params.titleForService
             ? params.titleForService(entry)
@@ -63,11 +89,7 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
                 optionsByServiceId: { [serviceId]: options }, connectedAccounts: [declaration],
             })[serviceId] ?? [];
             const profiles = restricted.map((option) => {
-                const profile = params.profile.connectedAccountsV4.find((candidate) => (
-                    candidate.ref.service.pluginId === declaration.service.pluginId
-                    && candidate.ref.service.localId === declaration.service.localId
-                    && candidate.ref.accountId === option.profileId
-                ));
+                const profile = accountsV4ByKey?.get(`${serviceId}\0${option.profileId}`);
                 return { profileId: option.profileId, profileLabel: option.label ?? option.providerEmail ?? null,
                     ...(params.presentIdentity ? { providerEmail: option.providerEmail ?? null } : {}),
                     healthy: Boolean(isConnectedServiceProfileStatusSelectable(option.status) && profile
@@ -88,7 +110,7 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
         // Only the exact known registry entry supplies the released V2/V3 scalar mapping.
         // Novel plugin services cannot acquire a legacy account from a matching local id.
         if (!entry.legacyServiceId) return disconnected;
-        options = (params.profile.connectedServicesV2.find((candidate) => candidate.serviceId === entry.legacyServiceId)?.profiles ?? []).map((profile) => ({
+        options = (servicesV2ByServiceId?.get(entry.legacyServiceId)?.profiles ?? []).map((profile) => ({
             profileId: profile.profileId, status: profile.status, kind: profile.kind,
             providerEmail: params.presentIdentity
                 ? params.presentIdentity({ email: profile.providerEmail ?? null }).email : profile.providerEmail,

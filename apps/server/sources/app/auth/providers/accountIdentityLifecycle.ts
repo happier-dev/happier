@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { fetchLinkedProvidersForAccounts } from '@/app/auth/providers/linkedProviders';
 import { buildUpdateAccountUpdate, eventRouter } from '@/app/events/eventRouter';
@@ -86,11 +86,20 @@ async function publishIdentityChanges(tx: Tx, accountIdsInput: readonly string[]
         accountIds,
     });
 
+    // Its own coalescing row: a same-transaction or later `self` write cannot replace it.
+    const identitiesChange = buildAccountIdentitiesChangeV1();
+    const publications = await markAccountProjectionChanges(
+        tx,
+        identitiesChange.kind,
+        new Map([[identitiesChange.entityId, accounts.map((account) => account.id)]]),
+        identitiesChange.hint,
+    );
+    const cursorByAccountId = new Map(publications.map((publication) => [publication.accountId, publication]));
+
     for (const account of accounts) {
         const { id: accountId, ...profile } = account;
         const linkedProviders = linkedProvidersByAccountId.get(accountId) ?? [];
-        // Its own coalescing row: a same-transaction or later `self` write cannot replace it.
-        const cursor = await markAccountChanged(tx, { accountId, ...buildAccountIdentitiesChangeV1() });
+        const cursor = cursorByAccountId.get(accountId)!;
         afterTx(tx, () => {
             eventRouter.emitUpdate({
                 userId: accountId,

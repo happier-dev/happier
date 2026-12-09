@@ -21,7 +21,7 @@ import {
     mutateReservedAccountScopedKvRowInTx, listReservedAccountScopedKvRowsInTx,
     readReservedAccountScopedKvRowMutationConflict,
 } from '@/app/kv/reservedAccountScopedKvRow';
-import { readArtifactForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
+import { readArtifactsForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
 import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { profileRecordDomain, mutateProfileRowsInTx, profileMutationsCaptureSharedResources } from './profileRows';
 import { profileTransferDomain, readProfileTransferControlInTx, markProfileTransferChangedInTx } from './profileTransferControl';
@@ -68,23 +68,28 @@ async function verifyProfileTransferInventoryInTx(tx: Tx, input: Readonly<{
             }
         }
     }
-    if ([...artifactProfileIds.keys()].some(id => !input.inventory.some(entry => entry.kind === 'artifact' && entry.id === id))) {
+    const artifactEntries = input.inventory.filter(
+        (entry): entry is Extract<ProfileTransferInventoryEntryV1, { kind: 'artifact' }> => entry.kind === 'artifact',
+    );
+    const inventoryArtifactIds = new Set(artifactEntries.map(entry => entry.id));
+    if ([...artifactProfileIds.keys()].some(id => !inventoryArtifactIds.has(id))) {
         return { status: 'inventory-incomplete' };
     }
-    for (const entry of input.inventory) {
-        if (entry.kind === 'artifact') {
-            // The Artifact owner checks current ownership/grants, visibility, mode and recipient key readiness.
-            const resource = await readArtifactForCallerInTx(tx, { actorAccountId: input.accountId, artifactId: entry.id });
-            if (!resource.ok) return { status: 'invalid-reference' };
-            if (resource.artifact.headerVersion !== entry.revision.headerVersion || resource.artifact.bodyVersion !== entry.revision.bodyVersion) {
-                return { status: 'inventory-incomplete' };
-            }
-            const profileIds = artifactProfileIds.get(entry.id);
-            if (profileIds !== undefined) {
-                const projected = projectPlainArtifactSharingResourceV1(resource.artifact);
-                if (!projected) return { status: 'invalid-reference' };
-                artifactsById.set(entry.id, projected);
-            }
+    const artifactReads = artifactEntries.length > 0
+        ? await readArtifactsForCallerInTx(tx, input.accountId, artifactEntries.map(entry => entry.id))
+        : new Map();
+    for (const entry of artifactEntries) {
+        // The Artifact owner checks current ownership/grants, visibility, mode and recipient key readiness.
+        const resource = artifactReads.get(entry.id);
+        if (!resource || !resource.ok) return { status: 'invalid-reference' };
+        if (resource.artifact.headerVersion !== entry.revision.headerVersion || resource.artifact.bodyVersion !== entry.revision.bodyVersion) {
+            return { status: 'inventory-incomplete' };
+        }
+        const profileIds = artifactProfileIds.get(entry.id);
+        if (profileIds !== undefined) {
+            const projected = projectPlainArtifactSharingResourceV1(resource.artifact);
+            if (!projected) return { status: 'invalid-reference' };
+            artifactsById.set(entry.id, projected);
         }
     }
     for (const record of plainRecords) {
@@ -96,16 +101,20 @@ async function verifyProfileTransferInventoryInTx(tx: Tx, input: Readonly<{
             else if (input.operation === 'activate') return { status: 'invalid-reference' };
         }
     }
-    if ([...savedSecretIds].some(id => !input.inventory.some(entry => entry.kind === 'saved_secret' && entry.id === id))) {
+    const secretInventory = input.inventory.filter(
+        (entry): entry is Extract<ProfileTransferInventoryEntryV1, { kind: 'saved_secret' }> => entry.kind === 'saved_secret',
+    );
+    const inventorySecretIds = new Set(secretInventory.map(entry => entry.id));
+    if ([...savedSecretIds].some(id => !inventorySecretIds.has(id))) {
         return { status: 'inventory-incomplete' };
     }
-    const secretInventory = input.inventory.filter(entry => entry.kind === 'saved_secret');
     const secrets = secretInventory.length > 0
         ? await readSavedSecretResourcesForAccountInTx(tx, input.accountId, input.authentication, secretInventory.map(entry => entry.id)) : [];
+    const secretsByRef = new Map(secrets.flatMap(secret => 'ref' in secret ? [[secret.ref, secret] as const] : []));
     for (const entry of secretInventory) {
         const ref = formatSharedSavedSecretRefV1(entry.id);
-        const resource = secrets.find(secret => 'ref' in secret && secret.ref === ref);
-        if (!resource || !('ref' in resource) || !resource.capabilities.use) return { status: 'invalid-reference' };
+        const resource = secretsByRef.get(ref);
+        if (!resource || !resource.capabilities.use) return { status: 'invalid-reference' };
         if (resource.revision !== entry.revision) return { status: 'inventory-incomplete' };
     }
     return { status: 'verified' };

@@ -38,10 +38,24 @@ export function selectLatestDeploymentTeardownFromRows(
     return { teardown: projectLatestTeardown(latest), hasEarlierNonSkipped: nonSkippedCount > 1 };
 }
 
+const TEARDOWN_ATTEMPT_SELECT = {
+    id: true,
+    targetLinkId: true,
+    operation: true,
+    state: true,
+    startedAt: true,
+    settledAt: true,
+    teardownProof: true,
+    acceptedControllerMachineId: true,
+    acceptedControllerInstallationId: true,
+    acceptedBuildMachineId: true,
+    acceptedBuildInstallationId: true,
+} as const;
+
 /** A newer attempt supersedes cleanup evidence even when it leaves U unchanged. */
 export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ id: string; environmentId: string }>) {
     return projectLatestTeardown(await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,
-        state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } }, orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }] }));
+        state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } }, orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], select: TEARDOWN_ATTEMPT_SELECT }));
 }
 
 export async function readLatestDeploymentTeardownsInTx(tx: Tx, environmentId: string, targetLinkIds: readonly string[]) {

@@ -118,20 +118,17 @@ export async function refreshProviderConnectionUsage<TTicket, TCredentialRef>(
   } : savedRead(input);
   if (!read?.sources.length) return { status: 'not_supported' };
   const { identity, sources, providerId, prepareSource } = read;
-  const results: ProviderUsageSourceResultV1[] = [];
   const now = input.now ?? Date.now;
-  for (const source of sources) {
-    const fail = (error: UsageError) =>
-      results.push({ sourceId: source.id, status: 'error', error });
+  const results = await Promise.all(sources.map(async (source): Promise<ProviderUsageSourceResultV1> => {
+    const fail = (error: UsageError): ProviderUsageSourceResultV1 => ({ sourceId: source.id, status: 'error', error });
     try {
       const parse = input.parsers.parsersByFormat[source.parser];
       const prepared = await prepareSource(source, Boolean(parse));
       if (prepared.status === 'not_configured') {
-        results.push({ sourceId: source.id, status: 'not_configured' });
-        continue;
+        return { sourceId: source.id, status: 'not_configured' };
       }
-      if (prepared.status === 'error') { fail(prepared.error); continue; }
-      if (!parse) { fail(createProviderErrorV1('provider_contribution_unavailable', identity)); continue; }
+      if (prepared.status === 'error') return fail(prepared.error);
+      if (!parse) return fail(createProviderErrorV1('provider_contribution_unavailable', identity));
       const result = await input.client.getUsage({
         ...prepared.authority.request,
         parse,
@@ -150,18 +147,18 @@ export async function refreshProviderConnectionUsage<TTicket, TCredentialRef>(
         source: 'providerHttp', confidence: 'confirmed', state: result.meters.length ? 'loaded_data' : 'loaded_empty',
         meters: result.meters,
       });
-      results.push({ sourceId: source.id, status: 'ok', snapshot });
+      return { sourceId: source.id, status: 'ok', snapshot };
     } catch (error) {
       if (error instanceof ProviderProbeCancelledError) throw error;
       if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') throw new ProviderProbeCancelledError();
-      if (error instanceof ProviderProbeCredentialResolutionError || error instanceof ProviderProbeDestinationAuthorizationError) fail(error.error);
-      else if (error instanceof ProviderProbeClientError) fail(createProviderErrorV1(error.code, {
+      if (error instanceof ProviderProbeCredentialResolutionError || error instanceof ProviderProbeDestinationAuthorizationError) return fail(error.error);
+      if (error instanceof ProviderProbeClientError) return fail(createProviderErrorV1(error.code, {
         ...identity, ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
       }));
-      else fail(createProviderErrorV1(error instanceof ProviderOperationAbandonedError
+      return fail(createProviderErrorV1(error instanceof ProviderOperationAbandonedError
         ? 'provider_endpoint_unavailable' : 'provider_probe_response_invalid', identity));
     }
-  }
+  }));
   return { status: 'success', sources: results };
 }
 

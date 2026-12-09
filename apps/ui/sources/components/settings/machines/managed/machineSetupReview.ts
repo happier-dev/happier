@@ -162,8 +162,16 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
     const facts: MachineSetupTargetReviewFacts[] = [];
     const sourcePresentations: MachineSetupTargetSourcePresentations[] = [];
     const unavailableTargets = [...params.unavailableTargets ?? []];
+    const combinedByTargetKey = combined?.success
+        ? new Map(combined.data.targets.map(target => [`${target.homeId}\0${target.machineId}`, target] as const))
+        : null;
+    const validatedTargets: Array<Readonly<{
+        expected: MachineSetupReviewTarget;
+        effects: MachineSetupPlanResultV1;
+        plan: MachineSetupPlanResultV1;
+    }>> = [];
     for (const [index, expected] of params.targets.entries()) {
-        const row = combined?.success ? combined.data.targets.find(target => target.homeId === expected.homeId && target.machineId === expected.machineId) : undefined;
+        const row = combinedByTargetKey?.get(`${expected.homeId}\0${expected.machineId}`);
         if (row && 'status' in row) { unavailableTargets.push(row); continue; }
         const target = row && 'plan' in row ? row : undefined;
         if (params.combined && !target) return fail('managed_response_invalid');
@@ -178,24 +186,30 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
             || expected.candidatePreset === undefined && !sameStrictJsonValue(plan.sources, expectedSources[index])) return fail('plan_changed');
         if (!sameStrictJsonValue(effects.data.removeItemKeys, expected.removeItemKeys)) return fail('plan_changed');
         if (expected.removeItemKeys !== undefined && effects.data.removalPlans === undefined) return fail('managed_response_invalid');
-        const scriptReview = await openMachineSetupPlanScriptReview({
+        validatedTargets.push({ expected, effects: effects.data, plan });
+    }
+    const scriptReviews = await Promise.all(validatedTargets.map(({ expected, plan }) =>
+        openMachineSetupPlanScriptReview({
             ...(typeof params.context.serverId === 'string' ? { serverId: params.context.serverId } : {}),
             ...(typeof params.context.expectedAccountId === 'string' ? { accountId: params.context.expectedAccountId } : {}),
             plan, requireAddresses: expected.candidatePreset !== undefined,
             ...(params.context.signal ? { signal: params.context.signal } : {}),
-        });
-        if (!current()) return fail('continuation_retired');
+        }),
+    ));
+    if (!current()) return fail('continuation_retired');
+    for (const [index, { expected, effects, plan }] of validatedTargets.entries()) {
+        const scriptReview = scriptReviews[index]!;
         if (!scriptReview.ok) return scriptReview;
         const presentations = scriptReview.presentations;
         const reviewedScripts = scriptReview.scripts;
         admitted.push({ ...machineSetupApplyTargetFromPlanV1(expected, plan),
             ...(expected.preset ? { preset: expected.preset } : {}) });
-        facts.push({ homeId: expected.homeId, machineId: expected.machineId, support: effects.data.support,
-            ...(effects.data.review === undefined ? {} : { review: effects.data.review }),
-            ...(effects.data.appReviews === undefined ? {} : { appReviews: effects.data.appReviews }),
-            ...(effects.data.sourceFacts === undefined ? {} : { sourceFacts: effects.data.sourceFacts }),
-            ...(effects.data.recipeTitles === undefined ? {} : { recipeTitles: effects.data.recipeTitles }),
-            ...(effects.data.removalOffers === undefined ? {} : { removalOffers: effects.data.removalOffers }) });
+        facts.push({ homeId: expected.homeId, machineId: expected.machineId, support: effects.support,
+            ...(effects.review === undefined ? {} : { review: effects.review }),
+            ...(effects.appReviews === undefined ? {} : { appReviews: effects.appReviews }),
+            ...(effects.sourceFacts === undefined ? {} : { sourceFacts: effects.sourceFacts }),
+            ...(effects.recipeTitles === undefined ? {} : { recipeTitles: effects.recipeTitles }),
+            ...(effects.removalOffers === undefined ? {} : { removalOffers: effects.removalOffers }) });
         sourcePresentations.push({ homeId: expected.homeId, machineId: expected.machineId, sources: presentations, ...(reviewedScripts ? { scripts: reviewedScripts } : {}) });
     }
     if (!admitted.length) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { targets: unavailableTargets } };

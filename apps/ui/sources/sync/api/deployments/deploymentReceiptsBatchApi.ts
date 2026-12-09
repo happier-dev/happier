@@ -94,38 +94,78 @@ export async function readDeploymentReceiptsBatch(
     // means the batch route is not present.
     if (answer.failure.httpStatus === 404 && (answer.failure.code === null || answer.failure.code === 'not_found')) {
         const queryString = buildFallbackQuery(serverId, filters);
-        const results: DeploymentReceiptReadBatchItemV1[] = [];
-        for (const environmentId of environmentIds) {
-            signal?.throwIfAborted();
-            const single = await requestHomeDomain({
-                scope: account.accountLifetime.scope,
-                requestAuthority: account,
-                path: `/v1/deployments/environments/${encodeURIComponent(environmentId)}/deployments?${queryString}`,
-                method: 'GET',
-                effect: 'read',
-                schema: DeploymentReceiptListResultV1Schema,
-                errorSchema: deploymentDomainErrorCodeSchema,
-                input: undefined,
-                signal,
-            });
-            if (!single.ok) {
-                if (single.failure.code === 'deployment_unavailable' || single.failure.httpStatus === 404) {
-                    continue;
-                }
-                return { ok: false, error: homeDomainFailureCode(single.failure) };
-            }
-            const page = decodeDeploymentReceiptHistoryPageV1(single.value, environmentId);
-            if (!page.ok) {
-                if (page.error === 'deployment_unavailable') continue;
-                return { ok: false, error: page.error };
-            }
-            results.push({
-                environmentId,
-                items: page.items,
-                nextCursor: page.nextCursor,
-            });
+        // Bound per-origin concurrency to standard HTTP/1.1 connection limits so legacy servers are not saturated.
+        const fallbackConcurrency = Math.min(6, environmentIds.length);
+        const ordered: Array<DeploymentReceiptReadBatchItemV1 | null> = new Array(environmentIds.length).fill(null);
+        const fallbackAbort = new AbortController();
+        const onCallerAbort = () => fallbackAbort.abort(signal?.reason);
+        if (signal?.aborted) {
+            fallbackAbort.abort(signal.reason);
+        } else {
+            signal?.addEventListener('abort', onCallerAbort, { once: true });
         }
-        return { ok: true, results };
+        let nextIndex = 0;
+        let fatalError: string | null = null;
+        let fatalIndex = Number.POSITIVE_INFINITY;
+
+        const recordFatalError = (index: number, error: string) => {
+            if (index < fatalIndex) {
+                fatalIndex = index;
+                fatalError = error;
+            }
+            if (!fallbackAbort.signal.aborted) fallbackAbort.abort();
+        };
+
+        try {
+            const workers = Array.from({ length: fallbackConcurrency }, async () => {
+                while (nextIndex < environmentIds.length) {
+                    if (fatalError !== null || fallbackAbort.signal.aborted) break;
+                    const index = nextIndex;
+                    nextIndex += 1;
+                    const environmentId = environmentIds[index]!;
+                    signal?.throwIfAborted();
+                    const single = await requestHomeDomain({
+                        scope: account.accountLifetime.scope,
+                        requestAuthority: account,
+                        path: `/v1/deployments/environments/${encodeURIComponent(environmentId)}/deployments?${queryString}`,
+                        method: 'GET',
+                        effect: 'read',
+                        schema: DeploymentReceiptListResultV1Schema,
+                        errorSchema: deploymentDomainErrorCodeSchema,
+                        input: undefined,
+                        signal: fallbackAbort.signal,
+                    });
+                    if (fallbackAbort.signal.aborted && !signal?.aborted) break;
+                    if (!single.ok) {
+                        if (single.failure.code === 'deployment_unavailable' || single.failure.httpStatus === 404) {
+                            continue;
+                        }
+                        recordFatalError(index, homeDomainFailureCode(single.failure));
+                        break;
+                    }
+                    const page = decodeDeploymentReceiptHistoryPageV1(single.value, environmentId);
+                    if (!page.ok) {
+                        if (page.error === 'deployment_unavailable') continue;
+                        recordFatalError(index, page.error);
+                        break;
+                    }
+                    ordered[index] = {
+                        environmentId,
+                        items: page.items,
+                        nextCursor: page.nextCursor,
+                    };
+                }
+            });
+            await Promise.all(workers);
+        } finally {
+            signal?.removeEventListener('abort', onCallerAbort);
+        }
+        signal?.throwIfAborted();
+        if (fatalError !== null) return { ok: false, error: fatalError };
+        return {
+            ok: true,
+            results: ordered.filter((entry): entry is DeploymentReceiptReadBatchItemV1 => entry !== null),
+        };
     }
 
     return { ok: false, error: homeDomainFailureCode(answer.failure) };

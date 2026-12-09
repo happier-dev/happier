@@ -18,20 +18,29 @@ export async function resolveConnectedServiceGroupMemberByProviderAccountId(inpu
   const providerAccountId = readNonEmptyString(input.providerAccountId);
   const providerOrganizationId = readNonEmptyString(input.providerOrganizationId);
   if (!providerAccountId && !providerOrganizationId) return null;
-  const matches: string[] = [];
+  const profileIds: string[] = [];
   for (const member of input.members) {
     const profileId = readNonEmptyString(member.profileId);
-    if (!profileId) continue;
+    if (profileId) profileIds.push(profileId);
+  }
+  const resolved = await Promise.all(profileIds.map(async (profileId) => {
     try {
-      const identity = await input.resolveProviderAccountIdentity(profileId);
-      if (!identity && !providerAccountId) return null;
-      if (identity && (!providerAccountId || readNonEmptyString(identity.providerAccountId) === providerAccountId)
-        && (providerOrganizationId === null || readNonEmptyString(identity?.providerOrganizationId) === providerOrganizationId)) {
-        matches.push(profileId);
-      }
+      return { profileId, ok: true as const, identity: await input.resolveProviderAccountIdentity(profileId) };
     } catch {
+      return { profileId, ok: false as const, identity: null };
+    }
+  }));
+  const matches: string[] = [];
+  for (const entry of resolved) {
+    if (!entry.ok) {
       if (!providerAccountId) return null;
       // An unreadable member is not a match; uniqueness still has to be proven.
+      continue;
+    }
+    if (!entry.identity && !providerAccountId) return null;
+    if (entry.identity && (!providerAccountId || readNonEmptyString(entry.identity.providerAccountId) === providerAccountId)
+      && (providerOrganizationId === null || readNonEmptyString(entry.identity.providerOrganizationId) === providerOrganizationId)) {
+      matches.push(entry.profileId);
     }
   }
   return matches.length === 1 ? matches[0] : null;
