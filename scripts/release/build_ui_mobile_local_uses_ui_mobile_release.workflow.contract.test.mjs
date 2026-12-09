@@ -151,8 +151,17 @@ test('local native builds reuse independent Android caches and honor fingerprint
     assert.equal(build.env.FINGERPRINT_MODE, '${{ inputs.fingerprint_mode }}');
     assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 1);
   }
-  const cache = workflow.jobs.build_android.steps.find(step => step.uses?.startsWith('actions/cache@'));
+  const steps = workflow.jobs.build_android.steps;
+  const cache = steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
   assert.ok(cache);
+  // A failed Gradle build still seeds the cache, so its retry does not re-download from Maven Central.
+  const save = steps.find(step => step.uses?.startsWith('actions/cache/save@'));
+  assert.ok(save);
+  assert.ok(steps.indexOf(save) > steps.findIndex(step => step.name === 'EAS build (pipeline)'));
+  assert.match(save.if, /always\(\)/);
+  assert.match(save.if, new RegExp(`steps\\.${cache.id}\\.outputs\\.cache-hit != 'true'`));
+  assert.equal(save.with.path, cache.with.path);
+  assert.equal(save.with.key, `\${{ steps.${cache.id}.outputs.cache-primary-key }}`);
   for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
   assert.match(cache.with.key, /android-native-v1-/);
   assert.doesNotMatch(cache.with.key, /modules-v1|candidate_sha/);

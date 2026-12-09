@@ -363,9 +363,10 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           ccache --version
-      - name: Cache Android native build inputs
+      - name: Restore Android native build inputs
+        id: android_native_cache
         if: inputs.native_build_mode == 'local'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.gradle/caches
@@ -405,6 +406,17 @@ jobs:
             --release-message="$RELEASE_MESSAGE" \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
+      - name: Save Android native build inputs
+        # Saved even when Gradle fails, so the retry reuses what was downloaded instead of
+        # re-fetching from Maven Central (which rate-limits hosted runners with HTTP 429).
+        if: always() && inputs.native_build_mode == 'local' && steps.android_native_cache.outcome == 'success' && steps.android_native_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: ${{ steps.android_native_cache.outputs.cache-primary-key }}
       - name: Persist Android candidate identity for recovery
         if: ${{ always() }}
         env:
