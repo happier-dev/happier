@@ -20,6 +20,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKF
 import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
@@ -85,6 +86,7 @@ import {
 } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
+import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
 import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
@@ -761,7 +763,8 @@ describe('signed Account Action transport purpose', () => {
         uiQueries: [], relations: [], migrations: [], identityFields: [],
       }] },
     });
-    const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true; actionsOnly?: true }> = {}) => {
+    const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true; actionsOnly?: true;
+      extraActionIds?: readonly string[] }> = {}) => {
       const accountSigning = tweetnacl.sign.keyPair();
       const content = tweetnacl.box.keyPair();
       const account = await db.account.create({ data: options.e2ee ? {
@@ -780,7 +783,8 @@ describe('signed Account Action transport purpose', () => {
       } });
       // An unrestricted PAT already carries its Account's route rights; a scoped one gains only this purpose.
       // An Actions-only grant keeps Account-wide target scope (targets: null).
-      const actions = { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new'] };
+      const actions = { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new',
+        ...options.extraActionIds ?? []] };
       const grant = options.fullGrant ? API_TOKEN_FULL_GRANT_V1 : options.actionsOnly ? { ...API_TOKEN_FULL_GRANT_V1, actions }
         : { ...API_TOKEN_FULL_GRANT_V1, actions, targets: { sessions: [], machines: [machine.id], environments: [] } };
       const tokenId = crypto.randomUUID();
@@ -998,6 +1002,41 @@ describe('signed Account Action transport purpose', () => {
           }
         } finally { await app.close(); }
       });
+
+    it('admits a full token settings-read root only its own Account settings and approval-profile reads', async () => {
+      const full = await createRequesterMachine({ fullGrant: true });
+      const scoped = await createRequesterMachine({ extraActionIds: ['actions.policy.get'] });
+      const profileList = `/v1/artifacts?limit=500&kinds=${encodeURIComponent(JSON.stringify([APPROVAL_PROFILE_ARTIFACT_KIND_V1]))}`;
+      const policy = full.verifier(await full.mint('actions.policy.get', { profiles: true }));
+      expect(await policy('GET', '/v2/account/settings')).toBe(true);
+      expect(await policy('GET', profileList)).toBe(true);
+      expect(await policy('GET', `${profileList}&cursor=next-page`)).toBe(true);
+      expect(await policy('POST', '/v1/artifacts/read', { artifactIds: ['profile-a'] })).toBe(true);
+      const settings = full.verifier(await full.mint('settings.get', { anchor: 'appearance.atmospherePlanetDigits' }));
+      expect(await settings('GET', '/v2/account/settings')).toBe(true);
+      // Account-wide settings stay outside a target-restricted grant: Home answers the typed scope refusal.
+      const scopedPolicy = scoped.verifier(await scoped.mint('actions.policy.get', { actionId: 'deployments.deploy', audience: 'agent' }));
+      expect(await scopedPolicy('GET', '/v2/account/settings')).toBe('credential_action_admission');
+      expect(await scopedPolicy('GET', profileList)).toBe('credential_action_admission');
+      expect(await scopedPolicy('POST', '/v1/artifacts/read', { artifactIds: ['profile-a'] })).toBe('credential_action_admission');
+
+      // The real route serves the full token its own Account settings and the scoped one the typed cause.
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      registerAccountSettingsRoutes(app);
+      try {
+        const read = async (requester: typeof full, root: Awaited<ReturnType<typeof full.mint>>) => await app.inject({
+          method: 'GET', url: '/v2/account/settings',
+          headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(root, 'GET', '/v2/account/settings', undefined) } });
+        const admitted = await read(full, await full.mint('actions.policy.get', { profiles: true }));
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        const refused = await read(scoped, await scoped.mint('actions.policy.get', { profiles: true }));
+        expect(refused.statusCode, refused.body).toBe(403);
+        expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+      } finally { await app.close(); }
+    });
 
     it('reads a requester’s checkout row for a full token action.invoke root and refuses a Machine-scoped grant as out of scope', async () => {
       const full = await createRequesterMachine({ fullGrant: true });

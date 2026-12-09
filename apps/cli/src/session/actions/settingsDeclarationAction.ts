@@ -35,6 +35,14 @@ import type { executeCliSettingMutationReversal } from './settingMutationReversa
 import type { createCliSettingsCatalogServices } from './settingsCatalogServices';
 import { createVoiceSettingsPersistenceOwner } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import tweetnacl from 'tweetnacl';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { loadReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { readProviderSettingsForCli } from '@/providers/settings/read';
@@ -54,15 +62,74 @@ class RejectedSettingMutation extends Error {
   }
 }
 
-function lacksCurrentAccountMaterial(
-  context: ActionExecutorContext,
-  credentials: StoredCredentials | undefined,
-): boolean {
-  if (context.externalActionCredential) return true;
+/** Account reads at the selected custody; mutations stay with the Account credential. */
+type SettingsAccountReader = Readonly<{
+  readSettings(signal: AbortSignal | undefined, versioned: boolean): Promise<Readonly<{
+    raw: Readonly<Record<string, unknown>> | null; version?: number }>>;
+  listApprovalProfiles(signal: AbortSignal | undefined): Promise<readonly ReadableApprovalProfileV1[]>;
+}>;
+type SettingsAccountCustody = Readonly<{ kind: 'installed'; credentials: StoredCredentials; reader: SettingsAccountReader }>
+  | Readonly<{ kind: 'token'; reader: SettingsAccountReader }>
+  | Readonly<{ kind: 'unavailable'; errorCode: 'requester_account_material_unavailable' | 'not_authenticated' }>;
+
+/**
+ * The settings family's one custody decision. An API-token root has no Account bearer: it reads only
+ * its own Account through the signed projection its admission produced. Any other external root uses the
+ * installed credential only when it belongs to that exact Account; nothing borrows a custodian's bearer.
+ */
+async function resolveSettingsAccountCustody(context: ActionExecutorContext, credentials: StoredCredentials | undefined,
+  installedReader: (credentials: StoredCredentials) => SettingsAccountReader): Promise<SettingsAccountCustody> {
+  const unavailable = { kind: 'unavailable', errorCode: 'requester_account_material_unavailable' } as const;
   const authorization = context.externalActionExecutionAuthorization;
-  if (!authorization) return false;
-  const currentAccountId = credentials ? readAccountIdFromToken(credentials.token) : null;
-  return !currentAccountId || authorization.binding.accountId !== currentAccountId;
+  if (context.externalActionCredential) {
+    const http = authorization?.requesterHttpProjection;
+    if (!authorization || !http || !('credentialId' in authorization.binding)
+      || context.externalActionCredential.accountId !== authorization.binding.accountId
+      || http.accountId !== authorization.binding.accountId) return unavailable;
+    const reader = await createApiTokenSettingsAccountReader(authorization, http);
+    return reader ? { kind: 'token', reader } : unavailable;
+  }
+  if (authorization) {
+    const currentAccountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+    if (!currentAccountId || authorization.binding.accountId !== currentAccountId) return unavailable;
+  }
+  return credentials ? { kind: 'installed', credentials, reader: installedReader(credentials) }
+    : { kind: 'unavailable', errorCode: 'not_authenticated' };
+}
+
+/** Reads through the token root's admitted projection: its signer, Artifact store and granted content material. */
+async function createApiTokenSettingsAccountReader(authorization: ExternalActionExecutionAuthorizationV1,
+  http: ExternalActionRequesterHttpProjectionV1): Promise<SettingsAccountReader | null> {
+  const { readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore } =
+    await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+  const mode = authorization.binding.accountEncryptionMode;
+  const artifacts = readRequesterDeploymentArtifactStore(authorization);
+  const material = readRequesterAccountEncryptionMaterialSnapshot(authorization)?.material;
+  // E2EE content opens only with the token's own granted content access.
+  if (!mode || !artifacts || (mode === 'e2ee' && material?.type !== 'dataKey')) return null;
+  const encryption: StoredCredentials['encryption'] = material?.type === 'dataKey' ? { type: 'dataKey',
+    machineKey: material.machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null;
+  const signedHeaders = async (signal: AbortSignal | undefined, request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+    const headers = await http.createRequestHeaders({ ...request, effectActionId: authorization.binding.actionId, ...(signal ? { signal } : {}) });
+    if (!headers) throw createActionExecuteFailureError(refuse('requester_account_material_unavailable'));
+    return { ...headers };
+  };
+  return {
+    readSettings: async (signal, versioned) => {
+      const [{ readAccountSettingsV2Raw }, { default: axios }] = await Promise.all([
+        import('@/settings/accountSettings/updateAccountSettingsV2WithRetry'), import('@/api/client/credentialAxios')]);
+      const path = '/v2/account/settings';
+      const current = await readAccountSettingsV2Raw({ credentials: { token: '', encryption }, ...(signal ? { signal } : {}), deps: {
+        resolveAccountEncryptionMode: async () => mode,
+        fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse((await axios.get(`${http.serverHttpBaseUrl}${path}`, {
+          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...await signedHeaders(signal, { method: 'GET', path }) },
+          ...(signal ? { signal } : {}) })).data),
+      } });
+      return { raw: current.raw, ...(versioned ? { version: current.version } : {}) };
+    },
+    listApprovalProfiles: signal => runWithServerHttpBaseUrl(http.serverHttpBaseUrl, () => loadReadableApprovalProfilesV1(
+      options => artifacts.list(options, undefined, request => signedHeaders(signal, request)), signal)),
+  };
 }
 
 /** Shared declarations; Account CAS and nested domain Actions retain mutation ownership. */
@@ -83,38 +150,54 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       ...(params.savedSecretOperationContext ? { publication: 'invocation' } : {}),
     });
   };
+  const installedReader = (credentials: StoredCredentials): SettingsAccountReader => ({
+    readSettings: async (signal, versioned) => {
+      if (versioned) {
+        const { readAccountSettingsV2Raw } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+        const current = await readAccountSettingsV2Raw({ credentials, signal });
+        return { raw: current.raw, version: current.version };
+      }
+      const current = await readRefreshedSettings(credentials, signal);
+      return { raw: current.source === 'none' ? null : current.rawSettings ?? null };
+    },
+    listApprovalProfiles: signal => refreshActiveApprovalProfileCatalog({ credentials,
+      operationContext: params.savedSecretOperationContext, signal }),
+  });
   const execute: NonNullable<ActionExecutorDeps['settingsDeclarationAction']> = async ({ actionId, input, context, executeOwnerAction }) => {
     context.signal?.throwIfAborted();
     if (isActionPolicyActionId(actionId)) {
-      if (lacksCurrentAccountMaterial(context, params.credentials)) return refuse('requester_account_material_unavailable');
-      if (!params.credentials) return refuse('not_authenticated');
-      if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+      const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
+      if (custody.kind === 'unavailable') return refuse(custody.errorCode);
+      if (custody.kind === 'installed' && params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
       // A Session's own rows live in its consent record; the server admits only the owning Account's writes.
       const policyRequest = ActionPolicyInputSchemas[actionId].parse(input);
       if ('session' in policyRequest || 'sessionConsentsMove' in policyRequest) {
-        return await executeSessionApprovalConsentPolicyV1(createCredentialedAccountArtifactStore(params.credentials),
+        if (custody.kind !== 'installed') return refuse('requester_account_material_unavailable');
+        return await executeSessionApprovalConsentPolicyV1(createCredentialedAccountArtifactStore(custody.credentials),
           actionId, policyRequest, context.signal) ?? refuse('invalid_parameters');
       }
       if (actionId === 'actions.policy.get') {
         const requested = ActionPolicyInputSchemas[actionId].parse(input);
         if ('session' in requested) return refuse('invalid_parameters');
-        if ('profiles' in requested) return { profiles: await refreshActiveApprovalProfileCatalog({ credentials: params.credentials,
-          operationContext: params.savedSecretOperationContext, signal: context.signal }) };
-        const current = await readRefreshedSettings(params.credentials, context.signal);
-        if (current.source === 'none' || !current.rawSettings) return refuse('account_settings_content_unavailable');
-        const settings = accountSettingsParse(current.rawSettings).actionsSettingsV1;
+        if ('profiles' in requested) return { profiles: await custody.reader.listApprovalProfiles(context.signal) };
+        const current = await custody.reader.readSettings(context.signal, false);
+        if (!current.raw) return refuse('account_settings_content_unavailable');
+        const settings = accountSettingsParse(current.raw).actionsSettingsV1;
         return readActionAudiencePolicy(settings, requested.actionId, requested.audience,
           'scope' in requested ? requested.scope : undefined);
       }
+      // Policy mutations need their own effect admission; a token root reads only.
+      if (custody.kind !== 'installed') return refuse('requester_account_material_unavailable');
+      const credentials = custody.credentials;
       const requested = actionId === 'actions.policy.set' ? ActionPolicyInputSchemas[actionId].parse(input)
         : { ...ActionPolicyInputSchemas[actionId].parse(input), mode: 'default' as const };
       if ('session' in requested || 'sessionConsentsMove' in requested) return refuse('invalid_parameters');
       let profileResult: ActionPolicySetResult | undefined;
       if ('profileChange' in requested && requested.profileChange.kind !== 'machine_default') {
-        const changed = await executeApprovalProfileArtifactChangeV1(createCredentialedAccountArtifactStore(params.credentials),
+        const changed = await executeApprovalProfileArtifactChangeV1(createCredentialedAccountArtifactStore(credentials),
           requested.profileChange, context.signal);
         if (!changed.ok) return changed;
-        await publishApprovalProfileArtifactChange({ credentials: params.credentials, operationContext: params.savedSecretOperationContext,
+        await publishApprovalProfileArtifactChange({ credentials, operationContext: params.savedSecretOperationContext,
           id: changed.result.profileChange.id, profile: changed.profile });
         if (requested.profileChange.kind !== 'delete') return changed.result;
         // The Artifact receipt is authoritative; the existing Account CAS clears deliberate Machine defaults.
@@ -123,7 +206,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       let applied: ActionPolicySetResult | undefined;
       try {
         const { updateAccountSettingsV2WithRetry } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
-        const result = await updateAccountSettingsV2WithRetry({ credentials: params.credentials, signal: context.signal,
+        const result = await updateAccountSettingsV2WithRetry({ credentials, signal: context.signal,
           prepareMutation: async raw => {
             context.signal?.throwIfAborted();
             if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw new RejectedSettingMutation('credential_scope_retired');
@@ -195,21 +278,23 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         && 'target' in parsed && parsed.target) return refuse('setting_target_mismatch');
       const key = keyedOwner.key.safeParse('key' in parsed ? parsed.key : undefined);
       if (!key.success) return refuse('setting_key_required');
-      if (lacksCurrentAccountMaterial(context, params.credentials)) return refuse('requester_account_material_unavailable');
-      if (!params.credentials) return refuse('not_authenticated');
-      if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+      const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
+      if (custody.kind === 'unavailable') return refuse(custody.errorCode);
+      if (custody.kind === 'installed' && params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
       if (actionId === 'settings.get') {
-        const current = await readRefreshedSettings(params.credentials, context.signal);
-        if (current.source === 'none' || !current.rawSettings) return refuse('account_settings_content_unavailable');
-        return { anchor: parsed.anchor, value: keyedOwner.read(accountSettingsParse(current.rawSettings), key.data) };
+        const current = await custody.reader.readSettings(context.signal, false);
+        if (!current.raw) return refuse('account_settings_content_unavailable');
+        return { anchor: parsed.anchor, value: keyedOwner.read(accountSettingsParse(current.raw), key.data) };
       }
+      if (custody.kind !== 'installed') return refuse('requester_account_material_unavailable');
+      const credentials = custody.credentials;
       const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
       if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
       const change = keyedOwner.value.safeParse(requested.value);
       if (!change.success) return refuse('invalid_setting_value');
       try {
         const { updateAccountSettingsV2WithRetry } = await import("@/settings/accountSettings/updateAccountSettingsV2WithRetry");
-        const result = await updateAccountSettingsV2WithRetry({ credentials: params.credentials, signal: context.signal,
+        const result = await updateAccountSettingsV2WithRetry({ credentials, signal: context.signal,
           prepareMutation: async raw => {
             context.signal?.throwIfAborted();
             if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw new RejectedSettingMutation('credential_scope_retired');
@@ -277,11 +362,13 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     }
     // Session admission may use only material already bound to this exact
     // Account; it never authorizes borrowing a custodian's bearer.
-    if (lacksCurrentAccountMaterial(context, params.credentials)) return refuse('requester_account_material_unavailable');
-    if (!params.credentials) return refuse('not_authenticated');
-    const credentials = params.credentials;
-    if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+    const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
+    if (custody.kind === 'unavailable') return refuse(custody.errorCode);
+    if (custody.kind === 'installed' && params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+    // Writes and Automation-owned values stay with the Account credential; a token root reads Account settings only.
+    const credentials = custody.kind === 'installed' ? custody.credentials : undefined;
     if (storage.kind === 'automationSettings') {
+      if (!credentials) return refuse('requester_account_material_unavailable');
       if (resetExpected !== undefined || requested?.expectedSettingsVersion !== undefined || requested?.reversal || 'includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
       if (storage.field !== 'maxActiveRunsPerMachine' && storage.field !== 'runRetention') return refuse('setting_not_bound');
       const { createCliAutomationSettingsDeclarationAction } = await import("./automationSettingsAction");
@@ -294,7 +381,6 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const portableBinding = readPortableAccountSettingBindingV1(declaration);
     const preparedBinding = portableBinding && 'prepare' in portableBinding ? portableBinding : undefined;
     const scalarCatalogBinding = readPortableCatalogAccountSettingBindingV1<AccountSettings>(declaration);
-    const { readAccountSettingsV2Raw } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
     const voiceContext = !ordinaryBinding && !scalarCatalogBinding
       ? voiceBindingContext : undefined;
     const voicePersistence = voiceContext ? createVoiceSettingsPersistenceOwner({ voiceOwner: voiceContext.owner }) : undefined;
@@ -311,6 +397,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       return catalogBinding ? catalogBinding.read(settings) : readBuiltInAccountSettingValueV1(declaration, settings);
     };
     if (requested) {
+      if (!credentials) return refuse('requester_account_material_unavailable');
       const value = catalogBinding ? catalogBinding.parse(requested.value) : parseBuiltInAccountSettingValueV1(declaration, requested.value);
       if (!value.success) return refuse('invalid_setting_value');
       const { createCliSettingsCatalogServices } = await import('./settingsCatalogServices');
@@ -391,18 +478,22 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         throw error;
       }
     }
-    const versioned = 'includeVersion' in parsed && parsed.includeVersion;
-    const current = versioned ? await readAccountSettingsV2Raw({ credentials, signal: context.signal })
-      : await readRefreshedSettings(credentials, context.signal);
+    const versioned = 'includeVersion' in parsed && parsed.includeVersion === true;
+    const current = await custody.reader.readSettings(context.signal, versioned);
     context.signal?.throwIfAborted();
-    if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+    if (custody.kind === 'installed' && params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
     if (!isCatalogCurrent()) return refuse('setting_value_unavailable');
-    const raw = 'raw' in current ? current.raw : current.rawSettings;
-    if (('source' in current && current.source === 'none') || !raw) return refuse('account_settings_content_unavailable');
-    const value = readValue(raw);
+    if (!current.raw) return refuse('account_settings_content_unavailable');
+    const value = readValue(current.raw);
     if (value === PORTABLE_SETTING_VALUE_UNAVAILABLE) return refuse('setting_value_unavailable');
     return { anchor: declaration.anchor, ...(value === undefined ? { unset: true as const } : { value: SettingsDeclarationValueV1Schema.parse(value) }),
-      ...('version' in current ? { settingsVersion: current.version } : {}) };
+      ...(current.version !== undefined ? { settingsVersion: current.version } : {}) };
   };
-  return args => params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => execute(args)) : execute(args);
+  // Home's typed refusal of a signed requester read passes through unchanged.
+  const executeWithTypedRefusal: typeof execute = args => execute(args).catch((error: unknown) => {
+    if (error instanceof SignedHomeAuthorizationHttpError) return error.failure;
+    throw error;
+  });
+  return args => params.serverHttpBaseUrl
+    ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => executeWithTypedRefusal(args)) : executeWithTypedRefusal(args);
 }

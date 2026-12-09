@@ -136,6 +136,8 @@ import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/pro
 import { ExternalActionActionIdV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, isExternalActionProjectSessionDefaultsReadAdmittedV1, isExternalActionResolvedTargetAllowedV1, isExternalActionWorkflowActionIdV1, isExternalActionMachineWorkflowActionIdV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionMachineRpcExecutionV1, type ExternalActionTargetV1, type ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1, isExternalActionAuthorizationBoundToEnvelope, type ExternalActionMachineRpcEventV1, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentDomainNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACTION_POLICY_GET_ACTION_ID } from '@happier-dev/protocol/actions/actionPolicyActionIds';
+import { SETTINGS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, isPluginProvenanceOnlyActionId, isSessionTargetPreparationAction, isScmDiffSummaryRunAction, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ActionIdSchema, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
@@ -4522,6 +4524,23 @@ function isInvokedPluginDataHttpPurpose(verified: VerifiedSignedChildRequest, pr
     return isTargetRestrictedTokenBinding(binding) ? refuseScopedTokenGrant(proof, 'target_not_granted') : true;
 }
 
+/**
+ * Account settings and approval profiles are Account-wide, outside any named Machine or Session. A
+ * target-restricted token's policy or settings read gets the typed scope cause; an unrestricted token keeps
+ * its ordinary Account route rights below. Null when the request is not this read.
+ */
+function readTargetRestrictedTokenSettingsReadRefusal(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): false | null {
+    const root = verified.binding.actionId;
+    if (root !== ACTION_POLICY_GET_ACTION_ID && root !== SETTINGS_GET_ACTION_ID_V1) return null;
+    if (verified.effectActionId !== root || !isTargetRestrictedTokenBinding(verified.binding)) return null;
+    const method = proof.method.toUpperCase();
+    const settingsRead = method === 'GET' && proof.body === undefined && proof.path === '/v2/account/settings';
+    const profileRead = root === ACTION_POLICY_GET_ACTION_ID && (method === 'POST' && proof.path === '/v1/artifacts/read'
+        || method === 'GET' && proof.body === undefined && new URL(proof.path, 'http://home.invalid').pathname === '/v1/artifacts');
+    return settingsRead || profileRead ? refuseScopedTokenGrant(proof, 'target_not_granted') : null;
+}
+
 /** The invoked plugin's own Account KV row or Collection get/query/mutate/forget request. */
 function isInvokedPluginAccountDataRequest(pluginId: string, method: string, proof: ExternalActionExecutionRequestProof): boolean {
     const kvPluginId = readPluginAccountStorageHttpPathPluginId(proof.path);
@@ -4587,6 +4606,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return verified.effectActionId === root && isCollectionSharingHttpPurpose(root, proof);
     const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);
     if (invokedPluginData !== null) return invokedPluginData;
+    const scopedSettingsRead = readTargetRestrictedTokenSettingsReadRefusal(verified, proof);
+    if (scopedSettingsRead !== null) return scopedSettingsRead;
     if (verified.signedChildPurpose.sibling.projectSetupSet) {
         // The keyholding host checked decoded root operands once before issuing
         // this signed child. Home keeps each Source/Artifact access decision.

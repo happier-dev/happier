@@ -5,6 +5,18 @@ import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createAc
     type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import fastify from 'fastify';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { readActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { registerAccountArtifactRoutes, registerActionHttpBodyBoundary } from '@/session/actions/widgetApproval.testkit';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -312,5 +324,124 @@ describe('headless settings conditional writes', () => {
         expect(await foreignAction({ actionId: 'settings.get', input: { anchor: 'appearance.atmospherePlanetDigits' },
             context: { surface: 'agent', externalActionExecutionAuthorization: authorization } }))
             .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+    });
+});
+
+describe('API-token requester Account custody for settings reads', () => {
+    // Live fa27: actions.policy.get from SDK, external MCP and HTTP PATs refused
+    // requester_account_material_unavailable while the signed CLI succeeded.
+    const home = 'https://token-home.test';
+    const serverIdentityId = 'srv_token-home';
+    const requesterId = 'token-requester';
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const installed = { token: `${encode({ alg: 'none' })}.${encode({ sub: 'daemon-owner' })}.signature`, encryption: null };
+    const target = { kind: 'machine' as const, machineId: 'custodian-machine' };
+    const requesterSettings = { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'deployments.deploy': ['agent'] } } };
+    const profile = { name: 'Requester review', actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent'] } } };
+
+    const tokenRoot = (actionId: string, options: Readonly<{ bindingAccountId?: string; signedAccountId?: string }> = {}) => ({
+        v: 1, token: `${actionId}-token-root`,
+        binding: { accountId: options.bindingAccountId ?? requesterId, principalId: requesterId,
+            credentialId: '33333333-3333-4333-8333-333333333333', grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'plain',
+            serverIdentityId, machineId: target.machineId, custodianAccountId: 'daemon-owner', installationId: 'installation',
+            actionId, requestId: `${actionId}-request`, requestEnvelopeDigest: 'e'.repeat(43), target },
+        // The admitted signed-root signer; Home admits each request by its root purpose.
+        requesterHttpProjection: { accountId: options.signedAccountId ?? requesterId, serverId: 'token-home', serverIdentityId,
+            serverHttpBaseUrl: home, accountEncryptionMode: 'plain', isCurrent: async () => true,
+            createRequestHeaders: async (request: Readonly<{ effectActionId: string; method: string; path: string }>) =>
+                request.effectActionId === actionId ? { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: `${actionId}-token-root`,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: request.effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `signed ${request.method} ${request.path}` } : null },
+    }) as unknown as ExternalActionExecutorContextAuthorization;
+    type ExternalActionExecutorContextAuthorization = NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
+
+    const contextFor = async (authorization: ExternalActionExecutorContextAuthorization): Promise<ActionExecutorContext> => {
+        // The executor attaches the token's admitted content projection before dispatch.
+        await prepareApiTokenDeploymentAccountProjection(authorization);
+        return { surface: 'mcp', authority: 'account_automation', externalActionExecutionAuthorization: authorization,
+            externalActionCredential: { accountId: requesterId, principalId: requesterId,
+                credentialId: '33333333-3333-4333-8333-333333333333', grant: API_TOKEN_FULL_GRANT_V1 } };
+    };
+
+    const setupHome = (scope: 'full' | 'machine' = 'full') => {
+        const app = fastify();
+        registerActionHttpBodyBoundary(app);
+        const seen: Array<Readonly<{ method: string; url: string; authorization?: string; signed?: string }>> = [];
+        app.addHook('preHandler', async (request, reply) => {
+            // Home binds each signed request to its method and exact path, query included.
+            const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+            const signed = signature === `signed ${request.method} ${request.url}` ? signature : undefined;
+            const authorization = request.headers.authorization;
+            seen.push({ method: request.method, url: request.url,
+                ...(typeof authorization === 'string' ? { authorization } : {}), ...(typeof signed === 'string' ? { signed } : {}) });
+            // Home serves only the requester's signed root; a custodian bearer reaches nothing here.
+            if (typeof signed !== 'string' || authorization !== undefined) return reply.code(401).send({ error: 'invalid_token' });
+            if (scope === 'machine') return reply.code(403).send({ error: 'credential_scope_denied',
+                authorizationRefusal: 'credential_action_admission', details: { reason: 'target_not_granted' } });
+        });
+        app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: requesterSettings }, version: 7 }));
+        const artifacts = registerAccountArtifactRoutes(app, requesterId, { encryptionMode: 'plain' });
+        const content = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile };
+        artifacts.seed('requester-profile', encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(content)),
+            encodePlainArtifactStoredContent({ body: JSON.stringify(content) }));
+        const restore = installAxiosFastifyAdapter({ app, origin: home });
+        return { seen, close: async () => { restore(); await app.close(); } };
+    };
+
+    it("reads the token requester's own Action policy and approval profiles over its signed root, never the custodian's bearer", async () => {
+        const { seen, close } = setupHome();
+        try {
+            const action = createCliSettingsDeclarationAction({ credentials: installed, serverId: 'custodian-home',
+                serverHttpBaseUrl: 'https://custodian-home.test' });
+            const profilesRoot = tokenRoot('actions.policy.get');
+            expect(await action({ actionId: 'actions.policy.get', input: { profiles: true }, context: await contextFor(profilesRoot) }))
+                .toMatchObject({ profiles: [{ id: 'requester-profile', access: 'owner', profile: { ...profile, id: 'requester-profile' } }] });
+            const policy = await action({ actionId: 'actions.policy.get', input: { actionId: 'deployments.deploy', audience: 'agent' },
+                context: await contextFor(tokenRoot('actions.policy.get')) });
+            expect(policy).toEqual(readActionAudiencePolicy(normalizeActionsSettingsV1(requesterSettings.actionsSettingsV1),
+                'deployments.deploy', 'agent'));
+            expect(policy).toMatchObject({ mode: 'allowed' });
+            expect(await action({ actionId: 'settings.get', input: { anchor: 'appearance.atmospherePlanetDigits' },
+                context: await contextFor(tokenRoot('settings.get')) })).toEqual({ anchor: 'appearance.atmospherePlanetDigits', value: true });
+            // Exactly the requester-own reads Home's token-root purpose admits.
+            expect([...new Set(seen.map(request => `${request.method} ${request.url}`))].sort()).toEqual([
+                'GET /v1/artifacts?limit=500&kinds=%5B%22approval-profile.v1%22%5D',
+                'GET /v2/account/settings',
+                'POST /v1/artifacts/read',
+            ]);
+            expect(seen.filter(request => request.authorization !== undefined || request.signed === undefined)).toEqual([]);
+        } finally { await close(); }
+    });
+
+    it('refuses typed without Home reads when the signed root belongs to another Account, or for a token mutation', async () => {
+        const { seen, close } = setupHome();
+        try {
+            const action = createCliSettingsDeclarationAction({ credentials: installed, serverId: 'custodian-home',
+                serverHttpBaseUrl: 'https://custodian-home.test' });
+            // A token for this requester cannot read another Account's policy, nor spend custody projected for a different Account.
+            for (const root of [tokenRoot('actions.policy.get', { bindingAccountId: 'other-account' }),
+                tokenRoot('actions.policy.get', { signedAccountId: 'other-account' })]) {
+                expect(await action({ actionId: 'actions.policy.get', input: { profiles: true }, context: await contextFor(root) }))
+                    .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+            }
+            // Mutations need their own effect admission; they stay refused typed.
+            expect(await action({ actionId: 'actions.policy.set', input: { actionId: 'deployments.deploy', audience: 'agent', mode: 'allowed' },
+                context: await contextFor(tokenRoot('actions.policy.set')) }))
+                .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+            expect(seen).toEqual([]);
+        } finally { await close(); }
+    });
+
+    it("passes Home's typed scope refusal through for a target-restricted token", async () => {
+        const { close } = setupHome('machine');
+        try {
+            const action = createCliSettingsDeclarationAction({ credentials: installed, serverId: 'custodian-home',
+                serverHttpBaseUrl: 'https://custodian-home.test' });
+            for (const input of [{ profiles: true }, { actionId: 'deployments.deploy', audience: 'agent' }] as const) {
+                expect(await action({ actionId: 'actions.policy.get', input, context: await contextFor(tokenRoot('actions.policy.get')) }))
+                    .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            }
+        } finally { await close(); }
     });
 });

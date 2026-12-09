@@ -13,7 +13,10 @@ export const ACTION_POLICY_SPECS = Object.freeze([
     id, title: id === 'actions.policy.get' ? 'Read Action policy' : id === 'actions.policy.reset' ? 'Reset Action policy' : 'Change Action policy',
     description: 'Read or change one exact Action policy preference. Default and reset restore inherited audience policy; unrelated preferences remain intact. Policy changes require human authority. With session {sessionId}, read or change that Session\'s own "allow for this Session" rows (optionally on one Machine or Environment scope); {session} alone lists them. Approval-rule changes always ask inside a Session.',
     approval: { result: 'required' }, originalExecution: { terminalRoot: 'host' },
-    ...(id !== 'actions.policy.get' ? { permissionChanging: true as const, approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(id !== 'actions.policy.get' ? { permissionChanging: true as const, approvalPolicy: { uiConfirmation: 'direct' as const } }
+      // Account policy and approval-profile reads open the requester's own Account content; Session rows do not.
+      : { requesterAccountContentDemandForInput: (input: unknown) =>
+        typeof input === 'object' && input !== null && !('session' in input) }),
     safety: id === 'actions.policy.get' ? 'safe' : 'danger', sideEffectClass: id === 'actions.policy.get' ? 'read' : 'write',
     requiredAuthority: id === 'actions.policy.get' ? 'account_automation' : 'present_user',
     executionPlacement: 'account', placements: [],
@@ -35,11 +38,29 @@ export const ACTION_POLICY_SPECS = Object.freeze([
 ] as const);
 
 
+const settingsExecutionPlacementForInput = (id: typeof SETTINGS_DECLARATION_ACTION_IDS_V1[number], input: unknown) => {
+  if (id === 'settings.list') return 'account';
+  if (id === 'settings.invoke') return 'client';
+  if (typeof input !== 'object' || input === null || !('anchor' in input)) return 'client';
+  if ('target' in input && typeof input.target === 'object' && input.target !== null
+    && 'kind' in input.target && input.target.kind === 'public_profile_draft') return 'client';
+  const declaration = readBuiltInSettingDeclarationV1(input.anchor);
+  if (!declaration?.storage || settingsDeclarationRequiresClientV1(id, declaration)) return 'client';
+  // Voice Agent options belong to the answering client's selected computer.
+  // The existing no-client fallback still serves headless catalog choices.
+  if (id === 'settings.set' && declaration?.storage?.owner === 'voiceAgentSelectionBinding') return 'client';
+  return 'account';
+};
+
 export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonly [
   PreNormalizedActionSpec[],
 ]> = lazyActionSpecArray(() => Object.freeze([
   ...(SETTINGS_DECLARATION_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => ({
     id, approval: { result: 'required' }, originalExecution: { terminalRoot: 'host' },
+    // An Account-scoped read opens the requester's own Account settings; writes keep the Account credential.
+    ...(id === 'settings.get' ? { requesterAccountContentDemandForInput: (input: unknown) =>
+      settingsExecutionPlacementForInput(id, input) === 'account' && typeof input === 'object' && input !== null && 'anchor' in input
+        && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'account' } : {}),
     // Settings remain reachable through Action discovery and generic execution.
     prompting: { voiceHotPath: id !== 'settings.invoke' },
     // Personal preferences carry their safety at the declaration; security and unknown anchors retain danger.
@@ -61,19 +82,7 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     sideEffectClass: id === 'settings.set' || id === 'settings.reset' || id === 'settings.invoke' ? 'write' : 'read',
     requiredAuthority: 'account_automation', executionPlacement: id === 'settings.invoke' ? 'client' : 'account', placements: [],
     executionPlacements: id === 'settings.list' ? ['account'] : id === 'settings.invoke' ? ['client'] : ['account', 'client'],
-    executionPlacementForInput: (input: unknown) => {
-      if (id === 'settings.list') return 'account';
-      if (id === 'settings.invoke') return 'client';
-      if (typeof input !== 'object' || input === null || !('anchor' in input)) return 'client';
-      if ('target' in input && typeof input.target === 'object' && input.target !== null
-        && 'kind' in input.target && input.target.kind === 'public_profile_draft') return 'client';
-      const declaration = readBuiltInSettingDeclarationV1(input.anchor);
-      if (!declaration?.storage || settingsDeclarationRequiresClientV1(id, declaration)) return 'client';
-      // Voice Agent options belong to the answering client's selected computer.
-      // The existing no-client fallback still serves headless catalog choices.
-      if (id === 'settings.set' && declaration?.storage?.owner === 'voiceAgentSelectionBinding') return 'client';
-      return 'account';
-    },
+    executionPlacementForInput: (input: unknown) => settingsExecutionPlacementForInput(id, input),
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },
     inputSchema: SettingsDeclarationActionInputSchemasV1[id], outputSchema: SettingsDeclarationActionOutputSchemasV1[id],
