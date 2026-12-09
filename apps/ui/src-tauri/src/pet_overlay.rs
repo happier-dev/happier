@@ -24,10 +24,10 @@ use self::storage::{
     resolve_pet_overlay_drag_offset_path, sanitize_drag_offset, PersistedPetOverlayDragOffset,
 };
 use self::window_lifecycle::{
-    ensure_pet_overlay_window, park_pet_overlay_window_offscreen,
+    ensure_pet_overlay_window, park_pet_overlay_window_offscreen, resolve_inactive_pet_overlay_window_action,
     resolve_pet_overlay_available_monitor_rects, resolve_pet_overlay_ignore_cursor_events,
     resolve_pet_overlay_monitor_rect_with_id, set_pet_overlay_window_frame,
-    show_pet_overlay_window_if_hidden,
+    show_pet_overlay_window_if_hidden, InactivePetOverlayWindowAction,
 };
 
 pub(crate) const PET_OVERLAY_WINDOW_LABEL: &str = "pet_overlay";
@@ -985,7 +985,19 @@ fn apply_desktop_pet_overlay_payload<R: Runtime>(
     let window_size = sanitize_pet_overlay_window_size(payload.window.clone());
     if !payload.visible || !payload.policy.enabled {
         if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
-            park_pet_overlay_window_offscreen(app, &window)?;
+            match resolve_inactive_pet_overlay_window_action(payload.policy.enabled) {
+                InactivePetOverlayWindowAction::Park => {
+                    park_pet_overlay_window_offscreen(app, &window)?;
+                }
+                // Release the pointer monitors first; the Destroyed handler drops their adapter.
+                // The next enabled payload recreates the window through `ensure_pet_overlay_window`.
+                InactivePetOverlayWindowAction::Close => {
+                    crate::activity_overlay::pointer::set_visible(
+                        app, PET_OVERLAY_WINDOW_LABEL, false,
+                    )?;
+                    window.destroy().map_err(|error| error.to_string())?;
+                }
+            }
         }
         return Ok(AppliedDesktopPetOverlayPayload {
             drag_offset,
@@ -1360,6 +1372,60 @@ mod tests {
                 input_locked,
             },
         }
+    }
+
+    #[test]
+    fn repeated_disabled_payloads_do_not_create_a_pet_window() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let mut payload = sync_payload_with_input_lock(false);
+        payload.policy.enabled = false;
+        // A renderer can still report visible during the disable transition.
+        for _ in 0..2 {
+            let applied = apply_desktop_pet_overlay_payload(
+                app.handle(),
+                &payload,
+                PersistedPetOverlayDragOffset::default(),
+                None,
+            ).unwrap();
+            assert!(!applied.window_state.visible);
+            assert!(app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_none());
+            configure_pet_overlay_native_pointer(app.handle(), false).unwrap();
+        }
+        // MockRuntime cannot deliver Destroyed, but the next payload must be able to
+        // create from the absent-window state that native destruction leaves behind.
+        #[cfg(not(target_os = "macos"))]
+        {
+            payload.policy.enabled = true;
+            let applied = apply_desktop_pet_overlay_payload(
+                app.handle(),
+                &payload,
+                PersistedPetOverlayDragOffset::default(),
+                None,
+            ).unwrap();
+            assert!(applied.window_state.visible);
+            assert!(app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_some());
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn hidden_enabled_payload_keeps_the_existing_pet_window() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        ensure_pet_overlay_window(app.handle(), true).unwrap();
+        let mut payload = sync_payload_with_input_lock(false);
+        payload.visible = false;
+        let applied = apply_desktop_pet_overlay_payload(
+            app.handle(),
+            &payload,
+            PersistedPetOverlayDragOffset::default(),
+            None,
+        ).unwrap();
+        assert!(!applied.window_state.visible);
+        assert!(app.get_webview_window(PET_OVERLAY_WINDOW_LABEL).is_some());
     }
 
     #[test]

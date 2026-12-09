@@ -277,6 +277,25 @@ fn should_show_pet_overlay_window(is_visible: bool) -> bool {
     !is_visible
 }
 
+/// What an existing pet window does while the pet is not on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InactivePetOverlayWindowAction {
+    /// Pet still enabled but momentarily not shown: keep the loaded webview parked.
+    Park,
+    /// Pet turned off: nobody consumes the full-bundle webview, so unload it.
+    Close,
+}
+
+pub(crate) fn resolve_inactive_pet_overlay_window_action(
+    enabled: bool,
+) -> InactivePetOverlayWindowAction {
+    if enabled {
+        InactivePetOverlayWindowAction::Park
+    } else {
+        InactivePetOverlayWindowAction::Close
+    }
+}
+
 pub(crate) fn set_pet_overlay_window_frame<R: Runtime>(
     window: &WebviewWindow<R>,
     position: DesktopPetOverlayPosition,
@@ -357,6 +376,18 @@ mod tests {
     fn input_locked_overlay_ignores_cursor_events_for_click_through() {
         assert!(resolve_pet_overlay_ignore_cursor_events(true));
         assert!(!resolve_pet_overlay_ignore_cursor_events(false));
+    }
+
+    #[test]
+    fn turned_off_pet_unloads_its_window_while_a_hidden_enabled_pet_stays_parked() {
+        assert_eq!(
+            resolve_inactive_pet_overlay_window_action(false),
+            InactivePetOverlayWindowAction::Close,
+        );
+        assert_eq!(
+            resolve_inactive_pet_overlay_window_action(true),
+            InactivePetOverlayWindowAction::Park,
+        );
     }
 
     #[test]
