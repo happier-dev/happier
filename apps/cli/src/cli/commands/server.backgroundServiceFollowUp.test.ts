@@ -48,6 +48,7 @@ vi.mock('@/daemon/ownership/daemonServiceInventory', () => ({
 }));
 
 import {
+    printServiceInstallHintAfterStandaloneAuthentication,
     resolveInstalledDefaultFollowingDaemonServiceModes,
     runDefaultFollowingBackgroundServiceRestartFollowUp,
     runDefaultFollowingBackgroundServiceServerChangeFollowUp,
@@ -465,5 +466,22 @@ describe('server background service follow-up helpers', () => {
 
         expect(output.join('\n')).toContain('Background service follow-up failed');
         expect(output.join('\n')).toContain('happier service restart');
+    });
+
+    it('names the background-service step after a standalone sign-in only when no service serves the relay', async () => {
+        const withoutService: string[] = [];
+        const withService: string[] = [];
+
+        await printServiceInstallHintAfterStandaloneAuthentication({
+            services: [],
+            log: (line) => withoutService.push(line),
+        });
+        await printServiceInstallHintAfterStandaloneAuthentication({
+            services: [createDaemonServiceListEntry()],
+            log: (line) => withService.push(line),
+        });
+
+        expect(withoutService.join('\n')).toContain('happier service install');
+        expect(withService).toEqual([]);
     });
 });

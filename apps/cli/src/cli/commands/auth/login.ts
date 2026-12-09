@@ -179,6 +179,13 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       { label: 'Machine ID', value: result.machineId },
     ], { indent: '  ' });
     console.log(out.render());
+    if (callerIntent === 'standalone') {
+      const { printServiceInstallHintAfterStandaloneAuthentication } = await import('../backgroundServiceFollowUp');
+      // Signing in already succeeded; a failed service inventory read must not report it as failed.
+      await printServiceInstallHintAfterStandaloneAuthentication().catch((error: unknown) => {
+        logger.debug('[AUTH] Skipped background-service hint after sign-in', error);
+      });
+    }
   } catch (error) {
     console.error(errorFrame('Sign-in failed', [projectSafeAuthError(error).message]));
     process.exit(1);

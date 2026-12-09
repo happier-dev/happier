@@ -413,6 +413,25 @@ export async function runDefaultFollowingBackgroundServiceServerChangeFollowUp(p
     }
 }
 
+/**
+ * Standalone `auth login` signs in without installing a background service (setup owns that),
+ * so a computer with no service for this relay would stay unreachable without saying why.
+ */
+export async function printServiceInstallHintAfterStandaloneAuthentication(
+    params: Readonly<{
+        services?: readonly DaemonServiceListEntry[];
+        log?: (message: string) => void;
+    }> = {},
+): Promise<void> {
+    const log = params.log ?? console.log;
+    const services = params.services ?? (await readSelectedRelayServices()).services;
+    const { selectServingDaemonService } = await import('@happier-dev/cli-common/systemTasks');
+    if (selectServingDaemonService(services)) return;
+    log('');
+    log('Next: keep this computer reachable from your phone and browser, now and after a restart:');
+    log('  happier service install');
+}
+
 /** The installed services of the relay the terminal now selects, and this home's pinned ones among them. */
 async function readSelectedRelayServices(): Promise<Readonly<{
     services: readonly DaemonServiceListEntry[];
