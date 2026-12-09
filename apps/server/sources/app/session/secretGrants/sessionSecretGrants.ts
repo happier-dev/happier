@@ -45,7 +45,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{ ac
     if (request.operation === 'set') {
         if (!actor.presentUserIssuer) return failure('machine_unavailable');
         await acquireAccountAndSessionFencesInTx(tx, {
-            accountIds: [actorAccountId], sessionIds: [request.sessionId], intent: 'content',
+            accountIds: [actorAccountId], sessionIds: [request.sessionId],
+            // Saved Secret revision writes hold the serializing Account fence before retiring old grants.
+            intent: request.grants.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
         });
     }
     const session = await tx.session.findUnique({ where: { id: request.sessionId }, select: { accountId: true, archivedAt: true } });
@@ -68,9 +70,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{ ac
         const saved = credentials.filter(credential => credential.kind === 'savedSecret');
         const resourceIds = [...new Set(saved.map(credential => credential.resourceId))];
         const revisions = new Map<string, number>();
-        for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
             const resources = await tx.savedSecretResource.findMany({
-                where: { ownerAccountId: actorAccountId, kind: 'secret', id: { in: [...chunk] } },
+                where: { ownerAccountId: actorAccountId, id: { in: [...chunk] } },
                 select: { id: true, revision: true },
             });
             for (const resource of resources) revisions.set(resource.id, resource.revision);

@@ -269,7 +269,7 @@ export async function deleteObsoleteSavedSecretInstallationGrantsInTx(tx: Tx, in
     resourceId: string;
     revision: number;
 }>): Promise<void> {
-    await tx.machineSecretGrant.deleteMany({ where: { kind: 'secret', resourceId: input.resourceId,
+    await tx.machineSecretGrant.deleteMany({ where: { kind: { in: ['secret', 'session'] }, resourceId: input.resourceId,
         resourceRevision: { lt: input.revision } } });
 }
 

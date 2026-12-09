@@ -16,6 +16,7 @@ import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDeri
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
+import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
@@ -40,7 +41,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-secret-grants-", initAuth: true });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-secret-grants-", initAuth: true, initEncrypt: true });
     }, 120_000);
 
     afterAll(async () => {
@@ -73,8 +74,12 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
             installationId: "installation-r", installationPublicKey: Buffer.from(keys.publicKey) } });
-        await db.savedSecretResource.create({ data: { id: "resource-1", ownerAccountId: account.id, displayName: "Token",
-            kind: "secret", encryptionMode: "plain", storedContent: "{}" } });
+        const resource = await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: account.id, resourceId: "resource-1", displayName: "Token", kind: "token",
+            encryptionMode: "plain",
+            storedContent: { t: "plain", v: { v: 1, name: "Token", kind: "token", value: "selected-session-test-value" } },
+        }));
+        expect(resource).toEqual({ ok: true, value: { resourceId: "resource-1", revision: 1 } });
         const sessionFor = (tag: string) => db.session.create({
             data: { accountId: account.id, tag, encryptionMode: "plain", metadata: "{}" }, select: { id: true } });
         const [sessionA, sessionB] = [await sessionFor("session-a"), await sessionFor("session-b")];
@@ -207,6 +212,24 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await f.access({ ...forged, sessionId: f.sessionB.id })).toEqual({ ok: false, error: "machine_unavailable" });
         expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionA.id), installationId: "replaced" })))
             .toEqual({ ok: false, error: "machine_unavailable" });
+    });
+
+    it("retires the old Session grant when its Saved Secret revision advances", async () => {
+        const f = await fixture();
+        const target = f.target(f.sessionA.id);
+        const savedGrant = f.savedSecretGrant(f.sessionA.id);
+        const connectedGrant = f.connectedGrant(f.sessionA.id);
+        await seedGrant(savedGrant);
+        await seedGrant(connectedGrant);
+        const read = () => f.access(f.signed({ operation: "read", ...target }));
+        expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([savedGrant, connectedGrant]) });
+
+        const rotation = await inTx(tx => updateSavedSecretResourceInTx(tx, {
+            accountId: f.account.id, resourceId: "resource-1", expectedRevision: 1, displayName: "Token",
+            kind: "token", storedContent: { t: "plain", v: { v: 1, name: "Token", kind: "token", value: "rotated" } },
+        }));
+        expect(rotation).toEqual({ ok: true, value: { resourceId: "resource-1", revision: 2 } });
+        expect(await read()).toEqual({ ok: true, grants: [connectedGrant] });
     });
 
     it("lets the Machine replace its own refreshed grant and hands the Account copy to the trusted importer", async () => {
