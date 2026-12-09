@@ -16,6 +16,7 @@ import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { useMachineListForServer } from '@/sync/store/hooks';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -376,7 +377,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
                 ...(!isCurrent || hostPending || !readiness.canConfigure
                     ? { disabled: true } : {}) } }];
     });
-    const controllerName = scope.machine ? getMachineSentenceName(scope.machine) : '';
+    const controllerNames = useMachineListForServer(props.serverId, Boolean(scope.machine), true, 'name');
+    const controllerName = scope.machine ? getMachineSentenceName(scope.machine, undefined, controllerNames ?? []) : '';
     // A kind whose own check failed says so on its tile, with its Retry; the sheet speaks only when every one of
     // several kinds failed to answer, a cause they share (REREVIEW-E-1208 defect 10: one cause, said once).
     const checkResults = Object.values(checks);

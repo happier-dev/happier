@@ -238,7 +238,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     );
     // Which session, and where it runs now (lab scene 4); the Action's own description stays for agents.
     const sessionName = sessionRecord ? getSessionName(sessionRecord, serverId) : sessionRenderable ? getSessionName(sessionRenderable, serverId) : null;
-    const sourceMachineName = sourceMachine ? getMachineSentenceName(sourceMachine) : currentSessionMetadata?.host ?? null;
+    const sourceMachineName = sourceMachine ? getMachineSentenceName(sourceMachine, undefined, allServerMachines) : currentSessionMetadata?.host ?? null;
     const subtitle = sessionName && sourceMachineName
         ? t('sessionHandoff.sheetSubtitle', { session: sessionName, machine: sourceMachineName })
         : actionSpec.description;
@@ -489,7 +489,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
             stateTransfer: existingStateRequested ? 'existing' : 'transfer',
             targetMachineLabel: managedTarget
                 ? readManagedMachineSelectionName(managedTarget)
-                : selectedMachine ? getMachineSentenceName(selectedMachine) : targetMachineId,
+                : selectedMachine ? getMachineSentenceName(selectedMachine, undefined, allServerMachines) : targetMachineId,
             // The progress dialog's "<session> · <source> → <machine>" line uses the names this sheet shows.
             ...(sessionName ? { sessionLabel: sessionName } : {}),
             ...(sourceMachineName ? { sourceMachineLabel: sourceMachineName } : {}),
@@ -628,7 +628,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                     // (a line state would join them with " · ").
                     layout="inline"
                     title={t('machineRequester.handoffUnavailable')}
-                    reason={t('machineRequester.resumeElsewhere', { machine: sourceMachine ? getMachineSentenceName(sourceMachine) : currentSessionMetadata?.host ?? t('status.unknown') })}
+                    reason={t('machineRequester.resumeElsewhere', { machine: sourceMachine ? getMachineSentenceName(sourceMachine, undefined, allServerMachines) : currentSessionMetadata?.host ?? t('status.unknown') })}
                     action={{ testID: 'session-handoff-retained-history:continue', label: t('common.continue'), onPress: continueElsewhere }}
                 />
             </ItemList>
@@ -664,7 +664,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 const name = readManagedMachineSelectionName(managedTarget);
                                 return name ? t('sessionHandoff.managedTarget.selected', { name }) : t('managedMachines.picker.newMachine');
                             })()
-                                : selectedMachine ? getMachineSentenceName(selectedMachine) : undefined,
+                                : selectedMachine ? getMachineSentenceName(selectedMachine, undefined, allServerMachines) : undefined,
                             renderDropdownContent: serverId ? ({ maxHeight, requestClose }) => <React.Suspense fallback={null}><SessionHandoffMachineSelectionContent
                                 serverId={serverId}
                                 machines={machines}
@@ -699,7 +699,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                         pathTitle={t('machine.launchNewSessionInDirectory')}
                         fixedFolderLabel={sourceWithoutFolder
                             ? t('session.folderless.privateFolderOn', {
-                                machine: selectedMachine ? getMachineSentenceName(selectedMachine)
+                                machine: selectedMachine ? getMachineSentenceName(selectedMachine, undefined, allServerMachines)
                                     : readManagedMachineSelectionName(managedTarget) ?? normalizeId(selectedMachineId),
                             })
                             : null}

@@ -23,6 +23,7 @@ import { HAPPIER_RADIO_MARK_METRICS, HappierRadioMarkShape, resolveHappierRadioM
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierMaterialSurface, useContainingHappierMaterialRole, useHappierMaterialColorResolver, type HappierMaterialSurfaceRender } from '../layout/Surface.js';
 import { splitForWebMiddleEllipsis, HAPPIER_MIDDLE_ELLIPSIS_STYLE } from '../text/middleEllipsis.js';
+import { placementHeightAt, placementOffsetAt, useCellPlacement } from '../collection/pageCellPlacement.js';
 import { usePageWindow } from '../collection/pageCollectionVirtualizer.js';
 import { useOptionalPluginUiScrollActivityTracker, type PluginUiScrollActivityTracker } from '../../presentationHost/scrollActivity.js';
 
@@ -399,6 +400,8 @@ type TileFocusHandle = { focus?: () => void } | null;
 function useChoiceTilesKeyboard<T extends string, I extends string>(props: HappierChoiceSelectionTilesProps<T, I>) {
   const tileRefs = useRef(new Map<T, TileFocusHandle>());
   const pendingFocus = useRef<T | null>(null);
+  const [focusedKey, setFocusedKey] = useState<T | null>(null);
+  const pageWindowed = props.scroll === 'page';
   const localization = useOptionalHappierUiLocalization();
   const rtl = localization ? localization.direction === 'rtl' : I18nManager.isRTL;
   const single = props.selectionMode !== 'multiple';
@@ -411,7 +414,7 @@ function useChoiceTilesKeyboard<T extends string, I extends string>(props: Happi
     ? selectedEnabledIndex
     : choices.findIndex((option) => option.disabled !== true);
 
-  return (index: number): Record<string, unknown> | null => {
+  const tileKeyboardProps = (index: number): Record<string, unknown> | null => {
     if (Platform.OS !== 'web') return null;
     const option = props.options[index];
     if (!option || option.action !== undefined) return null;
@@ -419,13 +422,17 @@ function useChoiceTilesKeyboard<T extends string, I extends string>(props: Happi
       ref: (node: TileFocusHandle) => {
         if (node) {
           tileRefs.current.set(option.id, node);
-          // A page-windowed choice binds only after the controlled selection draws its line.
+          // A distant choice binds when the page window draws its focused line.
           if (pendingFocus.current === option.id && node.focus) {
             pendingFocus.current = null;
             node.focus();
           }
         } else tileRefs.current.delete(option.id);
       },
+      ...(pageWindowed ? {
+        onFocus: () => setFocusedKey(option.id),
+        onBlur: () => setFocusedKey(current => current === option.id ? null : current),
+      } : {}),
       tabIndex: single ? (index === focusableIndex ? 0 : -1) : undefined,
       onKeyDown: (event: { key?: string; nativeEvent?: { key?: string }; preventDefault?: () => void }) => {
         if (option.disabled === true) return;
@@ -449,6 +456,8 @@ function useChoiceTilesKeyboard<T extends string, I extends string>(props: Happi
         if (!next) return;
         event.preventDefault?.();
         pendingFocus.current = next.id;
+        // A preview can leave the selected tab stop on its original tile until Keep.
+        if (pageWindowed) setFocusedKey(next.id);
         handleToggle(props, next.id);
         const target = tileRefs.current.get(next.id);
         if (target?.focus) {
@@ -458,6 +467,7 @@ function useChoiceTilesKeyboard<T extends string, I extends string>(props: Happi
       },
     };
   };
+  return { tileKeyboardProps, focusedKey };
 }
 
 /** A single-choice group is one radio group; a multiple-choice group is a set of checkboxes. */
@@ -485,7 +495,7 @@ function useTileStyles(colors: HappierSelectionTilesColors) {
 
 function VisualSelectionTiles<T extends string, I extends string>(props: HappierChoiceSelectionTilesProps<T, I>) {
   const styles = useTileStyles(props.colors);
-  const tileKeyboardProps = useChoiceTilesKeyboard(props);
+  const { tileKeyboardProps, focusedKey } = useChoiceTilesKeyboard(props);
   const selectionAccessibilityRole = props.selectionMode === 'multiple' ? 'checkbox' : 'radio';
   const fill = props.tileSizing === 'fill';
   const [gridWidth, setGridWidth] = useState(0);
@@ -603,7 +613,7 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
     const estimate = (measuredPreview ? previewWidth / aspectRatio : VISUAL_PREVIEW_HEIGHT_PX)
       + 2 * (VISUAL_RING_GAP_PX + VISUAL_RING_WIDTH_PX) + VISUAL_CAPTION_ESTIMATE_PX;
     return (
-      <PageWindowedTiles tracker={pageTracker} options={props.options} columns={columns} columnWidth={columnWidth}
+      <PageWindowedTiles tracker={pageTracker} focusedKey={focusedKey} options={props.options} columns={columns} columnWidth={columnWidth}
         gap={VISUAL_GRID_GAP_PX} estimate={estimate} pinnedIndex={selectedIndex} renderTile={renderTile} style={styles.visualGrid}
         onGridLayout={onGridLayout} semantics={choiceGroupSemantics(props)} />
     );
@@ -615,13 +625,12 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
   );
 }
 
-const NO_TILE_HEIGHTS: ReadonlyMap<string, number> = new Map();
-
 /**
  * A page-scrolled tile group's tiles (visual pickers and card groups), wrapped into its columns and drawn only where their lines are near the page's
  * window (`usePageWindow`, the page Collection's rule): each run of far lines stands as one full-width spacer of their
  * exact height, so the page keeps its length and scroll position. Every drawn tile stays a child of this one wrapped
- * row, so a re-flow never remounts it; the chosen tile's line (the group's tab stop) stays drawn wherever it is.
+ * row, so a re-flow never remounts it. The chosen tile's line (the group's tab stop) and the keyboard's focused
+ * line stay drawn wherever they are.
  */
 function PageWindowedTiles<T extends string, I extends string>(props: Readonly<{
   tracker: PluginUiScrollActivityTracker;
@@ -633,71 +642,111 @@ function PageWindowedTiles<T extends string, I extends string>(props: Readonly<{
   gap: number;
   estimate: number;
   pinnedIndex: number;
+  focusedKey: T | null;
   renderTile: (option: HappierSelectionTileOption<T, I>, index: number, onHeight: (key: string, height: number) => void) => ReactElement;
   style: ViewStyle | ViewStyle[];
   onGridLayout: (event: { nativeEvent: { layout: { width: number } } }) => void;
   semantics: ReturnType<typeof choiceGroupSemantics>;
 }>): ReactElement {
   const { options, columns, columnWidth, estimate, gap } = props;
-  const [measured, setMeasured] = useState<Readonly<{ columnWidth: number; heights: ReadonlyMap<string, number> }>>(
-    () => ({ columnWidth, heights: NO_TILE_HEIGHTS }),
-  );
-  const heights = measured.columnWidth === columnWidth ? measured.heights : NO_TILE_HEIGHTS;
-  const onHeight = useCallback((key: string, height: number) => {
-    setMeasured((current) => {
-      const base = current.columnWidth === columnWidth ? current.heights : NO_TILE_HEIGHTS;
-      if (height <= 0 || base.get(key) === height) return current;
-      return { columnWidth, heights: new Map(base).set(key, height) };
-    });
-  }, [columnWidth]);
-  const lines = useMemo(() => {
-    const perLine = Math.max(1, columns);
-    // A line not drawn yet stands at the tallest tile measured so far, else the estimate.
-    const fallback = heights.size > 0 ? Math.max(...heights.values()) : estimate;
-    const result: Array<Readonly<{ start: number; end: number; offset: number; height: number }>> = [];
-    let offset = 0;
+  const measurements = useMemo(() => ({ heights: new Map<string, number>(), tallest: 0 }), [columnWidth]);
+  const [revision, advanceRevision] = useState(0);
+  const perLine = Math.max(1, columns);
+  const { lines, lineOfKey } = useMemo(() => {
+    const lines: Array<Readonly<{ key: string; start: number; end: number }>> = [];
+    const lineOfKey = new Map<string, number>();
     for (let start = 0; start < options.length; start += perLine) {
       const end = Math.min(options.length, start + perLine);
-      const height = Math.max(...options.slice(start, end).map((option) => heights.get(option.id) ?? fallback));
-      result.push({ start, end, offset, height });
-      offset += height + gap;
+      for (let index = start; index < end; index += 1) lineOfKey.set(options[index]!.id, lines.length);
+      lines.push({ key: options[start]!.id, start, end });
+    }
+    return { lines, lineOfKey };
+  }, [options, perLine]);
+  const readLineHeight = useCallback((line: typeof lines[number]) => {
+    let tallest = 0;
+    for (let index = line.start; index < line.end; index += 1) {
+      const height = measurements.heights.get(options[index]!.id);
+      if (height === undefined) return null;
+      tallest = Math.max(tallest, height);
+    }
+    return tallest + gap;
+  }, [gap, measurements, options]);
+  // An incomplete line uses the shared tallest-tile estimate, so only complete lines need overrides.
+  const lineHeights = useMemo(() => {
+    const result = new Map<string, number>();
+    if (measurements.heights.size > 0) {
+      for (const line of lines) {
+        const height = readLineHeight(line);
+        if (height !== null) result.set(line.key, height);
+      }
     }
     return result;
-  }, [columns, estimate, gap, heights, options]);
-  const pinnedLine = props.pinnedIndex < 0 ? -1 : Math.floor(props.pinnedIndex / Math.max(1, columns));
+  }, [lines, measurements, readLineHeight]);
+  const pending = useMemo(() => new Map<number, number>(), [lineHeights]);
+  const fallback = measurements.tallest || estimate;
+  const cells = useMemo(() => lines.map(line => ({
+    key: line.key,
+    declaredHeight: fallback + gap,
+  })), [fallback, gap, lines]);
+  const placement = useCellPlacement(cells, lineHeights, pending, revision);
+  const onHeight = useCallback((key: string, height: number) => {
+    const lineIndex = lineOfKey.get(key);
+    if (height <= 0 || lineIndex === undefined) return;
+    const previous = measurements.heights.get(key);
+    if (height === previous) return;
+    const oldFallback = measurements.tallest || estimate;
+    measurements.heights.set(key, height);
+    if (height >= measurements.tallest) {
+      measurements.tallest = height;
+    } else if (previous === measurements.tallest) {
+      let tallest = height;
+      for (const measured of measurements.heights.values()) tallest = Math.max(tallest, measured);
+      measurements.tallest = tallest;
+    }
+    const line = lines[lineIndex]!;
+    const previousAdvance = lineHeights.get(line.key) ?? oldFallback + gap;
+    const lineHeight = readLineHeight(line);
+    if (lineHeight !== null) lineHeights.set(line.key, lineHeight);
+    const lineChanged = lineHeight !== null && lineHeight !== previousAdvance;
+    if (lineChanged) pending.set(lineIndex, lineHeight);
+    if (lineChanged || measurements.tallest !== oldFallback) {
+      advanceRevision(current => current + 1);
+    }
+  }, [estimate, gap, lineHeights, lineOfKey, lines, measurements, pending, readLineHeight]);
+  const pinnedLine = props.pinnedIndex < 0 ? -1 : Math.floor(props.pinnedIndex / perLine);
   const content: ReactNode[] = [];
-  // The near lines from the ordered line offsets, plus the pinned one; each run of far lines between stands as one spacer.
+  const offsetAt = (line: number) => placementOffsetAt(placement, line);
+  const heightAt = (line: number) => placementHeightAt(placement, line) - gap;
+  // Draw the near lines and out-of-range pins; each intervening run stands as one spacer.
   const { root, measure, range: [firstNear, lastNear] } =
-    usePageWindow(props.tracker, lines.length, at => lines[at]!.offset, at => lines[at]!.height);
+    usePageWindow(props.tracker, lines.length, offsetAt, heightAt);
   const spacer = (from: number, end: number) => {
-    const first = lines[from]!;
-    const last = lines[end - 1]!;
+    const last = end - 1;
     content.push(
-      <View key={`gap:${options[first.start]!.id}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-        style={{ width: '100%', height: last.offset + last.height - first.offset }} />,
+      <View key={`gap:${lines[from]!.key}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+        style={{ width: '100%', height: offsetAt(last) + heightAt(last) - offsetAt(from) }} />,
     );
   };
   const drawLine = (lineIndex: number) => {
     const line = lines[lineIndex]!;
     for (let index = line.start; index < line.end; index += 1) content.push(props.renderTile(options[index]!, index, onHeight));
   };
-  const pinnedBefore = pinnedLine >= 0 && pinnedLine < firstNear;
-  const pinnedAfter = pinnedLine >= 0 && pinnedLine > lastNear && pinnedLine < lines.length;
+  const focusedLine = props.focusedKey === null ? -1 : (lineOfKey.get(props.focusedKey) ?? -1);
+  const pins = [...new Set([pinnedLine, focusedLine])]
+    .filter(line => line >= 0 && (line < firstNear || line > lastNear))
+    .sort((left, right) => left - right);
   let next = 0;
-  if (pinnedBefore) {
-    if (pinnedLine > 0) spacer(0, pinnedLine);
-    drawLine(pinnedLine);
-    next = pinnedLine + 1;
+  const drawRange = (first: number, last: number) => {
+    if (first > next) spacer(next, first);
+    for (let line = first; line <= last; line += 1) drawLine(line);
+    next = last + 1;
+  };
+  for (const line of pins) {
+    if (line < firstNear) drawRange(line, line);
   }
-  if (firstNear <= lastNear) {
-    if (firstNear > next) spacer(next, firstNear);
-    for (let lineIndex = firstNear; lineIndex <= lastNear; lineIndex += 1) drawLine(lineIndex);
-    next = lastNear + 1;
-  }
-  if (pinnedAfter) {
-    if (pinnedLine > next) spacer(next, pinnedLine);
-    drawLine(pinnedLine);
-    next = pinnedLine + 1;
+  if (firstNear <= lastNear) drawRange(firstNear, lastNear);
+  for (const line of pins) {
+    if (line >= firstNear) drawRange(line, line);
   }
   if (next < lines.length) spacer(next, lines.length);
   return (
@@ -1057,7 +1106,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
       : null;
   const fallbackViewportWidth = webViewportWidth ?? windowWidth;
   const selectionAccessibilityRole = props.selectionMode === 'multiple' ? 'checkbox' : 'radio';
-  const tileKeyboardProps = useChoiceTilesKeyboard(props);
+  const { tileKeyboardProps, focusedKey } = useChoiceTilesKeyboard(props);
   const sheet = props.surface === 'sheet';
   const gap = sheet ? 0 : props.tileGap === 'tight' ? CARD_GAP_TIGHT_PX : CARD_GAP_PX;
   const density = props.density ?? 'regular';
@@ -1339,7 +1388,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   if (props.scroll === 'page' && pageTracker !== null) {
     return (
-      <PageWindowedTiles tracker={pageTracker} options={props.options} columns={fittedColumns} columnWidth={tileWidth ?? 0}
+      <PageWindowedTiles tracker={pageTracker} focusedKey={focusedKey} options={props.options} columns={fittedColumns} columnWidth={tileWidth ?? 0}
         gap={gap} estimate={CARD_LINE_ESTIMATE_PX[density]} pinnedIndex={props.options.findIndex((option) => isSelected(props, option.id))}
         renderTile={renderTile} style={gridStyle} onGridLayout={onGridLayout} semantics={choiceGroupSemantics(props)} />
     );

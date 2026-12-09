@@ -27,12 +27,16 @@ export function projectMachineManagedPresence(
     machine: Pick<MachinePresenceV1, 'revokedAt'> & Readonly<{ id?: string }>
         & Partial<Pick<MachineDisplayRenderable, 'activity' | 'metadata' | 'managedMachineRef' | 'availability' | 'managedInputRuntime' | 'replacedByMachineId'>>,
     managedMachine?: ManagedMachineV1 | null,
+    displayedName?: string | null,
 ): MachineManagedPresence | null {
     if (!managedMachine && !machine.managedInputRuntime?.state) return null;
+    const nativeState = machine.managedInputRuntime?.state;
+    const machineName = nativeState === 'starting'
+        ? displayedName ?? getMachineDisplayName({ ...machine, managedName: managedMachine?.launch?.name }, displayedName === null ? [] : undefined)
+        : undefined;
     const read = (online: boolean): ManagedPresenceOverride | null => {
         const status = resolveManagedMachineWorkStatus({ online, managedMachine, machineId: machine.id, revokedAt: machine.revokedAt,
-            nativeState: machine.managedInputRuntime?.state,
-            machineName: getMachineDisplayName({ ...machine, managedName: managedMachine?.launch?.name }) });
+            nativeState, machineName });
         return status ? { state: status.state, word: status.word } : null;
     };
     const online = read(true);

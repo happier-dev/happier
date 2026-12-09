@@ -222,7 +222,7 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   }, [enrolled, language, serverId, thisComputerMachineId]);
   const readPresence = React.useCallback((row: FleetMachine, nowMs: number, resolveScopeId: ProfileScopeResolver): FleetMachine => {
     const fleetPresence = resolveMachineFleetPresence(accountScope, row.machine, nowMs, resolveScopeId);
-    const managedPresence = projectMachineManagedPresence(row.machine, membership?.managedByMachineId.get(row.machine.id));
+    const managedPresence = projectMachineManagedPresence(row.machine, membership?.managedByMachineId.get(row.machine.id), row.name);
     const nativeWord = managedPresence && describeMachineRuntimePresence(
       row.machine, nowMs, managedPresence, accountScope, fleetPresence.reachability,
     ).nativeWord;

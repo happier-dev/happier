@@ -300,7 +300,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const machineShell = useMachineShellAvailability({ serverId: target.serverId, machineId,
         enabled: presented && online === true });
     const machineName = props.managedIdentity && machine
-        ? getMachineDisplayName({ ...machine, managedName: props.managedIdentity.name }) : target.machineName;
+        ? getMachineDisplayName({ ...machine, managedName: props.managedIdentity.name }, []) : target.machineName;
     const handleOpenTerminal = React.useCallback(() => {
         if (machineId && machineShell.availability?.ok) showMachineTerminalSheet({ serverId: target.serverId, machineId, machineName, machineShell: machineShell.availability });
     }, [machineId, machineName, machineShell, target.serverId]);
@@ -590,7 +590,7 @@ function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
         // Candidates are shown together, so same-named machines are told apart by the naming owner.
         const names = resolveMachineDisplayNames(eligible);
         return eligible.map((candidate) => {
-            const label = names.get(candidate.id) ?? getMachineDisplayName(candidate);
+            const label = names.get(candidate.id) ?? getMachineDisplayName(candidate, []);
             return { id: candidate.id, label, subtitle: replacementCandidateSubtitle(candidate, label),
                 online: null, machine: candidate, serverId };
         });
@@ -625,7 +625,7 @@ export function useMachineReplacementActions(target: MachinePageTarget, accountS
     const replacedByMachineLabel = useMachineListForServerSelection(target.serverId, React.useCallback((machines: readonly Machine[]) => {
         if (!replacedById) return null;
         const replacement = machines.find((candidate) => candidate.id === replacedById);
-        return replacement ? getMachineDisplayName(replacement) : replacedById;
+        return replacement ? getMachineDisplayName(replacement, machines) : replacedById;
     // `language`: the fallback name is localized.
     }, [replacedById, language]));
 

@@ -93,8 +93,8 @@ export function readMachineName(machine: MachineNameInput | null | undefined): s
  * A Machine's own name as a person reads it, `null` while it has none to show (locked, absent, unnamed): the
  * name from {@link readMachineName}, told apart from a same-named Machine as the Machine list does (R3-3).
  */
-export function readDisplayedMachineName(machine: MachineNameInput | null | undefined): string | null {
-    return machine && readMachineName(machine) ? getMachineDisplayName(machine) : null;
+export function readDisplayedMachineName(machine: MachineNameInput | null | undefined, inventory?: readonly MachineNameSource[]): string | null {
+    return machine && readMachineName(machine) ? getMachineDisplayName(machine, inventory) : null;
 }
 
 /** What a machine whose details cannot be read is called on screen. */
@@ -109,13 +109,17 @@ export function lockedMachineName(): string {
  * Pass `displayName` when the title was already resolved among sibling machines (same-name
  * disambiguation); otherwise it is the machine's own display name.
  */
-export function getMachineSentenceName(machine: MachineNameInput | null | undefined, displayName?: string): string {
+export function getMachineSentenceName(
+    machine: MachineNameInput | null | undefined,
+    displayName?: string,
+    inventory?: readonly MachineNameSource[],
+): string {
     if (!machine || (!machine.absence && (isMachineLocked(machine) || isMachineDisplayHydrating(machine)))) {
         return t('machine.thisMachineInSentence');
     }
     if (displayName) return keepHyphenatedNameTogether(displayName);
     // A sentence carries the suffix that tells a same-named Machine apart in brackets, not after a list separator.
-    const parts = getMachineDisplayNameParts(machine);
+    const parts = getMachineDisplayNameParts(machine, inventory);
     return keepHyphenatedNameTogether(parts.hint ? `${parts.name} (${parts.hint})` : parts.name);
 }
 

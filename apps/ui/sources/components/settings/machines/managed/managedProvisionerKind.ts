@@ -6,6 +6,9 @@ import { formatManagedAcquireReviewLine, managedAcquireApprovalPresentation } fr
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { t } from '@/text';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
@@ -31,12 +34,12 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
 }
 
 /** A Machine by its settled name; null when this device can't name it yet. */
-export function readSettledMachineName(machineId: string): string | null {
-    for (const machines of Object.values(storage.getState().machineListByServerId ?? {})) {
-        const machine = machines?.find(candidate => candidate.id === machineId);
-        if (machine) return getSettledMachineDisplayName(machine);
-    }
-    return null;
+export function readSettledMachineName(machineId: string, serverId?: string | null): string | null {
+    const home = serverId ?? getActiveServerSnapshot().serverId;
+    if (!home) return null;
+    const state = storage.getState();
+    const machine = resolveServerScopedMachine(state, home, machineId);
+    return getSettledMachineDisplayName(machine, machineInventoryPresentation(storage).home(state, home, 'name') ?? []);
 }
 
 /**
@@ -44,14 +47,14 @@ export function readSettledMachineName(machineId: string): string | null {
  * on Studio Mac"), then the facts Protocol's line keeps. A kind this app can't name leaves the provider out rather
  * than showing its raw id. Null when the input is not a Create.
  */
-export function describeManagedAcquireApprovalLine(actionArgs: unknown): string | null {
+export function describeManagedAcquireApprovalLine(actionArgs: unknown, serverId?: string | null): string | null {
     const parsed = ManagedAcquireInputV1Schema.safeParse(actionArgs);
     if (!parsed.success) return null;
     const review = managedAcquireApprovalPresentation.projectInput(parsed.data);
     const { selection } = parsed.data;
     const kind = selection.kind === 'one-off' ? describeManagedProvisionerKind(selection.launch.provider)?.name ?? null : null;
     const controllerId = resolveManagedAcquireReviewV1(parsed.data).controller?.machineId;
-    const machine = controllerId ? readSettledMachineName(controllerId) : null;
+    const machine = controllerId ? readSettledMachineName(controllerId, serverId) : null;
     const label = kind && machine ? t('managedMachines.detail.kindOnMachine', { kind, machine }) : kind;
     // A provisioner title the request reviewed already reads as words; only a raw fallback is dropped.
     const reviewedTitle = selection.kind === 'one-off' && review.provider !== selection.launch.provider.pluginId ? review.provider : null;

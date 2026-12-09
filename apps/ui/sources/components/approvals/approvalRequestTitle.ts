@@ -19,7 +19,7 @@ import type { ActionApprovalPresentationInput } from './actionApprovalPresentati
 import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDecision, readDeploymentReviewApproval, useDeploymentEnvironmentDecision,
     useDeploymentRemovalProjectName } from './DeploymentReviewApprovalFacts';
 
-export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames'> & Readonly<{
+export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames' | 'serverId'> & Readonly<{
     storedTitle: string | null | undefined;
     /** The request's own generated summary: a first line that only restates it is not a title the person chose. */
     previewSummary?: string | null;
@@ -187,7 +187,7 @@ export function useApprovalRequestTitle(input: ApprovalRequestTitleInput, server
   const { name: triggerEnvironmentName } = useEnvironmentName(serverId, readPluginEventTriggerApprovalEnvironmentId(input));
   const environmentDecision = useDeploymentEnvironmentDecision(input, serverId)?.title ?? null;
   const removalProjectName = useDeploymentRemovalProjectName(input.preview, serverId);
-  const title = resolveApprovalRequestTitle({ ...input, incomingDiscussionNames, triggerEnvironmentName, environmentDecision, removalProjectName,
+  const title = resolveApprovalRequestTitle({ ...input, serverId, incomingDiscussionNames, triggerEnvironmentName, environmentDecision, removalProjectName,
       subject: reading.named && !reading.resolving ? reading.text : null });
   const homeAccountSubject: ApprovalHomeAccountSubject | undefined = reference?.kind === 'homeAccount' && serverId
     ? { serverId, accountId: reference.id, reading } : undefined;

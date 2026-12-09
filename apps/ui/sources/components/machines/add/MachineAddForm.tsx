@@ -50,6 +50,7 @@ import type { ManagedMachineUse } from '@/components/sessions/new/components/mac
 import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -765,6 +766,7 @@ function ConnectedThisComputerPane(props: Readonly<{
     const machine = useMachine(props.machineId);
     // This computer's machine belongs to the Home the form adds to: the active one.
     const serverId = useActiveServerSnapshot().serverId;
+    const label = useServerScopedMachineLabel(serverId, props.machineId);
     const openMachine = React.useCallback(() => {
         router.push(machineCollectionHref({ machineId: props.machineId, serverId }) as never);
     }, [props.machineId, router, serverId]);
@@ -773,7 +775,7 @@ function ConnectedThisComputerPane(props: Readonly<{
             testID={props.testID}
             serverId={serverId}
             machineId={props.machineId}
-            machineName={machine ? getMachineSentenceName(machine) : t('addFlows.subjectThisComputer')}
+            machineName={machine ? getMachineSentenceName(machine, label ?? undefined, []) : t('addFlows.subjectThisComputer')}
             homeName={props.flow.homeName}
             onOpenMachine={openMachine}
             onStartSession={() => props.onStartSession({ machineId: props.machineId, serverId })}

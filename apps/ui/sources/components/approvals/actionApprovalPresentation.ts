@@ -44,6 +44,7 @@ export type ActionApprovalPresentationInput = Readonly<{
     authoredSummary?: string | null;
     subject?: string | null;
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1'];
+    serverId?: string | null;
     incomingDiscussionNames?: IncomingDiscussionApprovalNames;
     role?: RoleCatalogEntry | null;
     homeLayoutWidgets?: readonly string[];
@@ -355,7 +356,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         && (summary === titleSource || summary === `${titleSource}.`) ? null : summary;
     // Backup authority follows the Action into both confirmation and Inbox, including authored previews.
     // A managed Create's fact line names its kind in words and leaves unknown facts out (one presenter for every surface).
-    const acquireLine = spec.id === MANAGED_ACQUIRE_ACTION_ID_V1 ? describeManagedAcquireApprovalLine(input.actionArgs) : null;
+    const acquireLine = spec.id === MANAGED_ACQUIRE_ACTION_ID_V1
+        ? describeManagedAcquireApprovalLine(input.actionArgs, input.serverId ?? input.executionOriginV1?.serverId)
+        : null;
     const disclosure = spec.id === 'relay.runtime.personal_home.backup' ? t('personalHome.settings.backupDisclosureBody')
         // A Create whose review records the sign-in says it beside what it creates (BL63); older previews omit it.
         : spec.id === MANAGED_ACQUIRE_ACTION_ID_V1 && readRecord(input.preview).accountSignIn === 'requester_confirms'

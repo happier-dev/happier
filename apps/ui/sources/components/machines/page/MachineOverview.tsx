@@ -91,7 +91,7 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
     if (!machine) return null;
     const enrollmentRecovery = readMachineEnrollmentRecovery(machine.operationProtocolCapabilities);
     const runtimePresence = describeMachineRuntimePresence(machine, undefined,
-        projectMachineManagedPresence(machine, managedEnrolled.machine), machineAccountScope);
+        projectMachineManagedPresence(machine, managedEnrolled.machine, props.machineName), machineAccountScope);
     // A created machine whose Happier went quiet says so once, on its recovery row with Restart (TH D6): the vitals
     // body then shows what it last reported without a second offline banner and Try again.
     const managedMachine = managedEnrolled.machine;

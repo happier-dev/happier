@@ -31,8 +31,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { useMachineListForServer } from '@/sync/domains/state/storage';
-import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 
@@ -187,9 +186,9 @@ function MachineSetupRecipePreview(props: Readonly<{ request?: ApprovalSummaryIn
     const targets = React.useMemo(() => readMachineSetupRecipeTargets(props.request), [props.request]);
     const entries = React.useMemo(() => readMachineSetupApprovalEntries(targets, props.preview), [targets, props.preview]);
     const scripts = useMachineSetupApprovalScripts(entries, props.serverId);
-    const machines = useMachineListForServer(props.serverId ?? '', targets.length > 0 && props.serverId !== null);
+    const machines = useMachineListForServer(props.serverId ?? '', targets.length > 0 && props.serverId !== null, true, 'name');
     const nameOf = React.useCallback((machineId: string) =>
-        getMachineDisplayName(machines?.find(machine => machine.id === machineId)) ?? t('common.unknown'), [machines]);
+        getMachineDisplayName(machines?.find(machine => machine.id === machineId), machines ?? []) ?? t('common.unknown'), [machines]);
     const groups = groupMachineSetupChanges(targets, scripts);
     return groups.length > 0 ? <>{groups.map(group => (
         <MachineSetupChangeGroupRow key={group.kind} group={group} testID={`approvals.preview.${group.kind}`}

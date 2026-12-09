@@ -319,7 +319,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
 
     // Named apart from same-named machines in this Home, as the Machines list and the configurator chip name it.
     // A controller with no readable name is "the computer that manages it" in sentences, never "Unknown".
-    const knownControllerName = getMachineDisplayName(controller, machines ?? undefined) ?? visiblePreset.controllerDisplayName;
+    const knownControllerName = getMachineDisplayName(controller, machines ?? []) ?? visiblePreset.controllerDisplayName;
     const pooled = visiblePreset.controllerPoolId !== undefined;
     const controllerName = pooled ? poolName ?? t('machinePresets.controllerPoolAny')
         : knownControllerName ?? t('managedMachines.receipt.managingComputer');
@@ -345,7 +345,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         && visiblePreset.prepared.code === 'preparation_cleanup_required';
     const cleanupHostId = cleanupRequired ? visiblePreset.prepared?.binding?.machineId : undefined;
     const cleanupHost = cleanupHostId
-        ? getMachineDisplayName(machines?.find(machine => machine.id === cleanupHostId), machines ?? undefined) ?? cleanupHostId
+        ? getMachineDisplayName(machines?.find(machine => machine.id === cleanupHostId), machines ?? []) ?? cleanupHostId
         : t('common.unknown');
     // The archived notice owns the state and its way back; Archive closes an active preset's page.
     const restore = canManage && archived ? () => fireAndForget(archiveOrRestore(), { tag: 'MachinePresetView.restore' }) : undefined;
@@ -484,7 +484,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
                 leading: <Icon name="stack" color={theme.colors.text.secondary} /> } : controllerChoices.length ? {
                 title: t('machinePresets.controllerRow'),
                 ...(controller ? { subtitle: presenceLabel(controller) } : {}),
-                choices: controllerChoices.map(machine => ({ id: machine.id, title: getMachineDisplayName(machine, machines ?? undefined) ?? machine.id,
+                choices: controllerChoices.map(machine => ({ id: machine.id, title: getMachineDisplayName(machine, machines ?? []) ?? machine.id,
                     subtitle: presenceLabel(machine) })),
                 value: desiredController?.machineId, disabled: approval.approvalPending,
                 onChange: id => {

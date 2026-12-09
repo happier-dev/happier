@@ -178,7 +178,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         [hubMachineId],
     );
     const hubMachine = allMachines.find((machine: Machine) => machine.id === hub?.machineId);
-    const hubMachineLabel = hubMachine ? getMachineDisplayName(hubMachine) : undefined;
+    const hubMachineLabel = hubMachine ? getMachineDisplayName(hubMachine, allMachines) : undefined;
     const isWorkerCopy = props.options.purpose === 'worker_clean_copy';
     const workerCopiesWithoutCarrier = React.useMemo(() => {
         if (!isWorkerCopy) return null;
@@ -282,7 +282,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             setPhase('approval_pending');
             return;
         }
-        const machineName = selectedMachine ? getMachineSentenceName(selectedMachine) : '';
+        const machineName = selectedMachine ? getMachineSentenceName(selectedMachine, undefined, allMachines) : '';
         const pathLabel = formatPathRelativeToHome(resolvedPath, homeDir);
         const consequence = destinationIntent === 'materialize_from_source_workspace'
             ? t('sessionHandoff.targetApproval.replaceTarget', { machine: machineName, path: pathLabel })

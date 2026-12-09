@@ -19,7 +19,7 @@ import { isMachineGuardOn, useMachinesGuardActivity } from '@/sync/domains/machi
 import { readSyncedMachineResourcesPolicy } from '@/sync/domains/machines/resources/machineResourcesPolicy';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineGuardStatus } from '@/sync/domains/machines/guard/machineGuardStore';
-import { useMachineListForServerSelection, useServerScopedMachineRecords } from '@/sync/store/hooks';
+import { useMachineListForServer, useMachineListForServerSelection, useServerScopedMachineRecords } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getPreferredLanguage, t } from '@/text';
@@ -134,6 +134,7 @@ export function useActivityMachineFacts(
 ): readonly ActivityMachineFact[] {
   const targets = React.useMemo(() => machineIds.map(machineId => ({ serverId, machineId })), [machineIds, serverId]);
   const machines = useServerScopedMachineRecords(targets);
+  const names = useMachineListForServer(serverId, machineIds.length > 0, true, 'name');
   const retainedFactsRef = React.useRef<readonly ActivityMachineFact[] | undefined>(undefined);
   return React.useMemo(() => {
     const next = machineIds.map((machineId, index): ActivityMachineFact => {
@@ -141,7 +142,7 @@ export function useActivityMachineFacts(
       const policy = readSyncedMachineResourcesPolicy(machine);
       const guard = policy.status === 'ready' ? (policy.policy.guard ?? null) : null;
       return {
-        name: machine ? getMachineDisplayName(machine) : machineId,
+        name: machine ? getMachineDisplayName(machine, names ?? []) : machineId,
         recipient: machine ? !canManageMachine(machine) : false,
         guardOn: guard ? isMachineGuardOn(guard) : null,
       };
@@ -149,7 +150,7 @@ export function useActivityMachineFacts(
     const retained = retainDeep(retainedFactsRef.current, next);
     retainedFactsRef.current = retained;
     return retained;
-  }, [machineIds, machines]);
+  }, [machineIds, machines, names]);
 }
 
 function OfflineActivityState(props: Readonly<{ serverId: string; machineId: string; machineName: string; testID: string }>) {

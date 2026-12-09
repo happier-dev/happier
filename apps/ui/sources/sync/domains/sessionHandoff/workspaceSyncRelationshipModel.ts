@@ -93,14 +93,21 @@ export function endpointFor(
     const resolution = resolveWorkspaceRefById(workspaceRefs, workspaceRefId, serverId);
     const workspaceRef = resolution.kind === 'resolved' ? resolution.ref : null;
     const machineId = workspaceRef?.machineId ?? '';
-    const machineName = machineId ? machineNamesById[machineId]?.trim() || null : null;
+    return describeWorkspaceSyncEndpoint(workspaceRefId, workspaceRef, machineId ? machineNamesById[machineId] : null);
+}
+
+export function describeWorkspaceSyncEndpoint(
+    workspaceRefId: string,
+    workspaceRef: WorkspaceRefV1 | null,
+    machineName: string | null | undefined,
+): WorkspaceSyncRelationshipEndpoint {
     return {
         workspaceRefId,
         workspaceRef,
         label: workspaceRef?.label?.trim() || workspaceRef?.rootPath || workspaceRefId,
         // Titles name a folder by its own name; its machine tells same-named folders apart. A destructive choice keeps the full `label`.
         name: workspaceRef?.label?.trim() || leafFolderName(workspaceRef?.rootPath) || workspaceRefId,
-        machineName,
+        machineName: machineName?.trim() || null,
     };
 }
 

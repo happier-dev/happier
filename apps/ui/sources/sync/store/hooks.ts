@@ -1655,6 +1655,7 @@ export function readMachineDisplayNamesById(
     'machines' | 'machineListByServerId' | 'machineRecordsByServerId' | 'machineListStatusByServerId'>>,
   machineIds: readonly string[],
   serverId?: string,
+  inventory?: readonly Machine[],
 ): Record<string, string> {
   const names: Record<string, string> = {};
   const scopedState = serverId === undefined ? null : { machines: state.machines ?? {}, machineListByServerId: state.machineListByServerId,
@@ -1663,7 +1664,7 @@ export function readMachineDisplayNamesById(
     // The name the Machine list shows, same-named Machines told apart (R3-3); none while it has nothing to show.
     const machine = scopedState ? resolveServerScopedMachine(scopedState, serverId, machineId)
       : state.machineDisplayById?.[machineId];
-    const name = readDisplayedMachineName(machine);
+    const name = readDisplayedMachineName(machine, inventory);
     if (name) names[machineId] = name;
   }
   return names;
@@ -1692,9 +1693,13 @@ export function useMachineDisplayNamesById(machineIds: readonly (string | undefi
   const historicalDemand = useServerScopedMachineRecordSelection(historicalTargets, selectHistoricalDemand);
   useHistoricalMachineContent(serverId, presented ? historicalDemand : undefined);
 
-  const select = React.useCallback((state: StorageState) => (normalizedIds.length > 0
-    ? readMachineDisplayNamesById(state, normalizedIds, serverId)
-    : EMPTY_MACHINE_DISPLAY_NAMES), [normalizedIds, serverId]);
+  const inventoryOwner = machineInventoryPresentation(getStorage());
+  const select = React.useCallback((state: StorageState) => {
+    if (normalizedIds.length === 0) return EMPTY_MACHINE_DISPLAY_NAMES;
+    const inventory = serverId === undefined ? undefined
+      : inventoryOwner.home(state, serverId, 'name') ?? [];
+    return readMachineDisplayNamesById(state, normalizedIds, serverId, inventory);
+  }, [inventoryOwner, normalizedIds, serverId]);
   const serverScopedTargets = React.useMemo(
     () => (presented && serverId !== undefined && normalizedIds.length > 0
       ? normalizedIds.map((machineId) => ({ serverId, machineId }))
@@ -3255,7 +3260,23 @@ export function useServerScopedMachineLabel(serverId: string | null | undefined,
 }
 
 /** Undefined means the name is still opening. Null means the owner has no name to show. */
-export function useServerScopedMachineLabelState(serverId: string | null | undefined, machineId: string | null | undefined): string | null | undefined {
+export function useServerScopedMachineLabelState(
+  serverId: string | null | undefined,
+  machineId: string | null | undefined,
+): string | null | undefined {
+  return useServerScopedMachineNameState(serverId, machineId, false);
+}
+
+/** Inline references can omit the Machine's name when the Home cannot show one. */
+export function useServerScopedMachineName(serverId: string | null | undefined, machineId: string | null | undefined): string | null {
+  return useServerScopedMachineNameState(serverId, machineId, true) ?? null;
+}
+
+function useServerScopedMachineNameState(
+  serverId: string | null | undefined,
+  machineId: string | null | undefined,
+  nameOnly: boolean,
+): string | null | undefined {
   const store = getStorage();
   const id = machineId?.trim() ?? '';
   usePreferredLanguage(Boolean(id));
@@ -3273,8 +3294,8 @@ export function useServerScopedMachineLabelState(serverId: string | null | undef
       const label = previous?.id === id && previous.scopeId === scopeId && previous.accountId === accountId ? previous.label : undefined;
       return [label, historicalDemand] as const;
     }
-    const inventory = machineInventoryPresentation(store).home(state, scopeId, 'name');
-    const label = getSettledMachineDisplayName(machine, inventory ?? undefined);
+    const inventory = machineInventoryPresentation(store).home(state, scopeId, 'name') ?? [];
+    const label = nameOnly ? readDisplayedMachineName(machine, inventory) : getSettledMachineDisplayName(machine, inventory);
     settled.current = { scopeId, accountId, id, label };
     return [label, historicalDemand] as const;
   }, true);

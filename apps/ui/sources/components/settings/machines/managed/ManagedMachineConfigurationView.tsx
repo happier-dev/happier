@@ -30,7 +30,7 @@ import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inp
 import { isMachineRetainedWakeEligibleV1, resolveMachineRetentionPolicyV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
+import { useIsMachineListSettled, useMachineListForServer, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { Item } from '@/components/ui/lists/Item';
@@ -822,10 +822,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const reviewedArchiveEffect = archiveEffect !== 'keep' && archiveEffects.includes(archiveEffect) ? archiveEffect : 'keep';
     const savedControllerName = receiptController && preset?.controller && preset.controller.machineId === receiptController.machineId
         && preset?.controller?.installationId === receiptController?.installationId ? preset?.controllerDisplayName : undefined;
+    const controllerNames = useMachineListForServer(props.serverId, Boolean(receiptController?.machineId), true, 'name');
     const liveControllerName = useServerScopedMachine(props.serverId, receiptController?.machineId,
         React.useCallback((machine: Machine | null) => machine && isMachineVisibleForSelection(machine)
-            && machine.installationId === receiptController?.installationId ? getMachineDisplayName(machine) : null,
-        [receiptController?.installationId]));
+            && machine.installationId === receiptController?.installationId ? getMachineDisplayName(machine, controllerNames ?? []) : null,
+        [controllerNames, receiptController?.installationId]));
     const knownControllerName = liveControllerName ?? savedControllerName;
     // Sentences ("Runs on …", "How much CPU and memory … has free") never say "Unknown": an unnamed controller is the
     // computer that manages it. A delegated receipt also uses that label without reading the controller.

@@ -51,7 +51,7 @@ export function useMachinesNeedingAttention(): readonly MachineNeedingAttention[
             return {
                 serverId: key.serverId ?? '',
                 machineId: key.machineId,
-                title: describeMachineReasonPhrase(names.get(machine.id) ?? getMachineDisplayName(machine), reason),
+                title: describeMachineReasonPhrase(names.get(machine.id) ?? getMachineDisplayName(machine, []), reason),
                 word: describeMachineAttentionWord(reason),
                 actionLabel: action?.label ?? t('machineAttention.actions.review'),
                 tab: action?.tab ?? null,

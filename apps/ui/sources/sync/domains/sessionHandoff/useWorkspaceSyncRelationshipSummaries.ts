@@ -1,7 +1,9 @@
 import * as React from 'react';
 
 import { useWorkspaceSyncRelationships, useWorkspaceRefs, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useServerScopedMachineName } from '@/sync/store/hooks';
 import {
+    describeWorkspaceSyncEndpoint,
     projectWorkspaceSyncRelationships,
     projectWorkspaceSyncRelationshipSummaries,
     resolveWorkspaceSyncSetSummaries,
@@ -32,6 +34,8 @@ function scopeFor(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatu
 
 /** Relationship definitions with their endpoints named, before any daemon status: the one projection every reader shares. */
 export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
+    const accountHome = useProjectAccountRows(rows => rows?.scope.serverId, serverId === undefined);
+    const home = serverId ?? accountHome;
     const rawRelationships = useWorkspaceSyncRelationships();
     const workspaceRefs = useWorkspaceRefs();
     const relationshipModel = React.useMemo(
@@ -39,14 +43,15 @@ export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonl
         [rawRelationships],
     );
     const machineIds = React.useMemo(() => {
+        if (!home) return [];
         return relationshipModel.all.flatMap((relationship) => [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId]
-            .flatMap((id) => { const result = resolveWorkspaceRefById(workspaceRefs, id, serverId);
+            .flatMap((id) => { const result = resolveWorkspaceRefById(workspaceRefs, id, home);
                 return result.kind === 'resolved' ? [result.ref.machineId] : []; }));
-    }, [relationshipModel, serverId, workspaceRefs]);
-    const machineNamesById = useMachineDisplayNamesById(machineIds);
+    }, [home, relationshipModel, workspaceRefs]);
+    const machineNamesById = useMachineDisplayNamesById(machineIds, { serverId: home });
     return React.useMemo(
-        () => projectWorkspaceSyncRelationshipSummaries({ relationships: relationshipModel, workspaceRefs, statuses: [], machineNamesById, serverId }),
-        [machineNamesById, relationshipModel, serverId, workspaceRefs],
+        () => projectWorkspaceSyncRelationshipSummaries({ relationships: relationshipModel, workspaceRefs, statuses: [], machineNamesById, serverId: home }),
+        [home, machineNamesById, relationshipModel, workspaceRefs],
     );
 }
 
@@ -62,12 +67,18 @@ export function useWorkspaceSyncRelationshipSummary(
         relationshipId !== null);
     const alpha = useProjectAccountWorkspaceRef(relationship?.alphaWorkspaceRefId ?? null, serverId);
     const beta = useProjectAccountWorkspaceRef(relationship?.betaWorkspaceRefId ?? null, serverId);
-    const workspaceRefs = [...(alpha ? [alpha] : []), ...(beta && beta !== alpha ? [beta] : [])];
-    const machineNamesById = useMachineDisplayNamesById(workspaceRefs.map(ref => ref.machineId));
-    return projectWorkspaceSyncRelationshipSummaries({
-        relationships: projectWorkspaceSyncRelationships(relationship ? [relationship] : null),
-        workspaceRefs, statuses: [], machineNamesById, serverId,
-    })[0] ?? null;
+    const alphaName = useServerScopedMachineName(alpha?.serverId, alpha?.machineId);
+    const betaName = useServerScopedMachineName(beta?.serverId, beta?.machineId);
+    const definition = projectWorkspaceSyncRelationships(relationship ? [relationship] : null).all[0];
+    if (!definition) return null;
+    return {
+        ...(serverId ? { serverId } : {}),
+        relationshipId: definition.relationshipId,
+        relationship: definition,
+        alpha: describeWorkspaceSyncEndpoint(definition.alphaWorkspaceRefId, alpha, alphaName),
+        beta: describeWorkspaceSyncEndpoint(definition.betaWorkspaceRefId, beta, betaName),
+        status: null,
+    };
 }
 
 export function useWorkspaceSyncRelationshipSummaries(

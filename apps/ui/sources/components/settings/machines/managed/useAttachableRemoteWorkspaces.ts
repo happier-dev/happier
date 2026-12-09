@@ -12,6 +12,7 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { useMachineListForServer } from '@/sync/store/hooks';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { readCurrentManagedMachineInventoryMachines } from './managedMachineInventorySnapshotReader';
 import { useManagedProvisioners } from './useManagedProvisioners';
@@ -127,8 +128,9 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
     const controller = controllerScope.controller;
     const machineId = controller?.machineId;
     const installationId = controller?.installationId;
+    const controllerNames = useMachineListForServer(input.serverId, input.open && Boolean(machineId), true, 'name');
     const controllerName = machineId
-        ? getMachineDisplayName(controllerScope.machine ?? { id: machineId, absence: 'unlisted' })
+        ? getMachineDisplayName(controllerScope.machine ?? { id: machineId, absence: 'unlisted' }, controllerNames ?? [])
         : null;
     const catalog = useManagedProvisioners(input.serverId, onApprovalPending, controller, {
         enabled: input.open && !!controller,

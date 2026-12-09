@@ -44,7 +44,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       return confirmed;
     }
     const { Modal } = await import('@/modal');
-    const presentationInput = { actionId, actionArgs: input, ...(preview === undefined ? {} : { preview }) };
+    const presentationInput = { actionId, actionArgs: input, serverId: accountContext.serverId, ...(preview === undefined ? {} : { preview }) };
     const detectedProvider = readDetectedProviderConfirmation(actionId, input, accountContext);
     const reference = readActionApprovalSubject(presentationInput)
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'

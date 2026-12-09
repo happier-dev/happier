@@ -11,7 +11,8 @@ import {
 } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useSessionCapabilities } from '@/sync/domains/capabilities/session/useSessionCapabilities';
-import { useArtifact, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
+import { useArtifact } from '@/sync/domains/state/storage';
+import { useServerScopedMachineName } from '@/sync/store/hooks';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { mcpServerDisplayName } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { resolveReachV1 } from '@happier-dev/protocol/reach/resolveReachV1';
@@ -83,13 +84,7 @@ export function useCapabilityEnableApprovalModel(
     );
     const metadata = parsedMetadata.success ? parsedMetadata.data : null;
     const machineId = metadata?.machineId ?? null;
-    const machineIds = React.useMemo(
-      () => (machineId ? [machineId] : []),
-      [machineId],
-    );
-    const machineName =
-      useMachineDisplayNamesById(machineIds)[machineId ?? ''] ??
-      t('common.machine');
+    const machineName = useServerScopedMachineName(serverId, serverId ? machineId : null) ?? t('common.machine');
     const modelInput = React.useMemo(
       () => ({
         view: session.preview

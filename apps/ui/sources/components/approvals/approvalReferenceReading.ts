@@ -5,7 +5,7 @@ import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organiza
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { core } from 'zod/mini';
 import { t } from '@/text';
-import { readMachineDisplayNamesById, storage, useArtifact, useMachineDisplayNamesById, useProjectAccountRows } from '@/sync/domains/state/storage';
+import { readMachineDisplayNamesById, storage, useArtifact, useProjectAccountRows } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -58,7 +58,7 @@ import { useApprovalSessionReading } from './useApprovalSessionReading';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useWorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
-import { endpointFor, type WorkspaceSyncRelationshipEndpoint, type WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { describeWorkspaceSyncEndpoint, endpointFor, type WorkspaceSyncRelationshipEndpoint, type WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { formatWorkspaceSyncRelationshipTitle } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
@@ -78,7 +78,7 @@ import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayou
 import { homeChildTitle, homeHubSectionTitle } from '@/components/hub/homeHubSectionTitles';
 import { useWorkflowReferenceTitleRead } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel, useWorkflowRun } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel, useServerScopedMachineName, useWorkflowRun } from '@/sync/store/hooks';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
@@ -450,13 +450,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const syncLink = useWorkspaceSyncRelationshipSummary(reference?.kind === 'workspaceSyncRelationship' ? reference.id : null, approvalServerId ?? undefined);
     const workspaceRefId = reference?.kind === 'workspace' ? reference.id : null;
     const workspaceRef = useProjectAccountWorkspaceRef(workspaceRefId, approvalServerId ?? undefined);
-    const workspaceMachineId = workspaceRef?.machineId ?? '';
-    const workspaceMachineIds = React.useMemo(
-        () => (workspaceMachineId ? [workspaceMachineId] : EMPTY_STRING_IDS),
-        [workspaceMachineId],
-    );
-    const workspaceMachineNames = useMachineDisplayNamesById(workspaceMachineIds);
-    const workspace = workspaceRefId ? endpointFor(workspaceRefId, workspaceRef ? [workspaceRef] : [], workspaceMachineNames, approvalServerId ?? undefined) : null;
+    const workspaceMachineName = useServerScopedMachineName(workspaceRef?.serverId, workspaceRef?.machineId);
+    const workspace = workspaceRefId ? describeWorkspaceSyncEndpoint(workspaceRefId, workspaceRef, workspaceMachineName) : null;
     const { managedMachine, managedEnrolledMachineName, managedMachineLoading } = useManagedReferenceSources(reference, approvalServerId);
     const connectedAccountTargets = React.useMemo((): readonly ProjectedQualifiedConnectedAccountTarget[] => {
         const service = reference?.kind === 'connectedAccount' ? parseQualifiedPluginContributionKey(reference.service) : null;

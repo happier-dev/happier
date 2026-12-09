@@ -13,6 +13,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useMachineListForServerSelection, useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 
@@ -69,7 +70,9 @@ export function useFirstAgentSetupItem(input: Readonly<{ phone: boolean }>): Set
     const needed = machineId !== null
         && shouldOfferFirstAgentSetup(inventory)
         && !hidden.has(FIRST_AGENT_SETUP_STEP_ID);
-    const machineName = useServerScopedMachine(serverId, needed ? machineId : null, getMachineSentenceName);
+    const label = useServerScopedMachineLabel(serverId, needed ? machineId : null);
+    const machineName = useServerScopedMachine(serverId, needed ? machineId : null,
+        machine => getMachineSentenceName(machine, label ?? undefined, []));
     const agents = inventory.agents;
     return React.useMemo((): SetupBlockItem | null => {
         if (!needed || !machineId) return null;

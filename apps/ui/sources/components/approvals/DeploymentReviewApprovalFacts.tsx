@@ -19,7 +19,7 @@ import { deploymentEnvironmentSubject } from '@/components/projects/deployments/
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useMachineListForServer, useServerScopedMachine } from '@/sync/store/hooks';
 import { ActionApprovalFieldsCard, type ApprovalFieldExtras, type ApprovalFieldsPresentation } from './ActionApprovalFieldsCard';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -248,16 +248,14 @@ function describeCreateFields(create: DeploymentPlatformCreateReviewV1): Approva
 // Roll back say it, through the one revision formatter.
 const revisionText = deploymentRevisionLabel;
 
-const selectSentenceName = (machine: Machine | null): string | null =>
-  machine ? getMachineSentenceName(machine) : null;
-
 /**
  * The Machine as the person knows it, read as a string so the page redraws on a rename and not on
  * every presence heartbeat of the Machine object. Null while this Home has no record of it: a raw id is never a name.
  */
 function useReviewMachineName(serverId: string | null, machineId: string | null): string | null {
-  const name = useServerScopedMachine(serverId, machineId ?? '', selectSentenceName);
-  return machineId ? name : null;
+  const names = useMachineListForServer(serverId ?? '', Boolean(serverId && machineId), true, 'name');
+  return useServerScopedMachine(serverId, serverId ? machineId : null,
+    machine => machine ? getMachineSentenceName(machine, undefined, names ?? []) : null);
 }
 
 type MachineNames = Readonly<Record<string, string>>;

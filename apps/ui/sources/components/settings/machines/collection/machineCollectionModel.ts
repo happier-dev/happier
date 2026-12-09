@@ -268,9 +268,9 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
             const rows = ownershipGroup.machines
                 .map((machine): MachineCollectionRow => {
                 const host = machine.metadata?.host?.trim() || null;
-                const name = getMachineDisplayName(machine) ?? machine.id;
+                const name = getMachineDisplayName(machine, group.machines) ?? machine.id;
                 const managedMachine = managedByMachineId.get(machine.id);
-                const managedPresence = projectMachineManagedPresence(machine, managedMachine);
+                const managedPresence = projectMachineManagedPresence(machine, managedMachine, name);
                 const fleetPresence = resolveMachineFleetPresence(group.accountScope, machine, nowMs);
                 const presence = describeMachineRuntimePresence(machine, nowMs, managedPresence, group.accountScope, fleetPresence.reachability);
                 // A daemon publication must not become part of this presentation row's equality.

@@ -87,7 +87,7 @@ const selectMachines = (() => {
   return (machines: readonly Machine[]): readonly MachineChoice[] => {
     const next = machines.map((machine) => ({
       id: machine.id,
-      label: getSettledMachineDisplayName(machine) ?? machine.id,
+      label: getSettledMachineDisplayName(machine, machines) ?? machine.id,
     }));
     if (
       next.length === previous.length &&

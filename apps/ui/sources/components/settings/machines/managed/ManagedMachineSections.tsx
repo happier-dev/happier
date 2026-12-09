@@ -33,6 +33,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/state/storage';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -125,9 +126,9 @@ type FullSectionProps = Omit<SectionProps, 'machine'> & Readonly<{ machine: Mana
 const PENDING_READ = Object.freeze({ kind: 'loading' } as const);
 
 /** The managing computer's name: `null` while reading it, `undefined` when the settled list has no name. */
-function controllerNameOrPending(controller: Parameters<typeof getMachineDisplayName>[0], list: readonly unknown[] | null | undefined): string | null | undefined {
+function controllerNameOrPending(controller: Parameters<typeof getMachineDisplayName>[0], list: Parameters<typeof getMachineDisplayName>[1] | null): string | null | undefined {
     if (controller ? isMachineDisplayHydrating(controller) : !list) return null;
-    return getMachineDisplayName(controller) ?? undefined;
+    return getMachineDisplayName(controller, list ?? []) ?? undefined;
 }
 
 function controllerRequired(name: string | null | undefined): string {
@@ -172,13 +173,16 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // sentences that would name it say "the computer that manages it", never "Loading…" or "Unknown".
     const controllerName = controllerNameOrPending(controller, controllerMachines);
     // The page's name for this resource: its enrolled Machine's, else what Create was given.
-    const machineName = readDisplayedMachineName(enrolledMachine) ?? machine.launch.name;
+    const machineName = readDisplayedMachineName(enrolledMachine, controllerMachines ?? []) ?? machine.launch.name;
     const credentialTargets = React.useMemo(() => managedCredentialReceiptTargets(machine.launch), [machine.launch]);
     const credentialPresentation = useQualifiedConnectedAccountTargetPresentations({
         binding: props.binding ?? null, targets: credentialTargets,
     });
     const reachabilityScope = props.binding?.isCurrent() ? props.binding.scope : null;
-    const controllerPresence = controller ? describeMachinePresenceLine(controller, presenceNowMs, undefined, reachabilityScope) : null;
+    const controllerPresence = controller ? describeMachinePresenceLine(controller, presenceNowMs,
+        projectMachineManagedPresence(controller, null, controllerName ?? null), reachabilityScope) : null;
+    const enrolledPresence = enrolledMachine ? describeMachinePresenceLine(enrolledMachine, presenceNowMs,
+        projectMachineManagedPresence(enrolledMachine, null, machineName), reachabilityScope) : null;
     const wakeAvailability = resolveManagedWakeAvailability(machine.controller, controller && controllerPresence
         ? { ...controller, online: controllerPresence.online } : undefined);
     const requiredController = machine.controller && controller?.installationId === machine.controller.installationId ? controller : null;
@@ -701,7 +705,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const allReceiptActions: NonNullable<ManagedReceiptModel['secondary']> = (canManage || creatorScoped) && bound && machine.archivedAt === undefined ? [
         ...(canManage && machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supportedIntents, enrolledMachine && reachabilityScope ? {
             machineId: enrolledMachine.id,
-            online: describeMachinePresenceLine(enrolledMachine, presenceNowMs, undefined, reachabilityScope).online,
+            online: enrolledPresence?.online ?? false,
         } : undefined) : []).map(intent => {
             return { label: t(`managedMachines.actions.${intent}`), testID: `managed-machine.${intent}`, tone: 'bordered' as const,
                 ...(intent === 'stop' ? { icon: <Icon name="stop" size={14} color={theme.colors.text.primary} /> } : {}),
@@ -765,7 +769,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
         ...(reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
             machineId: enrolledMachine.id, installationId: enrolledMachine.installationId,
-            online: describeMachinePresenceLine(enrolledMachine, presenceNowMs, undefined, reachabilityScope).online,
+            online: enrolledPresence?.online ?? false,
             serviceManaged: enrolledDaemonState.success && enrolledDaemonState.data.serviceManaged === true,
             activeAt: (enrolledActivity ?? readMachineActivity(enrolledMachine)).activeAt ?? undefined,
         } } : {}),
@@ -993,7 +997,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         {moveReview?.key === deleteReviewKey && canMove ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
             checkingId={moveCheckingId} onCheck={id => fireAndForget(checkMoveDestination(id), { tag: 'ManagedMachineSections.moveCheck' })}
             candidates={(controllerMachines ?? []).map(row => {
-                const presence = describeMachinePresenceLine(row, presenceNowMs, undefined, reachabilityScope);
+                const name = getMachineDisplayName(row, controllerMachines ?? []) ?? row.id;
+                const presence = describeMachinePresenceLine(row, presenceNowMs, projectMachineManagedPresence(row, null, name), reachabilityScope);
                 const current = machine.controller !== undefined && row.id === machine.controller.machineId
                     && row.installationId === machine.controller.installationId;
                 const destination = currentManagedMoveDestination(row, machine, reachabilityScope);
@@ -1002,7 +1007,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 const reachable = checked?.reachable === true;
                 const checkable = destination !== null && presence.online;
                 const failure = checked?.failure ? presentManagedReadFailure(checked.failure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
-                return { id: row.id, name: getMachineDisplayName(row) ?? row.id, icon: machineMark,
+                return { id: row.id, name, icon: machineMark,
                     technicalDetails: failure?.technicalDetails,
                     subtitle: failure?.reason ?? (checked && checkable ? t(reachable ? 'managedController.reachableAccount'
                         : 'managedController.unavailableAccount', { account: credentialNames }) : presence.label),
@@ -1174,8 +1179,9 @@ export function ManagedMachineNativeObservation(props: Readonly<{
  */
 export function managedMachineHeaderPresence(machine: ManagedMachineReadSnapshotV1,
     enrolledMachine?: Parameters<typeof projectMachineManagedPresence>[0] | null,
+    name?: string | null,
 ): MachineManagedPresence | null {
-    return machine.enrolledMachineId ? projectMachineManagedPresence(enrolledMachine ?? { id: machine.enrolledMachineId }, machine) : null;
+    return machine.enrolledMachineId ? projectMachineManagedPresence(enrolledMachine ?? { id: machine.enrolledMachineId }, machine, name) : null;
 }
 
 /**
@@ -1185,6 +1191,8 @@ export function managedMachineHeaderPresence(machine: ManagedMachineReadSnapshot
  */
 export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnapshotV1 | undefined, serverId: string): ManagedMachineHeaderIdentity | null {
     const enrolledMachine = useServerScopedMachine(serverId, machine?.enrolledMachineId ?? '');
+    const name = useServerScopedMachineLabel(serverId,
+        enrolledMachine?.managedInputRuntime?.state === 'starting' ? machine?.enrolledMachineId : null);
     const fullMachine = machine && !isManagedOpaquePresetMachineV1(machine) ? machine : undefined;
     const presentation = useManagedProvisionerPresentation({ serverId, controller: machine?.controller,
         provider: fullMachine?.launch.provider, schemaVersion: fullMachine?.launch.schemaVersion, purpose: 'picker' });
@@ -1193,7 +1201,7 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     const olderImage = useManagedMachineOlderPresetImage(fullMachine, serverId);
     if (!machine) return null;
     if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [],
-        presence: managedMachineHeaderPresence(machine, enrolledMachine) };
+        presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
     const provider = presentation.title;
     const presetName = fullMachine.reviewedFacts?.preset?.name;
     const meta: PageHeaderMetaFact[] = provider ? [{ key: 'managed-kind', text: presentation.kindTitle
@@ -1202,7 +1210,7 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
         description: presetName ? (olderImage ? t('managedMachines.detail.madeFromPresetOlderImage', { preset: presetName })
             : t('managedMachines.detail.madeFromPreset', { preset: presetName }))
             : provider ? t('managedMachines.detail.createdOn', { provider }) : null,
-        meta, presence: managedMachineHeaderPresence(machine, enrolledMachine) };
+        meta, presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
 }
 
 /** Whether this Machine's recorded image revision is older than the image its preset keeps now. */

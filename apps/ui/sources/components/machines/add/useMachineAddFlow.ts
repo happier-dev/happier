@@ -38,6 +38,7 @@ import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolv
 import { resolveSystemTaskStepLabel } from '@/components/systemTasks/resolveSystemTaskStepLabel';
 import type { SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
 import { resolveMachineAddInitialPath, type MachineAddPathId } from './machineAddPaths';
@@ -216,6 +217,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     const runner = draft.thisComputerTask?.runner ?? draft.sshTask?.runner ?? options.runner ?? getSystemTasksRunner();
     const paths = useMachineAddPaths(serverId, runner);
     const progress = useMachineAddProgress();
+    const arrivedName = useServerScopedMachineLabel(serverId, progress.machine?.id);
     const connectionPathVisible = options.connectionPathVisible !== false;
     const localDemand = connectionPathVisible && !draft.creating && draft.path === 'thisComputer';
     const sshDemand = connectionPathVisible && !draft.creating && draft.path === 'ssh';
@@ -368,7 +370,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
             }, target)];
         }),
     ) as Record<MachineAddCommandOs, string | null> : null, [chosen, commandTargets, homeTarget, draft.sshDraft, profile, noAvailableCommand]);
-    const arrived = progress.machine ? { machineId: progress.machine.id, name: getMachineDisplayName(progress.machine),
+    const arrived = progress.machine ? { machineId: progress.machine.id, name: arrivedName ?? getMachineDisplayName(progress.machine, []),
         facts: [formatOSPlatform(progress.machine.metadata?.platform), progress.machine.metadata?.arch].filter(Boolean).join(' · '),
         next: options.startedFrom === 'picker' ? 'picker' as const : options.startedFrom === 'machines' ? 'machine' as const : 'session' as const,
     } : null;

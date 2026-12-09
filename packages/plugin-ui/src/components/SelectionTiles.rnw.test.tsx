@@ -223,6 +223,102 @@ describe('SelectionTiles', () => {
     } finally { mount.unmount(); }
   });
 
+  it.each(['visual', 'card'] as const)('places 200 measured %s tiles without copying heights or probing untouched options', async (variant) => {
+    let viewport = { top: 0, bottom: 1 };
+    const listeners = new Set<() => void>();
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+      getLayoutRevision: () => 0, getWindow: () => viewport,
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      measureSpan: async () => ({ top: 0 }),
+    };
+    const open = vi.fn();
+    const options = Array.from({ length: 200 }, (_, index) => ({
+      id: `height-option-${index}`, title: `Theme ${index}`, preview: <Text>{`Preview ${index}`}</Text>,
+      ...(index === 199 ? { action: open } : {}),
+    }));
+    function Themes() {
+      const [value, setValue] = useState<string | null>('height-option-0');
+      return <PluginUiScrollActivityProvider tracker={tracker}>
+        <HappierSelectionTiles variant={variant} tileSizing="fill" scroll="page" maximumColumns={2} minimumTileWidth={230}
+          descriptionPlacement="below" accessibilityLabel="Themes" testIdPrefix="height" value={value} onChange={setValue} options={options}
+          colors={TILE_COLORS} renderText={({ text }) => <Text>{text}</Text>} renderGlyph={() => null} />
+      </PluginUiScrollActivityProvider>;
+    }
+    const mount = mountTiles(<Themes />);
+    const group = mount.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
+    const tile = (index: number) => mount.container.querySelector<HTMLElement>(`[data-testid="height:height-option-${index}"]`);
+    const layout = (node: HTMLElement, width: number, height: number) => {
+      const handler = Reflect.get(node, '__reactLayoutHandler');
+      if (typeof handler !== 'function') throw new Error('Expected a laid-out tile or picker');
+      handler({ nativeEvent: { layout: { x: 0, y: 0, width, height } } });
+    };
+    const measure = (node: HTMLElement, height: number) => layout(variant === 'visual' ? node : node.parentElement!, 390, height);
+    const scroll = (top: number, bottom = top + 400) => act(async () => {
+      viewport = { top, bottom };
+      listeners.forEach(listener => listener());
+    });
+    const spacer = () => Number.parseFloat([...group.children].reverse().find(node =>
+      node.getAttribute('aria-hidden') === 'true' && !(node.textContent ?? '').trim())?.getAttribute('style')?.match(/height: (\d+)px/)?.[1] ?? '0');
+    const measured = new Set<string>();
+    let measuring: string | null = null;
+    let copies = 0;
+    let untouched = 0;
+    const rawGet = Map.prototype.get;
+    const rawIterator = Map.prototype[Symbol.iterator];
+    const isHeightMap = (map: Map<unknown, unknown>) => {
+      const first: unknown = map.keys().next().value;
+      return typeof first === 'string' && first.startsWith('height-option-') && Number(rawGet.call(map, first)) >= 120;
+    };
+    const reads = vi.spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
+      if (measuring !== null && key !== measuring && typeof key === 'string' && key.startsWith('height-option-') && isHeightMap(this)) untouched++;
+      return rawGet.call(this, key);
+    });
+    const copying = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (this: Map<unknown, unknown>) {
+      if (measuring !== null && isHeightMap(this)) copies += this.size;
+      return rawIterator.call(this);
+    });
+    try {
+      await act(async () => { layout(group, 390, 400); });
+      act(() => measure(tile(0)!, 120));
+      const initialSpacer = spacer();
+      act(() => measure(tile(0)!, 180));
+      expect(spacer() - initialSpacer).toBe(199 * 60);
+      act(() => measure(tile(0)!, 120));
+      expect(spacer()).toBe(initialSpacer);
+      for (let offset = 0; measured.size < 200 && offset < 28_000; offset += 390) {
+        await scroll(offset);
+        for (const node of group.querySelectorAll<HTMLElement>('[data-testid^="height:height-option-"][role]')) {
+          const key = node.dataset.testid!.split(':')[1]!;
+          if (measured.has(key)) continue;
+          measured.add(key);
+          measuring = key;
+          act(() => measure(node, 120));
+          measuring = null;
+        }
+      }
+      expect(measured.size).toBe(200);
+      expect.soft(copies, 'copied tile heights on first scroll').toBe(0);
+      expect.soft(untouched, 'height probes for untouched options').toBe(0);
+      expect(tile(0)?.tabIndex).toBe(0);
+      expect(tile(199)?.textContent).toContain('Preview 199');
+      act(() => tile(199)?.click());
+      expect(open).toHaveBeenCalledOnce();
+      await act(async () => { tile(0)?.focus(); });
+      await pressKey(tile(0)!, 'End');
+      expect(document.activeElement).toBe(tile(198));
+      await pressKey(tile(198)!, 'Home');
+      await scroll(0, 1);
+      await act(async () => { layout(group, 700, 400); });
+      expect(tile(1)).not.toBeNull();
+      act(() => { measure(tile(0)!, 120); measure(tile(1)!, 160); });
+      const twoColumnSpacer = spacer();
+      act(() => measure(tile(1)!, 100));
+      expect(twoColumnSpacer - spacer()).toBe(99 * 40);
+      expect(document.activeElement).toBe(tile(0));
+    } finally { reads.mockRestore(); copying.mockRestore(); mount.unmount(); }
+  });
+
   it.each(['card', 'visual'] as const)('moves keyboard focus to a newly drawn distant %s choice', async (variant) => {
     const pageWindow = { top: 0, bottom: 400 };
     const tracker: PluginUiScrollActivityTracker = {
@@ -260,15 +356,21 @@ describe('SelectionTiles', () => {
       expect(document.activeElement).toBe(last);
       await pressKey(last, 'Home');
       expect(document.activeElement).toBe(first);
-      // A caller may settle its selection after the keyboard event has returned.
+      // Theme previews can leave the committed selection untouched until Keep.
       deferSelection = true;
       await pressKey(first, 'End');
-      expect(mount.container.querySelector('[data-testid="focus:c199"]')).toBeNull();
+      const preview = mount.container.querySelector<HTMLElement>('[data-testid="focus:c199"]');
+      expect(requested).toBe('c199');
+      expect(document.activeElement).toBe(preview);
+      expect(preview?.getAttribute('aria-checked')).toBe('false');
+      expect(first.tabIndex).toBe(0);
       await act(async () => { commitSelection(requested); });
-      expect(document.activeElement).toBe(mount.container.querySelector('[data-testid="focus:c199"]'));
+      expect(document.activeElement).toBe(preview);
       // An unrelated controlled value change is never an instruction to move focus.
       await act(async () => { commitSelection('c100'); });
-      expect(document.activeElement).not.toBe(mount.container.querySelector('[data-testid="focus:c100"]'));
+      expect(document.activeElement).toBe(preview);
+      await act(async () => { preview?.blur(); });
+      expect(mount.container.querySelector('[data-testid="focus:c199"]')).toBeNull();
     } finally { mount.unmount(); }
   });
 

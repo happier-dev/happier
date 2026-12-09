@@ -45,7 +45,7 @@ import {
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { t } from '@/text';
-import { getMachineDisplayName, lockedMachineName, resolveMachineDisplayNames, unnamedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineDisplayName, lockedMachineName, unnamedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -213,10 +213,8 @@ function presentCurrentTarget(
     const availability = resolveCandidateAvailability?.(candidate);
     const row = pickerRows.find((entry) => machineAdministrationTargetsEqual(entry.candidate.target, candidate.target));
     const homeRows = row ? pickerRows.filter((entry) => entry.serverId === row.serverId).map((entry) => entry.machine) : [];
-    // A lone row (a consumer reading only its selected Machine) has no peers to tell it apart, so it is named against
-    // its Home's Machine lists, exactly as the Machine list names it.
     const machineName = row && readMachineAdministrationCandidateName(candidate) !== null && candidate.availability !== 'locked'
-        ? homeRows.length > 1 ? resolveMachineDisplayNames(homeRows).get(row.machine.id) : getMachineDisplayName(row.machine)
+        ? getMachineDisplayName(row.machine, homeRows)
         : undefined;
     return {
         title: presentation?.title

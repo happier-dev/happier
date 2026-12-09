@@ -29,6 +29,7 @@ import type { SessionMachineReachability } from '@/sync/domains/machines/reachab
 import { readMachineActivity, subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { readMachineInventoryReplacement } from '@/sync/store/domains/machines';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 
 /**
  * What a pane header says about the machine a tab runs on ("~/happier on MacBook Pro", "MacBook Pro is
@@ -107,7 +108,9 @@ export function useMachinePresenceSummaries(
     }, [store, targetServerId, ids, hasMachine]);
     const readSnapshot = React.useMemo(() => createOrderedPresenceProjection(
         readMachines, cached.current, (machine, previous, nowMs, resolveScopeId): MachinePresenceSummary => {
-            const name = machine ? getMachineDisplayName(machine).trim() || null : null;
+            const inventory = machine && targetServerId
+                ? machineInventoryPresentation(store).home(store.getState(), targetServerId, 'name') : null;
+            const name = machine ? getMachineDisplayName(machine, inventory ?? []).trim() || null : null;
             const sentenceName = machine ? getMachineSentenceName(machine, name ?? undefined) : null;
             const homeDir = machine?.metadata?.homeDir?.trim() || null;
             const reachability = machine ? resolveMachineReachability(scope, machine, nowMs, resolveScopeId) : 'unknown';
@@ -124,7 +127,7 @@ export function useMachinePresenceSummaries(
                 && previous.nativeState === nativeState && previous.nativeReady === nativeReady && previous.presenceOnline === presenceOnline
                 ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
         },
-    ), [readMachines, scope]);
+    ), [readMachines, scope, store, targetServerId]);
     const publish = React.useCallback((nowMs: number, changed?: ChangedActivityRows<Machine>) =>
         cached.current = readSnapshot(nowMs, changed), [readSnapshot]);
     const targets = React.useMemo(() => [{ serverId: targetServerId, machineIds: ids }], [targetServerId, ids]);
