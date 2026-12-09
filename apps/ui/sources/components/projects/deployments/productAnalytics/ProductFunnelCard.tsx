@@ -677,11 +677,14 @@ function ProductFunnelEditor(
                 onPress={() => {
                   if (steps.length > 0) update(targetIndex, { event: eventName });
                 }}
-                style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
-                  styles.eventNameChip,
-                  selected ? styles.eventNameChipSelected : null,
-                  hovered ? styles.eventNameChipHover : null,
-                ]}
+                style={(state) => {
+                  const hovered = 'hovered' in state && Boolean(state.hovered);
+                  return [
+                    styles.eventNameChip,
+                    selected ? styles.eventNameChipSelected : null,
+                    hovered ? styles.eventNameChipHover : null,
+                  ];
+                }}
               >
                 <Text variant="micro" numberOfLines={1} style={styles.mono}>
                   {eventName}
