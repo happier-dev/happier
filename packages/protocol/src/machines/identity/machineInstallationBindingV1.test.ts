@@ -123,6 +123,25 @@ describe('Machine installation pairing candidate', () => {
             .toBe('machine-new-account');
     });
 
+    it('authenticates Restricted carrier support as part of the terminal candidate', async () => {
+        const tagged = tagMachineInstallationPairingCandidateV1({
+            candidate: {
+                v: 1,
+                ...await installation(3),
+                machineId: 'machine-new-account',
+                supportsRestrictedMachine: true,
+            },
+            pairingSecret,
+            terminalPublicKey,
+        });
+        expect(tagged.supportsRestrictedMachine).toBe(true);
+        const common = { pairingSecret, terminalPublicKey, homeId: 'srv_bindingFixture', accountId: 'account-other' };
+        expect(readVerifiedMachineInstallationPairingCandidateV1({ ...common, candidate: tagged }))
+            .toMatchObject({ machineId: 'machine-new-account' });
+        const { supportsRestrictedMachine: _removed, ...downgraded } = tagged;
+        expect(readVerifiedMachineInstallationPairingCandidateV1({ ...common, candidate: downgraded })).toBeNull();
+    });
+
     it('refuses a candidate the relaying Home altered or replayed into another pairing', async () => {
         const tagged = await candidate();
         const replacement = await installation(9);
