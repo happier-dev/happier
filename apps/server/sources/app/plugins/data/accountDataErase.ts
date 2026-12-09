@@ -1157,13 +1157,6 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             excludeAccountIds: [input.accountId],
             accountErasing: true,
         });
-        if (actor.kind === "home_administration") {
-            await recordHomeAdministrationEventInTx(tx, {
-                actor: { kind: "account", accountId: actor.actorAccountId },
-                target: { kind: "account", id: input.accountId },
-                detail: { action: "account.delete", summary: { outcome: "deleted" } },
-            });
-        }
         // This already-exclusively-admitted erasure is the sole resource-tail
         // exception: allocate queued invalidations before the Account and its
         // retained rows disappear through their existing FK cascades/SET NULL.
@@ -1182,6 +1175,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
             await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
+            await publicationTx.homeAdministrationEvent.deleteMany({ where: { OR: [
+                { actorAccountId: deletedAccountId },
+                { targetKind: "account", targetId: deletedAccountId },
+                ...(machines.length ? [{ targetKind: "machine", targetId: { in: machines.map(machine => machine.id) } }] : []),
+            ] } });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

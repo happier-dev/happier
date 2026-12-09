@@ -348,6 +348,17 @@ describe("plugin Account data erasure", () => {
         await createPlainAccount(accountId);
         await createPlainAccount(administratorId);
         await db.account.update({ where: { id: administratorId }, data: { homeRole: 'owner' } });
+        const machine = await db.machine.create({ data: { id: 'erased-account-machine', accountId, metadata: '{}' } });
+        await db.homeAdministrationEvent.createMany({ data: [
+            { actorKind: 'account', actorAccountId: accountId, action: 'account.role.set',
+                targetKind: 'account', targetId: administratorId, summary: { from: 'member', to: 'owner' } },
+            { actorKind: 'account', actorAccountId: administratorId, action: 'account.status.set',
+                targetKind: 'account', targetId: accountId, summary: { from: 'active', to: 'disabled' } },
+            { actorKind: 'managed_controller', action: 'machine.infrastructure_action',
+                targetKind: 'machine', targetId: machine.id, summary: { operation: 'create' } },
+            { actorKind: 'account', actorAccountId: administratorId, action: 'home.settings.set',
+                targetKind: 'setting', targetId: 'unrelated-setting', summary: { secret: true, key: 'unrelated-setting', from: 'unset', to: 'set' } },
+        ] });
         process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
         const subscriptions = [{ id: 'admin-plan', status: 'active', product_id: 'plan-product',
             recurring_interval: 'month', metadata: { reference_id: accountId } }];
@@ -373,9 +384,14 @@ describe("plugin Account data erasure", () => {
         await finishPendingAccountErasures();
         expect(revokeAttempts).toBe(2);
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        expect(await db.homeAdministrationEvent.count({ where: { OR: [
+            { actorAccountId: accountId },
+            { targetKind: 'account', targetId: accountId },
+            { targetKind: 'machine', targetId: machine.id },
+        ] } })).toBe(0);
         expect(await db.homeAdministrationEvent.count({ where: {
-            actorAccountId: administratorId, targetId: accountId, action: 'account.delete',
-        } })).toBeGreaterThanOrEqual(1);
+            actorAccountId: administratorId, targetKind: 'setting', targetId: 'unrelated-setting',
+        } })).toBe(1);
     });
 
     it.each([
