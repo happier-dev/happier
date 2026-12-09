@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -19,26 +19,34 @@ function runtime(managedInstall: AgentCliRuntimeDescriptor['managedInstall'], ma
 }
 
 describe('installAgentCliForTarget (an Agent CLI release for another platform, staged on this Machine)', () => {
-  it('picks the target architecture\'s conventional asset when the catalog declares no asset names', async () => {
+  it('updates a staged target when its stable release moves and reuses the same asset', async () => {
     const tools = await mkdtemp(join(tmpdir(), 'cli-target-')); roots.push(tools);
     const downloads: string[] = [];
-    const result = await installAgentCliForTarget({
+    let tag = 'v1.2.3';
+    const stage = () => installAgentCliForTarget({
       runtimeSpec: runtime({ kind: 'github_release_binary', githubRepo: 'example/omp', binaryName: 'omp' }),
       target: { platform: 'linux', arch: foreign },
       env: { ...process.env, HAPPIER_MANAGED_TOOLS_ROOT: tools, HAPPIER_HOME_DIR: tools },
       deps: {
         // GitHub is the boundary: both architectures are published.
-        fetchGitHubLatestRelease: async () => ({ assets: ['omp-linux-arm64', 'omp-linux-x64'].map(name => ({
-          name, browser_download_url: `https://example.test/${name}`, digest: `sha256:${'a'.repeat(64)}` })) }) as never,
+        fetchGitHubLatestRelease: async () => ({ tag_name: tag, assets: ['omp-linux-arm64', 'omp-linux-x64'].map(name => ({
+          name, browser_download_url: `https://example.test/${tag}/${name}`,
+          digest: `sha256:${(tag === 'v1.2.3' ? 'a' : 'b').repeat(64)}` })) }),
         downloadGitHubReleaseAsset: async params => { downloads.push(params.url); await writeFile(params.destinationPath, 'bin'); },
-        extractGitHubReleaseAsset: async params => { await mkdir(dirname(params.outputPath!), { recursive: true }); await writeFile(params.outputPath!, 'bin'); },
+        extractGitHubReleaseAsset: async params => { await mkdir(dirname(params.outputPath!), { recursive: true }); await writeFile(params.outputPath!, tag); },
       },
     });
-    expect(result.ok, result.ok ? undefined : result.errorMessage).toBe(true);
-    expect(downloads).toEqual([`https://example.test/omp-linux-${foreign}`]);
-    if (!result.ok) return;
-    expect(result.command.startsWith(join(tools, 'targets', `linux-${foreign}`, 'providers', 'fixture-rel'))).toBe(true);
-    expect(result.files).toEqual(['bin/omp']);
+    const first = await stage();
+    expect(first).toMatchObject({ ok: true, alreadyInstalled: false });
+    tag = 'v1.2.4';
+    const updated = await stage();
+    expect(updated).toMatchObject({ ok: true, alreadyInstalled: false });
+    expect(await stage()).toMatchObject({ ok: true, alreadyInstalled: true });
+    expect(downloads).toEqual(['v1.2.3', 'v1.2.4'].map(version => `https://example.test/${version}/omp-linux-${foreign}`));
+    if (!updated.ok) return;
+    expect(updated.command.startsWith(join(tools, 'targets', `linux-${foreign}`, 'providers', 'fixture-rel'))).toBe(true);
+    expect(updated.files).toEqual(['bin/omp']);
+    await expect(readFile(updated.command, 'utf8')).resolves.toBe('v1.2.4');
   });
 
   it('a CLI without a GitHub release cannot be staged for another platform (`no-recipe`)', async () => {

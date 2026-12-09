@@ -411,7 +411,7 @@ export async function installAgentCliForTarget(params: Readonly<{
     return { command, installDir, files };
   };
   const staged = release();
-  if (existsSync(staged.command)) return { ok: true, alreadyInstalled: true, ...staged };
+  if (managedInstall.releaseTag && existsSync(staged.command)) return { ok: true, alreadyInstalled: true, ...staged };
 
   const [{ createRuntimeInstallLifecycleContext, disposeRuntimeInstallLifecycleContext }, { installManagedBinaryAgentCli }] = await Promise.all([
     loadRuntimeInstallLifecycleContext(),
@@ -420,9 +420,10 @@ export async function installAgentCliForTarget(params: Readonly<{
   const lifecycleContext = await createRuntimeInstallLifecycleContext({
     runtimeSpec, plan: planned.plan, env, logDir: params.logDir, onProgress: params.onProgress });
   try {
-    await installManagedBinaryAgentCli({ runtimeSpec, managedInstall, platform: target.platform, target, env,
+    const alreadyInstalled = await installManagedBinaryAgentCli({ runtimeSpec, managedInstall, platform: target.platform, target, env, existingTarget: staged,
       logPath: lifecycleContext.logPath, deps: params.deps ?? {}, signal: params.signal,
       onProgress: lifecycleContext.onProgress, appendLogLine: lifecycleContext.appendLogLine });
+    return { ok: true, alreadyInstalled, ...release() };
   } catch (error) {
     params.signal?.throwIfAborted();
     const { buildRuntimeInstallFailureResult } = await loadRuntimeInstallFailureHandling();
@@ -430,7 +431,6 @@ export async function installAgentCliForTarget(params: Readonly<{
   } finally {
     await disposeRuntimeInstallLifecycleContext(lifecycleContext);
   }
-  return { ok: true, alreadyInstalled: false, ...release() };
 }
 
 export async function installAgentCli(params: Readonly<{

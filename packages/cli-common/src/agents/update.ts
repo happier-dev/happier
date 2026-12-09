@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import type { AgentCliInstallPlatform } from '@happier-dev/agents';
+import { resolveAgentSetupHostPlatform } from '@happier-dev/protocol/agents/setup';
 import type { fetchGitHubLatestRelease as FetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
 
 type ReleaseRuntimeGithubModule = typeof import('@happier-dev/release-runtime/github');
@@ -245,6 +246,16 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
     // Inventory refreshes need no network observation to rediscover that pin.
     if (params.installSource === 'managed' && source.releaseTag !== undefined) {
       return { latestVersion: extractVersion(source.releaseTag) };
+    }
+    const managedInstall = params.runtimeSpec.managedInstall;
+    if (params.installSource === 'managed' && managedInstall?.kind === 'github_release_binary') {
+      const platform = resolveAgentSetupHostPlatform(process.platform);
+      if (!platform || (process.arch !== 'x64' && process.arch !== 'arm64')) return { latestVersion: null };
+      const { resolveManagedBinaryAsset } = await import('./install/managedGitHubRelease.js');
+      const asset = await resolveManagedBinaryAsset({
+        managedInstall, platform, arch: process.arch, env, signal: params.signal, deps: params.deps ?? {},
+      });
+      return { latestVersion: extractVersion(asset?.releaseTag) };
     }
     const releaseRequest = {
       githubRepo: source.githubRepo,

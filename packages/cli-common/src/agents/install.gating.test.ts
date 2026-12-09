@@ -713,7 +713,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
 
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-install-github-binary-home-'));
     const logDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-install-github-binary-log-'));
-    const downloadCalls: Array<Readonly<{ url: string; destinationPath: string; digest?: string | null }>> = [];
+    const downloadCalls: Array<Readonly<{ url: string; destinationPath: string; digest?: unknown }>> = [];
     try {
       const platform = resolvePlatformFromNodePlatform(process.platform);
       expect(platform).not.toBeNull();
@@ -736,7 +736,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
               {
                 name: expectedAssetName,
                 browser_download_url: `https://example.test/${expectedAssetName}`,
-                digest: 'sha256:testdigest',
+                digest: `sha256:${'a'.repeat(64)}`,
               },
             ],
           }),
@@ -758,7 +758,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       expect(downloadCalls).toHaveLength(1);
       expect(downloadCalls[0]?.url).toBe(`https://example.test/${expectedAssetName}`);
       expect(downloadCalls[0]?.destinationPath).toContain(expectedAssetName);
-      expect(downloadCalls[0]?.digest).toBe('sha256:testdigest');
+      expect(downloadCalls[0]?.digest).toBe(`sha256:${'a'.repeat(64)}`);
       const installedPath = join(
         homeDir,
         'tools',
@@ -785,7 +785,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
 
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-install-codex-github-binary-home-'));
     const logDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-install-codex-github-binary-log-'));
-    const downloadCalls: Array<Readonly<{ url: string; destinationPath: string; digest?: string | null }>> = [];
+    const downloadCalls: Array<Readonly<{ url: string; destinationPath: string; digest?: unknown }>> = [];
     const extractCalls: Array<Readonly<{
       archiveName: string;
       outputPath: string;
@@ -813,7 +813,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
         skipIfInstalled: false,
         deps: {
           ...githubReleaseHttpFixture({
-            tag_name: 'rust-v0.139.0',
+            tag_name: 'rust-v0.175.0',
             assets: [
               {
                 name: expectedAssetName,
@@ -847,10 +847,10 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       if (!res.ok) return;
       expect(res.plan.installMode).toBe('github_release_binary');
       expect(downloadCalls).toHaveLength(1);
-      expect(downloadCalls[0]?.url).toBe(`https://github.com/openai/codex/releases/download/rust-v0.162.1/${expectedAssetName}`);
+      expect(downloadCalls[0]?.url).toBe(`https://example.test/${expectedAssetName}`);
       expect(downloadCalls[0]?.destinationPath).toContain(expectedAssetName);
       expect(downloadCalls[0]?.digest).toBe(`sha256:${'c'.repeat(64)}`);
-      expect(res.plan.managedInstall).toMatchObject({ releaseTag: 'rust-v0.162.1' });
+      expect(await readFile(res.logPath!, 'utf8')).toContain('# selected release: rust-v0.175.0');
       expect(extractCalls[0]?.archiveExtractionLimits?.maxFileBytes).toBeGreaterThanOrEqual(observedCodexWindowsExecutableBytes);
       expect(extractCalls).toHaveLength(1);
       const extractCall = extractCalls[0];
@@ -911,7 +911,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
         await chmod(managedCodexPath, 0o755);
       }
 
-      const installUpdate = () => installAgentCli({
+      const installUpdate = (tag: string) => installAgentCli({
         agentId: 'codex',
         platform,
         intent: 'update',
@@ -923,10 +923,10 @@ describe('installAgentCli vendor_recipe execution gating', () => {
         },
         deps: {
           ...githubReleaseHttpFixture({
-            tag_name: 'rust-v0.140.0',
+            tag_name: tag,
             assets: [{
               name: expectedAssetName,
-              browser_download_url: `https://example.test/${expectedAssetName}`,
+              browser_download_url: `https://example.test/${tag}/${expectedAssetName}`,
               digest: `sha256:${'d'.repeat(64)}`,
             }],
           }),
@@ -939,7 +939,9 @@ describe('installAgentCli vendor_recipe execution gating', () => {
           },
         },
       });
-      const updates = [await installUpdate(), await installUpdate(), await installUpdate()];
+      const tags = ['rust-v0.175.0', 'rust-v0.176.0', 'rust-v0.176.0'];
+      const updates = [];
+      for (const tag of tags) updates.push(await installUpdate(tag));
       const res = updates[0];
 
       expect(res.ok).toBe(true);
@@ -947,11 +949,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       expect(updates.every((update) => update.ok)).toBe(true);
       expect(res.alreadyInstalled).toBe(false);
       expect((await stat(join(homeDir, 'tools', 'providers', 'codex', 'active', 'bin', 'codex'))).isFile()).toBe(true);
-      expect(downloadCalls).toEqual([
-        `https://github.com/openai/codex/releases/download/rust-v0.162.1/${expectedAssetName}`,
-        `https://github.com/openai/codex/releases/download/rust-v0.162.1/${expectedAssetName}`,
-        `https://github.com/openai/codex/releases/download/rust-v0.162.1/${expectedAssetName}`,
-      ]);
+      expect(downloadCalls).toEqual(tags.map((tag) => `https://example.test/${tag}/${expectedAssetName}`));
     } finally {
       await rm(homeDir, { recursive: true, force: true });
       await rm(logDir, { recursive: true, force: true });

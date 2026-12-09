@@ -204,12 +204,29 @@ describe('fetchAgentCliLatestVersion', () => {
   });
 
   it('reads the managed GitHub release tag for a release-binary agent', async () => {
-    const fetchGitHubLatestRelease = vi.fn(async () => ({ tag_name: 'rust-v0.157.0' }));
+    const assetName = `codex-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}${process.platform === 'win32' ? '.exe' : ''}`;
+    const fetchGitHubLatestRelease = vi.fn(async () => ({
+      tag_name: 'rust-v0.157.0',
+      assets: [{ name: assetName, browser_download_url: 'https://example.test/asset', digest: 'sha256:' + 'a'.repeat(64) }],
+    }));
     await expect(fetchAgentCliLatestVersion({
       runtimeSpec: runtimeSpec({ managedInstall: { kind: 'github_release_binary', githubRepo: 'openai/codex', binaryName: 'codex' } }),
       installSource: 'managed',
       deps: { fetchGitHubLatestRelease },
     })).resolves.toEqual({ latestVersion: '0.157.0' });
+  });
+
+  it('does not advertise a stable GitHub tag without an installable asset for this Machine', async () => {
+    const fetchGitHubLatestRelease = async () => ({
+      tag_name: 'v1.2.4',
+      assets: [{ name: 'source.tar.gz', browser_download_url: 'https://example.test/source.tar.gz', digest: 'sha256:' + 'a'.repeat(64) }],
+    });
+    await expect(fetchAgentCliLatestVersion({
+      runtimeSpec: runtimeSpec({ managedInstall: { kind: 'github_release_binary', githubRepo: 'acme/fixture', binaryName: 'fixture' } }),
+      installSource: 'managed',
+      env: {},
+      deps: { fetchGitHubLatestRelease },
+    })).resolves.toEqual({ latestVersion: null });
   });
 
   it.each(['native', 'npm'] as const)('preserves vendor latest for a %s install when the managed installer is pinned', async (installSource) => {

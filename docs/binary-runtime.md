@@ -566,11 +566,15 @@ Before adding or changing an agent runtime, managed dependency, install, or upda
 
 Agent detection, install status, daemon validation, runtime spawning, and UI/managedDependencies must reuse the same source of truth. Agent CLIs should prefer user/system installs by default over Happier-managed installs unless an explicit setting says otherwise.
 
-Built-in Agent plugins declare the vendor's stable source. The managed installer
-resolves npm `latest` through managed pnpm and records the exact installed version
-in the promoted workspace. The release-age exclusion applies to the named vendor
-package. GitHub-backed installs resolve the latest stable release and verify the
-asset digest for the target OS and architecture.
+The managed Agent installer follows the vendor stable channel when it installs
+or updates a built-in runtime. Registry packages resolve the npm `latest`
+dist-tag through managed pnpm, which records the exact selected version in the
+promoted workspace. The release-age exclusion applies to the named vendor
+package. For a GitHub release, the installer selects and verifies the current
+stable asset for the target OS and architecture and records its tag and digest
+alongside the executable. Update inventory shares that asset selection. A
+cross-platform acquisition reuses an existing staging directory when it already
+contains the selected release, or refreshes it at the next acquisition.
 
 In 0.3 development, a GitHub-release Agent CLI (`github_release_binary`) can also be staged for another platform than this Machine's, for a Session target (container, VM) of another CPU architecture: `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) plans with the target platform, selects the asset for the target architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names), downloads and digest-verifies it through the same managed installer and promotion, and keeps it under `tools/targets/<platform>-<arch>/providers/<id>` (resolved by `resolveAgentCliManagedInstallRootForRuntime(..., { target })`; the host's own platform resolves to the ordinary root). A staged release is never this Machine's CLI; detection is the same managed command path. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
 
@@ -593,8 +597,8 @@ JavaScript runtime environment.
 
 In current 0.3 development, Codex's plugin manifest already allows 384 MiB per
 archive file and 512 MiB in total. The digest-verified Windows x64 `rust-v0.163.0`
-archive expands to 465,689,987 bytes, within that allowance; this does not change
-the plugin's separately qualified release pin. Shared extraction still accounts
+archive expands to 465,689,987 bytes, within that allowance. Restricted-session
+tool confinement has its own runtime qualification. Shared extraction still accounts
 for all members and retains its path, link, count, digest, and decompression
 protections. A total-size refusal is carried from the extractor through the
 installer and typed daemon job as `archive_expanded_byte_limit`. The existing
@@ -2496,8 +2500,8 @@ Codex's managed release recipe retains its native-file allowance and uses the pl
 beyond the installed executables and exceeds the former 384 MiB total. Digest verification, declared
 runtime-member publication and the shared path/compression/extraction guards remain enforced.
 
-In 0.3 development, the managed Codex Linux recipe also publishes the pinned
-release's `codex-resources/bwrap` with executable permissions. Codex resolves
+In 0.3 development, the managed Codex Linux recipe also publishes the selected
+stable release's `codex-resources/bwrap` with executable permissions. Codex resolves
 this bundled helper beside the package's `bin` directory when system bubblewrap
 is unavailable; Happier does not require installing a system package for this
 helper. Existing managed installs missing it need a forced reinstall through the

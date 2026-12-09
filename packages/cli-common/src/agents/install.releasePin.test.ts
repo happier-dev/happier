@@ -93,8 +93,12 @@ describe('managed GitHub release selection', () => {
       const installed = join(home, 'tools', 'providers', runtimeSpec.id, 'current', 'bin',
         process.platform === 'win32' ? `${binaryName}.exe` : binaryName);
       await expect(readFile(installed)).resolves.toEqual(pinned ? bodies.pinned : bodies.latest);
+      if (!result.ok || !result.logPath) throw new Error('Expected the install log');
+      await expect(readFile(result.logPath, 'utf8')).resolves.toContain(
+        `# selected release: ${pinned ? 'qualified-v1.2.3' : 'v1.2.4'}`,
+      );
       await expect(fetchAgentCliLatestVersion({ runtimeSpec, installSource: 'managed', deps }))
-        .resolves.toEqual({ latestVersion: pinned ? '1.2.3' : '1.2.4', heldVersion: null });
+        .resolves.toEqual({ latestVersion: pinned ? '1.2.3' : '1.2.4' });
       expect(requests).toEqual(pinned ? [
         '/acme/fixture-agent/releases/expanded_assets/qualified-v1.2.3',
         `/acme/fixture-agent/releases/download/qualified-v1.2.3/${assetName}`,
@@ -120,7 +124,7 @@ describe('managed GitHub release selection', () => {
         expect(failedUpdate).toMatchObject({ ok: false, errorCode: 'download-failed' });
         await expect(readFile(installed)).resolves.toEqual(bodies.pinned);
         await expect(fetchAgentCliLatestVersion({ runtimeSpec, installSource: 'managed', deps }))
-          .resolves.toEqual({ latestVersion: '1.2.3', heldVersion: null });
+          .resolves.toEqual({ latestVersion: '1.2.3' });
         expect(requests.slice(beforeUnavailable)).toEqual(['/acme/fixture-agent/releases/expanded_assets/qualified-v1.2.3']);
       }
     } finally {

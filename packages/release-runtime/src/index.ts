@@ -22,6 +22,7 @@ export {
 export { downloadVerifiedReleaseAssetBundle } from './verifiedDownload.js';
 export {
   fetchGitHubLatestRelease,
+  readGitHubReleaseAssets,
   fetchGitHubReleaseByTag,
   fetchFirstGitHubReleaseByTags,
   readGitHubReleaseHttpStatus,

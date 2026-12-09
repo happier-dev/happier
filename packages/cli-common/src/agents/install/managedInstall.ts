@@ -3,14 +3,13 @@ import { delimiter, dirname, join } from 'node:path';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 
 import type { AgentCliInstallPlatform, AgentCliManagedInstallSpec } from '@happier-dev/agents';
-import { fetchGitHubLatestRelease, fetchGitHubReleaseByTag } from '@happier-dev/release-runtime';
-import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
+import type { fetchGitHubLatestRelease, fetchGitHubReleaseByTag } from '@happier-dev/release-runtime';
 
 import { execFileWithDeadline, resolveWindowsCommandInvocation } from '../../process/index.js';
 
 import { createManagedToolScratchDir } from '../createManagedToolScratchDir.js';
 import { removeHappierTempDirAsync } from '../../tempDirs/createHappierTempDir.js';
-import { AgentCliDownloadError, downloadGitHubReleaseAsset } from '../downloadGitHubReleaseAsset.js';
+import { downloadGitHubReleaseAsset } from '../downloadGitHubReleaseAsset.js';
 import { extractGitHubReleaseAsset } from '../extractGitHubReleaseAsset.js';
 import {
   ensureManagedJavaScriptRuntimeCommand,
@@ -21,6 +20,7 @@ import { buildManagedPnpmEnvironment, ensureManagedPnpmCommand, readRawPnpmOverr
 import { promoteManagedCurrentInstall } from '../promoteManagedCurrentInstall.js';
 import { resolveManagedPackageBin } from '../managedPackageBin.js';
 import { AGENT_RUNTIME_NPM_STABLE_TAG } from '../releaseChannel.js';
+import { hasManagedGitHubRelease, recordManagedGitHubRelease, resolveManagedBinaryAsset } from './managedGitHubRelease.js';
 import { safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import type { AgentInstallProgressCallback } from '../installProgress.js';
 import {
@@ -51,16 +51,6 @@ export type AppendCommandLogFn = (
 ) => void;
 
 export type AppendLogLineFn = (logPath: string, line: string) => void;
-
-type GitHubReleaseAsset = Readonly<{
-  name: string;
-  browser_download_url: string;
-  digest?: string | null;
-}>;
-
-type GitHubReleasePayload = Readonly<{
-  assets?: unknown;
-}>;
 
 function resolveManagedAgentCommandPathInInstallDir(
   runtimeSpec: AgentCliRuntimeDescriptor,
@@ -262,161 +252,20 @@ export async function installManagedPackageAgentCli(params: Readonly<{
   }
 }
 
-async function resolveManagedBinaryAsset(params: Readonly<{
-  managedInstall: Extract<AgentCliManagedInstallSpec, { kind: 'github_release_binary' }>;
-  platform: AgentCliInstallPlatform;
-  arch: string;
-  deps: ManagedInstallDeps;
-  signal?: AbortSignal;
-  env: NodeJS.ProcessEnv;
-}>): Promise<Readonly<{ name: string; url: string; digest: string | null }>> {
-  let release: unknown;
-  try {
-    const releaseRequest = {
-      githubRepo: params.managedInstall.githubRepo,
-      userAgent: 'happier-cli',
-      githubToken: params.env.GITHUB_TOKEN,
-      signal: params.signal,
-    };
-    release = params.managedInstall.releaseTag === undefined
-      ? await (params.deps.fetchGitHubLatestRelease ?? fetchGitHubLatestRelease)(releaseRequest)
-      : await (params.deps.fetchGitHubReleaseByTag ?? fetchGitHubReleaseByTag)({
-        ...releaseRequest,
-        tag: params.managedInstall.releaseTag,
-        assetsOnly: true,
-      });
-  } catch (error) {
-    params.signal?.throwIfAborted();
-    throw new AgentCliDownloadError(error instanceof GitHubReleaseRateLimitError ? 'rate-limited' : 'download-failed',
-      error instanceof Error ? error.message : String(error), { cause: error });
-  }
-
-  const assets = normalizeGitHubReleaseAssets(release);
-  const declaredAssetName = params.managedInstall.assetNameByPlatform
-    ? params.managedInstall.assetNameByPlatform[params.platform][resolveManagedAssetArch(params.arch)]
-    : null;
-  const selected = (declaredAssetName
-    ? [declaredAssetName]
-    : preferredGitHubReleaseAssetNames(params.managedInstall.binaryName, params.platform, params.arch))
-    .map((name) => assets.find((asset) => asset.name === name))
-    .find(Boolean);
-  if (!selected) {
-    throw new Error(
-      `No ${params.managedInstall.binaryName} release asset found for ${params.platform}/${params.arch}`,
-    );
-  }
-  if (!selected.digest) {
-    throw new Error(`${selected.name} release asset is missing a required digest`);
-  }
-
-  return { name: selected.name, url: selected.browser_download_url, digest: selected.digest };
-}
-
-function resolveManagedAssetArch(arch: string): 'arm64' | 'x64' {
-  if (arch === 'arm64' || arch === 'x64') return arch;
-  throw new Error(`Unsupported managed GitHub release architecture: ${arch}`);
-}
-
-function normalizeGitHubReleaseAssets(release: unknown): GitHubReleaseAsset[] {
-  const parsed = (release && typeof release === 'object' ? release : {}) as GitHubReleasePayload;
-  const rawAssets = parsed.assets;
-  if (!Array.isArray(rawAssets)) return [];
-
-  const assets: GitHubReleaseAsset[] = [];
-  for (const entry of rawAssets) {
-    if (!entry || typeof entry !== 'object') continue;
-    const name = typeof (entry as { name?: unknown }).name === 'string'
-      ? (entry as { name: string }).name.trim()
-      : '';
-    const url = typeof (entry as { browser_download_url?: unknown }).browser_download_url === 'string'
-      ? (entry as { browser_download_url: string }).browser_download_url.trim()
-      : '';
-    const digest = typeof (entry as { digest?: unknown }).digest === 'string'
-      ? (entry as { digest: string }).digest.trim()
-      : null;
-    if (!name || !url) continue;
-    assets.push({ name, browser_download_url: url, digest });
-  }
-  return assets;
-}
-
-function preferredGitHubReleaseAssetNames(binaryName: string, platform: AgentCliInstallPlatform, arch: string): string[] {
-  if (platform === 'darwin' && arch === 'arm64') {
-    return [
-      `${binaryName}-darwin-arm64`,
-      `${binaryName}-darwin-arm64.tar.gz`,
-      `${binaryName}-darwin-arm64.tar.xz`,
-      `${binaryName}-darwin-arm64.zip`,
-      `${binaryName}-aarch64-apple-darwin.tar.gz`,
-      `${binaryName}-aarch64-apple-darwin.tar.xz`,
-      `${binaryName}-aarch64-apple-darwin.zip`,
-    ];
-  }
-  if (platform === 'darwin' && arch === 'x64') {
-    return [
-      `${binaryName}-darwin-x64`,
-      `${binaryName}-darwin-x64.tar.gz`,
-      `${binaryName}-darwin-x64.tar.xz`,
-      `${binaryName}-darwin-x64.zip`,
-      `${binaryName}-x86_64-apple-darwin.tar.gz`,
-      `${binaryName}-x86_64-apple-darwin.tar.xz`,
-      `${binaryName}-x86_64-apple-darwin.zip`,
-    ];
-  }
-  if (platform === 'linux' && arch === 'arm64') {
-    return [
-      `${binaryName}-linux-arm64`,
-      `${binaryName}-linux-arm64.tar.gz`,
-      `${binaryName}-linux-arm64.tar.xz`,
-      `${binaryName}-linux-arm64.zip`,
-      `${binaryName}-aarch64-unknown-linux-musl.tar.gz`,
-      `${binaryName}-aarch64-unknown-linux-musl.tar.xz`,
-      `${binaryName}-aarch64-unknown-linux-gnu.tar.gz`,
-      `${binaryName}-aarch64-unknown-linux-gnu.tar.xz`,
-    ];
-  }
-  if (platform === 'linux' && arch === 'x64') {
-    return [
-      `${binaryName}-linux-x64`,
-      `${binaryName}-linux-x64.tar.gz`,
-      `${binaryName}-linux-x64.tar.xz`,
-      `${binaryName}-linux-x64.zip`,
-      `${binaryName}-x86_64-unknown-linux-musl.tar.gz`,
-      `${binaryName}-x86_64-unknown-linux-musl.tar.xz`,
-      `${binaryName}-x86_64-unknown-linux-gnu.tar.gz`,
-      `${binaryName}-x86_64-unknown-linux-gnu.tar.xz`,
-    ];
-  }
-  if (platform === 'win32' && arch === 'arm64') {
-    return [
-      `${binaryName}-windows-arm64.exe`,
-      `${binaryName}-windows-arm64.zip`,
-      `${binaryName}-aarch64-pc-windows-msvc.exe.zip`,
-    ];
-  }
-  if (platform === 'win32' && arch === 'x64') {
-    return [
-      `${binaryName}-windows-x64.exe`,
-      `${binaryName}-windows-x64.zip`,
-      `${binaryName}-x86_64-pc-windows-msvc.exe.zip`,
-    ];
-  }
-  throw new Error(`Unsupported managed GitHub release platform: ${platform}/${arch}`);
-}
-
 export async function installManagedBinaryAgentCli(params: Readonly<{
   runtimeSpec: AgentCliRuntimeDescriptor;
   managedInstall: Extract<AgentCliManagedInstallSpec, { kind: 'github_release_binary' }>;
   platform: AgentCliInstallPlatform;
   /** Another platform's CPU architecture (a Session target): staged in its own root, never this Machine's CLI. */
   target?: AgentCliTargetPlatform;
+  existingTarget?: Readonly<{ command: string; installDir: string }>;
   env: NodeJS.ProcessEnv;
   logPath: string;
   deps: ManagedInstallDeps;
   signal?: AbortSignal;
   appendLogLine: AppendLogLineFn;
   onProgress?: AgentInstallProgressCallback;
-}>): Promise<void> {
+}>): Promise<boolean> {
   params.signal?.throwIfAborted();
   const platform = params.target?.platform ?? params.platform;
   const installRoot = await prepareManagedAgentInstallRoot(params.runtimeSpec, params.env, params.target);
@@ -428,6 +277,13 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
     env: params.env,
     signal: params.signal,
   });
+  if (!asset) {
+    throw new Error(`No ${params.managedInstall.binaryName} release asset found for ${platform}/${params.target?.arch ?? process.arch}`);
+  }
+  if (params.existingTarget
+    && existsSync(params.existingTarget.command)
+    && await hasManagedGitHubRelease(params.existingTarget.installDir, asset)) return true;
+
   const scratchDir = await createManagedToolScratchDir({
     installDir: installRoot,
     prefix: params.runtimeSpec.id,
@@ -443,6 +299,7 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
       url: asset.url,
       destinationPath: archivePath,
       digest: asset.digest,
+      requireDigest: true,
       userAgent: 'happier-cli',
       signal: params.signal,
       onProgress: params.onProgress,
@@ -471,7 +328,9 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
       }
     }
 
+    await recordManagedGitHubRelease(candidateDir, asset);
     params.appendLogLine(params.logPath, `# asset: ${asset.name}`);
+    if (asset.releaseTag) params.appendLogLine(params.logPath, `# selected release: ${asset.releaseTag}`);
     params.signal?.throwIfAborted();
     await promoteManagedCurrentInstall({
       installRoot,
@@ -481,6 +340,7 @@ export async function installManagedBinaryAgentCli(params: Readonly<{
       // Promotion is a filesystem operation of this Machine (versioned `active` links need a POSIX host).
       activateVersionedRelease: process.platform !== 'win32',
     });
+    return false;
   } finally {
     await removeHappierTempDirAsync(scratchDir);
   }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,32 @@ import { downloadGitHubReleaseAsset } from '../dist/agents/downloadGitHubRelease
 function sha256Hex(value) {
   return createHash('sha256').update(value).digest('hex');
 }
+
+test('downloadGitHubReleaseAsset rejects missing required and malformed supplied digests before download', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'happy-download-release-digest-'));
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests += 1;
+    res.end('release asset');
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const params = {
+      url: `http://127.0.0.1:${server.address().port}/asset.bin`,
+      destinationPath: join(tmp, 'asset.bin'),
+    };
+    const result = { errorCode: 'verification-failed' };
+    await assert.rejects(downloadGitHubReleaseAsset({ ...params, requireDigest: true }), result);
+    for (const digest of ['sha256:', ' ', 42]) {
+      await assert.rejects(downloadGitHubReleaseAsset({ ...params, digest }), result);
+    }
+    assert.equal(requests, 0);
+    await assert.rejects(stat(params.destinationPath), { code: 'ENOENT' });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
 
 test('downloadGitHubReleaseAsset downloads assets without relying on fetch', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-download-release-'));
