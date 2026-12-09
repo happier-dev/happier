@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { spawnBackgroundSync } from '../process/spawnBackgroundSync.js';
+import type { spawnBackgroundSync as SpawnBackgroundSync } from '../process/spawnBackgroundSync.js';
 import { rm, readFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, posix as posixPath } from 'node:path';
 
 import { PUBLIC_RELEASE_RING_IDS, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuildDefaultProfile } from '../happierCloud.js';
+import type { resolveBuildDefaultProfile as ResolveBuildDefaultProfile } from '../happierCloud.js';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 type OrganizationPolicyModule = typeof import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1');
@@ -18,72 +18,132 @@ function loadOrganizationPolicyModule(): Promise<OrganizationPolicyModule> {
     throw error;
   }));
 }
-import { parsePowerShellQuotedText } from '../service/discovery/_shared.js';
-
-import {
-  applyServicePlan,
-  buildServiceCommandEnv,
-  buildReadWindowsScheduledTaskStatusPowerShellCommand,
-  buildServiceDefinition,
-  parseWindowsScheduledTaskStatusPowerShellJson,
-  resolveServiceBackend,
-  planServiceAction,
-  type ServiceBackend,
-  type ServiceSpec,
-} from '../service/index.js';
-import {
-  checkRelayRuntimeHealth,
-  resolveRelayRuntimeDefaults,
-  type RelayRuntimeDefaults,
-} from '../firstPartyRuntime/relayRuntime.js';
-import {
-  installOrUpdateRelayRuntimeLocal,
-  shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot,
-  uninstallRelayRuntimePayloadLocal,
-  waitForRelayRuntimeStartupReceipt,
-} from '../firstPartyRuntime/relayRuntimeInstall.js';
-import {
-  isLocalRelayPortBindable,
-  resolveNonCollidingRelayPort,
-} from '../firstPartyRuntime/resolveNonCollidingRelayPort.js';
-import {
-  mergeSelfHostServerEnvText,
-  parseEnvText,
-  renderPrismaCompatibleSqliteDatabaseUrl,
-  resolveServerLightSqliteDatabaseUrlOptionsFromEnv,
-  resolveSelfHostSqliteAutoMigrateValue,
-  renderSelfHostServerEnvTextFromResolvedValues,
-  resolveConfiguredSelfHostBaseUrl,
-} from '../firstPartyRuntime/selfHostServerEnv.js';
-import {
-  createPersonalHomeRuntimeSpec,
-  parsePersonalHomeRuntimePurpose,
-  type ManagedRelayPurpose,
-} from '../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js';
-import { resolvePersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
+import type { ServiceBackend, ServiceSpec } from '../service/index.js';
+import type { RelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js';
+import type { ManagedRelayPurpose } from '../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js';
 import type { PersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
-import { withPersonalHomeOperationLock } from '../firstPartyRuntime/personalHome/lock.js';
-import { withPersonalHomeOperationAdmission } from '../firstPartyRuntime/personalHome/operationAdmission.js';
-import { hasMeaningfulPersonalHomeData } from '../firstPartyRuntime/personalHome/restore.js';
-import { assertPersonalHomeRelocationSourceAllowsActivation } from '../firstPartyRuntime/personalHome/relocationCoordinator.js';
-import { assertPersonalHomeRelocationDestinationAllowsActivation } from '../firstPartyRuntime/personalHome/relocationDestination.js';
-import { readEffectivePersonalHomeSignupPolicy } from '../firstPartyRuntime/personalHomeSignupPolicy.js';
-import { withFirstPartyPayloadMutationLock } from '../firstPartyRuntime/withFirstPartyPayloadMutationLock.js';
-import { createPersonalHomeRestorePointWithLease, openPersonalHomeRestorePointWithLease } from '../firstPartyRuntime/personalHome/restorePoint.js';
-import {
-  createPersonalHomeSqliteMaintenance,
-  finalizePersonalHomeSanitizedConfiguration,
-  inspectPersonalHomeSanitizedConfigurationStorage,
-  preparePersonalHomeSanitizedConfiguration,
-  recoverPersonalHomeSanitizedConfiguration,
-  readCanonicalPersonalHomeIdentity,
-  readPersonalHomeIdentityValueFromSqlite,
-  readPersonalHomeDataCountsFromSqlite,
-  readPersonalHomeSanitizedConfiguration,
-  validateCanonicalPersonalHomeLayout,
-} from '../firstPartyRuntime/personalHome/productionAdapters.js';
-
 import { buildRelayRuntimeHealthProbeCommand, RELAY_RUNTIME_HEALTH_OK_TOKEN } from './buildRelayRuntimeHealthProbeCommand.js';
+
+let spawnBackgroundSync!: typeof SpawnBackgroundSync;
+let DEFAULT_HAPPIER_CLOUD_SERVER_URL!: string;
+let resolveBuildDefaultProfile!: typeof ResolveBuildDefaultProfile;
+let parsePowerShellQuotedText!: typeof import('../service/discovery/_shared.js').parsePowerShellQuotedText;
+let applyServicePlan!: typeof import('../service/index.js').applyServicePlan;
+let buildServiceCommandEnv!: typeof import('../service/index.js').buildServiceCommandEnv;
+let buildReadWindowsScheduledTaskStatusPowerShellCommand!: typeof import('../service/index.js').buildReadWindowsScheduledTaskStatusPowerShellCommand;
+let buildServiceDefinition!: typeof import('../service/index.js').buildServiceDefinition;
+let parseWindowsScheduledTaskStatusPowerShellJson!: typeof import('../service/index.js').parseWindowsScheduledTaskStatusPowerShellJson;
+let resolveServiceBackend!: typeof import('../service/index.js').resolveServiceBackend;
+let planServiceAction!: typeof import('../service/index.js').planServiceAction;
+let checkRelayRuntimeHealth!: typeof import('../firstPartyRuntime/relayRuntime.js').checkRelayRuntimeHealth;
+let resolveRelayRuntimeDefaults!: typeof import('../firstPartyRuntime/relayRuntime.js').resolveRelayRuntimeDefaults;
+let installOrUpdateRelayRuntimeLocal!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').installOrUpdateRelayRuntimeLocal;
+let shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot;
+let uninstallRelayRuntimePayloadLocal!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').uninstallRelayRuntimePayloadLocal;
+let waitForRelayRuntimeStartupReceipt!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').waitForRelayRuntimeStartupReceipt;
+let isLocalRelayPortBindable!: typeof import('../firstPartyRuntime/resolveNonCollidingRelayPort.js').isLocalRelayPortBindable;
+let resolveNonCollidingRelayPort!: typeof import('../firstPartyRuntime/resolveNonCollidingRelayPort.js').resolveNonCollidingRelayPort;
+let mergeSelfHostServerEnvText!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').mergeSelfHostServerEnvText;
+let parseEnvText!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').parseEnvText;
+let renderPrismaCompatibleSqliteDatabaseUrl!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').renderPrismaCompatibleSqliteDatabaseUrl;
+let resolveServerLightSqliteDatabaseUrlOptionsFromEnv!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').resolveServerLightSqliteDatabaseUrlOptionsFromEnv;
+let resolveSelfHostSqliteAutoMigrateValue!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').resolveSelfHostSqliteAutoMigrateValue;
+let renderSelfHostServerEnvTextFromResolvedValues!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').renderSelfHostServerEnvTextFromResolvedValues;
+let resolveConfiguredSelfHostBaseUrl!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').resolveConfiguredSelfHostBaseUrl;
+let createPersonalHomeRuntimeSpec!: typeof import('../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js').createPersonalHomeRuntimeSpec;
+let parsePersonalHomeRuntimePurpose!: typeof import('../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js').parsePersonalHomeRuntimePurpose;
+let resolvePersonalHomeRuntimeLayout!: typeof import('../firstPartyRuntime/personalHome/layout.js').resolvePersonalHomeRuntimeLayout;
+let withPersonalHomeOperationLock!: typeof import('../firstPartyRuntime/personalHome/lock.js').withPersonalHomeOperationLock;
+let withPersonalHomeOperationAdmission!: typeof import('../firstPartyRuntime/personalHome/operationAdmission.js').withPersonalHomeOperationAdmission;
+let hasMeaningfulPersonalHomeData!: typeof import('../firstPartyRuntime/personalHome/restore.js').hasMeaningfulPersonalHomeData;
+let assertPersonalHomeRelocationSourceAllowsActivation!: typeof import('../firstPartyRuntime/personalHome/relocationCoordinator.js').assertPersonalHomeRelocationSourceAllowsActivation;
+let assertPersonalHomeRelocationDestinationAllowsActivation!: typeof import('../firstPartyRuntime/personalHome/relocationDestination.js').assertPersonalHomeRelocationDestinationAllowsActivation;
+let readEffectivePersonalHomeSignupPolicy!: typeof import('../firstPartyRuntime/personalHomeSignupPolicy.js').readEffectivePersonalHomeSignupPolicy;
+let withFirstPartyPayloadMutationLock!: typeof import('../firstPartyRuntime/withFirstPartyPayloadMutationLock.js').withFirstPartyPayloadMutationLock;
+let createPersonalHomeRestorePointWithLease!: typeof import('../firstPartyRuntime/personalHome/restorePoint.js').createPersonalHomeRestorePointWithLease;
+let openPersonalHomeRestorePointWithLease!: typeof import('../firstPartyRuntime/personalHome/restorePoint.js').openPersonalHomeRestorePointWithLease;
+let createPersonalHomeSqliteMaintenance!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').createPersonalHomeSqliteMaintenance;
+let finalizePersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').finalizePersonalHomeSanitizedConfiguration;
+let inspectPersonalHomeSanitizedConfigurationStorage!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').inspectPersonalHomeSanitizedConfigurationStorage;
+let preparePersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').preparePersonalHomeSanitizedConfiguration;
+let recoverPersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').recoverPersonalHomeSanitizedConfiguration;
+let readCanonicalPersonalHomeIdentity!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readCanonicalPersonalHomeIdentity;
+let readPersonalHomeIdentityValueFromSqlite!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeIdentityValueFromSqlite;
+let readPersonalHomeDataCountsFromSqlite!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeDataCountsFromSqlite;
+let readPersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeSanitizedConfiguration;
+let validateCanonicalPersonalHomeLayout!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').validateCanonicalPersonalHomeLayout;
+let parseJsonLinesBestEffort!: typeof import('../ssh/index.js').parseJsonLinesBestEffort;
+
+let relayHostEngineRuntimePromise: Promise<void> | undefined;
+function ensureRelayHostEngineRuntime(): Promise<void> {
+  return (relayHostEngineRuntimePromise ??= Promise.all([
+    import('../process/spawnBackgroundSync.js'),
+    import('../happierCloud.js'),
+    import('../service/discovery/_shared.js'),
+    import('../service/index.js'),
+    import('../firstPartyRuntime/relayRuntime.js'),
+    import('../firstPartyRuntime/relayRuntimeInstall.js'),
+    import('../firstPartyRuntime/resolveNonCollidingRelayPort.js'),
+    import('../firstPartyRuntime/selfHostServerEnv.js'),
+    import('../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js'),
+    import('../firstPartyRuntime/personalHome/layout.js'),
+    import('../firstPartyRuntime/personalHome/lock.js'),
+    import('../firstPartyRuntime/personalHome/operationAdmission.js'),
+    import('../firstPartyRuntime/personalHome/restore.js'),
+    import('../firstPartyRuntime/personalHome/relocationCoordinator.js'),
+    import('../firstPartyRuntime/personalHome/relocationDestination.js'),
+    import('../firstPartyRuntime/personalHomeSignupPolicy.js'),
+    import('../firstPartyRuntime/withFirstPartyPayloadMutationLock.js'),
+    import('../firstPartyRuntime/personalHome/restorePoint.js'),
+    import('../firstPartyRuntime/personalHome/productionAdapters.js'),
+    import('../ssh/index.js'),
+  ]).then(([
+    spawnMod, cloudMod, serviceSharedMod, serviceMod, relayRuntimeMod, relayInstallMod,
+    portMod, envMod, purposeMod, layoutMod, lockMod, admissionMod, restoreMod,
+    relocCoordMod, relocDestMod, signupPolicyMod, payloadLockMod, restorePointMod,
+    prodAdaptersMod, sshMod,
+  ]) => {
+    ({ spawnBackgroundSync } = spawnMod);
+    ({ DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuildDefaultProfile } = cloudMod);
+    ({ parsePowerShellQuotedText } = serviceSharedMod);
+    ({
+      applyServicePlan, buildServiceCommandEnv, buildReadWindowsScheduledTaskStatusPowerShellCommand,
+      buildServiceDefinition, parseWindowsScheduledTaskStatusPowerShellJson, resolveServiceBackend, planServiceAction,
+    } = serviceMod);
+    ({ checkRelayRuntimeHealth, resolveRelayRuntimeDefaults } = relayRuntimeMod);
+    ({
+      installOrUpdateRelayRuntimeLocal, shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot,
+      uninstallRelayRuntimePayloadLocal, waitForRelayRuntimeStartupReceipt,
+    } = relayInstallMod);
+    ({ isLocalRelayPortBindable, resolveNonCollidingRelayPort } = portMod);
+    ({
+      mergeSelfHostServerEnvText, parseEnvText, renderPrismaCompatibleSqliteDatabaseUrl,
+      resolveServerLightSqliteDatabaseUrlOptionsFromEnv, resolveSelfHostSqliteAutoMigrateValue,
+      renderSelfHostServerEnvTextFromResolvedValues, resolveConfiguredSelfHostBaseUrl,
+    } = envMod);
+    ({ createPersonalHomeRuntimeSpec, parsePersonalHomeRuntimePurpose } = purposeMod);
+    ({ resolvePersonalHomeRuntimeLayout } = layoutMod);
+    ({ withPersonalHomeOperationLock } = lockMod);
+    ({ withPersonalHomeOperationAdmission } = admissionMod);
+    ({ hasMeaningfulPersonalHomeData } = restoreMod);
+    ({ assertPersonalHomeRelocationSourceAllowsActivation } = relocCoordMod);
+    ({ assertPersonalHomeRelocationDestinationAllowsActivation } = relocDestMod);
+    ({ readEffectivePersonalHomeSignupPolicy } = signupPolicyMod);
+    ({ withFirstPartyPayloadMutationLock } = payloadLockMod);
+    ({ createPersonalHomeRestorePointWithLease, openPersonalHomeRestorePointWithLease } = restorePointMod);
+    ({
+      createPersonalHomeSqliteMaintenance, finalizePersonalHomeSanitizedConfiguration,
+      inspectPersonalHomeSanitizedConfigurationStorage, preparePersonalHomeSanitizedConfiguration,
+      recoverPersonalHomeSanitizedConfiguration, readCanonicalPersonalHomeIdentity,
+      readPersonalHomeIdentityValueFromSqlite, readPersonalHomeDataCountsFromSqlite,
+      readPersonalHomeSanitizedConfiguration, validateCanonicalPersonalHomeLayout,
+    } = prodAdaptersMod);
+    ({ parseJsonLinesBestEffort } = sshMod);
+  }).catch((error) => {
+    relayHostEngineRuntimePromise = undefined;
+    throw error;
+  }));
+}
 
 import type {
   RelayRuntimeStatusSnapshot,
@@ -98,7 +158,6 @@ function loadRemoteBootstrapCommandBuilder(): Promise<RemoteBootstrapCommandBuil
     throw error;
   }));
 }
-import { parseJsonLinesBestEffort } from '../ssh/index.js';
 
 export type RelayHostRemoteCommandResult = Readonly<{ status: number; stdout: string; stderr: string }>;
 
@@ -2351,6 +2410,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
 
   return {
     async readStatus(params) {
+      await ensureRelayHostEngineRuntime();
       const parsed = params;
       if (parsed.target.kind === 'ssh') {
         return await readRemoteStatus({ parsed, ssh: parsed.target.ssh });
@@ -2358,6 +2418,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       return await readLocalStatus(parsed);
     },
     async installOrUpdate(params) {
+      await ensureRelayHostEngineRuntime();
       const parsed = params;
       if (parsed.target.kind === 'ssh') {
         return await installRemote({ parsed, ssh: parsed.target.ssh });
@@ -2365,6 +2426,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       return await installLocal(parsed);
     },
     async control(params) {
+      await ensureRelayHostEngineRuntime();
       const parsed = params;
       if (!['start', 'stop', 'restart', 'uninstall', 'activate', 'quarantine'].includes(String(parsed.action))) {
         throw new Error(`Action '${String(parsed.action)}' is not supported by relay runtime control.`);

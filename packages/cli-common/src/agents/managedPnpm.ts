@@ -2,22 +2,14 @@ import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { chmod, lstat, mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
-
-import { withWorkspaceBundleLock } from '../../workspaceBundleLock.mjs';
 import { execFileWithDeadline, resolveExecutableCommand } from '../process/index.js';
-import { createManagedToolScratchDir } from './createManagedToolScratchDir.js';
-import { removeHappierTempDirAsync } from '../tempDirs/createHappierTempDir.js';
-import { resolveVendorInstallTimeoutMs } from './install/vendorRecipeInstall.js';
-import { downloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
-import { promoteManagedCurrentInstall } from './promoteManagedCurrentInstall.js';
-import { resolvePinnedPnpmReleaseAsset } from './pnpmRelease.js';
+import type { downloadGitHubReleaseAsset as DownloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
 import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 import { resolveManagedToolsRoot } from './managedToolsRoot.js';
 import type { AgentInstallProgressCallback } from './installProgress.js';
 
 type EnsureManagedPnpmDeps = Readonly<{
-  downloadGitHubReleaseAsset?: typeof downloadGitHubReleaseAsset;
+  downloadGitHubReleaseAsset?: typeof DownloadGitHubReleaseAsset;
 }>;
 
 function resolveManagedPnpmBinaryName(): string {
@@ -91,6 +83,7 @@ async function extractManagedPnpmArchive(params: Readonly<{
 }>): Promise<void> {
   const binDir = dirname(params.outputPath);
   await mkdir(binDir, { recursive: true });
+    const { extractArchivePayloadToDirectory } = await import('@happier-dev/release-runtime/archiveExtraction');
     await extractArchivePayloadToDirectory({
       archiveName: params.archiveName,
       archivePath: params.archivePath,
@@ -118,6 +111,21 @@ async function installManagedPnpm(
   signal?: AbortSignal,
   onProgress?: AgentInstallProgressCallback,
 ): Promise<string> {
+  const [
+    { withWorkspaceBundleLock },
+    { createManagedToolScratchDir },
+    { removeHappierTempDirAsync },
+    { promoteManagedCurrentInstall },
+    { resolvePinnedPnpmReleaseAsset },
+    downloadMod,
+  ] = await Promise.all([
+    import('../../workspaceBundleLock.mjs'),
+    import('./createManagedToolScratchDir.js'),
+    import('../tempDirs/createHappierTempDir.js'),
+    import('./promoteManagedCurrentInstall.js'),
+    import('./pnpmRelease.js'),
+    deps.downloadGitHubReleaseAsset ? Promise.resolve(null) : import('./downloadGitHubReleaseAsset.js'),
+  ]);
   let waitReported = false;
   return await withWorkspaceBundleLock(async () => {
     signal?.throwIfAborted();
@@ -125,7 +133,7 @@ async function installManagedPnpm(
     const managedPath = resolveExistingManagedOrOverridePnpmCommand(processEnv);
     if (managedPath) return managedPath;
 
-    const downloadAsset = deps.downloadGitHubReleaseAsset ?? downloadGitHubReleaseAsset;
+    const downloadAsset = deps.downloadGitHubReleaseAsset ?? downloadMod!.downloadGitHubReleaseAsset;
 
     const asset = resolvePinnedPnpmReleaseAsset();
     const scratchDir = await createManagedToolScratchDir({
@@ -258,6 +266,7 @@ export async function readManagedPnpmMinimumReleaseAgeMs(
   if (!pnpm) return null;
   const execFile = deps.execFile ?? execFileWithDeadline;
   const env = buildManagedPnpmEnvironment(processEnv);
+  const { resolveVendorInstallTimeoutMs } = await import('./install/vendorRecipeInstall.js');
   const timeout = resolveVendorInstallTimeoutMs(processEnv);
   const ask = async (args: ReadonlyArray<string>): Promise<string | null> => {
     try {

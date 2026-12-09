@@ -3,10 +3,34 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import type { AgentCliInstallPlatform } from '@happier-dev/agents';
-import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime';
+import type { fetchGitHubLatestRelease as FetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
 
-import { compareVersions } from '../update/index.js';
-import { readManagedPnpmMinimumReleaseAgeMs } from './managedPnpm.js';
+type ReleaseRuntimeGithubModule = typeof import('@happier-dev/release-runtime/github');
+let releaseRuntimeGithubPromise: Promise<ReleaseRuntimeGithubModule> | undefined;
+function loadReleaseRuntimeGithub(): Promise<ReleaseRuntimeGithubModule> {
+  return (releaseRuntimeGithubPromise ??= import('@happier-dev/release-runtime/github').catch((error) => {
+    releaseRuntimeGithubPromise = undefined;
+    throw error;
+  }));
+}
+
+type UpdateIndexModule = typeof import('../update/index.js');
+let updateIndexPromise: Promise<UpdateIndexModule> | undefined;
+function loadUpdateIndex(): Promise<UpdateIndexModule> {
+  return (updateIndexPromise ??= import('../update/index.js').catch((error) => {
+    updateIndexPromise = undefined;
+    throw error;
+  }));
+}
+
+type ManagedPnpmModule = typeof import('./managedPnpm.js');
+let managedPnpmPromise: Promise<ManagedPnpmModule> | undefined;
+function loadManagedPnpm(): Promise<ManagedPnpmModule> {
+  return (managedPnpmPromise ??= import('./managedPnpm.js').catch((error) => {
+    managedPnpmPromise = undefined;
+    throw error;
+  }));
+}
 
 import type { AgentCliResolutionSource, AgentCliRuntimeDescriptor } from './resolution.js';
 
@@ -221,6 +245,7 @@ function selectManagedPackageVersion(params: Readonly<{
   packument: unknown;
   minimumReleaseAgeMs: number;
   nowMs: number;
+  compareVersions: (left: string, right: string) => number;
 }>): AgentCliLatestVersionFacts {
   const packument = isRecord(params.packument) ? params.packument : {};
   const distTags = isRecord(packument['dist-tags']) ? packument['dist-tags'] : {};
@@ -238,8 +263,8 @@ function selectManagedPackageVersion(params: Readonly<{
   }
   const installable = Object.keys(times)
     .filter((version) => /^\d+\.\d+\.\d+$/.test(version))
-    .filter((version) => compareVersions(version, latest) < 0 && publishedAt(version) <= cutoff)
-    .sort(compareVersions)
+    .filter((version) => params.compareVersions(version, latest) < 0 && publishedAt(version) <= cutoff)
+    .sort(params.compareVersions)
     .at(-1) ?? null;
   return {
     latestVersion: installable,
@@ -262,7 +287,7 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
   now?: () => number;
   deps?: Readonly<{
     fetchImpl?: typeof fetch;
-    fetchGitHubLatestRelease?: typeof fetchGitHubLatestRelease;
+    fetchGitHubLatestRelease?: typeof FetchGitHubLatestRelease;
     readMinimumReleaseAgeMs?: (env: NodeJS.ProcessEnv) => Promise<number | null>;
   }>;
 }>): Promise<AgentCliLatestVersionFacts> {
@@ -283,7 +308,9 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
       githubToken: env.GITHUB_TOKEN,
       signal: params.signal,
     };
-    const release = await (params.deps?.fetchGitHubLatestRelease ?? fetchGitHubLatestRelease)(releaseRequest);
+    const fetchRelease = params.deps?.fetchGitHubLatestRelease
+      ?? (await loadReleaseRuntimeGithub()).fetchGitHubLatestRelease;
+    const release = await fetchRelease(releaseRequest);
     const tag = isRecord(release) ? release.tag_name : null;
     return { latestVersion: extractVersion(tag), heldVersion: null };
   }
@@ -298,12 +325,19 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
   };
 
   if (params.installSource === 'managed' && params.runtimeSpec.managedInstall?.kind === 'managed_package') {
-    const minimumReleaseAgeMs = await (params.deps?.readMinimumReleaseAgeMs ?? readManagedPnpmMinimumReleaseAgeMs)(env);
+    const readMinAge = params.deps?.readMinimumReleaseAgeMs
+      ?? (await loadManagedPnpm()).readManagedPnpmMinimumReleaseAgeMs;
+    const minimumReleaseAgeMs = await readMinAge(env);
     if (minimumReleaseAgeMs) {
+      const [{ compareVersions }, packument] = await Promise.all([
+        loadUpdateIndex(),
+        fetchJson(buildNpmPackageUrl(source.packageName)),
+      ]);
       return selectManagedPackageVersion({
-        packument: await fetchJson(buildNpmPackageUrl(source.packageName)),
+        packument,
         minimumReleaseAgeMs,
         nowMs: (params.now ?? Date.now)(),
+        compareVersions,
       });
     }
   }

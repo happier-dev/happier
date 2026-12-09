@@ -259,3 +259,153 @@ describe('W43-D cli-common cold-import barrel cost contracts', () => {
         expect(remoteBootstrapLoads).toBe(0);
     });
 });
+
+
+describe('W47-A cli-common agents & relayHost cold-import cost contracts', () => {
+    afterEach(() => {
+        vi.doUnmock('@happier-dev/release-runtime');
+        vi.doUnmock('@happier-dev/release-runtime/github');
+        vi.doUnmock('@happier-dev/release-runtime/archiveExtraction');
+        vi.doUnmock('./update/index.js');
+        vi.doUnmock('./agents/managedPnpm.js');
+        vi.doUnmock('./agents/pnpmRelease.js');
+        vi.doUnmock('./agents/install/vendorRecipeInstall.js');
+        vi.doUnmock('./agents/prepareForRuntime.js');
+        vi.doUnmock('./agents/installedJavaScriptTool.js');
+        vi.doUnmock('./service/index.js');
+        vi.doUnmock('./firstPartyRuntime/relayRuntimeInstall.js');
+        vi.doUnmock('./firstPartyRuntime/personalHome/productionAdapters.js');
+        vi.doUnmock('./firstPartyRuntime/personalHome/operations.js');
+        vi.doUnmock('./ssh/index.js');
+        vi.resetModules();
+    });
+
+    it('imports agents/update with 0 eager release-runtime, update/index, or managedPnpm loads', async () => {
+        let releaseRuntimeLoads = 0;
+        let releaseGithubLoads = 0;
+        let updateIndexLoads = 0;
+        let managedPnpmLoads = 0;
+
+        vi.resetModules();
+        vi.doMock('@happier-dev/release-runtime', () => {
+            releaseRuntimeLoads += 1;
+            throw new Error('Unexpected eager import of @happier-dev/release-runtime');
+        });
+        vi.doMock('@happier-dev/release-runtime/github', () => {
+            releaseGithubLoads += 1;
+            throw new Error('Unexpected eager import of @happier-dev/release-runtime/github');
+        });
+        vi.doMock('./update/index.js', () => {
+            updateIndexLoads += 1;
+            throw new Error('Unexpected eager import of update/index');
+        });
+        vi.doMock('./agents/managedPnpm.js', () => {
+            managedPnpmLoads += 1;
+            throw new Error('Unexpected eager import of agents/managedPnpm');
+        });
+
+        const updateMod = await import('./agents/update.js');
+        expect(typeof updateMod.classifyAgentCliInstall).toBe('function');
+        expect(typeof updateMod.fetchAgentCliLatestVersion).toBe('function');
+        expect(typeof updateMod.resolveAgentCliNpmPackageName).toBe('function');
+        expect(typeof updateMod.resolveAgentCliLatestVersionSource).toBe('function');
+        expect(releaseRuntimeLoads).toBe(0);
+        expect(releaseGithubLoads).toBe(0);
+        expect(updateIndexLoads).toBe(0);
+        expect(managedPnpmLoads).toBe(0);
+    });
+
+    it('imports agents barrel with 0 eager release-runtime, prepareForRuntime, installedJavaScriptTool, pnpmRelease, or vendorRecipeInstall loads', async () => {
+        let releaseRuntimeLoads = 0;
+        let prepareLoads = 0;
+        let jsToolLoads = 0;
+        let pnpmReleaseLoads = 0;
+        let vendorRecipeLoads = 0;
+
+        vi.resetModules();
+        vi.doMock('@happier-dev/release-runtime', () => {
+            releaseRuntimeLoads += 1;
+            throw new Error('Unexpected eager import of @happier-dev/release-runtime');
+        });
+        vi.doMock('./agents/prepareForRuntime.js', () => {
+            prepareLoads += 1;
+            throw new Error('Unexpected eager import of agents/prepareForRuntime');
+        });
+        vi.doMock('./agents/installedJavaScriptTool.js', () => {
+            jsToolLoads += 1;
+            throw new Error('Unexpected eager import of agents/installedJavaScriptTool');
+        });
+        vi.doMock('./agents/pnpmRelease.js', () => {
+            pnpmReleaseLoads += 1;
+            throw new Error('Unexpected eager import of agents/pnpmRelease');
+        });
+        vi.doMock('./agents/install/vendorRecipeInstall.js', () => {
+            vendorRecipeLoads += 1;
+            throw new Error('Unexpected eager import of agents/install/vendorRecipeInstall');
+        });
+
+        const agents = await import('./agents/index.js');
+        expect(typeof agents.prepareAgentCliForRuntime).toBe('function');
+        expect(typeof agents.resolveInstalledJavaScriptTool).toBe('function');
+        expect(typeof agents.ensureManagedPnpmCommand).toBe('function');
+        expect(typeof agents.fetchAgentCliLatestVersion).toBe('function');
+        expect(releaseRuntimeLoads).toBe(0);
+        expect(prepareLoads).toBe(0);
+        expect(jsToolLoads).toBe(0);
+        expect(pnpmReleaseLoads).toBe(0);
+        expect(vendorRecipeLoads).toBe(0);
+    });
+
+    it('imports relayHost barrel and constructs engine/local host with 0 eager service, relayRuntimeInstall, productionAdapters, operations, or ssh loads', async () => {
+        let serviceLoads = 0;
+        let relayInstallLoads = 0;
+        let prodAdaptersLoads = 0;
+        let operationsLoads = 0;
+        let sshLoads = 0;
+
+        vi.resetModules();
+        vi.doMock('./service/index.js', () => {
+            serviceLoads += 1;
+            throw new Error('Unexpected eager import of service/index');
+        });
+        vi.doMock('./firstPartyRuntime/relayRuntimeInstall.js', () => {
+            relayInstallLoads += 1;
+            throw new Error('Unexpected eager import of firstPartyRuntime/relayRuntimeInstall');
+        });
+        vi.doMock('./firstPartyRuntime/personalHome/productionAdapters.js', () => {
+            prodAdaptersLoads += 1;
+            throw new Error('Unexpected eager import of personalHome/productionAdapters');
+        });
+        vi.doMock('./firstPartyRuntime/personalHome/operations.js', () => {
+            operationsLoads += 1;
+            throw new Error('Unexpected eager import of personalHome/operations');
+        });
+        vi.doMock('./ssh/index.js', () => {
+            sshLoads += 1;
+            throw new Error('Unexpected eager import of ssh/index');
+        });
+
+        const relayHost = await import('./relayHost/index.js');
+        expect(new relayHost.PersonalHomeRuntimeClassificationRequiredError()).toBeInstanceOf(Error);
+        const engine = relayHost.createRelayHostEngine({
+            installRemoteComponent: async () => ({ binaryPath: '/bin/true', versionId: '0.0.0' }),
+            resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+            runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
+            copyLocalDirectoryToRemote: async () => undefined,
+        });
+        expect(typeof engine.readStatus).toBe('function');
+        expect(typeof engine.installOrUpdate).toBe('function');
+        expect(typeof engine.control).toBe('function');
+        const localHost = relayHost.createLocalPersonalHomeHost({
+            engine,
+            channel: 'stable',
+            mode: 'user',
+        });
+        expect(localHost.releaseRing).toBe('stable');
+        expect(serviceLoads).toBe(0);
+        expect(relayInstallLoads).toBe(0);
+        expect(prodAdaptersLoads).toBe(0);
+        expect(operationsLoads).toBe(0);
+        expect(sshLoads).toBe(0);
+    });
+});

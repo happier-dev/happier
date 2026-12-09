@@ -3,31 +3,53 @@ import { homedir } from 'node:os';
 
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-import {
-  checkRelayRuntimeHealth,
-  resolveRelayRuntimeDefaults,
-  type RelayRuntimeHealthResult,
-} from '../firstPartyRuntime/relayRuntime.js';
-import {
-  attestPersonalHomeRelocationDestinationWithServerCommand,
-  createCanonicalPersonalHomeOperations,
-  createCanonicalPersonalHomeRelocationDestinationOwner,
-  materializePersonalHomeRelocationEndpointWithServerCommand,
-  resolveCanonicalPersonalHomeRuntimeLayout,
-  resolvePersonalHomeServerBinaryPath,
-} from '../firstPartyRuntime/personalHome/productionAdapters.js';
-import { resolvePersonalHomeRuntimeArtifactPaths } from '../firstPartyRuntime/personalHome/layout.js';
-import {
-  readPersonalHomeStartupReadiness,
-  removePersonalHomeStartupReadiness,
-} from '../firstPartyRuntime/personalHome/readiness.js';
-import {
-  PersonalHomeOperationsError,
-  type PersonalHomeOperations,
-} from '../firstPartyRuntime/personalHome/operations.js';
+import type { RelayRuntimeHealthResult } from '../firstPartyRuntime/relayRuntime.js';
+import type { PersonalHomeOperations } from '../firstPartyRuntime/personalHome/operations.js';
 import type { PersonalHomeRelocationDestinationOwner } from '../firstPartyRuntime/personalHome/relocationDestination.js';
 import type { PersonalHomeMigrationProcessRunner } from '../firstPartyRuntime/personalHome/stagedMigrationFrontier.js';
-import { runCommandStreaming } from '../process/runCommandStreaming.js';
+
+let checkRelayRuntimeHealth!: typeof import('../firstPartyRuntime/relayRuntime.js').checkRelayRuntimeHealth;
+let resolveRelayRuntimeDefaults!: typeof import('../firstPartyRuntime/relayRuntime.js').resolveRelayRuntimeDefaults;
+let attestPersonalHomeRelocationDestinationWithServerCommand!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').attestPersonalHomeRelocationDestinationWithServerCommand;
+let createCanonicalPersonalHomeOperations!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').createCanonicalPersonalHomeOperations;
+let createCanonicalPersonalHomeRelocationDestinationOwner!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').createCanonicalPersonalHomeRelocationDestinationOwner;
+let materializePersonalHomeRelocationEndpointWithServerCommand!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').materializePersonalHomeRelocationEndpointWithServerCommand;
+let resolveCanonicalPersonalHomeRuntimeLayout!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').resolveCanonicalPersonalHomeRuntimeLayout;
+let resolvePersonalHomeServerBinaryPath!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').resolvePersonalHomeServerBinaryPath;
+let resolvePersonalHomeRuntimeArtifactPaths!: typeof import('../firstPartyRuntime/personalHome/layout.js').resolvePersonalHomeRuntimeArtifactPaths;
+let readPersonalHomeStartupReadiness!: typeof import('../firstPartyRuntime/personalHome/readiness.js').readPersonalHomeStartupReadiness;
+let removePersonalHomeStartupReadiness!: typeof import('../firstPartyRuntime/personalHome/readiness.js').removePersonalHomeStartupReadiness;
+let PersonalHomeOperationsError!: typeof import('../firstPartyRuntime/personalHome/operations.js').PersonalHomeOperationsError;
+let runCommandStreaming!: typeof import('../process/runCommandStreaming.js').runCommandStreaming;
+
+let localPersonalHomeHostRuntimePromise: Promise<void> | undefined;
+function ensureLocalPersonalHomeHostRuntime(): Promise<void> {
+  return (localPersonalHomeHostRuntimePromise ??= Promise.all([
+    import('../firstPartyRuntime/relayRuntime.js'),
+    import('../firstPartyRuntime/personalHome/productionAdapters.js'),
+    import('../firstPartyRuntime/personalHome/layout.js'),
+    import('../firstPartyRuntime/personalHome/readiness.js'),
+    import('../firstPartyRuntime/personalHome/operations.js'),
+    import('../process/runCommandStreaming.js'),
+  ]).then(([relayRuntimeMod, prodAdaptersMod, layoutMod, readinessMod, operationsMod, runCmdMod]) => {
+    ({ checkRelayRuntimeHealth, resolveRelayRuntimeDefaults } = relayRuntimeMod);
+    ({
+      attestPersonalHomeRelocationDestinationWithServerCommand,
+      createCanonicalPersonalHomeOperations,
+      createCanonicalPersonalHomeRelocationDestinationOwner,
+      materializePersonalHomeRelocationEndpointWithServerCommand,
+      resolveCanonicalPersonalHomeRuntimeLayout,
+      resolvePersonalHomeServerBinaryPath,
+    } = prodAdaptersMod);
+    ({ resolvePersonalHomeRuntimeArtifactPaths } = layoutMod);
+    ({ readPersonalHomeStartupReadiness, removePersonalHomeStartupReadiness } = readinessMod);
+    ({ PersonalHomeOperationsError } = operationsMod);
+    ({ runCommandStreaming } = runCmdMod);
+  }).catch((error) => {
+    localPersonalHomeHostRuntimePromise = undefined;
+    throw error;
+  }));
+}
 import type { PersonalHomeSystemTaskOperations } from '../systemTasks/kinds/relayRuntimeKinds.js';
 
 type RelayRuntimeKindsModule = typeof import('../systemTasks/kinds/relayRuntimeKinds.js');
@@ -109,6 +131,7 @@ async function fetchJson(params: Readonly<{ url: string; timeoutMs: number }>): 
 
 /** Live health probe against an engine-reported base URL, shared by every local host. */
 export async function probeLocalRelayRuntimeHealth(params: Readonly<{ baseUrl: string }>): Promise<RelayRuntimeHealthResult> {
+  await ensureLocalPersonalHomeHostRuntime();
   const url = new URL(params.baseUrl);
   const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
   return await checkRelayRuntimeHealth({
@@ -130,8 +153,10 @@ export function createLocalPersonalHomeHost(target: LocalPersonalHomeHostTarget)
   const homeDir = String(target.homeDir ?? '').trim() || homedir();
   const releaseRing = normalizePublicReleaseRingId(target.channel) || 'stable';
   const runtimeParams = { target: { kind: 'local' as const }, channel: target.channel, mode };
-  const defaults = resolveRelayRuntimeDefaults({ homeDir, mode, channel: releaseRing });
-  const serverBinary = resolvePersonalHomeServerBinaryPath(defaults.installRoot);
+  const resolveServerBinary = () => {
+    const defaults = resolveRelayRuntimeDefaults({ homeDir, mode, channel: releaseRing });
+    return resolvePersonalHomeServerBinaryPath(defaults.installRoot);
+  };
 
   const readPurpose = async () => {
     const purpose = (await engine.readStatus(runtimeParams)).purpose;
@@ -162,7 +187,9 @@ export function createLocalPersonalHomeHost(target: LocalPersonalHomeHostTarget)
     await runCommandStreaming({ cmd: command, args: [...args], env, context });
   };
 
-  const createOperations = async (): Promise<PersonalHomeOperations> => await createCanonicalPersonalHomeOperations({
+  const createOperations = async (): Promise<PersonalHomeOperations> => {
+    await ensureLocalPersonalHomeHostRuntime();
+    return await createCanonicalPersonalHomeOperations({
     homeDir,
     mode,
     channel: releaseRing,
@@ -188,6 +215,7 @@ export function createLocalPersonalHomeHost(target: LocalPersonalHomeHostTarget)
     attestActivatedHome,
     readHappierVersion: async () => (await engine.readStatus(runtimeParams)).version ?? 'unknown',
   });
+  };
 
   return Object.freeze({
     releaseRing,
@@ -199,7 +227,10 @@ export function createLocalPersonalHomeHost(target: LocalPersonalHomeHostTarget)
       ]);
       return createPersonalHomeSystemTaskOperations({ operations });
     },
-    createRelocationDestinationOwner: async () => await createCanonicalPersonalHomeRelocationDestinationOwner({
+    createRelocationDestinationOwner: async () => {
+      await ensureLocalPersonalHomeHostRuntime();
+      const serverBinary = resolveServerBinary();
+      return await createCanonicalPersonalHomeRelocationDestinationOwner({
       homeDir,
       mode,
       channel: releaseRing,
@@ -225,6 +256,7 @@ export function createLocalPersonalHomeHost(target: LocalPersonalHomeHostTarget)
           sourceDescriptorRevision,
         });
       },
-    }),
+    });
+    },
   });
 }

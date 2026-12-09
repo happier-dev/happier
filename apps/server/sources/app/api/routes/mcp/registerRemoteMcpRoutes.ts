@@ -101,10 +101,12 @@ interface RemoteMcpWireTool {
     }>;
 }
 
+const TOOLS_LIST_RESPONSE_SUFFIX_UTF8 = Buffer.from("}}", "utf8");
+
 interface RemoteMcpCatalog {
     readonly tools: readonly RemoteMcpToolEntry[];
     readonly wireTools: readonly RemoteMcpWireTool[];
-    readonly wireToolsJson: string;
+    readonly wireToolsUtf8Buffer: Buffer;
     readonly byToolName: ReadonlyMap<string, RemoteMcpToolEntry>;
 }
 
@@ -207,11 +209,11 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpCatalog {
             }),
         ),
     );
-    const wireToolsJson = JSON.stringify(wireTools);
+    const wireToolsUtf8Buffer = Buffer.from(JSON.stringify(wireTools), "utf8");
     cachedCatalog = Object.freeze({
         tools: Object.freeze(tools),
         wireTools,
-        wireToolsJson,
+        wireToolsUtf8Buffer,
         byToolName,
     });
     return cachedCatalog;
@@ -718,13 +720,22 @@ export function registerRemoteMcpRoutes(
 
             if (message.method === "tools/list") {
                 const catalog = getStandaloneRemoteMcpCatalog();
-                const rawPayload = `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":${catalog.wireToolsJson}}}`;
+                const prefixBuf = Buffer.from(
+                    `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":`,
+                    "utf8",
+                );
+                const body = Buffer.concat(
+                    [prefixBuf, catalog.wireToolsUtf8Buffer, TOOLS_LIST_RESPONSE_SUFFIX_UTF8],
+                    prefixBuf.byteLength
+                        + catalog.wireToolsUtf8Buffer.byteLength
+                        + TOOLS_LIST_RESPONSE_SUFFIX_UTF8.byteLength,
+                );
                 return reply
                     .code(200)
                     .header("cache-control", "no-store")
                     .header("mcp-protocol-version", fallbackVersion)
                     .header("content-type", "application/json; charset=utf-8")
-                    .send(rawPayload);
+                    .send(body);
             }
 
             if (message.method === "tools/call") {
