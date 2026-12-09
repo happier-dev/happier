@@ -44,6 +44,12 @@ const desktopStateSchema = z.object({ display: z.literal('primary'), capture_id:
   screenshot_width: z.number().check(z.int(), z.positive()), screenshot_height: z.number().check(z.int(), z.positive()),
   screen_width: z.number().check(z.int(), z.positive()), screen_height: z.number().check(z.int(), z.positive()),
   scale_factor: z.optional(finite.check(z.positive())), frame_scale: z.optional(finite.check(z.positive())) });
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const win32PermissionsSchema = z.object({ uia: z.boolean(), post_message: z.boolean() });
+const inputEvidenceSchema = z.array(z.object({ kind: z.enum(['value_readback', 'window_change']) }));
+const listWindowsResponseSchema = z.object({ windows: z.array(z.object({ pid: z.nullable(z.number().check(z.int(), z.positive())), window_id: z.number().check(z.int(), z.positive()), title: z.string(), app_name: z.optional(z.string()) })) });
+const clipboardReadResponseSchema = z.object({ supported: z.boolean(), text: z.nullable(z.string()) });
+const clipboardWriteResponseSchema = z.object({ supported: z.boolean(), written_type: z.literal('text') });
 
 /** The pinned native driver exposes one logical primary desktop, not a physical-monitor catalog. */
 export function resolveComputerDisplayId(displayId?: string, defaultDisplayId?: string): string | undefined {
@@ -57,7 +63,7 @@ function capturePng(result: NativeToolResult, width: number, height: number): Bu
   const image = result.content?.find(part => part.type === 'image' && part.mimeType === 'image/png');
   if (!image?.data) throw new ComputerDriverError('capture_unavailable');
   const png = Buffer.from(image.data, 'base64');
-  if (png.length < 24 || !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)
     || png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height) throw new ComputerDriverError('driver_result_invalid');
   return png;
 }
@@ -106,7 +112,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     const grant = (value: unknown) => value === true ? 'granted' as const : value === false ? 'denied' as const : 'unknown' as const;
     if (result.isError) return { capture: 'unknown', input: 'unknown' };
     if (process.platform === 'win32') {
-      const permissions = z.object({ uia: z.boolean(), post_message: z.boolean() }).safeParse(result.structuredContent);
+      const permissions = win32PermissionsSchema.safeParse(result.structuredContent);
       // Windows has no separate capture permission prompt. Elevation is not
       // required for ordinary desktop use; UIPI/native failures still refuse.
       return permissions.success ? { capture: 'granted', input: grant(permissions.data.post_message) }
@@ -301,7 +307,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       }
       const effect = result.structuredContent?.effect;
       if (effect === 'confirmed' && calls.length === 1) {
-        const evidence = z.array(z.object({ kind: z.enum(['value_readback', 'window_change']) })).safeParse(result.structuredContent?.evidence);
+        const evidence = inputEvidenceSchema.safeParse(result.structuredContent?.evidence);
         if (evidence.success && evidence.data[0]) return { status: 'verified', property: evidence.data[0].kind };
       }
       if (effect === 'confirmed' && calls.length > 1) return { status: 'dispatched' };
@@ -332,7 +338,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       if (closing || native.unavailable()) throw new ComputerDriverError('driver_unavailable');
       const result = await native.call('list_windows', { on_screen_only: true });
       if (result.isError) throw new ComputerDriverError(nativeRefusalCode(result));
-      const windows = z.object({ windows: z.array(z.object({ pid: z.nullable(z.number().check(z.int(), z.positive())), window_id: z.number().check(z.int(), z.positive()), title: z.string(), app_name: z.optional(z.string()) })) }).safeParse(result.structuredContent);
+      const windows = listWindowsResponseSchema.safeParse(result.structuredContent);
       if (!windows.success) throw new ComputerDriverError('driver_result_invalid');
       const targets: ComputerTargetsListResponseV1['targets'] = windows.data.windows.flatMap(window => window.pid === null ? [] : [{
         target: { kind: 'window' as const, displayId: params.displayId, pid: window.pid, windowId: window.window_id }, title: window.title,
@@ -376,12 +382,12 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
             operation.kind === 'read' ? { include_text: true } : { text: operation.text });
           if (result.isError) return { ok: false, code: nativeRefusalCode(result) };
           if (operation.kind === 'read') {
-            const parsed = z.object({ supported: z.boolean(), text: z.nullable(z.string()) }).safeParse(result.structuredContent);
+            const parsed = clipboardReadResponseSchema.safeParse(result.structuredContent);
             if (!parsed.success) return { ok: false, code: 'driver_result_invalid' };
             if (!parsed.data.supported) return { ok: false, code: 'clipboard_not_supported' };
             return parsed.data.text === null ? { ok: false, code: 'clipboard_text_unavailable' } : { ok: true, text: parsed.data.text };
           }
-          const parsed = z.object({ supported: z.boolean(), written_type: z.literal('text') }).safeParse(result.structuredContent);
+          const parsed = clipboardWriteResponseSchema.safeParse(result.structuredContent);
           return !parsed.success ? { ok: false, code: 'driver_result_invalid' }
             : parsed.data.supported ? { ok: true } : { ok: false, code: 'clipboard_not_supported' };
         } catch (error) {

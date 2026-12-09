@@ -74,7 +74,7 @@ import {
   resolveExecutionRunRuntimeBackendTarget,
   supportsExecutionRunNativeFunctionTools,
 } from './backendTargets';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { evaluateOrganizationPolicyLaunchCeiling } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';

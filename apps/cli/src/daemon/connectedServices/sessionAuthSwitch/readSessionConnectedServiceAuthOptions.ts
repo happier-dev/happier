@@ -1,6 +1,6 @@
 import type { SessionConnectedServiceAuthSwitchOptionsResult } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';

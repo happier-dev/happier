@@ -3,7 +3,8 @@ import { join } from 'node:path';
 
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { PluginError, type LocalInferenceRequest, type LocalInferenceService } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { LocalInferenceRequest, LocalInferenceService } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 import { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';

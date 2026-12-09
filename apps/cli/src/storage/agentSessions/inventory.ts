@@ -1,5 +1,5 @@
 import type { ExternalSessionsSource } from '@happier-dev/protocol';
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type {
     LocalHistorySessionsListInputV1, LocalHistorySourceV1,

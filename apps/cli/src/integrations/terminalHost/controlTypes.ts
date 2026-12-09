@@ -1,4 +1,4 @@
-import { TERMINAL_SHIFT_TAB_SEQUENCE } from '@happier-dev/agents';
+import { TERMINAL_SHIFT_TAB_SEQUENCE } from '@happier-dev/agents/runtime/terminal/control';
 import type { TerminalSpecialKey } from '@happier-dev/agents';
 
 export { TERMINAL_SHIFT_TAB_SEQUENCE, TERMINAL_SPECIAL_KEYS } from '@happier-dev/agents';

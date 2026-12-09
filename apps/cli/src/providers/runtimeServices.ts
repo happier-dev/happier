@@ -3,7 +3,7 @@ import type { DaemonProviderBindingStatusRequestV1, DaemonProviderModelLoadRespo
 import { DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type {
   ProviderBindingStatusRequest,

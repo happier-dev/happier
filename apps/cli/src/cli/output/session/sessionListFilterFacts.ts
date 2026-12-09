@@ -12,7 +12,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { SessionOrganizationPlacementV1 } from '@happier-dev/protocol';
-import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 type PreparedSessionListFilterFacts = Readonly<{ workspaceRefs?: readonly WorkspaceRefV1[]; tagIds?: readonly string[]; folderId?: string | null }>;

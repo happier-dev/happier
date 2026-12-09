@@ -1,4 +1,4 @@
-import { buildLocalVoiceAgentSystemPrompt } from '@happier-dev/agents';
+import { buildLocalVoiceAgentSystemPrompt } from '@happier-dev/agents/voice';
 import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import type { PromptBlockV1 } from '@happier-dev/protocol';
 

@@ -2,13 +2,8 @@ import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/exec
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { projectDeploymentException } from '../deploymentFailure';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import {
-  PROJECT_READINESS_FACT_OWNERS_V1,
-  type ActionExecutorContext, type ActionExecuteFailure, type DeploymentBackupInventoryInputV1,
-  type DeploymentBackupRecordedHealthV1,
-  type ProjectReadinessEnvironmentSelectionV1, type ProjectReadinessFactKindV1, type ProjectReadinessFactOutcomeV1,
-  type ProjectReadinessFactV1, type ProjectReadinessReadInputV1,
-} from '@happier-dev/protocol';
+import { PROJECT_READINESS_FACT_OWNERS_V1 } from '@happier-dev/protocol/projects/readinessV1';
+import type { ActionExecutorContext, ActionExecuteFailure, DeploymentBackupInventoryInputV1, DeploymentBackupRecordedHealthV1, ProjectReadinessEnvironmentSelectionV1, ProjectReadinessFactKindV1, ProjectReadinessFactOutcomeV1, ProjectReadinessFactV1, ProjectReadinessReadInputV1 } from '@happier-dev/protocol';
 import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentBackupV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 

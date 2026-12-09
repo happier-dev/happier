@@ -1,5 +1,5 @@
 import { resolveCanonicalAbsolutePath } from '@happier-dev/cli-common/path';
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { ExternalSessionAgentIdSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 
 import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
@@ -57,6 +57,7 @@ export async function discoverLocalHistorySources(
         }));
         const agents = capabilities.flatMap(agent => agent ? [agent] : []);
         if (agents.length === 0) return [];
+        const agentsById = new Map(agents.map(agent => [agent.id, agent] as const));
         const configuredSettings = await readConfiguredExternalSessionSettings({ agents, registry: lease.registry, signal });
         const credentials = await input.readCredentials();
         const account = credentials && configuredExternalSessionSourcesUseConnectedProfiles(agents)
@@ -69,37 +70,42 @@ export async function discoverLocalHistorySources(
         const configured = materializeConfiguredExternalSessionSourceCandidates({
             agents, account, configuredSettings, activeServerId: input.serverId,
         });
-        const admitted = new Map<string, LocalHistorySource>();
-        for (const candidate of configured) {
+        const validated = await Promise.all(configured.map(async candidate => {
             signal?.throwIfAborted();
-            if (candidate.refusal) continue;
-            const agent = agents.find(agent => agent.id === candidate.agentId);
+            if (candidate.refusal) return null;
+            const agent = agentsById.get(candidate.agentId);
             const agentId = ExternalSessionAgentIdSchema.safeParse(candidate.agentId);
             const configuredSource = ExternalSessionsSourceSchema.safeParse(candidate.source);
-            if (!agent || !agentId.success || !configuredSource.success) continue;
-            let admission;
+            if (!agent || !agentId.success || !configuredSource.success) return null;
             try {
-                admission = await validateExternalMachineSource({
+                const admission = await validateExternalMachineSource({
                     agentId: agentId.data,
                     source: configuredSource.data,
                     env: process.env,
                 });
+                if (!admission.ok) return null;
+                return { agent, agentId: agentId.data, admission };
             } catch (error) {
-                if (error instanceof ExternalSessionProviderFailureError) continue;
+                if (error instanceof ExternalSessionProviderFailureError) return null;
                 throw error;
             }
-            if (!admission.ok) continue;
+        }));
+        signal?.throwIfAborted();
+        const admitted = new Map<string, LocalHistorySource>();
+        for (const entry of validated) {
+            if (!entry) continue;
+            const { agent, agentId, admission } = entry;
             const { source, sourceKeyOwner, providerOps } = admission;
             const history = providerOps.localHistory;
             const listCandidates = providerOps.listCandidates;
             if (!history || !listCandidates) continue;
-            const key = { agentId: agentId.data, sourceKey: sourceKeyOwner.sourceKey };
+            const key = { agentId, sourceKey: sourceKeyOwner.sourceKey };
             const title = agent.richDefinition?.definition.title;
             const label = (typeof title === 'string' ? title : title?.fallback) || agent.id;
             admitted.set(localHistorySourceKey(key), {
                 key, label, storage: history.storage,
                 externalSource: source,
-                ...(credentials && { annotation: { credentials, machineId: input.machineId, agentId: agentId.data, source, sourceKeyOwner } }),
+                ...(credentials && { annotation: { credentials, machineId: input.machineId, agentId, source, sourceKeyOwner } }),
                 ...(history.resolveRoots && {
                     async resolveRoots(signal) { return (await history.resolveRoots!({ source, signal })).roots; },
                 }),

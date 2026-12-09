@@ -1,15 +1,7 @@
 import { basename } from 'node:path';
 
-import {
-  resolveTerminalPromptWriteTimeoutMs,
-  type TerminalHostHandle,
-  type TerminalHostLivenessV1,
-  type TerminalInjectionDuplicateRisk,
-  type TerminalInjectionFailurePhase,
-  type TerminalInputInjectionResult,
-  type TerminalInputState,
-  type TerminalPromptInput,
-} from '@happier-dev/agents';
+import { resolveTerminalPromptWriteTimeoutMs } from '@happier-dev/agents/runtime/terminal/promptWriteTimeout';
+import type { TerminalHostHandle, TerminalHostLivenessV1, TerminalInjectionDuplicateRisk, TerminalInjectionFailurePhase, TerminalInputInjectionResult, TerminalInputState, TerminalPromptInput } from '@happier-dev/agents';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import type { TerminalPromptSubmitVerificationPolicy } from '../terminalHost/promptSubmitVerification';
 import { submitTerminalPromptImages } from '../terminalHost/promptImageStaging';

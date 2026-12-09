@@ -12,6 +12,8 @@ import { invalidOperation, type FilesystemEffectConfiguration } from './filesyst
 import { authorizeFilesystemPathWithinRoot } from './accessPolicy/filesystemPathAuthorization';
 
 const text = z.string().check(z.minLength(1));
+const openExportRequestSchema = z.strictObject({ rootPath: text, path: text, operationId: text });
+const applyPayloadsSchema = z.array(z.strictObject({ transferId: text, uploadId: text }));
 const destinationSchema = z.strictObject({ operationId: text, rootPath: text, path: text,
   overwrite: z.boolean(), recursive: z.boolean(), expectation: WorkspaceSyncEntryExpectationV1Schema });
 type Destination = z.infer<typeof destinationSchema>;
@@ -29,7 +31,7 @@ export function createFilesystemEffectEntryOwner(configuration: FilesystemEffect
   const assertCurrentAuthority = async () => { signal?.throwIfAborted(); };
   return {
     async openExport(raw: unknown) {
-      const request = z.strictObject({ rootPath: text, path: text, operationId: text }).parse(raw);
+      const request = openExportRequestSchema.parse(raw);
       const admitted = authorizeFilesystemPathWithinRoot({ targetPath: request.path, rootPath: request.rootPath,
         defaultDirectory: configuration.workingDirectory, accessPolicy: configuration.accessPolicy,
         additionalAllowedDirs: configuration.additionalAllowedReadDirs });
@@ -85,7 +87,7 @@ export function createFilesystemEffectEntryOwner(configuration: FilesystemEffect
       const stage = stages.get(stageId);
       if (!stage?.input) throw invalidOperation();
       const input = stage.input;
-      const payloads = z.array(z.strictObject({ transferId: text, uploadId: text })).parse(raw);
+      const payloads = applyPayloadsSchema.parse(raw);
       const byTransfer = new Map(payloads.map(payload => [payload.transferId, payload.uploadId]));
       if (byTransfer.size !== payloads.length) throw invalidOperation();
       await mkdir(join(stage.directory, 'recovery'));

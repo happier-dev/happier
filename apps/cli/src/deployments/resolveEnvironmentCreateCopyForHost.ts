@@ -1,7 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { environmentSecretBindingIdentityV1, type ActionExecutorContext, type DeploymentEnvironmentCreateIntentInputV1,
-    type DeploymentEnvironmentCopyPlanV1, type DeploymentEnvironmentCopyReviewV1,
-    type EnvironmentSecretBindingV1 } from '@happier-dev/protocol';
+import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { ActionExecutorContext, DeploymentEnvironmentCreateIntentInputV1, DeploymentEnvironmentCopyPlanV1, DeploymentEnvironmentCopyReviewV1, EnvironmentSecretBindingV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentEnvironmentCopyProvisionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';

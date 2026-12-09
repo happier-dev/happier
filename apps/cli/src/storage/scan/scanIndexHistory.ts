@@ -6,11 +6,11 @@ import { storagePathContains, storagePathsEqual } from '../storagePath';
 import { scanDataTables, scanIndexSchema } from './scanIndexSchema';
 
 const storedState = createStoredReadSchema(DiskScanStateV1Schema);
+const nameRow = z.object({ name: z.string() });
 const valueRow = z.object({ value: z.string() });
-const sqlRow = z.record(z.string(), z.unknown());
 
 function readPreviousScanState(db: SqliteDatabaseSync): string | undefined {
-    const attached = db.prepare('PRAGMA database_list').all().some(row => z.object({ name: z.string() }).parse(row).name === 'previous');
+    const attached = db.prepare('PRAGMA database_list').all().some(row => nameRow.parse(row).name === 'previous');
     if (!attached) return undefined;
     const row = db.prepare("SELECT value FROM previous.meta WHERE key='state'").get();
     return row ? valueRow.parse(row).value : undefined;
@@ -35,10 +35,20 @@ export async function prepareScanBaseline(db: SqliteDatabaseSync, target: DiskSc
     // yielded row rather than one full retained-tree sort at the end.
     db.exec(scanIndexSchema('', 'baseline_'));
     for (const table of scanDataTables) {
-        const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(value => z.object({ name: z.string() }).parse(value).name);
+        const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(value => nameRow.parse(value).name);
+        const columnCount = columns.length;
         const insert = db.prepare(`INSERT INTO baseline_${table} VALUES(${columns.map(() => '?').join(',')})`);
+        const params = new Array<unknown>(columnCount);
         for (const row of db.prepare(`SELECT * FROM ${source}${table}`).iterate()) {
-            const values = sqlRow.parse(row); insert.run(...columns.map(column => values[column])); await yieldRow();
+            if (!row || typeof row !== 'object' || Array.isArray(row)) {
+                throw new TypeError(`Invalid SQLite row while copying baseline_${table}`);
+            }
+            const record = row as Record<string, unknown>;
+            for (let index = 0; index < columnCount; index += 1) {
+                params[index] = record[columns[index]!];
+            }
+            insert.run(...params);
+            await yieldRow();
         }
     }
     return source ? previous : basis.completeState;

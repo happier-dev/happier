@@ -13,15 +13,11 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 import { readSessionRuntimeFailureCause, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionAgentTransitionCurrentViewCommitted, SessionAgentTransitionRejectedCodeV1, SessionAgentTransitionRequestV1, SessionAgentTransitionResultV1, SessionAgentTransitionSelectionV1, SessionAgentTransitionSourceUntouched, AgentNativeResumeIdentityV1 } from '@happier-dev/protocol';
-import {
-  parsePermissionIntentAlias,
-  normalizePermissionModeForAgent,
-  projectCurrentAgentSessionView,
-  resolveAgentRoutingId,
-  resolvePermissionIntentFromSessionMetadata,
-  type AgentId,
-  type PermissionMode,
-} from '@happier-dev/agents';
+import { parsePermissionIntentAlias, normalizePermissionModeForAgent } from '@happier-dev/agents/permissions';
+import { projectCurrentAgentSessionView } from '@happier-dev/agents/session/state/metadataWriters';
+import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import type { AgentId, PermissionMode } from '@happier-dev/agents';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {

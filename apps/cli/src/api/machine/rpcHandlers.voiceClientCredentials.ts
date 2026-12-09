@@ -1,7 +1,7 @@
 import { DaemonVoiceClientRawCredentialMaterializeRequestV1Schema, DaemonVoiceClientRawCredentialMaterializeResponseV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
 import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import {

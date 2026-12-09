@@ -1,4 +1,4 @@
-import { getBackendCatalogDefinition } from '@happier-dev/agents';
+import { getBackendCatalogDefinition } from '@happier-dev/agents/definitions';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRequestedConfigurationSchema } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import type { ExecutionRunRequestedConfiguration, ExecutionRunPublicState } from '@happier-dev/protocol';

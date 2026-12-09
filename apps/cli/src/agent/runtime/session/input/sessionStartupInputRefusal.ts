@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 /** Host-proven startup refusal before any Session input can reach the Agent. */
 export class SessionStartupInputRefusalError extends PluginError {

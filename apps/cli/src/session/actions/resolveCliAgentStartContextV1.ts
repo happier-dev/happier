@@ -7,10 +7,7 @@ import type { RoleSourceInventoryV1 } from '@happier-dev/protocol/prompts/roles/
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { AccountSettings, AgentStartContextV1, PersistedBackendTargetRefV2, ResolvedRolesSnapshotV1, RoleEngineV1 } from '@happier-dev/protocol';
 import { createPersonalSessionModelSelection, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import {
-  readAcpSessionModeIntentFromMetadata,
-  readAcpConfigOptionIntentFromMetadata,
-} from '@happier-dev/agents';
+import { readAcpSessionModeIntentFromMetadata, readAcpConfigOptionIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';

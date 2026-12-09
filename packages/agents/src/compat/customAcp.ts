@@ -3,7 +3,7 @@ import type { AgentModelConfig } from '../models.js';
 import type { AgentCliRuntimeSpec } from '../cli/runtime.js';
 import type { AgentSessionModeDescriptor } from '../sessionModes.js';
 import type { AgentCore, BundledAgentId } from '../types.js';
-import { isBundledAgentId } from '../types.js';
+import { isBundledAgentId } from '../generated/agentIds.js';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 
 /**

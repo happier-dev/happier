@@ -1,8 +1,5 @@
-import {
-  resolveAgentExecutionTargetFromSessionMetadata,
-  resolveSessionMetadataAgentIdentity,
-  parsePermissionIntentAlias,
-} from '@happier-dev/agents';
+import { resolveAgentExecutionTargetFromSessionMetadata, resolveSessionMetadataAgentIdentity } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';

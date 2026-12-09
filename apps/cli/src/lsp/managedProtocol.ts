@@ -1,4 +1,5 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';

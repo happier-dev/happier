@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { isPluginError, type Disposable } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { Disposable } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';

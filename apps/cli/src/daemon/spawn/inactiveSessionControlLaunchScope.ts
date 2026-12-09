@@ -1,5 +1,5 @@
 import type { AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { SessionGoalControlAdapterParams } from '@/session/goalControls/sessionGoalControlTypes';
 import type { BoundAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';

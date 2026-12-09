@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { AgentTranscriptIdentityCodec, AgentTranscriptSessionEventPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { z } from 'zod/mini';

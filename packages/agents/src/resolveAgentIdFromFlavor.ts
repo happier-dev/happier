@@ -1,5 +1,4 @@
-import type { BundledAgentId } from './types.js';
-import { AGENT_IDS } from './types.js';
+import { AGENT_IDS, type BundledAgentId } from './generated/agentIds.js';
 import { AGENTS_CORE } from './manifest.js';
 import { resolveLegacyConfiguredBackendCompatAgentIdFromFlavor } from './compat/legacyConfiguredBackend.js';
 

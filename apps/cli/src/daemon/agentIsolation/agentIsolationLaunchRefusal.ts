@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
   SessionAgentIsolationRefusalRemedyV1Schema,
   SessionSpawnLaunchErrorV1Schema,

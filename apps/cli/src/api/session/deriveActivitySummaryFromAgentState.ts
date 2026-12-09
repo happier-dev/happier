@@ -1,7 +1,5 @@
-import {
-  isAgentStateRequestCoveredByCompletedRequests,
-  type AgentStateRequestCoverageOptions,
-} from '@happier-dev/agents';
+import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents/runtime/agent-state-request-coverage';
+import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import type { AgentState } from '../types';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';

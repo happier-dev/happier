@@ -1,5 +1,5 @@
-import { PluginError, type DeploymentDatabasesServiceV1, type DeploymentTargetPreparationBaseV1,
-    type DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { DeploymentDatabasesServiceV1, DeploymentTargetPreparationBaseV1, DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     type DatabaseCompletenessV1,

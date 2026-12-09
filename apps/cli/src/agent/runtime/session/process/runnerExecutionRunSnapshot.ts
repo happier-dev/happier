@@ -1,5 +1,5 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { configuration } from '@/configuration';

@@ -1,4 +1,4 @@
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 // Closed, host-authored sites: never derive diagnostics from exception messages.
 const refusalMessages = {

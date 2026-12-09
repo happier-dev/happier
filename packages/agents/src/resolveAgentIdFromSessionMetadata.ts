@@ -1,17 +1,33 @@
-import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, type LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1, type LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import type { ExternalSessionAgentId } from '@happier-dev/protocol';
-import type { BundledAgentId } from './types.js';
-import { AGENT_IDS } from './types.js';
+import {
+  AGENT_IDS,
+  BUNDLED_AGENT_CONTRIBUTION_IDENTITIES,
+  isBundledAgentId,
+  type BundledAgentId,
+} from './generated/agentIds.js';
+import {
+  normalizeBundledAgentRoutingId,
+  resolveBundledAgentIdFromContributionIdentity,
+} from './agentRoutingIdentity.js';
 import { isLegacyConfiguredBackendSentinelId, readLegacyConfiguredBackendIdFromMetadata } from './compat/legacyConfiguredBackend.js';
 import { getAgentResumeConfig } from './manifest.js';
 import { resolveCanonicalAgentIdFromFlavor } from './resolveAgentIdFromFlavor.js';
-import { AgentExecutionTargetV1Schema, isCustomAcpAgentContributionIdentityV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import {
+  AgentExecutionTargetV1Schema,
+  AgentExecutionTargetV1StoredSchema,
+  isCustomAcpAgentContributionIdentityV1,
+  type AgentExecutionTargetV1,
+} from '@happier-dev/protocol/agents/executionTargetV1';
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from './generated/agentIds.js';
+
+export {
+  normalizeBundledAgentRoutingId,
+  resolveBundledAgentIdFromContributionIdentity,
+};
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -24,30 +40,19 @@ function hasNonEmptyStringField(metadata: Record<string, unknown>, key: string):
   return raw.trim().length > 0;
 }
 
-const BUNDLED_AGENT_ID_BY_CONTRIBUTION_KEY: ReadonlyMap<string, BundledAgentId> = new Map(
-  AGENT_IDS.map((agentId) => {
-    const bundled = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId];
-    return [`${bundled.pluginId}\0${bundled.localId}`, agentId] as const;
-  }),
-);
-
-/** Exact generated identity; a coincident local id never selects a bundled Agent. */
-export function resolveBundledAgentIdFromContributionIdentity(identity: unknown): BundledAgentId | null {
-  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) return null;
-  const record = identity as Record<string, unknown>;
-  if (!Object.hasOwn(record, 'pluginId') || !Object.hasOwn(record, 'localId')) return null;
-  const { pluginId, localId } = record;
-  if (typeof pluginId !== 'string' || typeof localId !== 'string') return null;
-  const matched = BUNDLED_AGENT_ID_BY_CONTRIBUTION_KEY.get(`${pluginId}\0${localId}`);
-  if (!matched) return null;
-  // Preserve PluginContributionIdentityV1Schema closed-object contract without re-running Zod on every lookup.
-  return Object.keys(record).length === 2 ? matched : null;
-}
-
-/** Normalize the qualified spelling of a bundled Agent for comparison with its host routing id. */
-export function normalizeBundledAgentRoutingId(agentId: string): string {
-  if (!agentId.includes('/')) return agentId;
-  return resolveBundledAgentIdFromContributionIdentity(parseQualifiedPluginContributionKey(agentId)) ?? agentId;
+/**
+ * Narrow birth-target projection using the canonical tag and execution-target
+ * schemas without pulling the full SessionCreationCorrespondence recipe graph
+ * into hot identity-resolution callers.
+ */
+function readBirthAgentTargetFromCorrespondence(value: unknown): AgentExecutionTargetV1 | null {
+  const correspondence = asRecord(value);
+  if (!correspondence || correspondence.v !== 1) return null;
+  if (!SessionCreationTagV1Schema.safeParse(correspondence.sessionCreationTag).success) return null;
+  const recipe = asRecord(correspondence.recipe);
+  if (!recipe || !asRecord(recipe.execution) || !asRecord(recipe.organization)) return null;
+  const agentTarget = AgentExecutionTargetV1StoredSchema.safeParse(recipe.agentTarget);
+  return agentTarget.success ? agentTarget.data : null;
 }
 
 /**
@@ -124,77 +129,106 @@ export type SessionMetadataAgentIdentityV1 = Readonly<{
   ambiguousVendorResumeKeys: boolean;
 }>;
 
-function readVendorResumeKeyAgentIds(record: Record<string, unknown>): readonly BundledAgentId[] {
-  const agentIds: BundledAgentId[] = [];
+let cachedVendorResumeIdFields: readonly (readonly [BundledAgentId, string])[] | null = null;
+
+function getVendorResumeIdFields(): readonly (readonly [BundledAgentId, string])[] {
+  if (cachedVendorResumeIdFields !== null) return cachedVendorResumeIdFields;
+  const fields: Array<readonly [BundledAgentId, string]> = [];
   for (const id of AGENT_IDS) {
     const resume = getAgentResumeConfig(id);
     const field = 'vendorResumeIdField' in resume ? resume.vendorResumeIdField ?? null : null;
-    if (!field) continue;
+    if (field) fields.push([id, field]);
+  }
+  cachedVendorResumeIdFields = fields;
+  return fields;
+}
+
+function readVendorResumeKeyAgentIds(record: Record<string, unknown>): readonly BundledAgentId[] {
+  const agentIds: BundledAgentId[] = [];
+  for (const [id, field] of getVendorResumeIdFields()) {
     if (hasNonEmptyStringField(record, field)) agentIds.push(id);
   }
   return agentIds;
 }
 
-export function resolveSessionMetadataAgentIdentity(metadata: unknown, admittedLinkedSession?: LinkedExternalSessionV1 | null): SessionMetadataAgentIdentityV1 {
+function resolveFlavorAgentId(flavor: unknown): SessionMetadataAgentId | null {
+  const qualifiedFlavor = parseQualifiedPluginContributionKey(flavor);
+  return resolveCanonicalAgentIdFromFlavor(flavor)
+    ?? (qualifiedFlavor ? buildQualifiedPluginContributionKey(qualifiedFlavor) : null);
+}
+
+function resolveSessionMetadataAgentIdentityInternal(
+  metadata: unknown,
+  admittedLinkedSession: LinkedExternalSessionV1 | null | undefined,
+  includeVendorResumeKeyAudit: boolean,
+): SessionMetadataAgentIdentityV1 {
   const record = asRecord(metadata);
   if (!record) {
     return { agentId: null, basis: 'none', vendorResumeKeyAgentIds: [], ambiguousVendorResumeKeys: false };
   }
 
-  const vendorResumeKeyAgentIds = readVendorResumeKeyAgentIds(record);
+  const vendorResumeKeyAgentIds = includeVendorResumeKeyAudit ? readVendorResumeKeyAgentIds(record) : null;
 
   const declaredAgentId = resolveDeclaredAgentIdFromSessionMetadata(record, admittedLinkedSession);
   if (declaredAgentId) {
     return {
       agentId: declaredAgentId,
       basis: 'declared',
-      vendorResumeKeyAgentIds,
+      vendorResumeKeyAgentIds: vendorResumeKeyAgentIds ?? [],
       ambiguousVendorResumeKeys: false,
     };
   }
 
-  const qualifiedFlavor = parseQualifiedPluginContributionKey(record.flavor);
-  const flavorAgentId = resolveCanonicalAgentIdFromFlavor(record.flavor)
-    ?? (qualifiedFlavor ? buildQualifiedPluginContributionKey(qualifiedFlavor) : null);
+  const flavorAgentId = resolveFlavorAgentId(record.flavor);
   if (flavorAgentId) {
     return {
       agentId: flavorAgentId,
       basis: 'flavor',
-      vendorResumeKeyAgentIds,
+      vendorResumeKeyAgentIds: vendorResumeKeyAgentIds ?? [],
       ambiguousVendorResumeKeys: false,
     };
   }
 
-  if (vendorResumeKeyAgentIds.length === 1) {
+  const resolvedVendorResumeKeyAgentIds = vendorResumeKeyAgentIds ?? readVendorResumeKeyAgentIds(record);
+  if (resolvedVendorResumeKeyAgentIds.length === 1) {
     return {
-      agentId: vendorResumeKeyAgentIds[0] ?? null,
+      agentId: resolvedVendorResumeKeyAgentIds[0] ?? null,
       basis: 'vendorResumeKey',
-      vendorResumeKeyAgentIds,
+      vendorResumeKeyAgentIds: resolvedVendorResumeKeyAgentIds,
       ambiguousVendorResumeKeys: false,
     };
   }
 
   // Immutable creation provenance selects the first launch, never a later
   // cutover. Keep its basis distinct so launch consumers retain initial choices.
-  const birth = SessionCreationCorrespondenceV1ReadSchema.safeParse(record.sessionCreationCorrespondenceV1);
-  if (birth.success && vendorResumeKeyAgentIds.length === 0
+  if (resolvedVendorResumeKeyAgentIds.length === 0
     && !readAcpConfiguredBackendV1FromMetadata(record)
     && !readLegacyConfiguredBackendIdFromMetadata(record)) {
-    const identity = birth.data.recipe.agentTarget.identity;
-    return {
-      agentId: resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity),
-      basis: 'birth',
-      vendorResumeKeyAgentIds,
-      ambiguousVendorResumeKeys: false,
-    };
+    const birthTarget = readBirthAgentTargetFromCorrespondence(record.sessionCreationCorrespondenceV1);
+    if (birthTarget) {
+      const identity = birthTarget.identity;
+      return {
+        agentId: resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity),
+        basis: 'birth',
+        vendorResumeKeyAgentIds: resolvedVendorResumeKeyAgentIds,
+        ambiguousVendorResumeKeys: false,
+      };
+    }
   }
 
   return {
     agentId: null,
     basis: 'none',
-    vendorResumeKeyAgentIds,
-    ambiguousVendorResumeKeys: vendorResumeKeyAgentIds.length > 1,
+    vendorResumeKeyAgentIds: resolvedVendorResumeKeyAgentIds,
+    ambiguousVendorResumeKeys: resolvedVendorResumeKeyAgentIds.length > 1,
   };
+}
+
+export function resolveSessionMetadataAgentIdentity(
+  metadata: unknown,
+  admittedLinkedSession?: LinkedExternalSessionV1 | null,
+): SessionMetadataAgentIdentityV1 {
+  return resolveSessionMetadataAgentIdentityInternal(metadata, admittedLinkedSession, true);
 }
 
 /**
@@ -208,7 +242,7 @@ export function resolveAgentIdFromSessionMetadata(
   metadata: unknown,
   admittedLinkedSession?: LinkedExternalSessionV1 | null,
 ): SessionMetadataAgentId | null {
-  return resolveSessionMetadataAgentIdentity(metadata, admittedLinkedSession).agentId;
+  return resolveSessionMetadataAgentIdentityInternal(metadata, admittedLinkedSession, false).agentId;
 }
 
 /** Shared qualified target projection for already-opened Session metadata. */
@@ -223,7 +257,7 @@ export function resolveAgentExecutionTargetFromSessionMetadata(
   const agentId = resolvedAgentId === undefined
     ? resolveAgentIdFromSessionMetadata(record, admittedLinkedSession) ?? (isBundledAgentId(rawAgent) ? rawAgent : null)
     : resolvedAgentId;
-  const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(record.sessionCreationCorrespondenceV1);
+  const birthTarget = readBirthAgentTargetFromCorrespondence(record.sessionCreationCorrespondenceV1);
   const linked = admittedLinkedSession === undefined ? resolveLinkedExternalSessionMetadataV1(record, 'stored') : null;
   const linkedSession = admittedLinkedSession === undefined ? linked?.ok ? linked.linkedSession : null : admittedLinkedSession;
   const bundledIdentity = agentId && isBundledAgentId(agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId] : null;
@@ -244,8 +278,8 @@ export function resolveAgentExecutionTargetFromSessionMetadata(
   }
   // Birth is immutable provenance. It may supply a matching configured
   // definition, but cannot select the departing Agent after a cutover.
-  const candidate = correspondence.success && matchesCurrentAgent(correspondence.data.recipe.agentTarget.identity)
-    ? correspondence.data.recipe.agentTarget
+  const candidate = birthTarget && matchesCurrentAgent(birthTarget.identity)
+    ? birthTarget
     : linkedSession?.qualifiedIdentity && matchesCurrentAgent(linkedSession.qualifiedIdentity.agent)
       ? { kind: 'agent' as const, identity: linkedSession.qualifiedIdentity.agent }
       : currentIdentity ? { kind: 'agent' as const, identity: currentIdentity } : null;

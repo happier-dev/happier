@@ -1,8 +1,8 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentTargetRoleInputSchemasV1, DeploymentTargetVariablesReadResultV1Schema,
     DeploymentTargetVariablesSyncResultV1Schema, type DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { DeploymentObservationGetResultV1Schema,
-    DeploymentObservationGetInputV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { DeploymentObservationGetResultV1Schema, DeploymentObservationGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';

@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path';
 
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef, PluginAgentAcpTransport } from '@happier-dev/protocol';
 

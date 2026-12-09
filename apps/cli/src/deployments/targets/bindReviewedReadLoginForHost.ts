@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_BINDINGS_PREPARE_PHASE } from '../secrets/prepareDeploymentBindingsForHost';

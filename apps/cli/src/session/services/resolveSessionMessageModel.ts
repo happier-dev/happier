@@ -1,6 +1,4 @@
-import {
-  resolveAmbientProviderConnectionForModelIntent,
-} from '@happier-dev/agents';
+import { resolveAmbientProviderConnectionForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ModelSelectionApplyPolicy } from '@happier-dev/protocol';
 import { isNativeAutomaticModelSelectionInputV1, ProviderBoundModelRefSchema, type ProviderBoundModelRef, SessionModelSelectionResolutionError, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';

@@ -1,4 +1,5 @@
-import { areSameAgentRoutingIdentity, type AgentSessionModeDescriptor } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
     evaluateOrganizationPolicyLaunchCeiling, getOrganizationPolicyLimits, type OrganizationPolicyLoadResult,

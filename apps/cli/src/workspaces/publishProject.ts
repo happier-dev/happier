@@ -1,11 +1,5 @@
-import {
-  DeploymentPublishPrepareInputV1Schema,
-  DeploymentPublishPrepareResultV1Schema,
-  type DeploymentPublishPrepareInputV1,
-  type DeploymentPublishPrepareResultV1,
-  type DeploymentTemplateV1,
-  type ActionExecutorContext,
-} from '@happier-dev/protocol';
+import { DeploymentPublishPrepareInputV1Schema, DeploymentPublishPrepareResultV1Schema } from '@happier-dev/protocol/deployments/deploymentPublishPreparationV1';
+import type { DeploymentPublishPrepareInputV1, DeploymentPublishPrepareResultV1, DeploymentTemplateV1, ActionExecutorContext } from '@happier-dev/protocol';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';

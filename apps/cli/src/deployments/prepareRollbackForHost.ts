@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { DeploymentRollbackInputV1Schema, type ActionExecutorContext,
-    type DeploymentArtifactContentReferenceV1, type DeploymentRollbackInputV1, type DeploymentRollbackIntentInputV1 } from '@happier-dev/protocol';
+import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { ActionExecutorContext, DeploymentArtifactContentReferenceV1, DeploymentRollbackInputV1, DeploymentRollbackIntentInputV1 } from '@happier-dev/protocol';
 import { DeploymentContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { readPromotionSelectionForHost } from './storedPromotionCandidate';
 import { deploymentUnavailableError } from './deploymentFailure';

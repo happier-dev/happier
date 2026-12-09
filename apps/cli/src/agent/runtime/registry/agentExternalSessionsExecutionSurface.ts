@@ -11,7 +11,7 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginAgentExternalSessionLinkData } from '@happier-dev/protocol';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { getLegacyProviderSessionIdMetadataKeys } from '@happier-dev/agents';
+import { getLegacyProviderSessionIdMetadataKeys } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 
 import {
     type BoundedAgentExternalSessionsContribution,

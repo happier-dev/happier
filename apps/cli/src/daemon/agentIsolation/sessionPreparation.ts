@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { RequesterAccountActionCustody } from '../sessionEncryption/requesterAccountActionProjection';

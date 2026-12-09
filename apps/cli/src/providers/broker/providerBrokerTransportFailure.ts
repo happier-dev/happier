@@ -1,4 +1,4 @@
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ProviderBrokerApplicationFailure } from './providerBrokerApplicationFailure';
 
 import { MANAGED_SERVICE_REQUEST_SIZE_ERROR_CODE } from '@/plugins/runtime/invocation/services/managedServiceRequestSize';

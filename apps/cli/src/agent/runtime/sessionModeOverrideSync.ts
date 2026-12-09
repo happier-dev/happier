@@ -1,6 +1,7 @@
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
-import { isRuntimeConfigUpdateOutcomeApplied, type RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
+import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
 
 import { computePendingSessionModeOverrideApplication } from './permissions/modeFromMetadata';
 

@@ -1,5 +1,5 @@
 import type { AgentSignInStatusResponse } from '@happier-dev/protocol';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';

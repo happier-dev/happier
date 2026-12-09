@@ -3,7 +3,7 @@ import type { ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/
 import { currentWorkspaceSource, runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
 import type { ActionOperationReviewContinuation, ActionOperationSetupDecision } from './actionOperationTypes';
 import { isDeepStrictEqual } from 'node:util';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 /** The existing occurrence owns execution; this owner only retains its human setup review. */
 export function createActionOperationSetupReview(input: Readonly<{

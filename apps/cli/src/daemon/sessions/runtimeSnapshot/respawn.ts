@@ -1,4 +1,5 @@
-import { resolveAgentIdFromSessionMetadata, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import type { TrackedSession } from "@/daemon/types";
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { resolveSessionRuntimeSnapshot } from "@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot";

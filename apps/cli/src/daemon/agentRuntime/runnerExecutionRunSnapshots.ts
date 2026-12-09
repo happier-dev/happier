@@ -2,7 +2,7 @@ import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
   buildExecutionRunProfileCatalog, readRuntimeExecutionRunProfileContributions,
 } from '@/agent/executionRuns/profiles/intentRegistry';

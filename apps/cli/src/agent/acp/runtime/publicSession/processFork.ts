@@ -1,5 +1,6 @@
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { createJsonStreamCommandClient } from '@happier-dev/plugin-sdk/exec/protocol-clients';

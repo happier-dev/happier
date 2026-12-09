@@ -17,15 +17,15 @@ import { DeploymentActionFailureV1Schema } from '@happier-dev/protocol/deploymen
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { DeploymentReceiptListResultV1Schema, readDeploymentAccountChangeV1,
-    type ActionExecutorContext, type DeploymentDeployInputV1, type DeploymentEnvironmentHeaderV1,
-    type DeploymentEnvironmentGetResultV1Schema, type DeploymentReceiptHeaderV1, type DeploymentReceiptResultV1 } from '@happier-dev/protocol';
+import { DeploymentReceiptListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import type { ActionExecutorContext, DeploymentDeployInputV1, DeploymentEnvironmentHeaderV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptHeaderV1, DeploymentReceiptResultV1 } from '@happier-dev/protocol';
 import type { z } from 'zod/mini';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import type { StoredCredentials } from '@/persistence';
-import { DeploymentPendingDeployIntentV1Schema, DeploymentPendingDeployStoredIntentV1Schema, DeploymentPendingDeployV1Schema,
-    type DeploymentPendingDeployIntentV1 } from '@happier-dev/protocol';
+import { DeploymentPendingDeployIntentV1Schema, DeploymentPendingDeployStoredIntentV1Schema, DeploymentPendingDeployV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { DeploymentPendingDeployIntentV1 } from '@happier-dev/protocol';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import type { AccountArtifact, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';

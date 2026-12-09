@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { isFilesystemPathAbsolute } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { z } from 'zod/mini';
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';

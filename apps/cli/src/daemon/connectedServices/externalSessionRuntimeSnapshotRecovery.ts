@@ -1,8 +1,6 @@
-import {
-  getAgentResumeConfig,
-  readProviderSessionIdSessionState,
-  resolveAgentIdFromSessionMetadata,
-} from '@happier-dev/agents';
+import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';

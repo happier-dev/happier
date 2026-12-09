@@ -8,6 +8,7 @@ import type {
     DaemonLocalServicePublicPreviewRevokeResponseV1,
     DaemonLocalServicePublicPreviewStatusRequestV1,
     LocalServicePublicExposureV1,
+    LocalServicePublicPolicyV1,
     LocalServicePublicPreviewSnapshotV1,
 } from '@happier-dev/protocol';
 import { DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPolicyV1Schema, LocalServicePublicPreviewSnapshotV1Schema, LocalServicePublicPreviewCreateFailureV1Schema, type LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
@@ -20,6 +21,29 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { assertLocalServiceCredentialAdmission, assertLocalServiceReadCustody } from '../credentialAdmission';
 import { createTemporaryPreviewRoutes, type TemporaryPreviewInput } from './temporaryRoutes';
+
+const PUBLIC_PREVIEW_NOT_FOUND_BODY_SCHEMA = z.strictObject({
+    error: z.literal('public_preview_not_found'),
+    reasonCode: z.literal('exposure_not_found'),
+});
+
+const PUBLIC_PREVIEW_CREATE_RESPONSE_BODY_SCHEMA = z.object({
+    exposure: LocalServicePublicExposureV1Schema,
+    snapshot: z.optional(z.unknown()),
+});
+
+const PUBLIC_PREVIEW_REVOKE_RESPONSE_BODY_SCHEMA = z.object({
+    snapshot: LocalServicePublicPreviewSnapshotV1Schema,
+});
+
+let cachedDefaultLocalServicePublicPolicy: LocalServicePublicPolicyV1 | null = null;
+
+function readDefaultLocalServicePublicPolicy(): LocalServicePublicPolicyV1 {
+    if (cachedDefaultLocalServicePublicPolicy === null) {
+        cachedDefaultLocalServicePublicPolicy = LocalServicePublicPolicyV1Schema.parse({});
+    }
+    return cachedDefaultLocalServicePublicPolicy;
+}
 
 /** Positive refusal of the create request, never a later status-read failure. */
 export class LocalServicePublicPreviewCreateRefusal extends RpcError {
@@ -34,10 +58,7 @@ export function throwPublicPreviewHttpFailure(error: unknown, createRequest = fa
     if (axios.isAxiosError<unknown>(error)) {
         const status = error.response?.status;
         if (status === 404) {
-            const ended = z.strictObject({
-                error: z.literal('public_preview_not_found'),
-                reasonCode: z.literal('exposure_not_found'),
-            }).safeParse(error.response?.data);
+            const ended = PUBLIC_PREVIEW_NOT_FOUND_BODY_SCHEMA.safeParse(error.response?.data);
             if (ended.success) throw new RpcError(ended.data.reasonCode, ended.data.reasonCode);
         }
         if (status === 403 || status === 503 || status === 404) {
@@ -184,7 +205,7 @@ export function createLocalServicePublicPreviewServerRoutes(
         const { machineId, sessionId, previewId } = request;
         return { v: 1, machineId, ...(sessionId ? { sessionId } : {}), ...(previewId ? { previewId } : {}),
             generatedAt: (input.temporary?.now ?? Date.now)(), refreshState: 'idle',
-            policy: LocalServicePublicPolicyV1Schema.parse({}), diagnostics: [], exposures: temporary?.getExposures(request, context) ?? [] };
+            policy: readDefaultLocalServicePublicPolicy(), diagnostics: [], exposures: temporary?.getExposures(request, context) ?? [] };
     }
 
     async function getHomeStatus(request: DaemonLocalServicePublicPreviewStatusRequestV1, context?: RpcHandlerContext) {
@@ -232,8 +253,7 @@ export function createLocalServicePublicPreviewServerRoutes(
                 request,
                 { headers },
             ).catch((error: unknown) => throwPublicPreviewHttpFailure(error, true));
-            const payload = z.object({ exposure: LocalServicePublicExposureV1Schema,
-                snapshot: z.optional(z.unknown()) }).parse(response.data);
+            const payload = PUBLIC_PREVIEW_CREATE_RESPONSE_BODY_SCHEMA.parse(response.data);
             const { exposure } = payload;
             assertExposureBinding(exposure, request);
             // The minted link is the result. Optional snapshot context must not turn a
@@ -262,7 +282,7 @@ export function createLocalServicePublicPreviewServerRoutes(
                     data: request,
                 },
             ).catch((error: unknown) => throwPublicPreviewHttpFailure(error));
-            const { snapshot } = z.object({ snapshot: LocalServicePublicPreviewSnapshotV1Schema }).parse(response.data);
+            const { snapshot } = PUBLIC_PREVIEW_REVOKE_RESPONSE_BODY_SCHEMA.parse(response.data);
             assertStatusSnapshotBinding(snapshot, request);
             const exposure = findBoundExposure(snapshot, request);
             if (!exposure || exposure.state !== 'revoked' || typeof exposure.revokedAt !== 'number') {

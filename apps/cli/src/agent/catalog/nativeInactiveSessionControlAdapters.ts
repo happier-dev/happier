@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 
-import {
-  readProviderSessionIdSessionState,
-} from '@happier-dev/agents';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import {
   type AgentSessionControlContext,
   type AgentSessionGoalMutation,
@@ -11,7 +9,7 @@ import {
   type AgentSessionRuntimeFactory,
   type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { resolveInactiveSessionControlLaunchScope, type ResolveInactiveSessionControlLaunchScope,
   type InactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
 import type { WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';

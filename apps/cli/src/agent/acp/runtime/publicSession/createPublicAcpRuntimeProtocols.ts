@@ -1,4 +1,5 @@
-import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import type {
   AgentAcpRuntimeOptions,

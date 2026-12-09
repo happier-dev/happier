@@ -1,4 +1,5 @@
-import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { Disposable } from '@happier-dev/plugin-sdk';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { classifyRunnerConnectedServiceSelectionV1 } from '@happier-dev/protocol/ephemeralRunner/runnerConnectedServices';
 import type { ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';

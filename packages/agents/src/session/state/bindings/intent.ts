@@ -15,6 +15,8 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 
 import { parsePermissionIntentAlias } from '../../../permissions/index.js';
 import { resolveTimestampedFieldUpdate } from '../../timestamps/resolveTimestampedFieldUpdate.js';
+import { readAcpSessionModeIntentFromMetadata } from './sessionModeIntent.js';
+export { readAcpSessionModeIntentFromMetadata };
 import type { SessionStateBinding } from './_types.js';
 import {
   LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY,
@@ -235,19 +237,6 @@ export function writePermissionModeIntentToMetadata(
     [PERMISSION_MODE_KEY]: result.value,
     [PERMISSION_MODE_UPDATED_AT_KEY]: result.updatedAt,
   } as SessionMetadata;
-}
-
-export function readAcpSessionModeIntentFromMetadata(
-  metadata: SessionMetadata,
-): AcpSessionModeIntentV1 | null {
-  const current = readLatestStringOverrideIntentFromMetadata({
-    metadata: metadata as MetadataRecord,
-    overrideKeys: getIntentMetadataKeysForAlias(SESSION_MODE_OVERRIDE_KEY),
-    valueKey: 'modeId',
-  });
-  return current
-    ? { v: 1, modeId: current.value, updatedAt: current.updatedAt }
-    : null;
 }
 
 export function writeAcpSessionModeIntentToMetadata(

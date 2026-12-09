@@ -3,7 +3,7 @@ import { deriveVoiceCredentialBindingIdentityV1 } from '@happier-dev/protocol/pl
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginContributionIdentityV1, QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { classifyVoiceProviderHttpFailure } from '@happier-dev/plugin-sdk/voice';
 
 import {

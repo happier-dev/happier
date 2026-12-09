@@ -4,7 +4,7 @@ import { resolvePluginAuthoringSource } from '@/plugins/authoring/sourceModule';
 import { projectPluginInstallationReviewHostAccess } from '@/plugins/daemon/installationReview';
 import { resolveLocalPluginInstallTrust } from '@/plugins/store/install/trustPolicy';
 import type { PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
-import { presentMachineAuthorityV1 } from '@happier-dev/protocol';
+import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 
 type PluginInstallApprovalInput = Readonly<Record<string, unknown>>;
 

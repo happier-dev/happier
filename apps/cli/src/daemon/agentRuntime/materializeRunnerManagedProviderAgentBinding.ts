@@ -1,5 +1,5 @@
 import type { ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type {
     AgentProviderBindingCredential,
     AgentProviderBindingResolvedFacts,

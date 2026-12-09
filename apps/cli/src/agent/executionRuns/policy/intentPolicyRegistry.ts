@@ -5,7 +5,7 @@ import type {
   ExecutionRunRetentionPolicy,
   FeatureId,
 } from '@happier-dev/protocol';
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { actionInputIssueFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 
 import {

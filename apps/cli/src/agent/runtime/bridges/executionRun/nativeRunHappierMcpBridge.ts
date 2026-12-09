@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { isPluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';

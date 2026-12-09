@@ -4,7 +4,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { randomUUID } from 'node:crypto';
 
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { assertManagedServiceRequestBodySize } from '@/plugins/runtime/invocation/services/managedServiceRequestSize';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountPurposeIdSchema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';

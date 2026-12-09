@@ -23,6 +23,14 @@ const dispositionSchema = z.object({ delivery: z.enum(['unknown', 'not_delivered
 const envelopeSchema = z.object({ version: z.literal('2.5'), ok: z.boolean(), data: z.optional(z.unknown()),
   error: z.optional(z.object({ code: z.string(), disposition: dispositionSchema })) });
 type Envelope = z.infer<typeof envelopeSchema>;
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const windowsArraySchema = z.array(windowSchema);
+const screenshotImageSchema = z.object({ data: z.string(), format: z.literal('png'), width: z.number().check(z.int(), z.positive()), height: z.number().check(z.int(), z.positive()), scale_factor: z.number().check(z.positive()) });
+const snapshotResponseSchema = z.object({ complete: z.boolean(), window: z.object({ id: z.string(), title: z.string() }), tree: z.unknown() });
+const inputDispositionDataSchema = z.object({ disposition: dispositionSchema });
+const permissionStateSchema = z.object({ state: z.string() });
+const permissionsReportSchema = z.object({ accessibility: permissionStateSchema, screen_recording: permissionStateSchema });
+const clipboardReadResultSchema = z.object({ type: z.literal('text'), text: z.optional(z.string()), found: z.optional(z.boolean()) });
 
 function refusal(result: Envelope): ComputerDriverError {
   const code = result.error?.code;
@@ -88,7 +96,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     if (target.displayId !== params.displayId) throw new ComputerDriverError('target_mismatch');
     if (target.kind === 'window' && typeof target.windowId !== 'string') throw new ComputerDriverError('target_unsupported');
   };
-  const windows = async () => z.array(windowSchema).parse(await read(['list-windows']));
+  const windows = async () => windowsArraySchema.parse(await read(['list-windows']));
   const targetBounds = async (target: ComputerTargetV1) => {
     assertTarget(target);
     if (target.kind === 'window') {
@@ -107,11 +115,10 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
   const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined, maxImageDimension?: number) => {
     assertTarget(target);
     if (!bounds) throw new ComputerDriverError('capture_unavailable');
-    const image = z.object({ data: z.string(), format: z.literal('png'), width: z.number().check(z.int(), z.positive()),
-      height: z.number().check(z.int(), z.positive()), scale_factor: z.number().check(z.positive()) }).parse(
+    const image = screenshotImageSchema.parse(
       await read(target.kind === 'window' ? ['screenshot', '--window-id', String(target.windowId)] : ['screenshot', '--screen', '0']));
     let png = Buffer.from(image.data, 'base64');
-    if (png.length < 24 || !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)
       || png.readUInt32BE(16) !== image.width || png.readUInt32BE(20) !== image.height) throw new ComputerDriverError('driver_result_invalid');
     let width = image.width;
     let height = image.height;
@@ -131,7 +138,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
   const screenshot = async (target: ComputerTargetV1, maxImageDimension?: number) =>
     screenshotAtBounds(target, await targetBounds(target), maxImageDimension);
   const snapshot = async (target: ComputerTargetV1) => {
-    const data = z.object({ complete: z.boolean(), window: z.object({ id: z.string(), title: z.string() }), tree: z.unknown() }).parse(await read([
+    const data = snapshotResponseSchema.parse(await read([
       'snapshot', ...(target.kind === 'window' ? ['--window-id', String(target.windowId)] : ['--surface', 'focused']), '--include-bounds',
     ]));
     if (target.kind === 'window' && data.window.id !== target.windowId) throw new ComputerDriverError('target_mismatch');
@@ -225,7 +232,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       const result = await run(args);
       if (!result.ok) return result.error?.disposition.delivery === 'not_delivered'
         ? { status: 'failed', code: refusal(result).code } : { status: 'interrupted', completion: 'unknown' };
-      const data = z.object({ disposition: dispositionSchema }).safeParse(result.data);
+      const data = inputDispositionDataSchema.safeParse(result.data);
       if (!data.success) return { status: 'interrupted', completion: 'unknown' };
       const delivery = data.data.disposition.delivery;
       if (delivery === 'unknown' || delivery === 'delivery_uncertain') return { status: 'interrupted', completion: 'unknown' };
@@ -257,8 +264,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       }));
     },
     async checkPermissions() {
-      const permission = z.object({ state: z.string() });
-      const report = z.object({ accessibility: permission, screen_recording: permission }).parse(await read(['permissions']));
+      const report = permissionsReportSchema.parse(await read(['permissions']));
       const grant = (state: string) => state === 'granted' || state === 'not_required' ? 'granted' as const : state === 'denied' ? 'denied' as const : 'unknown' as const;
       return { capture: grant(report.screen_recording.state), input: grant(report.accessibility.state) };
     },
@@ -270,8 +276,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
         assertTarget(target);
         if (context?.signal?.aborted) return { ok: false, code: 'user_canceled' };
         if (operation.kind === 'read') {
-          const result = z.object({ type: z.literal('text'), text: z.optional(z.string()), found: z.optional(z.boolean()) })
-            .safeParse(await read(['clipboard-get', '--format', 'text']));
+          const result = clipboardReadResultSchema.safeParse(await read(['clipboard-get', '--format', 'text']));
           if (!result.success) return { ok: false, code: 'driver_result_invalid' };
           return result.data.text === undefined ? { ok: false, code: 'clipboard_text_unavailable' } : { ok: true, text: result.data.text };
         }

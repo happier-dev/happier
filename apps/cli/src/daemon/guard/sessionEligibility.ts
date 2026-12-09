@@ -8,7 +8,8 @@ import { withTrackedSessionRpc } from '../sessionEncryption/withTrackedSessionRp
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { requestSessionInputLiveWork } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
-import { resolveSessionMetadataAgentIdentity, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveSessionMetadataAgentIdentity } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { isSessionResumeSupported } from '@/session/runtime/resumeSupport';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';

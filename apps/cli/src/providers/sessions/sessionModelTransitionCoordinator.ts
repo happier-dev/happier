@@ -14,11 +14,8 @@ import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import {
-  isRuntimeConfigUpdateOutcomeApplied,
-  isRuntimeConfigUpdateOutcomeDeferred,
-  type RuntimeConfigUpdateOutcomeV1,
-} from '@happier-dev/agents';
+import { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
+import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
 
 export type AuthorizedSessionModelTransitionTarget = Readonly<{
   selection: ProviderBoundModelRef;

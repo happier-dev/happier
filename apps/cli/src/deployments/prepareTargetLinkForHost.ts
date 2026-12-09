@@ -1,10 +1,10 @@
 import axios from '@/api/client/credentialAxios';
 import { $ZodError } from 'zod/v4/core';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildDeploymentTargetLinkInputV1, createDeploymentLinkContentArtifactIdV1, DeploymentTargetLinksListResultV1Schema,
-    type DeploymentTargetLinkInputV1, type DeploymentTargetLinkAlreadyLinkedResultV1,
-    type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1,
-    type DeploymentEnvironmentGetResultV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { buildDeploymentTargetLinkInputV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
+import { createDeploymentLinkContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentTargetLinkInputV1, DeploymentTargetLinkAlreadyLinkedResultV1, DeploymentTargetLinkIntentInputV1, DeploymentTargetLinkProviderIntentInputV1, DeploymentEnvironmentGetResultV1Schema, ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { findExistingDeploymentTargetLinkV1 } from '@happier-dev/deployments';
 import type { createCredentialedAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';

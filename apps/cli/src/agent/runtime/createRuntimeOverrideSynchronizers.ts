@@ -4,10 +4,8 @@ import { randomUUID } from 'node:crypto';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './session/transcripts/projectRuntimeTranscriptEvent';
 import type { ProviderBoundModelRef, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
-import {
-  isRuntimeConfigUpdateOutcomeApplied,
-  type RuntimeConfigUpdateOutcomeV1,
-} from '@happier-dev/agents';
+import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
+import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
 
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { classifyPrimarySessionRuntimeIssue } from './session/errors/classifyPrimarySessionRuntimeIssue';

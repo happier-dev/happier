@@ -1,7 +1,5 @@
-import {
-  resolveAgentIdFromSessionMetadata,
-  resolveVendorResumeIdFromSessionMetadata,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { resolveExternalHistoryImportV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsAgentId, ExternalSessionStorageStateV1 } from '@happier-dev/protocol';
 

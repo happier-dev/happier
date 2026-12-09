@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { DeploymentTeardownDetachInputV1Schema, DeploymentTeardownInputV1Schema,
-    type ActionExecutorDeps, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
+import { DeploymentTeardownDetachInputV1Schema, DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
+import type { ActionExecutorDeps, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import { DeploymentProviderTeardownContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentProviderTeardownContentV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';

@@ -51,7 +51,7 @@ import { readLeasedAgentProviderBindingAdapter } from "@/plugins/runtime/provide
 import { resolvePluginStorePaths } from "@/plugins/store/paths";
 import { readCurrentPluginHardRevocationRevision, readCurrentPluginImmutableGenerationIntegrityCurrentness, readCurrentPluginRevocationAuthority } from "@/plugins/store/registry/generationStore";
 import { projectRunnerManagedProviderServerLaunchAuthority, type RunnerManagedProviderServerLaunchAuthority } from "@/plugins/runtime/invocation/services/runnerManagedServiceSupervisionAuthorization";
-import { PluginError } from "@happier-dev/plugin-sdk";
+import { PluginError } from "@happier-dev/cli-common/plugins/errors";
 import type { ManagedServiceSpec } from "@happier-dev/plugin-sdk/managed-services";
 import type { TrackedSession } from "@/daemon/types";
 import { ConnectedServiceRuntimeRegistry } from "@/daemon/connectedServices/runtimeRegistry/registry";

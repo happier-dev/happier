@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
 import type { HostAgentNativeLaunchPreparation, HostProjectNativeLaunchAdmission } from '@/plugins/runtime/invocation/services/exec';

@@ -2,7 +2,7 @@ import type { TeamCredentialOperationRequestHeaders } from '../directMaterial/te
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { connectedAccountListedAccountOutOfScope as listedAccountOutOfScope } from '@happier-dev/cli-common/connectedAccounts';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { TeamCredentialDirectMaterialClient, TeamCredentialDirectMaterialOperationFailure, TeamCredentialDirectMaterialUnavailableReason } from '../directMaterial/teamCredentialDirectMaterialClient';

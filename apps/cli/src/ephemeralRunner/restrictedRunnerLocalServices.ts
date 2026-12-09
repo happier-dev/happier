@@ -12,7 +12,7 @@ import type { DaemonLocalServicesMachineRpcRoutes } from '@/rpc/handlers/daemonL
 import type { LocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { localServiceInventoryEntryMatchesWorkspaceScope } from '@/daemon/local/services/launch/suggestions';
 import type { LocalServicePublicPreviewRoutes } from '@/daemon/local/services/public/routes';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { PLUGIN_SERVICE_UNAVAILABLE_CODE } from '@/plugins/runtime/invocation/services/unavailable';
 
 function scopeMismatch(): never {

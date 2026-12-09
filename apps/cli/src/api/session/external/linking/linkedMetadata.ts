@@ -1,6 +1,6 @@
 import os from 'node:os';
 
-import { getAgentResumeConfig } from '@happier-dev/agents';
+import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import {
   applySessionStateUpdatesToMetadata,
   applyDisplayTitleSessionMetadata,

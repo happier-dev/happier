@@ -1,10 +1,6 @@
 import type { Metadata, PermissionMode } from '@/api/types';
 import { isPermissionMode } from '@/api/types';
-import {
-  readAcpSessionModeIntentFromMetadata,
-  resolveModelSelectionIntentFromSessionMetadata,
-  resolvePermissionIntentFromSessionMetadata,
-} from '@happier-dev/agents';
+import { readAcpSessionModeIntentFromMetadata, resolveModelSelectionIntentFromSessionMetadata, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import type { SessionModelSelectionIntentV1, SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { admitSessionPermissionMode } from './modeCanonical';

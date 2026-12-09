@@ -1,9 +1,6 @@
 import type { Metadata } from '@/api/types';
-import {
-    LEGACY_ACP_SESSION_MODE_OVERRIDE_KEY,
-    readAcpSessionModeIntentFromMetadata,
-    SESSION_MODE_OVERRIDE_KEY,
-} from '@happier-dev/agents';
+import { LEGACY_ACP_SESSION_MODE_OVERRIDE_KEY, SESSION_MODE_OVERRIDE_KEY } from '@happier-dev/agents/session/state/bindings/metadataKeys';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 export function normalizeLegacySessionModeMetadataCompat<TMetadata extends Metadata | null | undefined>(

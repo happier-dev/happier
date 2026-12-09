@@ -25,6 +25,8 @@ import { WorkspaceSyncCommittedCopyTargetV1Schema, WorkspaceSyncCommittedCopyTar
   type WorkspaceSyncCommittedCopyInspectV1, type WorkspaceSyncCommittedCopyInspectResultV1,
   type WorkspaceSyncCommittedCopyTargetV1, type WorkspaceSyncCommittedCopyTargetResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 
+const ProjectWorkerDependencyListV1Schema = z.array(ProjectWorkerDependencyV1Schema);
+
 export type WorkspaceSyncRpcController = Readonly<{
   get(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null>;
   list(signal?: AbortSignal): Promise<readonly WorkspaceSyncStatusV1[]>;
@@ -259,7 +261,7 @@ async function observeCommittedCopyResult(
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'workspace_sync_relationship_in_use'
       && 'dependencies' in error) {
-      const dependencies = z.array(ProjectWorkerDependencyV1Schema).safeParse(error.dependencies);
+      const dependencies = ProjectWorkerDependencyListV1Schema.safeParse(error.dependencies);
       if (dependencies.success) return { ok: false, errorCode: 'workspace_sync_relationship_in_use', dependencies: dependencies.data };
     }
     throw error;
@@ -297,7 +299,7 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
     const request = ProjectWorkerDependencyQueryV1Schema.parse(raw);
     const read = service().readProjectWorkerDependencies;
     if (!read) unavailable();
-    return z.array(ProjectWorkerDependencyV1Schema).parse(await read(request, signal(context?.signal), context));
+    return ProjectWorkerDependencyListV1Schema.parse(await read(request, signal(context?.signal), context));
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, async (raw, context) => {

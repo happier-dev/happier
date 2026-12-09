@@ -1,4 +1,5 @@
-import { getAgentCliRuntimeSpec, type AgentId } from '@happier-dev/agents';
+import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
+import type { AgentId } from '@happier-dev/agents';
 
 import { readDeclaredAgentTitle } from '@/plugins/projection/registry/agentCliMetadata';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';

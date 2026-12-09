@@ -1,8 +1,7 @@
 import axios from '@/api/client/credentialAxios';
-import { DeploymentChildRpcV1Schema, DeploymentNativeSnapshotOfferV1Schema,
-    type ActionExecutorContext, type DeploymentChildRpcV1,
-    type DeploymentBackupRestoreInputV1,
-    type DeploymentNativeSnapshotOfferV1 } from '@happier-dev/protocol';
+import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { DeploymentNativeSnapshotOfferV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import type { ActionExecutorContext, DeploymentChildRpcV1, DeploymentBackupRestoreInputV1, DeploymentNativeSnapshotOfferV1 } from '@happier-dev/protocol';
 import { ManagedListOutputV1Schema, ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1,
     unwrapManagedMachineReadV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';

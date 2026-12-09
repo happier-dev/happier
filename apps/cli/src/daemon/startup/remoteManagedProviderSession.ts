@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';

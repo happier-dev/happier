@@ -1,4 +1,4 @@
-import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
+import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MultiProviderPoolPinV1Schema, type MultiProviderPoolLegOutcomeV1, type MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';

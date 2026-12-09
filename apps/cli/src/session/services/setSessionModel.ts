@@ -14,10 +14,7 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import {
-  resolveAmbientProviderConnectionForModelIntent,
-  resolveModelSelectionIntentFromSessionMetadata,
-} from '@happier-dev/agents';
+import { resolveAmbientProviderConnectionForModelIntent, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import {
   createModelIntentMetadataCasCandidate,
   createModelIntentV2MetadataCasCandidate,

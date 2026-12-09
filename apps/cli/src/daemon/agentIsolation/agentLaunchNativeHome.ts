@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 import { ensurePrivateConnectedServiceMaterializedRoot } from '../connectedServices/materialize/privateMaterializedRoot';
 

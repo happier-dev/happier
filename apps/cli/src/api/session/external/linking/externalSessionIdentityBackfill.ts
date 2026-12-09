@@ -1,10 +1,8 @@
 import { setImmediate } from 'node:timers/promises';
 
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import {
-  resolveAgentIdFromSessionMetadata,
-  resolveVendorResumeIdFromSessionMetadata,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { SessionExternalIdentityTagV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import {
   readNonAuthoritativeLinkedExternalSessionV1FromMetadata,

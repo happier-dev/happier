@@ -127,28 +127,39 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
         catch {
             // Effects already completed; a bookkeeping failure must not hide
             // them behind a top-level error or silently imply full success.
-            for (const outcome of result.outcomes) if (acted.includes(outcome.itemId)
+            const actedSet = new Set(acted);
+            for (const outcome of result.outcomes) if (actedSet.has(outcome.itemId)
                 && (outcome.status === 'moved' || outcome.status === 'deleted')) outcome.reason = { code: 'operation_failed' };
         }
     }
     if (input.mode === 'trash' && input.emptyAfter && movedEntries.length) {
         try {
             await input.assertCurrent?.();
+            const movedByEntryId = new Map(movedEntries.map(entry => [entry.entryId, entry] as const));
             const empty = await deps.trashStore.empty({ entryIds: movedEntries.map(entry => entry.entryId) }, {
                 actorAccountId: input.actor.accountId, custodianAccountId: input.custodianAccountId, assertCurrentAuthority: input.assertCurrent,
                 assertEntryAuthority: async entry => {
-                    const moved = movedEntries.find(moved => moved.entryId === entry.entryId);
+                    const moved = movedByEntryId.get(entry.entryId);
                     if (!moved) throw new PileFactError('facts_unavailable');
                     // The second effect still needs the moved item's admitted Session binding.
                     await input.assertCurrentAuthority(moved.item);
                 },
             });
             result.freedBytes += empty.freedBytes;
+            let movedOutcomeByItemId: Map<string, PileApplyResultV1['outcomes'][number]> | null = null;
             for (const outcome of empty.outcomes) {
-                const moved = movedEntries.find(entry => entry.entryId === outcome.entryId)!;
+                const moved = movedByEntryId.get(outcome.entryId)!;
                 if (outcome.status === 'deleted') { emptiedEntries.add(moved.entryId); result.inTrashBytes -= moved.bytes; }
                 else {
-                    const item = result.outcomes.find(outcome => outcome.status === 'moved' && outcome.itemId === moved.itemId);
+                    if (movedOutcomeByItemId === null) {
+                        movedOutcomeByItemId = new Map();
+                        for (const candidate of result.outcomes) {
+                            if (candidate.status === 'moved' && !movedOutcomeByItemId.has(candidate.itemId)) {
+                                movedOutcomeByItemId.set(candidate.itemId, candidate);
+                            }
+                        }
+                    }
+                    const item = movedOutcomeByItemId.get(moved.itemId);
                     if (item) item.reason = outcome.reason ?? { code: 'operation_failed' };
                 }
             }

@@ -1,4 +1,5 @@
-import { normalizePermissionModeForAgent, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
+import { normalizePermissionModeForAgent } from '@happier-dev/agents/permissions';
+import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import type { SessionConnectedServiceAuthSwitchOptionsResult } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';

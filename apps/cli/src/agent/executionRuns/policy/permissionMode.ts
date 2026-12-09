@@ -1,7 +1,5 @@
-import {
-  parsePermissionIntentAlias,
-  type PermissionIntent,
-} from '@happier-dev/agents';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import type { PermissionIntent } from '@happier-dev/agents';
 
 /**
  * Execution-run permission policies are intentionally restrictive and use

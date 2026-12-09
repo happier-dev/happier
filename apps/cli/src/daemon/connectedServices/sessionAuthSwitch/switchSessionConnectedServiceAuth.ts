@@ -9,7 +9,7 @@ import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentia
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceUxDiagnosticV1, ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceMaterializationIdentityV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveAgentRoutingId } from '@happier-dev/agents';
+import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 
 import type { CatalogAgentId, ConnectedServiceResumeContinuityDiagnostics } from '@/agent/catalog/types';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';

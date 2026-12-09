@@ -1,9 +1,11 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type {
+  ActionOperationCancelV1Response,
   ActionOperationDeclarationV1,
-  ActionExecuteResult,
-  ActionExecutorContext,
+  ActionOperationReentryPolicyV1,
   ActionOperationSnapshotV1,
-} from '@happier-dev/protocol/actions';
+} from '@happier-dev/protocol/actions/operations/v1';
 import type { ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { z } from 'zod/mini';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -25,7 +27,7 @@ export type HostActionOperationExecute = (context: Readonly<{
   requesterWorkAttributionV1?: import('@happier-dev/protocol/machines/requesterWorkAttributionV1').RequesterWorkAttributionV1;
   operationProgress: Readonly<{ update: (update: ActionOperationProgressUpdate) => void }>;
   operationOwnerUpdate: Readonly<{ update: (update: ActionOperationOwnerUpdate) => void }>;
-  operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
+  operationAcceptance?: ActionExecutorContext['operationAcceptance'];
   operationCancellation?: ActionOperationCancellation;
   operationReview?: ActionOperationReviewContinuation;
   restartUserServices?: RegisterSetupUserServiceRestart;
@@ -77,7 +79,7 @@ export type ResolvedTrackedAction = Readonly<{
   actionId: string;
   title: string;
   operation?: ActionOperationDeclarationV1;
-  operationReentry?: import('@happier-dev/protocol/actions/operations/v1').ActionOperationReentryPolicyV1;
+  operationReentry?: ActionOperationReentryPolicyV1;
 }>;
 
 /** Exact existing host-sink updates; private remote continuations consume this owner. */
@@ -99,9 +101,9 @@ export type ActionOperationOwnerUpdate = Readonly<
 /** A projection of a lifecycle already owned by another domain. No runner or AbortController is created. */
 export interface ActionOperationDomainOwner {
   readonly actionIds: readonly string[];
-  list(scope: ActionOperationQueryScope): Promise<readonly import('@happier-dev/protocol/actions').ActionOperationSnapshotV1[]>;
-  get(scope: ActionOperationQueryScope, operationId: string): Promise<import('@happier-dev/protocol/actions').ActionOperationSnapshotV1 | null>;
-  cancel(scope: ActionOperationQueryScope, operationId: string, context?: ActionOperationCancellationContext): Promise<import('@happier-dev/protocol/actions').ActionOperationCancelV1Response | null>;
+  list(scope: ActionOperationQueryScope): Promise<readonly ActionOperationSnapshotV1[]>;
+  get(scope: ActionOperationQueryScope, operationId: string): Promise<ActionOperationSnapshotV1 | null>;
+  cancel(scope: ActionOperationQueryScope, operationId: string, context?: ActionOperationCancellationContext): Promise<ActionOperationCancelV1Response | null>;
   refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string): Promise<void>;
   decideSetupReview?(scope: ActionOperationQueryScope, operationId: string,
     workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1,
@@ -110,6 +112,6 @@ export interface ActionOperationDomainOwner {
     options?: Readonly<{ includeSetupReview?: true; includeManagedPrompt?: true; sinceRevision?: number }>): Promise<ActionOperationSnapshotV1 | null>;
   subscribe(input: Readonly<{
     resolveScope(): Promise<ActionOperationQueryScope | null>;
-    publishSnapshot(snapshot: import('@happier-dev/protocol/actions').ActionOperationSnapshotV1): void;
+    publishSnapshot(snapshot: ActionOperationSnapshotV1): void;
   }>): () => void;
 }

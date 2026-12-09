@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { reviewReviewersForEngineIdsV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 
 import type { StoredCredentials } from '@/persistence';

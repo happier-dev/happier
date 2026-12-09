@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, rmdir } from 'node:fs/promises';
 import { z } from 'zod/mini';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { StorageItemRefV1 } from '@happier-dev/protocol/storage/storageV1';

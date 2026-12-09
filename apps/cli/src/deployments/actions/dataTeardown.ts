@@ -1,5 +1,5 @@
-import { DeploymentTeardownInputV1Schema, type ActionExecutorContext, type ActionExecutorDeps,
-    type DeploymentTeardownInputV1, type DeploymentReceiptResultV1 } from '@happier-dev/protocol';
+import { DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
+import type { ActionExecutorContext, ActionExecutorDeps, DeploymentTeardownInputV1, DeploymentReceiptResultV1 } from '@happier-dev/protocol';
 import type { HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentDataTeardownContentV1Schema, type DeploymentDataTeardownContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';

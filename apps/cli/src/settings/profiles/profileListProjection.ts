@@ -1,4 +1,4 @@
-import { AGENT_IDS } from '@happier-dev/agents';
+import { AGENT_IDS } from '@happier-dev/agents/agent-ids';
 import { mapAiLaunchProfileToListItemV1, projectLaunchProfileListV1 } from '@happier-dev/protocol/profiles/listProjection';
 import type { AiLaunchProfile, LaunchProfileListItemV1, LaunchProfileListProjectionV1 } from '@happier-dev/protocol';
 

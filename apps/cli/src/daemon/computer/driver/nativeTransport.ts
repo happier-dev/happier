@@ -9,12 +9,17 @@ const resultSchema = z.object({
   isError: z.optional(z.boolean()), structuredContent: z.optional(z.record(z.string(), z.unknown())),
   content: z.optional(z.array(z.object({ type: z.string(), mimeType: z.optional(z.string()), data: z.optional(z.string()) }))),
 });
+const refusalCodeObjectSchema = z.object({ code: z.string().check(z.minLength(1)) });
+const initializeResponseSchema = z.object({
+  protocolVersion: z.string(),
+  serverInfo: z.object({ name: z.string(), version: z.string() }),
+});
 export type NativeToolResult = z.infer<typeof resultSchema>;
 
 export function nativeRefusalCode(result: NativeToolResult): string {
-  const refusal = z.object({ code: z.string().check(z.minLength(1)) }).safeParse(result.structuredContent?.refusal);
+  const refusal = refusalCodeObjectSchema.safeParse(result.structuredContent?.refusal);
   if (refusal.success) return refusal.data.code;
-  const error = z.object({ code: z.string().check(z.minLength(1)) }).safeParse(result.structuredContent?.error);
+  const error = refusalCodeObjectSchema.safeParse(result.structuredContent?.error);
   if (error.success) return error.data.code;
   const code = result.structuredContent?.code;
   return typeof code === 'string' && code ? code : 'driver_refused';
@@ -95,7 +100,7 @@ export async function openNativeComputerTransport(executablePath: string, displa
   try {
     startRequested = true;
     await transport.start();
-    const initialized = z.object({ protocolVersion: z.string(), serverInfo: z.object({ name: z.string(), version: z.string() }) }).safeParse(
+    const initialized = initializeResponseSchema.safeParse(
       await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'happier-native-computer', version: '1.0.0' } }));
     if (!initialized.success || initialized.data.serverInfo.version !== COMPUTER_CUA_DRIVER_VERSION) throw new ComputerDriverError('driver_version_mismatch');
     await transport.send({ jsonrpc: '2.0', method: 'notifications/initialized' });

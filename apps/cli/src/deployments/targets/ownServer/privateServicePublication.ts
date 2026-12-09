@@ -4,7 +4,7 @@ import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/p
 import type { MachineFirewallTransitionIntentV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { isLiteralLoopbackHostname } from '@happier-dev/protocol';
+import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { DeploymentServiceExportV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 const unavailable = (): never => {

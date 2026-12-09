@@ -1,11 +1,8 @@
 import type { Metadata, PermissionMode } from '@/api/types';
 import { isPermissionMode } from '@/api/types';
-import {
-  resolveAgentIdFromSessionMetadata,
-  resolveModelSelectionIntentFromSessionMetadata,
-  readSessionModelSelectionV2FromMetadata,
-  resolveVendorResumeIdFromSessionMetadata,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveModelSelectionIntentFromSessionMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import {
   resolvePermissionIntentFromMetadataSnapshot,
   resolveSessionModeOverrideFromMetadataSnapshot,

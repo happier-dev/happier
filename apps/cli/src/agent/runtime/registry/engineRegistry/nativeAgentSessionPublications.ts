@@ -9,7 +9,7 @@ import type {
   AgentSessionModesSource,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { Metadata } from '@/api/types';
 

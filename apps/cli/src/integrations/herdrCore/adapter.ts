@@ -1,15 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { relative, isAbsolute, sep } from 'node:path';
 
-import {
-  resolveTerminalPromptWriteTimeoutMs,
-  type TerminalAttachmentId,
-  type TerminalControlPort,
-  type TerminalHostHandle,
-  type TerminalInputInjectionResult,
-  type TerminalInputState,
-  type TerminalSpecialKey,
-} from '@happier-dev/agents';
+import { resolveTerminalPromptWriteTimeoutMs } from '@happier-dev/agents/runtime/terminal/promptWriteTimeout';
+import type { TerminalAttachmentId, TerminalControlPort, TerminalHostHandle, TerminalInputInjectionResult, TerminalInputState, TerminalSpecialKey } from '@happier-dev/agents';
 
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import { TerminalHostCreationError, TerminalHostStartupError } from '@/integrations/terminal/host/errors';

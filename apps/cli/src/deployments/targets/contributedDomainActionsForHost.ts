@@ -1,7 +1,8 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import axios from '@/api/client/credentialAxios';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1,
-    isDeploymentDomainChildActionIdV1, type ActionExecutorContext, type ActionExecutorDeps, type ActionExecuteResult, type DeploymentDomainChildActionIdV1 } from '@happier-dev/protocol';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteResult, DeploymentDomainChildActionIdV1 } from '@happier-dev/protocol';
 import { deploymentTargetDomainRoleForActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentDomainTransitionInputV1Schema, DeploymentDomainProviderObservationBodyV1Schema,
     deploymentDomainProviderObservationProofPayloadV1, type DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';

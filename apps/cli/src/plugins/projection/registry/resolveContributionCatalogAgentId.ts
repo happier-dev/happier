@@ -1,4 +1,5 @@
-import { AGENT_IDS, type AgentId } from '@happier-dev/agents';
+import { AGENT_IDS } from '@happier-dev/agents/agent-ids';
+import type { AgentId } from '@happier-dev/agents';
 
 import type {
     ResolvedAgentRuntimeContribution,

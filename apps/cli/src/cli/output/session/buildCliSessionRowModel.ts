@@ -1,10 +1,6 @@
-import {
-  resolveAgentIdFromSessionMetadata,
-  evaluateVendorResumeEligibility,
-  isLinkedVendorResumeIdentityCurrent,
-  resolveVendorResumeIdFromSessionMetadata,
-  type VendorResumeEligibility,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { evaluateVendorResumeEligibility, isLinkedVendorResumeIdentityCurrent, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import type { VendorResumeEligibility } from '@happier-dev/agents';
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';

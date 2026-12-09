@@ -1,7 +1,7 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 
-import { resolveLatestPermissionIntent } from '@happier-dev/agents';
+import { resolveLatestPermissionIntent } from '@happier-dev/agents/permissions';
 import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 
 import { logger } from '@/ui/logger';

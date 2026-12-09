@@ -1,6 +1,6 @@
 import type { McpPluginItemMetadataV1, McpPluginItemV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { parseMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { TrackedSession } from '@/daemon/types';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';

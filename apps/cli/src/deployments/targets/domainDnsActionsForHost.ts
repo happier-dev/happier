@@ -1,6 +1,7 @@
-import { DeploymentActionOutputSchemasV1, DeploymentDomainDnsInputV1Schema, DeploymentDomainDnsRecordResultV1Schema,
-    DeploymentDomainDnsResultV1Schema, isDeploymentDomainDnsActionIdV1,
-    type ActionExecutorContext, type ActionExecutorDeps, type ActionExecuteResult } from '@happier-dev/protocol';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainDnsInputV1Schema, DeploymentDomainDnsRecordResultV1Schema, DeploymentDomainDnsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
+import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/protocol';
 import { readDeploymentDomainArtifactV1 } from '@happier-dev/deployments';
 import type { createOwnServerDomainActions } from './ownServer/ownServerDomainActions';
 import { buildDomainDnsRecordChildren } from './domainDnsRecords';

@@ -1,5 +1,6 @@
-import { DeploymentActionOutputSchemasV1, DeploymentDomainDnsChildRpcV1Schema,
-    type ActionExecutorContext, type DeploymentDomainPreviewInputV1 } from '@happier-dev/protocol';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainDnsChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import type { ActionExecutorContext, DeploymentDomainPreviewInputV1 } from '@happier-dev/protocol';
 import { projectDeploymentDomainDraftCheckV1 } from '@happier-dev/deployments';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { createOwnServerDomainActions } from './ownServerDomainActions';

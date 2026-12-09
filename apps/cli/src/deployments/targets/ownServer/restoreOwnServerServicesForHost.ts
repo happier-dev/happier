@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
-import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
-    DeploymentReceiptGetResultV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { getDeploymentTargetLinkCustodyLineageV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentMemberVersionProjectionV1 } from '@happier-dev/deployments';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';

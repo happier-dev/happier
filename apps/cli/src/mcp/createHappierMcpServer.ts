@@ -55,13 +55,11 @@ import { SESSION_MCP_CODE_MODE_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalC
 import type { McpWatchSession } from '@/mcp/resources/watchSubscriptions';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { executeAccountPluginAction } from '@/session/actions/executeAccountPluginAction';
 import {
   createDaemonPluginActionExecutor,
   createPluginActionExecutor,
 } from '@/session/actions/createDaemonPluginActionExecutor';
 import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
-import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import {
   resolveSessionMetadataCryptoFromCredentials,
   type SessionTransportEncryptionMaterial,
@@ -70,7 +68,6 @@ import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/per
 import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
-import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
@@ -729,6 +726,7 @@ function createHappierMcpToolRuntime(
           agentsBackendsList: async (input) => {
             const outcome = await accountExecutor.execute('agents.backends.list', input, { surface: toolSurface });
             if (!outcome.ok) throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+            const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
             return PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.backends.list'].parse(outcome.result);
           },
           // Compatibility MCP clients without Account credentials can only reach
@@ -838,6 +836,7 @@ function createHappierMcpToolRuntime(
       const admission = resolveInitiatingActionCaller();
       if (!admission.ok) return { matched: true, result: admission.result };
       const { deps, resolveContext } = readHarness();
+      const { executeAccountPluginAction } = await import('@/session/actions/executeAccountPluginAction');
       return await executeAccountPluginAction({
           host: { ...cryptoContext, credentials,
             serverId, serverHttpBaseUrl, isCredentialCurrent },
@@ -856,6 +855,7 @@ function createHappierMcpToolRuntime(
         requestPluginActionExecution: async (request, options, invocation) => {
           const admission = resolveInitiatingActionCaller();
           if (!admission.ok) return { matched: true, result: admission.result };
+          const { executeContributedAction } = await import('@/plugins/runtime/invocation/actions/executeContributedAction');
           return await executeContributedAction({
             runtimeRegistry: scopedPluginRuntimeRegistryLease.registry,
             actionId: request.actionId,

@@ -3,8 +3,9 @@ import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { randomUUID } from 'node:crypto';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { applyEnvironmentSecretBindingsPatchV1, isSettledEnvironmentSecretBindingV1,
-    type ActionExecutorContext, type DeploymentChildRpcV1 } from '@happier-dev/protocol';
+import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { isSettledEnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { ActionExecutorContext, DeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { DeploymentDataRoleChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';

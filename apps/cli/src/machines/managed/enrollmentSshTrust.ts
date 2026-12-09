@@ -1,5 +1,5 @@
 import { resolveDefaultKnownHostsPath, type RemoteHostWorkspaceBindingV1 } from '@happier-dev/cli-common/ssh';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
