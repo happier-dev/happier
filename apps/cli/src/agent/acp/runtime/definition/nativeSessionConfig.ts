@@ -32,6 +32,15 @@ function readPlatformValue<T>(
   return platform === 'win32' ? value.win32 : value.posix;
 }
 
+function readConfigEnvironmentValue(env: EnvLike, name: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== 'win32') return env[name];
+  const uppercaseName = name.toUpperCase();
+  if (env[uppercaseName] !== undefined) return env[uppercaseName];
+  // Node forwards the first case-equivalent Windows key in lexical order.
+  const key = Object.keys(env).sort().find((key) => key.toUpperCase() === uppercaseName && env[key] !== undefined);
+  return key === undefined ? undefined : env[key];
+}
+
 export function resolveNativeSessionConfigPaths(params: Readonly<{
   declaration: PluginAgentAcpNativeSessionMcpConfigV2;
   env: EnvLike;
@@ -47,7 +56,7 @@ export function resolveNativeSessionConfigPaths(params: Readonly<{
     params.platform,
   );
   const homeDir = resolveHomeDirFromEnvironment(params.env, params.platform);
-  const declared = params.env[configRootEnvKey]?.trim() ?? '';
+  const declared = readConfigEnvironmentValue(params.env, configRootEnvKey, params.platform)?.trim() ?? '';
   const configRoot = declared
     ? expandHomePath(declared, homeDir, params.platform)
     : join(homeDir, ...readPlatformValue(
@@ -257,15 +266,17 @@ export async function prepareNativeSessionConfig(params: Readonly<{
       await linkDirectoryChildren({ source: params.skills.delivery.skillsRoot, destination });
     }
     const launchEnv: Record<string, string> = { [source.configRootEnvKey]: sessionRoot.path };
-    const { GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA } = params.env;
+    const ghConfigDir = readConfigEnvironmentValue(params.env, 'GH_CONFIG_DIR', platform);
+    const xdgConfigHome = readConfigEnvironmentValue(params.env, 'XDG_CONFIG_HOME', platform);
+    const appData = readConfigEnvironmentValue(params.env, 'APPDATA', platform);
     // gh must keep its original config directory, even if it has no directory to link yet.
-    if (!GH_CONFIG_DIR) {
+    if (!ghConfigDir) {
       if (source.configRootEnvKey === 'XDG_CONFIG_HOME') {
-        const ghConfigRoot = XDG_CONFIG_HOME || join(resolveHomeDirFromEnvironment(params.env, platform), '.config');
+        const ghConfigRoot = xdgConfigHome || join(resolveHomeDirFromEnvironment(params.env, platform), '.config');
         launchEnv.GH_CONFIG_DIR = join(ghConfigRoot, 'gh');
-      } else if (platform === 'win32' && source.configRootEnvKey === 'APPDATA' && !XDG_CONFIG_HOME) {
-        launchEnv.GH_CONFIG_DIR = APPDATA
-          ? join(APPDATA, 'GitHub CLI')
+      } else if (platform === 'win32' && source.configRootEnvKey === 'APPDATA' && !xdgConfigHome) {
+        launchEnv.GH_CONFIG_DIR = appData
+          ? join(appData, 'GitHub CLI')
           : join(resolveHomeDirFromEnvironment(params.env, platform), '.config', 'gh');
       }
     }

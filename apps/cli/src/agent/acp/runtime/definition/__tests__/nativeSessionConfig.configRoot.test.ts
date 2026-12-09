@@ -19,6 +19,24 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length > 0) cleanups.pop()!(); });
 
 describe('native session MCP config root', () => {
+  it('retains the declared GitHub CLI path when Windows reports its name in mixed case', async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'happier-config-root-')));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const env = {
+      USERPROFILE: home,
+      APPDATA: join(home, 'roaming'),
+      Gh_Config_Dir: join(home, 'selected-gh'),
+    };
+    const delivery = await prepareNativeSessionConfig({
+      declaration: DECLARATION, cwd: home, env, platform: 'win32',
+      mcpServers: { happier: { command: '/happier/server' } },
+    });
+    cleanups.push(delivery.cleanup);
+    const launchEnv = { ...env, ...delivery.env };
+    expect(Object.entries(launchEnv).filter(([key]) => key.toUpperCase() === 'GH_CONFIG_DIR'))
+      .toEqual([['Gh_Config_Dir', env.Gh_Config_Dir]]);
+  });
+
   it.each(['linux', 'win32'] as const)('keeps first-time GitHub CLI writes outside the private config root on %s', async (platform) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'happier-config-root-')));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
