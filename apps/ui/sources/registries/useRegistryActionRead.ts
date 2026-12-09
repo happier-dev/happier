@@ -16,6 +16,7 @@ import { RegistryActionFailure } from './registryActionFailure';
 export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId: K, input: unknown,
     parse: (value: ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, previous: T | null, refreshedSourceIds?: readonly string[]) => T, revision?: unknown, enabled = true,
     recovery?: Readonly<{ resolving?: boolean; sourceIds?: readonly string[]; installMachineId?: string | null; scope?: ServerAccountScope;
+        cacheKey?: string;
         failures?: (value: T | null) => readonly Readonly<{ sourceId: string; status: RegistrySourceStatusV1 }>[] }>): {
     scopeKey: string;
     inputKey: string;
@@ -41,8 +42,9 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 || actionId === REGISTRY_ITEMS_READ_ACTION_ID_V1, recovery?.scope);
     const execution = useMountedActionExecution(scope);
     const scopeKey = JSON.stringify([scope?.serverId, scope?.accountId, externalActionTarget]);
-    const inputKey = JSON.stringify(input);
-    const args = React.useMemo(() => JSON.parse(inputKey) as unknown, [inputKey]);
+    const inputKey = recovery?.cacheKey ?? JSON.stringify(input);
+    const latestArgs = React.useRef(input);
+    latestArgs.current = input;
     const parser = React.useRef(parse);
     parser.current = parse;
     const recoveryOptions = React.useRef(recovery);
@@ -70,6 +72,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
             force ||= actionId !== REGISTRY_ITEMS_LIST_ACTION_ID_V1 && (retryable(previous.status)
                 || Boolean(recoveryOptions.current?.failures?.(previous.value).some(page => retryable(page.status))));
         }
+        const args = latestArgs.current;
         if (force && actionId === 'registries.items.read' && scope) invalidateUiRegistryItemMemoV1(scope, args);
         if (force && actionId === 'registries.updates.check' && scope) invalidateUiRegistryUpdateMemoV1(scope, args);
         if (force && actionId === 'registries.sources.list' && scope) invalidateUiRegistrySourcesMemoV1(scope, args);
@@ -104,7 +107,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
                     status: error instanceof RegistryActionFailure ? error.status : null };
             });
         } finally { if (pending.current === controller) pending.current = null; }
-    }, [actionId, args, enabled, execution.execute, execution.isCurrent, execution.ready, scopeKey, scope, inputKey, revision, externalActionTarget, recovery?.resolving]);
+    }, [actionId, enabled, execution.execute, execution.isCurrent, execution.ready, scopeKey, scope, inputKey, revision, externalActionTarget, recovery?.resolving]);
     const refresh = React.useCallback(() => load(true), [load]);
     const refreshSources = React.useCallback((sourceIds: readonly string[]) => load(true, sourceIds), [load]);
     // Natural carrier recovery uses the existing per-source host memo.

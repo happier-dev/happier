@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
-import { createAppCatalogIndexReadsV1, createRegistryHostV1, listRegistrySourcesV1, RegistryFetchErrorV1,
+import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, listRegistrySourcesV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
+    resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
     type RegistryFormatAdapterV1, type RegistryListPageV1,
 } from '@happier-dev/protocol/registries';
@@ -19,38 +20,43 @@ import { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPlugin
 import { invalidatePromptLibraryCatalogAfterAcknowledgedMutation } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getServerProfileById, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { readLiveMachineInventoryRows } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
+import { compareVisibleMachineOrder, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areCredentialsEqual } from '@/auth/storage/tokenStorage';
 import { BotTemplatePreviewResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
-import { subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
+
+function sourceSuppliers(source?: RegistrySourceDescriptorV1 | null) {
+    return source?.origin.kind === 'plugin' ? source.origin.suppliers : undefined;
+}
+
+function resolveRegistryCarrier(scope: ServerAccountScope, machine: Machine, explicit?: ActionExecutorContext['externalActionTarget'],
+    namedRetry?: boolean): string | null {
+    if (explicit && (explicit.kind !== 'machine' || machine.id !== explicit.machineId)) return null;
+    if (!isMachineVisibleForSelection(machine)) return null;
+    const identity = getServerProfileById(scope.serverId)?.serverIdentityId;
+    if (!identity) return null;
+    const resolved = resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: identity, machineId: machine.id },
+        { accountScope: scope, ...(namedRetry ? { intent: 'retry' } : {}) });
+    if (!resolved || (!explicit && !namedRetry && resolved.machine !== machine)) return null;
+    return resolved.machine.id;
+}
 
 /** Both invocation and recovery consume this exact source's live, supplier-qualified carriers. */
 function* registryCarriersForSource(scope: ServerAccountScope, source?: RegistrySourceDescriptorV1 | null,
     options?: Readonly<{ explicitRefresh?: boolean; target?: ActionExecutorContext['externalActionTarget'] }>) {
-    const state = storage.getState();
-    const profile = getServerProfileById(scope.serverId);
-    if (!profile?.serverIdentityId) return;
-    const visible = resolveVisibleMachinesForActiveServerFromState(state, scope);
-    const suppliers = source?.origin.kind === 'plugin' ? source.origin.suppliers : undefined;
-    const candidates = suppliers === undefined ? visible : visible.filter(machine => suppliers.includes(machine.id));
+    const suppliers = sourceSuppliers(source);
     const explicit = options?.target;
     if (explicit && explicit.kind !== 'machine') return;
-    const liveRows = readLiveMachineInventoryRows<(typeof visible)[number]>({ activeServerId: '', activeMachines: [],
-        machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId,
-        profile, serverIdentityId: profile.serverIdentityId });
     const namedRetry = options?.explicitRefresh && (Boolean(explicit) || suppliers !== undefined);
-    for (const machine of candidates) {
-        if (explicit && machine.id !== explicit.machineId) continue;
-        if (!explicit && !namedRetry && (!liveRows.has(machine) || !isMachineSelectableForFleet(scope, machine))) continue;
-        const resolved = resolveFreshMachineAdministrationExecutionTarget({
-            serverIdentityId: profile.serverIdentityId, machineId: machine.id,
-        }, { accountScope: scope, ...(namedRetry ? { intent: 'retry' } : {}) });
-        if (resolved) yield resolved.machine.id;
+    for (const machine of resolveVisibleMachinesForActiveServerFromState(storage.getState(), scope)) {
+        if (suppliers && !suppliers.includes(machine.id)) continue;
+        const carrier = resolveRegistryCarrier(scope, machine, explicit, namedRetry);
+        if (carrier) yield carrier;
     }
 }
 
@@ -59,22 +65,35 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: () =>
     scope: ServerAccountScope | null, sourceIds?: readonly string[], enabled = true, target?: ActionExecutorContext['externalActionTarget']): void {
     const idsKey = JSON.stringify(sourceIds);
     const ids = React.useMemo(() => idsKey === undefined ? undefined : JSON.parse(idsKey) as string[], [idsKey]);
+    const recovering = enabled && needsMachine && !!scope && (!target || target.kind === 'machine');
+    const targets = React.useMemo(() => recovering && scope ? [{ serverId: scope.serverId,
+        ...(target?.kind === 'machine' ? { machineIds: [target.machineId] } : {}) }] : [], [recovering, scope, target]);
+    const readMachines = React.useCallback(() => recovering && scope
+        ? resolveVisibleMachinesForActiveServerFromState(storage.getState(), scope) : [], [recovering, scope]);
+    const projectCarrier = React.useCallback((machine: Machine | null, previous: Machine | null | undefined) => {
+        if (!scope || !machine || !resolveRegistryCarrier(scope, machine, target)) return null;
+        return previous?.id === machine.id && previous.active === machine.active && previous.createdAt === machine.createdAt
+            ? previous : machine;
+    }, [scope, target]);
+    const carrierRows = useOrderedMachinePresence(readMachines, targets, projectCarrier);
+    const carriers = React.useMemo(() => carrierRows.flatMap(row => row ? [row] : [])
+        .sort(compareVisibleMachineOrder).map(row => row.id), [carrierRows]);
     const read = React.useCallback(() => {
-        if (!enabled || !needsMachine || !scope) return '';
+        if (!scope || !carriers.length) return '';
         const sources = listRegistrySourcesV1({ record: getPromptLibraryCatalogValue(scope, 'registry-sources').value
             ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: projectPluginRegistrySources(
                 readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })) });
         const ready = sources.filter(source => ids === undefined || ids.includes(source.id)).flatMap(source => {
-            const carriers = [...registryCarriersForSource(scope, source, { target })];
-            return carriers.length ? [[source.id, carriers]] : [];
+            const suppliers = sourceSuppliers(source);
+            const available = suppliers ? carriers.filter(machineId => suppliers.includes(machineId)) : carriers;
+            return available.length ? [[source.id, available]] : [];
         });
         return ready.length ? JSON.stringify([scope.serverId, scope.accountId, ready]) : '';
-    }, [enabled, needsMachine, scope, ids, target]);
+    }, [scope, ids, carriers]);
     const subscribe = React.useCallback((notify: () => void) => {
         if (!enabled || !needsMachine || !scope) return () => {};
-        const stop = [storage.subscribe(notify, { machines: true, machineListByServerId: true,
-            machineListStatusByServerId: true }), subscribeMachineRequestReachability(notify, { scope }),
-            subscribePromptLibraryCatalogSnapshots(notify), subscribeCommittedAppShellPluginUiProjection(notify), subscribeServerProfiles(notify)];
+        const stop = [subscribePromptLibraryCatalogSnapshots(notify), subscribeCommittedAppShellPluginUiProjection(notify),
+            subscribeServerProfiles(notify)];
         return () => { for (const dispose of stop) dispose(); };
     }, [enabled, needsMachine, scope]);
     const ready = React.useSyncExternalStore(subscribe, read, read);
@@ -341,19 +360,69 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const appCheck = actionId === 'registries.updates.check' && 'environments' in admitted;
         // Kind-filtered descriptors also acquire Picks to hide a confirmed-empty
         // catalog. Reuse that admitted answer on navigation, just like item reads.
-        const cacheable = appCheck || read || actionId === 'registries.sources.list';
+        const memoCandidate = appCheck || read || actionId === 'registries.sources.list';
         const sourceIds = 'sourceId' in admitted ? [admitted.sourceId] : 'sourceIds' in admitted ? admitted.sourceIds : undefined;
-        const revision = cacheable ? registrySourceRevision(await readSources(), sourceIds) : '';
-        const machineId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId
-            : appCheck ? carrierForSource() : undefined;
-        if (appCheck && !machineId) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+        const sources = memoCandidate ? await readSources() : [];
+        // A Community exact read must revalidate before disclosing a potentially withdrawn item.
+        const cacheable = memoCandidate && !(read && sources.some(source => source.id === args.sourceId
+            && source.format === 'happier-catalog' && 'url' in source && isCommunityIndexCatalogUrlV1(source.url)));
+        const revision = cacheable ? registrySourceRevision(sources, sourceIds) : '';
+        const machineId = appCheck ? carrierForSource()
+            : context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined;
         const key = registryReadKey(actionId, admitted, machineId ?? undefined);
         const cached = memo.values.get(key);
         if (cacheable && args.refresh !== true && cached?.revision === revision) {
             account.assertCurrent(); context.signal?.throwIfAborted();
             return cached.value;
         }
-        const parsed = await host.execute(actionId, admitted) as RegistryActionOutput;
+        let parsed: RegistryActionOutput;
+        if (appCheck && !machineId) {
+            const appDemand = admitted as Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
+            const [{ requestHomeDomain }, { DeploymentEnvironmentGetResultV1Schema }, { readDeploymentEnvironmentArtifactV1 }] = await Promise.all([
+                import('@/sync/api/home/homeServerActionTransport'),
+                import('@happier-dev/protocol/deployments/deploymentActionsV1'),
+                import('@happier-dev/deployments'),
+            ]);
+            const uiHost = Platform.OS === 'web' ? 'web' : 'native';
+            const uiHttp = createUiRegistryHttpV1(runtimeFetch, context.signal, Date.now, memo.rateLimitedUntil);
+            parsed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(
+                await checkRegistryAppUpdatesV1(
+                    { http: uiHttp, signal: context.signal, sha256Bytes: bytes => digest('SHA-256', bytes), withAppCatalog: memo.appCatalogIndexes },
+                    {
+                        environments: appDemand.environments,
+                        readSources,
+                        readEnvironment: async environmentId => {
+                            account.assertCurrent(); context.signal?.throwIfAborted();
+                            const detailResult = await requestHomeDomain({
+                                scope: account,
+                                path: `/v1/deployments/environments/${encodeURIComponent(environmentId)}`,
+                                method: 'GET',
+                                input: undefined,
+                                schema: DeploymentEnvironmentGetResultV1Schema,
+                                effect: 'read',
+                                signal: context.signal,
+                                requestAuthority: account,
+                            });
+                            if (!detailResult.ok || !detailResult.value.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+                            const detail = detailResult.value;
+                            const artifact = await account.readArtifactContent(detail.environment.contentArtifactId, { signal: context.signal });
+                            const opened = readDeploymentEnvironmentArtifactV1(detail.environment, artifact);
+                            if (!opened.ok) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+                            return { environment: detail.environment, content: opened.content };
+                        },
+                        readLatest: async (source, _items, readDirect) => {
+                            const adapter = (REGISTRY_FORMAT_ADAPTERS_V1 as Partial<Record<typeof source.format, RegistryFormatAdapterV1>>)[source.format];
+                            if (!adapter) throw new RegistryFetchErrorV1({ state: 'newer_format', found: source.format });
+                            const placements = resolveRegistryFetchPlanV1({ host: uiHost, adapter, source, op: 'read' });
+                            if (placements[0] !== 'direct') throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                            return readDirect();
+                        },
+                    },
+                ),
+            );
+        } else {
+            parsed = await host.execute(actionId, admitted) as RegistryActionOutput;
+        }
         if (cacheable
             && (!appCheck || 'results' in parsed && parsed.results.every(item => item.upstream.state !== 'unchecked'))) {
             memo.values.set(key, { revision, value: parsed });

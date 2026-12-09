@@ -3,6 +3,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryUpdateCheckResultV1, ty
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { useRegistryActionRead } from './useRegistryActionRead';
+import { useMachineListStatusForServer } from '@/sync/store/hooks';
 import { useRegistrySourceRevision } from './useRegistrySourceRevision';
 
 export type RegistryUpdateCheckState = Readonly<{
@@ -75,12 +76,25 @@ export function useRegistryUpdateCheck(input: Readonly<{
 /** The open Environment supplies its exact finite demand; the registry owner owns the observation. */
 export function useRegistryAppUpdate(detail: DeploymentEnvironmentDetailV1 | null, enabled: boolean) {
     const environment = detail?.environment;
-    const active = enabled && Boolean(environment?.capabilities.read && detail?.content?.template);
-    const sourceRevision = useRegistrySourceRevision(active);
+    const templateRef = detail?.content?.template?.templateRef;
+    const sourceId = templateRef?.sourceId;
+    const itemId = templateRef?.itemId;
+    const active = enabled && Boolean(environment?.capabilities.read && templateRef);
+    const sourceIds = React.useMemo(() => sourceId ? [sourceId] : undefined, [sourceId]);
+    const sourceRevision = useRegistrySourceRevision(active, sourceIds);
+    const machineInventory = useMachineListStatusForServer(active ? environment?.serverId ?? '' : '');
     const input = React.useMemo(() => ({ kind: 'app' as const, environments: environment
         ? [{ environmentId: environment.id, expectedRevision: environment.revision }] : [] }), [environment?.id, environment?.revision]);
+    const cacheKey = React.useMemo(() => environment && templateRef
+        ? JSON.stringify({ environmentId: environment.id, sourceId, itemId, ref: templateRef.ref })
+        : '', [environment?.id, sourceId, itemId, templateRef?.ref]);
     const read = useRegistryActionRead('registries.updates.check', input,
-        value => value, sourceRevision, active, { installMachineId: environment?.controllerMachineId });
+        value => value, sourceRevision, active, {
+            installMachineId: environment?.controllerMachineId,
+            sourceIds,
+            cacheKey,
+            resolving: active && machineInventory === 'loading',
+        });
     const result = active && !read.stale && read.error === null
         ? read.value?.results.find(result => result.key === environment?.id) : undefined;
     return { upstream: result?.upstream ?? null, sourceTitle: result?.sourceTitle,

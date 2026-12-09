@@ -23,6 +23,7 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
   readEnvironment: (environmentId: string) => Promise<RegistryAppUpdateEnvironmentV1>;
   readSources: () => Promise<readonly RegistrySourceDescriptorV1[]>;
   admitSource?: RegistryHostDepsV1['admitSource'];
+  readLatest?: Parameters<typeof checkRegistryUpstreamV1>[1]['readLatest'];
 }>): Promise<RegistryUpdateCheckResultV1> {
   ctx.signal?.throwIfAborted();
   const results: RegistryUpdateCheckResultV1['results'][number][] = [];
@@ -72,7 +73,7 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
             itemId: templateRef.itemId, ref: templateRef.ref, importedAt: 0 } });
         }
       }
-      const observations = await checkRegistryUpstreamV1(ctx, { sources, items, admitSource: input.admitSource });
+      const observations = await checkRegistryUpstreamV1(ctx, { sources, items, admitSource: input.admitSource, readLatest: input.readLatest });
       for (const { key } of items) results.push({ kind: 'app', key, upstream: observations.get(key)! });
     } catch (error) {
       ctx.signal?.throwIfAborted();
@@ -139,6 +140,7 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
       };
       let latest: RegistryLatestRefsV1;
       if ('packageContent' in source) {
+        if (!operationCtx.packageContent) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
         const acquired = await readRegistryPackageAppCatalogV1(operationCtx, source);
         latest = latestHappierAppCatalogRefsV1({ sourceId: source.id, ...acquired,
           itemIds: items.map(item => item.provenance.itemId), packageContent: source.packageContent });
