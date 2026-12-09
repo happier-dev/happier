@@ -1800,13 +1800,20 @@ describe('finite managed wake original Action authority (real storage)', () => {
         } finally { await app.close(); }
     });
 
-    it.each(['projects.script.run', 'daemon.filesystem.readFile', 'session.open', SESSION_SPAWN_NEW_ACTION_ID_V1] as const)('preserves both installed custody boxes and the original root through actual %s wake and guest relay', async actionId => {
+    it.each([
+        { actionId: 'projects.script.run', foreignController: false },
+        { actionId: 'projects.script.run', foreignController: true },
+        { actionId: 'daemon.filesystem.readFile', foreignController: true },
+        { actionId: 'session.open', foreignController: true },
+        { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, foreignController: true },
+    ] as const)('relays the original $actionId root with only the needed wake custody (foreign controller $foreignController)', async ({ actionId, foreignController }) => {
         const test = await setup();
-        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = foreignController ? member : test.account;
         const sessionInput = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
         for (const machine of sessionInput ? [test.guest] : [test.controller, test.guest]) {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: machine.id,
-                principal: { kind: 'account', accountId: requester.id }, level: sessionInput ? 'view' : 'admin' }));
+                principal: { kind: 'account', accountId: member.id }, level: sessionInput ? 'view' : 'admin' }));
         }
         const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = actionId === 'session.open' ? await db.session.create({ data: {
@@ -1836,8 +1843,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
             try {
                 methods.push(request.method);
                 if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
-                    expect(request.callParams).toMatchObject({ target: test.target, actionOrigin: carrier });
-                    await test.check(carrier);
+                    const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
+                    if (!carrier?.managedFiniteWake) throw new Error('Expected the original admitted wake carrier');
+                    expect(wake).toMatchObject({ target: test.target, actionOrigin: { token: carrier.token, binding: carrier.binding } });
+                    expect(wake.actionOrigin.requesterAccountContext).toBeUndefined();
+                    expect(wake.actionOrigin.managedFiniteWake?.requesterAccountContext)
+                        .toEqual(foreignController ? carrier.managedFiniteWake.requesterAccountContext : undefined);
+                    await test.check(wake.actionOrigin);
                     await db.machine.update({ where: { id: test.guest.id }, data: { active: true } });
                     return { ok: true, result: { ok: true, result: { kind: 'accepted', managedId: test.row.id,
                         intentRevision: 1, operation: { operationId: 'native-policy' } } } };
@@ -1913,7 +1925,10 @@ describe('finite managed wake original Action authority (real storage)', () => {
             try {
                 methods.push(request.method);
                 if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
-                    expect(request.callParams).toMatchObject({ target: test.target, actionOrigin: carrier });
+                    const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
+                    expect(wake).toMatchObject({ target: test.target, actionOrigin: {
+                        token: carrier?.token, binding: carrier?.binding, managedFiniteWake: carrier?.managedFiniteWake,
+                    } });
                     await test.check(carrier);
                     await db.machine.update({ where: { id: test.guest.id }, data: { active: true } });
                     return { ok: true, result: { ok: false, errorCode: refusal, error: 'controller refused' } };
@@ -2223,7 +2238,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
             emitWithAck: async (_event: string, request: { method: string; params: { actionOrigin: ExternalActionExecutionAuthorizationV1 } }) => {
                 methods.push(request.method);
                 try {
-                    if (disposition === 'current') expect(request.params.actionOrigin).toEqual(carrier);
+                    if (disposition === 'current') {
+                        expect(request.params.actionOrigin).toMatchObject({ token: carrier?.token, binding: carrier?.binding });
+                        expect(request.params.actionOrigin.requesterAccountContext).toBeUndefined();
+                        expect(request.params.actionOrigin.managedFiniteWake?.requesterAccountContext).toBeUndefined();
+                    }
                     await test.check(request.params.actionOrigin);
                     await db.machine.update({ where: { id: test.guest.id }, data: { active: true } });
                     return { ok: true, result: { kind: 'accepted', managedId: test.row.id, intentRevision: 1, operation: { operationId: 'native-policy' } } };

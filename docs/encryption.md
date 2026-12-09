@@ -2309,6 +2309,11 @@ field describes the reviewed sign-in effect and carries no Account identifier,
 pairing material, or approval authority. Older reviews can omit it. The existing
 reviewed Action operands still identify the recorded approval.
 
+For finite wake, the Home forwards the signed Action root to the admitted
+controller. A controller serving its own Account uses its installed custody.
+A foreign controller receives its own purpose-bound wake envelope. The original
+Action's requester envelope goes to the guest with the Action.
+
 Signed enrollment children, finite wake and guest activity consume that same
 bound lifecycle without requiring Home to retain the native resource. Home
 still binds the active creation, revision, controller installation and exact

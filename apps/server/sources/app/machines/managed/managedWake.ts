@@ -147,6 +147,17 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         ? { id: controllerBinding.machineId, installationId: controller.installationId, online: true } : undefined);
     if (controllerAvailability.kind === 'unavailable') return controllerAvailability;
     if (controller.kind !== 'admitted') return { kind: 'unavailable' };
+    // The guest opens its own carrier at dispatch. A controller serving its
+    // own Account already has installed custody and only needs the signed wake.
+    const { requesterAccountContext: _guestCustody, managedFiniteWake, ...wakeOrigin } = input.actionOrigin;
+    const controllerOrigin = {
+        ...wakeOrigin,
+        ...(managedFiniteWake ? { managedFiniteWake: {
+            ...managedFiniteWake,
+            requesterAccountContext: controller.custodianAccountId === binding.accountId
+                ? undefined : managedFiniteWake.requesterAccountContext,
+        } } : {}),
+    };
     const exact = (candidate: RpcAckResponseEmitter) =>
         readMachineDaemonSocketIdentity(candidate.data)?.machineId === controllerBinding.machineId
         && readVerifiedMachineSocketInstallationIdFromSocketData(candidate.data) === controllerBinding.installationId;
@@ -158,7 +169,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     try {
         const callController = (observation?: Readonly<{ operationId?: string }>) => (input.forwardRpc ?? forwardRpcCall)({ io: input.io, targetUserId: controller.custodianAccountId,
             method: `${controllerBinding.machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`,
-            callParams: ManagedFiniteWakeRequestV1Schema.parse({ target: wakeTarget, actionOrigin: input.actionOrigin,
+            callParams: ManagedFiniteWakeRequestV1Schema.parse({ target: wakeTarget, actionOrigin: controllerOrigin,
                 ...(observation ? { observation } : {}) }),
             authorization: ACTION_API_SERVER_ORIGIN,
             // The caller owns this observation; admitted native work retains
