@@ -31,17 +31,35 @@ export function resolveLanguageServerDocumentLanguageId(
     return languageIds.size === 1 ? languageIds.values().next().value! : null;
 }
 
+const EMPTY_LANGUAGE_SERVER_DEFINITIONS: readonly LanguageServerDefinition[] = Object.freeze([]);
+
 export function createLanguageServerDefinitions(options: Readonly<{
     readCurrentContributionRegistry: () => ResolvedContributionRegistry | null | undefined;
 }>): LanguageServerDefinitions {
-    const readLanguageServerDefinitions = (): readonly LanguageServerDefinition[] =>
-        (options.readCurrentContributionRegistry()?.languageServers ?? []).map(contribution => ({
+    let cachedContributions: readonly ResolvedLanguageServerContribution[] | undefined;
+    let cachedDefinitions: readonly LanguageServerDefinition[] = EMPTY_LANGUAGE_SERVER_DEFINITIONS;
+
+    const readLanguageServerDefinitions = (): readonly LanguageServerDefinition[] => {
+        const contributions = options.readCurrentContributionRegistry()?.languageServers;
+        if (!contributions || contributions.length === 0) {
+            cachedContributions = contributions;
+            cachedDefinitions = EMPTY_LANGUAGE_SERVER_DEFINITIONS;
+            return EMPTY_LANGUAGE_SERVER_DEFINITIONS;
+        }
+        if (contributions === cachedContributions) {
+            return cachedDefinitions;
+        }
+        const definitions = Object.freeze(contributions.map(contribution => Object.freeze({
             ...contribution.definition,
             id: buildQualifiedPluginContributionKey(contribution.identity),
             pluginId: contribution.pluginId,
             ...(contribution.pluginVersion === undefined ? {} : { pluginVersion: contribution.pluginVersion }),
             manifestPath: contribution.manifestPath,
-        }));
+        })));
+        cachedContributions = contributions;
+        cachedDefinitions = definitions;
+        return definitions;
+    };
     const findDefinitionsForDocument = (input: Readonly<{ languageId: string | null; path: string }>): readonly LanguageServerDefinition[] => {
         const path = input.path.replace(/\\/gu, '/');
         return readLanguageServerDefinitions().filter(definition => (

@@ -1,13 +1,23 @@
 import type { Metadata } from '../types';
 
 function normalizeUserMessageSeqList(values: readonly unknown[] | null | undefined): number[] {
+    if (!values || values.length === 0) return [];
+    const seen = new Set<number>();
     const normalized: number[] = [];
-    for (const value of values ?? []) {
+    let sorted = true;
+    let prev = -1;
+    for (let i = 0; i < values.length; i += 1) {
+        const value = values[i];
         if (!Number.isSafeInteger(value) || (value as number) < 0) continue;
-        if (normalized.includes(value as number)) continue;
-        normalized.push(value as number);
+        const seq = value as number;
+        if (seen.has(seq)) continue;
+        seen.add(seq);
+        if (seq < prev) sorted = false;
+        prev = seq;
+        normalized.push(seq);
     }
-    return normalized.sort((a, b) => a - b);
+    if (!sorted) normalized.sort((a, b) => a - b);
+    return normalized;
 }
 
 /**
@@ -27,12 +37,47 @@ export function mergeLocallyConsumedUserMessageSeqsV1(
     metadata: Metadata,
     seqs: readonly number[],
 ): Readonly<{ changed: boolean; metadata: Metadata }> {
-    const incoming = normalizeUserMessageSeqList(seqs);
-    if (incoming.length === 0) return { changed: false, metadata };
-    const existing = readLocallyConsumedUserMessageSeqsV1(metadata as unknown as Record<string, unknown>);
-    const merged = normalizeUserMessageSeqList([...existing, ...incoming]);
-    if (merged.length === existing.length && merged.every((seq, index) => seq === existing[index])) {
-        return { changed: false, metadata };
+    if (seqs.length === 0) return { changed: false, metadata };
+    let hasValidIncoming = false;
+    for (let i = 0; i < seqs.length; i += 1) {
+        const seq = seqs[i];
+        if (Number.isSafeInteger(seq) && seq >= 0) {
+            hasValidIncoming = true;
+            break;
+        }
     }
+    if (!hasValidIncoming) return { changed: false, metadata };
+
+    const rawExisting = (metadata as unknown as Record<string, unknown>)?.locallyConsumedUserMessageSeqsV1;
+    const seen = new Set<number>();
+    const merged: number[] = [];
+    let sorted = true;
+    let prev = -1;
+    if (Array.isArray(rawExisting)) {
+        for (let i = 0; i < rawExisting.length; i += 1) {
+            const value = rawExisting[i];
+            if (!Number.isSafeInteger(value) || (value as number) < 0) continue;
+            const seq = value as number;
+            if (seen.has(seq)) continue;
+            seen.add(seq);
+            if (seq < prev) sorted = false;
+            prev = seq;
+            merged.push(seq);
+        }
+    }
+
+    let added = false;
+    for (let i = 0; i < seqs.length; i += 1) {
+        const seq = seqs[i];
+        if (!Number.isSafeInteger(seq) || seq < 0 || seen.has(seq)) continue;
+        seen.add(seq);
+        added = true;
+        if (seq < prev) sorted = false;
+        prev = seq;
+        merged.push(seq);
+    }
+
+    if (!added) return { changed: false, metadata };
+    if (!sorted) merged.sort((a, b) => a - b);
     return { changed: true, metadata: { ...metadata, locallyConsumedUserMessageSeqsV1: merged } };
 }

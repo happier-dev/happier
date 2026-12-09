@@ -8,7 +8,7 @@ import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import { ancestorsOf, indexCensus } from '@/processes/tree/processTree';
 import { classifyProcessRole, type LocalServiceProcessClassification } from '@/processes/classification/classifyProcessRole';
 import { serviceOwnerDisplayName, serviceOwnerRole } from '@/lsp/processOwner';
-import { readLanguageServerDefinitions } from '@/lsp/languageServerDefinitions';
+import { readLanguageServerDefinitions, type LanguageServerDefinition } from '@/lsp/languageServerDefinitions';
 import type { ProcessRoleCatalog } from '@/processes/classification/processRoleCatalog';
 import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
@@ -59,10 +59,20 @@ function appGroup(row: ProcessCensusRow, platform: ProcessesProjectionOptions['p
 function belongsToSession(owner: ProcessOwnerRef, sessionId: string): boolean {
     return 'sessionId' in owner && owner.sessionId === sessionId;
 }
-function matches(row: ProcessRowV1, query: string | undefined): boolean {
-    if (!query?.trim()) return true;
-    return [row.name, row.command, row.role, row.browserEngine, row.driverLabel, String(row.pid), ...(row.ports?.map(port => String(port.port)) ?? [])]
-        .some(value => value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+function matches(row: ProcessRowV1, queryLower: string): boolean {
+    if (!queryLower) return true;
+    if (row.name.toLocaleLowerCase().includes(queryLower)) return true;
+    if (row.command?.toLocaleLowerCase().includes(queryLower)) return true;
+    if (row.role?.toLocaleLowerCase().includes(queryLower)) return true;
+    if (row.browserEngine?.toLocaleLowerCase().includes(queryLower)) return true;
+    if (row.driverLabel?.toLocaleLowerCase().includes(queryLower)) return true;
+    if (String(row.pid).toLocaleLowerCase().includes(queryLower)) return true;
+    if (row.ports) {
+        for (const port of row.ports) {
+            if (String(port.port).toLocaleLowerCase().includes(queryLower)) return true;
+        }
+    }
+    return false;
 }
 
 /** Availability needs no row projection; shared by answers and parked-watch admission. */
@@ -101,16 +111,41 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
         if (matching) matching.push(root);
         else byOwner.set(key, [root]);
     }
+    const queryLower = request.query?.trim().toLocaleLowerCase() ?? '';
     const requesterByOwner = new Map<string, ProcessRequesterIdentity | null>();
     const rootSource = { byOwner, requesterFor(owner: ProcessOwnerRef, ownerKey = processOwnerKey(owner)): ProcessRequesterIdentity | null {
         // The association can differ across generations of a non-Session owner.
-        const key = JSON.stringify([ownerKey, 'sessionId' in owner ? owner.sessionId : undefined]);
+        const sessionId = 'sessionId' in owner ? owner.sessionId : undefined;
+        const key = sessionId === undefined ? `u:${ownerKey}` : `s:${ownerKey.length}:${ownerKey}:${sessionId}`;
         const previous = requesterByOwner.get(key);
         if (previous !== undefined) return previous;
         const identity = options.requesterForOwner(owner, rootSource);
         requesterByOwner.set(key, identity);
         return identity;
     } };
+    const redactedCommandByPid = new Map<number, string | undefined>();
+    const redactedAncestorCommandByPid = new Map<number, string>();
+    const readRedactedCommand = (target: ProcessCensusRow): string | undefined => {
+        if (redactedCommandByPid.has(target.pid)) return redactedCommandByPid.get(target.pid);
+        const argv = target.argv;
+        const redacted = argv ? redactProcessCommand(argv)
+            : target.commandLine ? redactProcessCommand(target.commandLine) : undefined;
+        redactedCommandByPid.set(target.pid, redacted);
+        if (redacted !== undefined) redactedAncestorCommandByPid.set(target.pid, redacted);
+        return redacted;
+    };
+    const readRedactedAncestorCommand = (ancestor: ProcessCensusRow): string => {
+        const cached = redactedAncestorCommandByPid.get(ancestor.pid);
+        if (cached !== undefined) return cached;
+        const argv = ancestor.argv;
+        const redacted = argv ? redactProcessCommand(argv)
+            : ancestor.commandLine ? redactProcessCommand(ancestor.commandLine)
+            : redactProcessCommand(ancestor.commandLine ?? ancestor.name);
+        redactedAncestorCommandByPid.set(ancestor.pid, redacted);
+        if (argv || ancestor.commandLine) redactedCommandByPid.set(ancestor.pid, redacted);
+        return redacted;
+    };
+    let languageServerDefinitions: readonly LanguageServerDefinition[] | undefined;
     const portsByPid = new Map<number, Array<{ port: number; inventoryEntryId: string; startTimeMs?: number }>>();
     for (const entry of options.ports?.entries ?? []) {
         if (entry.state !== 'listening') continue;
@@ -143,19 +178,27 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             if (!request.sessionId) unverifiableCount++;
             return;
         }
-        const command = row.argv ? redactProcessCommand(row.argv) : row.commandLine ? redactProcessCommand(row.commandLine) : undefined;
+        const command = readRedactedCommand(row);
         const ownerRole = serviceOwnerRole(ownerRef);
-        const ownerDisplayName = ownerRole ? serviceOwnerDisplayName(ownerRef, readLanguageServerDefinitions()) : undefined;
-        const ancestors = ancestorsOf(index, row.pid);
-        const outsideNativeOwner = ownerRef.kind === 'container' ? ancestors.findIndex(ancestor => {
-            const claim = ownership.get(ancestor.pid);
-            return !claim?.owner || processOwnerKey(claim.owner) !== ownerKey || !equalProcessStart(claim.start, ancestor.start);
-        }) : -1;
-        const classification: LocalServiceProcessClassification = ownerRole
-            ? { role: ownerRole, ...(ownerDisplayName ? { displayName: ownerDisplayName } : {}), signals: [] }
-            : classifyProcessRole({ command: command ?? row.name, cwd: row.cwd,
-            ...options.roleCatalog, ancestors: (outsideNativeOwner < 0 ? ancestors : ancestors.slice(0, outsideNativeOwner))
-                .map(ancestor => ({ command: ancestor.argv ? redactProcessCommand(ancestor.argv) : redactProcessCommand(ancestor.commandLine ?? ancestor.name) })) });
+        let classification: LocalServiceProcessClassification;
+        if (ownerRole) {
+            languageServerDefinitions ??= readLanguageServerDefinitions();
+            const ownerDisplayName = serviceOwnerDisplayName(ownerRef, languageServerDefinitions);
+            classification = { role: ownerRole, ...(ownerDisplayName ? { displayName: ownerDisplayName } : {}), signals: [] };
+        } else {
+            const ancestors = ancestorsOf(index, row.pid);
+            const outsideNativeOwner = ownerRef.kind === 'container' ? ancestors.findIndex(ancestor => {
+                const claim = ownership.get(ancestor.pid);
+                return !claim?.owner || processOwnerKey(claim.owner) !== ownerKey || !equalProcessStart(claim.start, ancestor.start);
+            }) : -1;
+            const visibleAncestors = outsideNativeOwner < 0 ? ancestors : ancestors.slice(0, outsideNativeOwner);
+            classification = classifyProcessRole({
+                command: command ?? row.name,
+                cwd: row.cwd,
+                ...options.roleCatalog,
+                ancestors: visibleAncestors.map(ancestor => ({ command: readRedactedAncestorCommand(ancestor) })),
+            });
+        }
         const parent = row.ppid === null ? undefined : index.byPid.get(row.ppid);
         const parentOwner = parent ? ownership.get(parent.pid) : undefined;
         const ports = portsByPid.get(row.pid)?.filter(port => port.startTimeMs === undefined || port.startTimeMs === row.start.startTimeMs)
@@ -171,7 +214,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             ...(ports?.length ? { ports } : {}), ...(request.detailToken === ref ? { evidence: [...resolved.evidence], chain: [...resolved.chain],
                 ...(options.principalName ? { principalName: options.principalName(row) } : {}) } : {}) };
         if (level === 'left_behind') {
-            if (!matches(processRow, request.query)) return;
+            if (!matches(processRow, queryLower)) return;
             const item = confirmed.get(ref);
             if (!item || !resolved.ownerEnded) return;
             leftBehind.push({ ...processRow, level: 'left_behind', owner: ownerRef, confirmedAtMs: item.confirmedAtMs });
@@ -263,7 +306,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
                 group.push(row); browserMembers.set(main.pid, group);
                 if (row !== main) row.parentRowId = main.rowId;
             }
-            const selected = new Set(owner.members.filter(row => matches(row, request.query)).map(row => row.ref));
+            const selected = new Set(owner.members.filter(row => matches(row, queryLower)).map(row => row.ref));
             for (const [pid, group] of browserMembers) if (group.some(row => selected.has(row.ref))) selected.add(members.get(pid)!.ref);
             const visible = owner.members.filter(row => selected.has(row.ref));
             for (const [pid, group] of browserMembers) {

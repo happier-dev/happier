@@ -11,16 +11,14 @@ const PROVIDER_RESUME_ASSIGNMENT_PATTERN = /\b(CODEX_THREAD_ID|threadId|thread_i
 const LOCAL_PATH_ASSIGNMENT_PATTERN = /\b(cwd|cwds|directory|directories|filePath|file_path|filePaths|file_paths|home|homeDir|home_dir|localPath|local_path|savedPath|saved_path|path|paths|root|roots|worktree|worktreePath|worktree_path|workspaceRoot|workspace_root|location)(?:"?)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s;,]+)/giu;
 const LOCAL_ABSOLUTE_PATH_PATTERN = /(^|[\s"'([{:=])(?:file:\/\/[^\s"'();,]+|[A-Za-z]:[\\/][^\s"'();,]+|\\\\[^\s"'();,]+|\/(?!\/)[^\s"'();,]*)/giu;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function replaceKnownSensitiveValues(value: string, redactedValues: readonly string[]): string {
   let sanitized = value;
   for (const raw of redactedValues) {
     const trimmed = raw.trim();
     if (trimmed.length < 6) continue;
-    sanitized = sanitized.replace(new RegExp(escapeRegExp(trimmed), 'g'), CONNECTED_SERVICE_SECRET_REDACTION_MARKER);
+    if (sanitized.includes(trimmed)) {
+      sanitized = sanitized.replaceAll(trimmed, CONNECTED_SERVICE_SECRET_REDACTION_MARKER);
+    }
   }
   return sanitized;
 }

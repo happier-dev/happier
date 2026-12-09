@@ -398,10 +398,116 @@ function completionIdentity(params: AgentStateRequestCompletion): Readonly<Recor
     return completion;
 }
 
-function pendingIdentity(entry: unknown): unknown {
-    const record = clonePlainObjectToNullProto(entry);
-    if (record) delete record.pushNotifiedAt;
-    return record;
+let storedApprovalReviewerClaimSchema: typeof SessionPermissionApprovalReviewerClaimV1Schema | undefined;
+let storedAccountUserDecisionActorSchema: typeof SessionPermissionAccountUserDecisionActorV1Schema | undefined;
+let storedExternalHumanDecisionActorSchema: typeof SessionPermissionExternalHumanDecisionActorV1Schema | undefined;
+let nativePermissionChoiceAvailabilityListSchema: ReturnType<typeof z.array<typeof NativePermissionChoiceAvailabilityV1Schema>> | undefined;
+
+function getStoredApprovalReviewerClaimSchema() {
+    return (storedApprovalReviewerClaimSchema ??= createStoredReadSchema(SessionPermissionApprovalReviewerClaimV1Schema));
+}
+
+function getStoredAccountUserDecisionActorSchema() {
+    return (storedAccountUserDecisionActorSchema ??= createStoredReadSchema(SessionPermissionAccountUserDecisionActorV1Schema));
+}
+
+function getStoredExternalHumanDecisionActorSchema() {
+    return (storedExternalHumanDecisionActorSchema ??= createStoredReadSchema(SessionPermissionExternalHumanDecisionActorV1Schema));
+}
+
+function getNativePermissionChoiceAvailabilityListSchema() {
+    return (nativePermissionChoiceAvailabilityListSchema ??= z.array(NativePermissionChoiceAvailabilityV1Schema));
+}
+
+function isOmittedDeterministicJsonValue(value: unknown): boolean {
+    return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function isPlainRecordObject(value: unknown): value is Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const ctor = (value as { constructor?: unknown }).constructor;
+    return ctor === Object || ctor === undefined;
+}
+
+function deterministicJsonValuesEqual(left: unknown, right: unknown, depth = 0): boolean {
+    if (left === right) {
+        if (left === null || typeof left !== "object") return true;
+        if (isPlainRecordObject(left) || Array.isArray(left)) return true;
+    }
+    if (depth > 64) return deepEqual(left, right);
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+        if ((typeof left === "number" && !Number.isFinite(left)) || (typeof right === "number" && !Number.isFinite(right))
+            || typeof left === "bigint" || typeof right === "bigint"
+            || typeof left === "symbol" || typeof right === "symbol"
+            || typeof left === "function" || typeof right === "function") {
+            return deepEqual(left, right);
+        }
+        return false;
+    }
+    if (Array.isArray(left)) {
+        if (!Array.isArray(right)) return false;
+        let li = 0;
+        let ri = 0;
+        while (true) {
+            while (li < left.length && isOmittedDeterministicJsonValue(left[li])) li += 1;
+            while (ri < right.length && isOmittedDeterministicJsonValue(right[ri])) ri += 1;
+            const leftDone = li >= left.length;
+            const rightDone = ri >= right.length;
+            if (leftDone || rightDone) return leftDone && rightDone;
+            if (!deterministicJsonValuesEqual(left[li], right[ri], depth + 1)) return false;
+            li += 1;
+            ri += 1;
+        }
+    }
+    if (Array.isArray(right)) return false;
+    if (!isPlainRecordObject(left) || !isPlainRecordObject(right)) {
+        return deepEqual(left, right);
+    }
+    for (const key in left) {
+        if (!Object.prototype.hasOwnProperty.call(left, key)) continue;
+        const leftValue = left[key];
+        if (isOmittedDeterministicJsonValue(leftValue)) continue;
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        const rightValue = right[key];
+        if (isOmittedDeterministicJsonValue(rightValue)) return false;
+        if (!deterministicJsonValuesEqual(leftValue, rightValue, depth + 1)) return false;
+    }
+    for (const key in right) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) continue;
+        const rightValue = right[key];
+        if (isOmittedDeterministicJsonValue(rightValue)) continue;
+        if (!Object.prototype.hasOwnProperty.call(left, key) || isOmittedDeterministicJsonValue(left[key])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function pendingIdentityEquals(left: unknown, right: unknown): boolean {
+    const leftIsRecord = Boolean(left) && typeof left === "object" && !Array.isArray(left);
+    const rightIsRecord = Boolean(right) && typeof right === "object" && !Array.isArray(right);
+    if (!leftIsRecord || !rightIsRecord) return !leftIsRecord && !rightIsRecord;
+    if (left === right) return true;
+    const leftRec = left as Record<string, unknown>;
+    const rightRec = right as Record<string, unknown>;
+    for (const key in leftRec) {
+        if (key === "pushNotifiedAt" || !Object.prototype.hasOwnProperty.call(leftRec, key)) continue;
+        const leftValue = leftRec[key];
+        if (isOmittedDeterministicJsonValue(leftValue)) continue;
+        if (!Object.prototype.hasOwnProperty.call(rightRec, key)) return false;
+        const rightValue = rightRec[key];
+        if (isOmittedDeterministicJsonValue(rightValue)) return false;
+        if (!deterministicJsonValuesEqual(leftValue, rightValue, 1)) return false;
+    }
+    for (const key in rightRec) {
+        if (key === "pushNotifiedAt" || !Object.prototype.hasOwnProperty.call(rightRec, key)) continue;
+        const rightValue = rightRec[key];
+        if (isOmittedDeterministicJsonValue(rightValue)) continue;
+        if (!Object.prototype.hasOwnProperty.call(leftRec, key) || isOmittedDeterministicJsonValue(leftRec[key])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 export class AgentStateRequestStore {
@@ -568,22 +674,30 @@ export class AgentStateRequestStore {
 
     /** Merge after the caller's mutation: newer terminal/claim/request identity wins. */
     applyAppliedCompletions(state: AgentState): AgentState {
-        let next = state;
+        if (this.appliedCompletions.size === 0) return state;
+        let requests: Record<string, AgentStateRequestEntry> | null = null;
+        let completedRequests: Record<string, AgentStateCompletedEntry> | null = null;
         for (const [requestId, fact] of this.appliedCompletions) {
             const primary = fact.rows.find((row) => row.requestId === requestId);
             if (!primary || state.completedRequests?.[requestId]
-                || !deepEqual(pendingIdentity(state.requests?.[requestId]), pendingIdentity(primary.pending))) continue;
-            const requests = cloneStringKeyedRecordToNullProto(next.requests);
-            const completedRequests = cloneStringKeyedRecordToNullProto(next.completedRequests);
+                || !pendingIdentityEquals(state.requests?.[requestId], primary.pending)) continue;
             for (const row of fact.rows) {
-                if (completedRequests[row.requestId]
-                    || !deepEqual(pendingIdentity(requests[row.requestId]), pendingIdentity(row.pending))) continue;
+                const currentCompleted = completedRequests ?? state.completedRequests;
+                if (currentCompleted?.[row.requestId]) continue;
+                const currentPending = (requests ?? state.requests)?.[row.requestId];
+                if (row === primary) {
+                    if (requests !== null && currentPending !== state.requests?.[row.requestId]
+                        && !pendingIdentityEquals(currentPending, row.pending)) continue;
+                } else if (!pendingIdentityEquals(currentPending, row.pending)) {
+                    continue;
+                }
+                requests ??= cloneStringKeyedRecordToNullProto(state.requests);
+                completedRequests ??= cloneStringKeyedRecordToNullProto(state.completedRequests);
                 delete requests[row.requestId];
                 completedRequests[row.requestId] = row.completed;
             }
-            next = { ...next, requests, completedRequests };
         }
-        return next;
+        return requests && completedRequests ? { ...state, requests, completedRequests } : state;
     }
 
     /** Called only after an acknowledged write, including a newer cancellation. */
@@ -596,7 +710,7 @@ export class AgentStateRequestStore {
             const completed = state.completedRequests?.[requestId];
             const saved = deepEqual(completed, primary.completed);
             if (!saved && !completed
-                && deepEqual(pendingIdentity(state.requests?.[requestId]), pendingIdentity(primary.pending))) continue;
+                && pendingIdentityEquals(state.requests?.[requestId], primary.pending)) continue;
             this.appliedCompletions.delete(requestId);
             fact.settle(saved);
             if (saved) for (const row of fact.rows) {
@@ -869,7 +983,7 @@ export class AgentStateRequestStore {
 
         const hasActor = Object.prototype.hasOwnProperty.call(entry, 'permissionDecisionActorV1');
         if (!hasActor) return { status: 'not_settled' };
-        const actor = createStoredReadSchema(SessionPermissionAccountUserDecisionActorV1Schema).safeParse(entry.permissionDecisionActorV1);
+        const actor = getStoredAccountUserDecisionActorSchema().safeParse(entry.permissionDecisionActorV1);
         if (!actor.success) return { status: 'conflict' };
         const turnId = TurnIdSchema.safeParse(entry.turnId);
 
@@ -1150,9 +1264,9 @@ export class AgentStateRequestStore {
             }
         }
         const publication = this.pendingPublications.get(params.requestId);
-        if (params.applicationAcknowledged && !deepEqual(
-            pendingIdentity(this.target.readState()?.requests?.[params.requestId]),
-            pendingIdentity(params.applicationAcknowledged.pending),
+        if (params.applicationAcknowledged && !pendingIdentityEquals(
+            this.target.readState()?.requests?.[params.requestId],
+            params.applicationAcknowledged.pending,
         )) return false;
         const completedRequestIds = new Set<string>();
         let didCompleteRequest = false;
@@ -2031,7 +2145,9 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     if (!record) return {};
 
     const nativeChoices = NativePermissionChoicesV1Schema.safeParse(record.nativeChoices);
-    const availability = z.array(NativePermissionChoiceAvailabilityV1Schema).safeParse(record.nativeChoiceAvailability);
+    const availability = record.nativeChoiceAvailability !== undefined
+        ? getNativePermissionChoiceAvailabilityListSchema().safeParse(record.nativeChoiceAvailability)
+        : null;
     const responseTarget = readResponseTarget(record.responseTarget);
     const turnId = TurnIdSchema.safeParse(record.turnId);
     const permissionSuggestions = Array.isArray(record.permissionSuggestions)
@@ -2043,7 +2159,7 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
     const handler = SessionQuestionHandlerV1Schema.safeParse(record.currentHandler);
     return {
         ...(record.nativeChoices !== undefined ? { nativeChoices: nativeChoices.success ? nativeChoices.data : null } : {}),
-        ...(availability.success ? { nativeChoiceAvailability: availability.data } : {}),
+        ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
         ...(question.success ? { questionV1: question.data } : {}),
         ...(handler.success ? { currentHandler: handler.data } : {}),
         ...(typeof record.source === 'string' ? { source: record.source } : {}),
@@ -2248,7 +2364,7 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
     if (!record || record.version !== 1 || typeof record.origin !== 'string') return null;
 
     if (record.origin === 'approvalReviewer') {
-        const parsed = (source === 'stored' ? createStoredReadSchema(SessionPermissionApprovalReviewerClaimV1Schema) : SessionPermissionApprovalReviewerClaimV1Schema).safeParse(record);
+        const parsed = (source === 'stored' ? getStoredApprovalReviewerClaimSchema() : SessionPermissionApprovalReviewerClaimV1Schema).safeParse(record);
         return parsed.success ? parsed.data : null;
     }
 
@@ -2269,7 +2385,7 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
                 ? ['version', 'origin', 'actor', 'turnId', 'decision', 'scope']
                 : ['version', 'origin', 'actor', 'decision', 'scope']), ...(hasNativeChoice ? ['nativeChoice'] : [])],
         )) return null;
-        const actor = (source === 'stored' ? createStoredReadSchema(SessionPermissionAccountUserDecisionActorV1Schema) : SessionPermissionAccountUserDecisionActorV1Schema).safeParse(record.actor);
+        const actor = (source === 'stored' ? getStoredAccountUserDecisionActorSchema() : SessionPermissionAccountUserDecisionActorV1Schema).safeParse(record.actor);
         const turnId = hasTurnId ? TurnIdSchema.safeParse(record.turnId) : null;
         if (!actor.success) return null;
         if (turnId && !turnId.success) return null;
@@ -2310,7 +2426,7 @@ function readPermissionResponseClaim(value: unknown, source: 'input' | 'stored' 
         'scope',
         ...(hasNativeChoice ? ['nativeChoice'] : []),
     ])) return null;
-    const actor = (source === 'stored' ? createStoredReadSchema(SessionPermissionExternalHumanDecisionActorV1Schema) : SessionPermissionExternalHumanDecisionActorV1Schema).safeParse(record.actor);
+    const actor = (source === 'stored' ? getStoredExternalHumanDecisionActorSchema() : SessionPermissionExternalHumanDecisionActorV1Schema).safeParse(record.actor);
     const mediatorPluginId = PluginIdSchema.safeParse(record.mediatorPluginId);
     const turnId = TurnIdSchema.safeParse(record.turnId);
     const sourceRef = SessionPermissionSourceRefV1Schema.safeParse(record.sourceRef);
