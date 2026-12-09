@@ -1,3 +1,4 @@
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBrowserDaemonControlBroker } from '../control/broker';
@@ -228,12 +229,17 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
       {
         authorization: {
           kind: 'session.browser',
+          sessionId: 'sess-adopt', machineId: 'machine', installationId: 'installation',
+          effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
           actorAccountId: 'acct-alice',
           custodianAccountId: 'acct-alice',
         },
       },
     );
     expect(attached).toMatchObject({ status: 'attached', targetId: 'tab-77', mine: false });
+    expect(adapter.contextCapture.getNavigationState?.({ browserSessionId: 'sess-adopt', viewId: 'view-adopted-77' }))
+      .toMatchObject({ navigationGeneration: 0, loadingState: 'idle', canGoBack: false, canGoForward: false });
     expect(broker.listViews('sess-adopt', aliceScope)).toHaveLength(1);
     expect(broker.ownsView({ browserSessionId: 'sess-adopt', viewId: 'view-adopted-77' })).toBe(true);
     expect(adapter.contextCapture.resolvePageHandle({ browserSessionId: 'sess-adopt', viewId: 'view-adopted-77' })).toEqual({

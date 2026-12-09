@@ -52,7 +52,7 @@ function createMockChrome() {
   const chrome = {
     runtime: {
       getManifest: () => ({ version: '0.1.0' }),
-      connectNative: vi.fn(() => nativePort),
+      connectNative: vi.fn((_name: string) => nativePort),
       onMessage: { addListener: vi.fn() },
       lastError: null as null | { message: string },
     },
@@ -822,6 +822,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       const port = originalConnectNative(name);
       port.onMessage.addListener = vi.fn((cb: (msg: unknown) => void) => {
         onMessageCallback = cb;
+        return 0;
       });
       port.postMessage = vi.fn((msg: Record<string, unknown>) => {
         mock.postedNativeMessages.push(msg);

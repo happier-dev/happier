@@ -94,11 +94,11 @@ describe('extensionBridge nativeHost framing & chunking', () => {
   it('reuses a single keep-alive TCP socket for postToDaemon and preserves FIFO order', async () => {
     const receivedBodies: Array<{ seq: number }> = [];
     const replySockets = new Set<unknown>();
-    let eventsRes: http.ServerResponse | null = null;
+    const events: { response?: http.ServerResponse } = {};
 
     const server = http.createServer((req, res) => {
       if (req.url === EXTENSION_BRIDGE_EVENTS_PATH) {
-        eventsRes = res;
+        events.response = res;
         res.writeHead(200, { 'content-type': 'application/x-ndjson' });
         res.write('\n');
         return;
@@ -147,18 +147,18 @@ describe('extensionBridge nativeHost framing & chunking', () => {
       session.close();
       await session.closed;
     } finally {
-      eventsRes?.end();
+      events.response?.end();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
   it('propagates correlated capture_ack success and typed failure back to stdout for capture_submit (BR-C1 / BR-R2)', async () => {
-    let eventsRes: http.ServerResponse | null = null;
+    const events: { response?: http.ServerResponse } = {};
     let shouldAccept = false;
 
     const server = http.createServer((req, res) => {
       if (req.url === EXTENSION_BRIDGE_EVENTS_PATH) {
-        eventsRes = res;
+        events.response = res;
         res.writeHead(200, { 'content-type': 'application/x-ndjson' });
         res.write('\n');
         return;
@@ -251,7 +251,7 @@ describe('extensionBridge nativeHost framing & chunking', () => {
       session.close();
       await session.closed;
     } finally {
-      eventsRes?.end();
+      events.response?.end();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

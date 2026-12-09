@@ -44,6 +44,8 @@ type BoundExtensionView = {
 
 export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readonly<{
   contextCapture: BrowserSidecarContextCaptureSurface;
+  ownsView: NonNullable<BrowserDaemonControlAdapter['ownsView']>;
+  subscribeViewLifecycle: NonNullable<BrowserDaemonControlAdapter['subscribeViewLifecycle']>;
   bindAttachedTab(input: Readonly<{
     browserSessionId: string;
     viewId?: string;
@@ -469,7 +471,10 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       if (!bound) return null;
       return {
         navigationGeneration: bound.navigationGeneration,
-        lastUpdatedAtMs: Date.now(),
+        // The extension does not yet publish loading or history observations.
+        loadingState: 'idle',
+        canGoBack: false,
+        canGoForward: false,
       };
     },
     subscribeCdpEvents: (listener) => input.bridge.subscribeCdpEvents!(listener),
