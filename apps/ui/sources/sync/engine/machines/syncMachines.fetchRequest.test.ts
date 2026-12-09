@@ -259,6 +259,15 @@ describe('fetchAndApplyMachines request override', () => {
         expect(store.getState().machines['machine-136']).toBe(untouched);
         sparse = false;
         requests.length = 0;
+        selections.length = 0;
+        available = [...available, createPlainMachineRowFixture({ id: 'unseen-machine', accountId: 'account-1' })];
+        await refresh(['unseen-machine']);
+        // Discovery of an unknown id belongs to the persistent Machine census.
+        expect(selections).toEqual([]);
+        expect(requests.filter(path => path === '/v1/machines')).toHaveLength(1);
+        expect(store.getState().machines['unseen-machine']?.id).toBe('unseen-machine');
+        available = available.filter(row => row.id !== 'unseen-machine');
+        requests.length = 0;
         await refresh(['not-in-discovery']);
         expect(requests).toEqual(['/v1/machines']);
         expect(Object.keys(store.getState().machines)).toHaveLength(137);

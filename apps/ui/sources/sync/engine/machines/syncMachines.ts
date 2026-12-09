@@ -948,10 +948,8 @@ export async function fetchAndApplyMachines(params: {
         if (machine.historicalContentOmitted) {
             return buildMachineFromRowAndExisting(machine, readIncumbentRow(machine.id));
         }
-        // Queue every Machine's key/metadata phase before daemon phases. A
-        // pending daemon cannot hold an offline peer's display metadata slot.
-        // An online Machine opens its daemon state in its own metadata slot: what it publishes (Needs you, its
-        // meters) is what the person looks at first, so it never waits behind every offline name (QA A: ~30 s).
+        // Start online daemon state with its metadata so Needs you opens promptly,
+        // then release the display slot while that daemon read is pending.
         const online = Boolean(machine.daemonState) && isMachineOnline(readIncumbentRow(machine.id) ?? machine);
         const openDaemonState = (machineEncryption: MachineEncryption, daemonStateCipher: NonNullable<FetchedMachineRow['daemonState']>) => {
             if (!isMachineCurrent(machine.id) || encryption?.getMachineEncryption(machine.id) !== machineEncryption) return null;
@@ -964,9 +962,9 @@ export async function fetchAndApplyMachines(params: {
             ({ opened, openedDaemonState } = await hydrateContent(async () => {
                 const metadataOpened = await openMachineMetadata(machine);
                 if (!online || !metadataOpened?.encryption || !machine.daemonState) return { opened: metadataOpened, openedDaemonState: null };
-                // Settle inside the slot; its outcome (or failure) is read below, as the separate phase's would be.
+                // Observe rejection until the separate daemon phase consumes the result.
                 const daemon: Promise<Machine['daemonState']> = Promise.resolve(openDaemonState(metadataOpened.encryption, machine.daemonState));
-                await daemon.catch(() => undefined);
+                void daemon.catch(() => undefined);
                 return { opened: metadataOpened, openedDaemonState: daemon };
             }));
         } finally {
@@ -977,7 +975,7 @@ export async function fetchAndApplyMachines(params: {
             return opened?.machine ?? null;
         }
         const machineEncryption = opened.encryption;
-        if (machine.daemonState && !openedDaemonState) hydrationPublication.enqueue(opened.machine, true);
+        if (machine.daemonState) hydrationPublication.enqueue(opened.machine, true);
         releaseOpenedNames();
         try {
             const daemonStateCipher = machine.daemonState;
