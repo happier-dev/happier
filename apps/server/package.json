@@ -94,7 +94,7 @@
     "@fastify/bearer-auth": "^10.1.4",
     "@fastify/compress": "9.3.1",
     "@fastify/cors": "^11.4.3",
-    "@fastify/proxy-addr": "^6.0.0",
+    "@fastify/proxy-addr": "^5.1.3",
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/swagger": "9.9.6",
     "@happier-dev/agents": "0.0.0",

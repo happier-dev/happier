@@ -72,7 +72,7 @@ overrides:
   tar: 8.1.5
   "cross-spawn@^7": 7.1.2
   "@modelcontextprotocol/sdk>express": 5.3.0
-  "@fastify/proxy-addr": 6.0.0
+  "@fastify/proxy-addr": 5.1.3
   engine.io: 6.6.13
   engine.io-client: 6.6.8
   socket.io>socket.io-adapter: 2.5.9
