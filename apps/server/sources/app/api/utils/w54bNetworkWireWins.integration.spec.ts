@@ -296,6 +296,55 @@ describe("W54-B network wire & compression wins", () => {
             });
         });
 
+        it("serves 304 for readable plain /v2/account/settings but returns 503 before ETag/304 when plain storage is unavailable", async () => {
+            const readablePlain = await db.account.create({
+                data: {
+                    publicKey: "pk-w54b-plain-readable",
+                    encryptionMode: "plain",
+                    settings: JSON.stringify({ t: "plain", v: { schemaVersion: 2 } }),
+                    settingsVersion: 2,
+                },
+                select: { id: true },
+            });
+            const unreadablePlain = await db.account.create({
+                data: {
+                    publicKey: "pk-w54b-plain-unreadable",
+                    encryptionMode: "plain",
+                    settings: "retained-e2ee-ciphertext",
+                    settingsVersion: 2,
+                },
+                select: { id: true },
+            });
+            await withAuthenticatedTestApp(app => registerAccountSettingsRoutes(app), async (app) => {
+                const first = await app.inject({
+                    method: "GET",
+                    url: "/v2/account/settings",
+                    headers: { "x-test-user-id": readablePlain.id },
+                });
+                expect(first.statusCode).toBe(200);
+                const etag = first.headers.etag;
+                expect(typeof etag).toBe("string");
+
+                const hit = await app.inject({
+                    method: "GET",
+                    url: "/v2/account/settings",
+                    headers: { "x-test-user-id": readablePlain.id, "if-none-match": String(etag) },
+                });
+                expect(hit.statusCode).toBe(304);
+                expect(hit.body).toBe("");
+                expect(hit.headers.etag).toBe(etag);
+
+                const unavailableWildcard = await app.inject({
+                    method: "GET",
+                    url: "/v2/account/settings",
+                    headers: { "x-test-user-id": unreadablePlain.id, "if-none-match": "*" },
+                });
+                expect(unavailableWildcard.statusCode).toBe(503);
+                expect(unavailableWildcard.json()).toEqual({ error: "account_settings_storage_unavailable" });
+                expect(unavailableWildcard.headers.etag).toBeUndefined();
+            });
+        });
+
         it("emits ETag and serves 304 Not Modified for /v2/session-organization", async () => {
             const account = await db.account.create({
                 data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },

@@ -251,11 +251,14 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                     error: "account_settings_storage_unavailable",
                 });
             }
+            const mode = currentness.currentness.encryptionMode;
+            const openedPlain = mode === "e2ee"
+                ? null
+                : openPlainAccountSettingsDbValue({ accountId: request.userId, dbValue: user.settings });
             const remoteAlertPolicyStatus =
                 resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status;
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE);
             reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, remoteAlertPolicyStatus);
-            const mode = currentness.currentness.encryptionMode;
             const etag = makeHttpEntityTag(`v2:${mode}:${user.settingsVersion}:${remoteAlertPolicyStatus}:${user.settings ?? ""}`);
             reply.header("ETag", etag);
             if (matchesHttpIfNoneMatch(request.headers["if-none-match"], etag)) {
@@ -268,9 +271,8 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 }));
             }
 
-            const opened = openPlainAccountSettingsDbValue({ accountId: request.userId, dbValue: user.settings });
             return reply.send(recordAssembledResponse(AccountSettingsV2GetResponseSchema, {
-                content: opened,
+                content: openedPlain,
                 version: user.settingsVersion,
             }));
         } catch (error) {

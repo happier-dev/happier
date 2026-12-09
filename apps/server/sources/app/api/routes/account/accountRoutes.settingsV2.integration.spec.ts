@@ -18,6 +18,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { currentAccountStoredContentCompatibilityHeaders } from "../../testkit/accountStoredContentCompatibility";
 import { accountRoutes } from "./accountRoutes";
+import { makeHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { eventRouter } from '@/app/events/eventRouter';
 
@@ -426,6 +427,22 @@ describe("accountRoutes (/v2/account/settings) (integration)", () => {
                 expect(res.statusCode).toBe(503);
                 expect(res.json()).toEqual({ error: "account_settings_storage_unavailable" });
                 expect(res.body).not.toContain("retained-e2ee-ciphertext");
+
+                const matchingEtag = makeHttpEntityTag("v2:plain:3:disabled:retained-e2ee-ciphertext");
+                for (const ifNoneMatch of ["*", matchingEtag]) {
+                    const conditional = await app.inject({
+                        method: "GET",
+                        url: "/v2/account/settings",
+                        headers: {
+                            "x-test-user-id": account.id,
+                            "if-none-match": ifNoneMatch,
+                        },
+                    });
+                    expect(conditional.statusCode).toBe(503);
+                    expect(conditional.json()).toEqual({ error: "account_settings_storage_unavailable" });
+                    expect(conditional.headers.etag).toBeUndefined();
+                    expect(conditional.body).not.toContain("retained-e2ee-ciphertext");
+                }
             },
         );
     });
@@ -453,6 +470,23 @@ describe("accountRoutes (/v2/account/settings) (integration)", () => {
                 expect(res.statusCode).toBe(503);
                 expect(res.json()).toEqual({ error: "account_settings_storage_unavailable" });
                 expect(res.body).not.toContain("AQID");
+
+                const sealedDbValue = JSON.stringify({ t: "sealed_v1", c: "AQID" });
+                const matchingEtag = makeHttpEntityTag(`v2:plain:4:disabled:${sealedDbValue}`);
+                for (const ifNoneMatch of ["*", matchingEtag]) {
+                    const conditional = await app.inject({
+                        method: "GET",
+                        url: "/v2/account/settings",
+                        headers: {
+                            "x-test-user-id": account.id,
+                            "if-none-match": ifNoneMatch,
+                        },
+                    });
+                    expect(conditional.statusCode).toBe(503);
+                    expect(conditional.json()).toEqual({ error: "account_settings_storage_unavailable" });
+                    expect(conditional.headers.etag).toBeUndefined();
+                    expect(conditional.body).not.toContain("AQID");
+                }
             },
         );
     });
@@ -551,6 +585,35 @@ describe("accountRoutes (/v2/account/settings) (integration)", () => {
         await expect(db.accountSettingsSnapshot.count({
             where: { accountId: account.id },
         })).resolves.toBe(0);
+    });
+
+    it("GET /v1/account/settings refuses a plain account even on conditional wildcard requests", async () => {
+        const account = await db.account.create({
+            data: {
+                publicKey: "pk-account-settings-v1-get-plain-conditional",
+                encryptionMode: "plain",
+                settings: JSON.stringify({ t: "plain", v: { schemaVersion: 2 } }),
+                settingsVersion: 1,
+            },
+            select: { id: true },
+        });
+
+        await withAuthenticatedTestApp(
+            (app) => accountRoutes(app as any),
+            async (app) => {
+                const res = await app.inject({
+                    method: "GET",
+                    url: "/v1/account/settings",
+                    headers: {
+                        "x-test-user-id": account.id,
+                        "if-none-match": "*",
+                    },
+                });
+                expect(res.statusCode).toBe(400);
+                expect(res.json()).toEqual({ error: "plain_account_requires_settings_v2" });
+                expect(res.headers.etag).toBeUndefined();
+            },
+        );
     });
 
     it("POST /v1/account/settings fails fast for a plain account", async () => {
