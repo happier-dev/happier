@@ -75,6 +75,8 @@ type MachineCensusRequest = Readonly<{
     credentials: AuthCredentials;
     request?: (path: string, init: RequestInit) => Promise<Response>;
     readTransport?: CapturedServerReadTransport;
+    /** The Home the census reads, for protocol negotiation. */
+    serverId?: string;
     signal?: AbortSignal;
     fresh?: boolean;
     compactRevoked?: true;
@@ -101,7 +103,7 @@ function fetchMachineCensus(params: MachineCensusRequest, validator?: string) {
             serverFetch(path, init, { includeAuth: false }));
     // Sync also supplies retained Session/recent-path replacement identity. The
     // visible Machine selectors still exclude revoked rows from discovery.
-    return readMachineCensus({ request, readTransport: params.readTransport, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, validator,
+    return readMachineCensus({ request, readTransport: params.readTransport, serverId: params.serverId, signal: params.signal, fresh: params.fresh, compactRevoked: params.compactRevoked, daemonStateScope: params.daemonStateScope, validator,
         headers: {
             'Authorization': `Bearer ${params.credentials.token}`,
             'Content-Type': 'application/json',
@@ -432,7 +434,8 @@ export async function fetchAndApplyMachines(params: {
         const selectionSource = params.readTransport ? { readTransport: params.readTransport }
             : params.request ? { request: params.request } : undefined;
         const selected = (params.exactSelection || knownSelection && params.readTransport) && params.machineIds && selectionSource
-            ? await readMachineRows({ ...selectionSource, machineIds: params.machineIds, signal: params.signal }) : undefined;
+            ? await readMachineRows({ ...selectionSource, serverId: params.sourceServerId ?? undefined,
+                machineIds: params.machineIds, signal: params.signal }) : undefined;
         // The exact wire also serves key-preparation readers with sparse rows.
         // Inventory publication needs the complete liveness/identity carriers.
         const selectedRows = selected && [...selected.values()].flatMap(row => row
@@ -445,7 +448,7 @@ export async function fetchAndApplyMachines(params: {
         completeCensus = params.exactSelection !== true && (!selectedRows || selectedRows.length !== selected!.size);
         if (completeCensus) {
             const census = await fetchMachineCensus({ credentials, request: params.request,
-                readTransport: params.readTransport, signal: params.signal, compactRevoked: true,
+                readTransport: params.readTransport, serverId: params.sourceServerId ?? undefined, signal: params.signal, compactRevoked: true,
                 daemonStateScope: params.daemonStateScope }, params.censusValidator);
             if (!shouldContinue()) return;
             if (!census.rows) {

@@ -14,6 +14,10 @@ import { readSessionByIdHttp, resetSessionByIdHttpReadsForTests } from '@/sync/e
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { StaleServerGenerationError } from '@/sync/http/client';
 import { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } from '@/sync/domains/server/serverProfiles';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from './apiSocket';
 
 installTokenStorageWebPlatformMocks();
@@ -129,6 +133,35 @@ it('does not publish a retired Machine census as an unavailable Home and settles
         expect(syncStorage.getState().machineListStatusByServerId[serverId]).toBe('error');
     } finally {
         syncStorage.setState(initialState, true);
+    }
+});
+
+it('asks the Account census for Machine access classes once its Home advertises the read', async () => {
+    const initialState = syncStorage.getState();
+    resetServerFeaturesClientForTests();
+    const { target, readTransport } = prepare();
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'machines.accessClassRead', true)).toBe(true);
+    const row = createPlainMachineRowFixture({ id: 'classed-machine', accountId: 'session-account' });
+    const asked: Array<string | null> = [];
+    setRuntimeFetch(async (input, init) => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+        if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(features);
+        if (pathname !== '/v1/machines') return Response.json({});
+        asked.push(new Headers(input instanceof Request ? input.headers : init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1));
+        return Response.json([{ ...row, accessClass: 'restricted' }]);
+    });
+    try {
+        // The app reads its Home's features before the Machine census.
+        expect((await getServerFeaturesSnapshot({ serverId: target.serverId })).status).toBe('ready');
+        await fetchAndApplyMachines({ credentials: { token: oldToken }, encryption: null, expectedAccountMode: 'plain',
+            machineDataKeys: new Map(), sourceServerId: target.serverId, throwOnError: true, readTransport,
+            applyMachines: (machines, replace) => syncStorage.getState().applyMachines(machines, replace, { sourceServerId: target.serverId }) });
+        expect(asked).toEqual(['1']);
+        expect(syncStorage.getState().machines[row.id]?.accessClass).toBe('restricted');
+    } finally {
+        syncStorage.setState(initialState, true);
+        resetServerFeaturesClientForTests();
     }
 });
 
