@@ -68,7 +68,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
-import { VoiceServiceListScreen } from '@/voice/settings/screens/VoiceServiceListScreen';
+import { VoiceConversationsSettingsScreen } from '@/voice/settings/screens/VoiceConversationsSettingsScreen';
 
 const daemon = vi.hoisted(() => ({ projection: null as PluginProjectionV2 | null, peerProjection: null as PluginProjectionV2 | null,
     mountedProjection: null as PluginProjectionV2 | null, peerMountedProjection: null as PluginProjectionV2 | null,
@@ -605,7 +605,7 @@ it.each(['selected', 'presented-local-picker', 'settings-artifact'] as const)('d
             <Probe />
             <VoiceSessionRuntimeHost />
             {pickerOpen ? <PluginSurfaceFocusEligibilityProvider active={pickerPresented} presentationActive={pickerPresented}>
-                <VoiceServiceListScreen />
+                <VoiceConversationsSettingsScreen />
             </PluginSurfaceFocusEligibilityProvider> : null}
         </AppShellPluginUiProjectionProvider>
     </InjectedAuthProvider>;
@@ -620,7 +620,7 @@ it.each(['selected', 'presented-local-picker', 'settings-artifact'] as const)('d
         expect(daemon.projectionReads).toBe(0);
         expect(registry.get(providerId)).toBeNull();
         pickerPresented = true;
-        route.pathname = '/settings/voice/service';
+        route.pathname = '/settings/voice/conversations';
         await screen.update(render());
     }
     await vi.waitFor(() => expect(registry.get(providerId)).toMatchObject({ providerId,

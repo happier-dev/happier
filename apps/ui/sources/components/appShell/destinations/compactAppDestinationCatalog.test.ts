@@ -256,7 +256,7 @@ describe('workspace route identity round trips', () => {
         } });
         expect(resolveDestinationRefFromHref(catalog, '/settings/no-such-page')).toBeNull();
         for (const href of ['/settings/embeds', '/settings/embeds/new', '/settings/embeds/token-a',
-            '/settings/account/api-tokens/token-a', '/settings/voice/service']) {
+            '/settings/account/api-tokens/token-a', '/settings/voice/conversations']) {
             const target = resolveDestinationRefFromHref(catalog, href);
             expect(target, href).not.toBeNull();
             expect(target && hrefForDestinationRef(catalog, target), href).toBe(href);

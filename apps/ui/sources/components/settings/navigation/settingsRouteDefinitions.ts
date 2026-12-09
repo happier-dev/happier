@@ -282,7 +282,6 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'voice', titleKey: 'settings.voiceAssistant' },
     { name: 'voice/dictation', titleKey: 'settingsVoice.intents.dictation.title' },
     { name: 'voice/conversations', titleKey: 'settingsVoice.intents.conversations.title' },
-    { name: 'voice/service', titleKey: 'settingsVoice.pages.conversations.serviceTitle' },
     { name: 'voice/privacy', titleKey: 'settingsVoice.intents.privacy.title' },
     { name: 'voice/advanced', titleKey: 'settingsVoice.intents.advanced.title' },
     { name: 'voice/history', titleKey: 'settingsVoice.history.title' },

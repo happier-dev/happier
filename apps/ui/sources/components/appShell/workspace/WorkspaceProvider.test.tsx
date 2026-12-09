@@ -2703,7 +2703,7 @@ describe('consumed workspace navigation owner', () => {
         expect(location.pathname).toBe(pathname);
         expect(boundary.mirrors.every(href => href.split('?')[0] === pathname)).toBe(true);
     });
-    it.each(['usage', 'agents/custom', 'connected-services/connect', 'embeds/new', 'account/api-tokens/token-a', 'voice/service', 'personalize',
+    it.each(['usage', 'agents/custom', 'connected-services/connect', 'embeds/new', 'account/api-tokens/token-a', 'voice/conversations', 'personalize',
         'artifacts/new', 'artifacts/edit/document-a', 'workflows/new', 'workflows/edit', 'automations/new', 'boards/board-a', 'inbox',
         'external/browse', 'prompts/skills', 'prompts/templates', 'session/runtime',
         'session/new-session-wizard'])('retains the %s editor across mobile-web/desktop hosting changes', async pageId => {
