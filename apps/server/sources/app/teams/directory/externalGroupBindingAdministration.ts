@@ -19,15 +19,18 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import type { SessionHistoryAccess } from "@/storage/enums.generated";
 import { acquireTeamMutationLockInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { authorizeTeamIdentityAdministrationInTx } from "../identity/teamIdentityAdministrationAuthority";
 import {
     acquireExternalSourceAccountAdmissionInTx,
-    applyExternalGroupContributionInTx,
     directoryGroupContributorIdentityWhere,
     removeExternalGroupBindingInTx,
 } from "../memberships/externalFacts";
+import { mintSessionAccessStartsAt } from "../memberships/sessionHistory";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { isDirectorySourceCompletedEvidenceAllowedInTx } from "./directorySourcePolicy";
 import {
@@ -167,6 +170,91 @@ async function validateOwnerInTx(
     return connection
         ? { ok: true, value: {} }
         : { ok: false, error: "directory_group_mapping_invalid" };
+}
+
+/**
+ * Batch-materialize confirmed directory group contributions for a binding that
+ * has already been validated, locked, and session-access-admitted in this tx.
+ * Preserves exact group-contribution union invariants: non-members are skipped,
+ * archived groups never admit new contributions, existing Group horizons and
+ * native contributions are retained untouched, and all writes are chunked
+ * within SQLite's portable parameter ceiling.
+ */
+async function applyDirectoryGroupBindingContributionsBatchInTx(
+    tx: Tx,
+    input: Readonly<{
+        teamId: string;
+        groupId: string;
+        groupArchivedAt: Date | null;
+        externalGroupBindingId: string;
+        accountIds: readonly string[];
+        historyAccess: SessionHistoryAccess;
+    }>,
+): Promise<void> {
+    if (input.groupArchivedAt !== null) return;
+    const uniqueAccountIds = [...new Set(input.accountIds)];
+    if (uniqueAccountIds.length === 0) return;
+
+    const membershipIds: string[] = [];
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamMembership.findMany({
+            where: { teamId: input.teamId, accountId: { in: [...chunk] } },
+            select: { id: true },
+        });
+        for (const row of rows) membershipIds.push(row.id);
+    }
+    if (membershipIds.length === 0) return;
+
+    const existingGroupMembershipIds = new Set<string>();
+    const existingContributionMembershipIds = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: membershipIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.teamGroupMembership.findMany({
+            where: { teamGroupId: input.groupId, teamMembershipId: { in: [...chunk] } },
+            select: {
+                teamMembershipId: true,
+                externalContributions: {
+                    where: { externalGroupBindingId: input.externalGroupBindingId },
+                    select: { externalGroupBindingId: true },
+                },
+            },
+        });
+        for (const row of rows) {
+            existingGroupMembershipIds.add(row.teamMembershipId);
+            if (row.externalContributions.length > 0) {
+                existingContributionMembershipIds.add(row.teamMembershipId);
+            }
+        }
+    }
+
+    const missingGroupMembershipIds = membershipIds.filter(id => !existingGroupMembershipIds.has(id));
+    if (missingGroupMembershipIds.length > 0) {
+        const activationNow = await readTransactionDatabaseTime(tx);
+        const sessionAccessStartsAt = mintSessionAccessStartsAt(input.historyAccess, activationNow);
+        for (const chunk of portableQueryChunks({ values: missingGroupMembershipIds, bindingsPerValue: 5 })) {
+            await tx.teamGroupMembership.createMany({
+                data: chunk.map(teamMembershipId => ({
+                    teamId: input.teamId,
+                    teamGroupId: input.groupId,
+                    teamMembershipId,
+                    nativeContribution: false,
+                    sessionAccessStartsAt,
+                })),
+            });
+        }
+    }
+
+    const missingContributionMembershipIds = membershipIds.filter(id => !existingContributionMembershipIds.has(id));
+    if (missingContributionMembershipIds.length > 0) {
+        for (const chunk of portableQueryChunks({ values: missingContributionMembershipIds, bindingsPerValue: 3 })) {
+            await tx.teamGroupMembershipExternalContribution.createMany({
+                data: chunk.map(teamMembershipId => ({
+                    teamGroupId: input.groupId,
+                    teamMembershipId,
+                    externalGroupBindingId: input.externalGroupBindingId,
+                })),
+            });
+        }
+    }
 }
 
 export async function listExternalGroupBindingsForActor(
@@ -357,20 +445,14 @@ export async function setExternalGroupBindingForActor(
                 }
 
                 if (input.owner.kind === "directory_source") {
-                    for (const member of members) {
-                        if (!member.identity.boundAccountId) continue;
-                        await applyExternalGroupContributionInTx(tx, {
-                            teamId: input.teamId,
-                            groupId: binding.group.id,
-                            accountId: member.identity.boundAccountId,
-                            externalGroupBindingId: binding.id,
-                            desired: "present",
-                            historyAccess: authorized.value.defaultSessionHistoryAccess,
-                            sessionAccessImpacts,
-                            // child 05 §5: one audience, one publication below.
-                            publishChange: false,
-                        });
-                    }
+                    await applyDirectoryGroupBindingContributionsBatchInTx(tx, {
+                        teamId: input.teamId,
+                        groupId: binding.group.id,
+                        groupArchivedAt: binding.group.archivedAt,
+                        externalGroupBindingId: binding.id,
+                        accountIds: members.flatMap(member => member.identity.boundAccountId ?? []),
+                        historyAccess: authorized.value.defaultSessionHistoryAccess,
+                    });
                 }
                 await publishTeamChangedInTx(tx, { teamId: input.teamId });
                 return { ok: true, value: projectBinding(binding, input.actorAccountId) };

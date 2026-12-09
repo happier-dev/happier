@@ -1,4 +1,5 @@
 import { getTransactionContext, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { formatPostgresTransactionApplicationName } from "@/storage/postgresApplicationName";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -290,18 +291,28 @@ export async function acquireAccountSessionOwnerMetadataFencesInTx(
     if (admitted && ids.every(id => admitted.get(id)?.held)) return ids;
 
     if (dialect === "sqlite") {
-        const present: string[] = [];
-        for (const id of ids) {
+        if (ids.length === 1) {
+            const id = ids[0]!;
             const affectedRows = await tx.$executeRawUnsafe(
                 'UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" = ?',
                 id,
             );
-            if (affectedRows !== 0) {
-                assertExactlyOneAccountRow(affectedRows, id);
-                present.push(id);
-            }
+            if (affectedRows === 0) return [];
+            assertExactlyOneAccountRow(affectedRows, id);
+            return [id];
         }
-        return present;
+        const present: string[] = [];
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
+            const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
+                `UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" IN (${chunk.map(() => "?").join(", ")}) RETURNING "id"`,
+                ...chunk,
+            );
+            for (const row of rows) present.push(row.id);
+        }
+        if (new Set(present).size !== present.length) {
+            throw new Error(`Account Session owner-metadata fence requires exactly one Account row for ${ids.join(", ")}`);
+        }
+        return present.sort();
     }
 
     const mode = postgresAccountLockMode(intent);

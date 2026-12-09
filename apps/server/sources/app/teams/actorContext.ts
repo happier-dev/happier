@@ -5,7 +5,7 @@ import type { TeamCapabilitiesV1, TeamErrorCodeV1 } from "@happier-dev/protocol/
 import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { AccountStatus, TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 import {
     readHomeGovernanceAccountInTx,
@@ -150,15 +150,59 @@ export async function readActiveTeamMembershipsInTx(
         accounts.add(accountId);
         requested.set(teamId, accounts);
     }
-    const pairs = [...requested].flatMap(([teamId, accounts]) => [...accounts].map(accountId => ({ teamId, accountId })));
+    if (requested.size === 0) return new Map();
+
+    // Reserve fixed bindings for membership status, account status, and Prisma's
+    // relation-filter subquery/LIMIT operands so SQLite never exceeds 999 params.
+    const maxDynamicBindings = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 10 });
+    const batches: Array<{ teamIds: string[]; accountIds: string[] }> = [];
+    let batchTeamIds: string[] = [];
+    let batchAccountIds = new Set<string>();
+
+    const flushBatch = () => {
+        if (batchTeamIds.length === 0 || batchAccountIds.size === 0) return;
+        batches.push({ teamIds: batchTeamIds, accountIds: [...batchAccountIds] });
+        batchTeamIds = [];
+        batchAccountIds = new Set<string>();
+    };
+
+    for (const [teamId, accounts] of requested) {
+        if (accounts.size > maxDynamicBindings - 1) {
+            flushBatch();
+            for (const accountChunk of portableQueryChunks({
+                values: [...accounts],
+                bindingsPerValue: 1,
+                fixedBindings: 11,
+            })) {
+                batches.push({ teamIds: [teamId], accountIds: [...accountChunk] });
+            }
+            continue;
+        }
+        let addedAccounts = 0;
+        for (const accountId of accounts) {
+            if (!batchAccountIds.has(accountId)) addedAccounts += 1;
+        }
+        if (batchTeamIds.length > 0 && batchTeamIds.length + 1 + batchAccountIds.size + addedAccounts > maxDynamicBindings) {
+            flushBatch();
+        }
+        batchTeamIds.push(teamId);
+        for (const accountId of accounts) batchAccountIds.add(accountId);
+    }
+    flushBatch();
+
     const active = new Map<string, Set<string>>();
-    // Two status predicates plus the bind slots Prisma needs to emit the SQLite query.
-    for (const memberships of portableQueryChunks({ values: pairs, bindingsPerValue: 2, fixedBindings: 4 })) {
+    for (const batch of batches) {
         const rows = await tx.teamMembership.findMany({
-            where: { OR: [...memberships], status: TeamMembershipStatus.active, account: { status: AccountStatus.active } },
+            where: {
+                teamId: { in: batch.teamIds },
+                accountId: { in: batch.accountIds },
+                status: TeamMembershipStatus.active,
+                account: { status: AccountStatus.active },
+            },
             select: { teamId: true, accountId: true },
         });
         for (const { teamId, accountId } of rows) {
+            if (!requested.get(teamId)?.has(accountId)) continue;
             const accounts = active.get(teamId) ?? new Set<string>();
             accounts.add(accountId);
             active.set(teamId, accounts);
@@ -188,36 +232,48 @@ export async function resolveTeamActorContextsInTx(
 ): Promise<ReadonlyMap<string, TeamActorContext>> {
     const teamIds = [...new Set(input.teamIds)];
     if (teamIds.length === 0) return new Map();
-    const teams: TeamRecord[] = [];
-    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        teams.push(...await tx.team.findMany({ where: { id: { in: [...ids] } }, select: TEAM_PROJECTION_SELECT }));
-    }
-    const account = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
-    const membershipByTeam = new Map<string, NonNullable<TeamActorContext['membership']>>();
-    // Actor id plus the two one-to-one relation LIMIT operands on PostgreSQL.
-    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-        const memberships = await tx.teamMembership.findMany({
-            where: { teamId: { in: [...ids] }, accountId: input.actorAccountId },
-            select: { id: true, teamId: true, role: true, status: true, createdAt: true,
-                provisionedIdentity: { select: { id: true } },
-                identityConnectionManagement: { select: { teamMembershipId: true } } },
-        });
-        for (const { teamId, createdAt, provisionedIdentity, identityConnectionManagement, ...membership } of memberships) {
-            membershipByTeam.set(teamId, { ...membership, joinedAt: createdAt.getTime(),
-                managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null });
-        }
-    }
-    const ownerCounts = new Map<string, number>();
-    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-        const ownerRows = await tx.teamMembership.findMany({
-            where: {
-                teamId: { in: [...ids] }, role: TeamRole.owner, status: TeamMembershipStatus.active,
-                account: { status: AccountStatus.active },
-            },
-            select: { teamId: true },
-        });
-        for (const row of ownerRows) ownerCounts.set(row.teamId, (ownerCounts.get(row.teamId) ?? 0) + 1);
-    }
+    const [teams, account, membershipByTeam, ownerCounts] = await Promise.all([
+        (async () => {
+            const rows: TeamRecord[] = [];
+            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                rows.push(...await tx.team.findMany({ where: { id: { in: [...ids] } }, select: TEAM_PROJECTION_SELECT }));
+            }
+            return rows;
+        })(),
+        readHomeGovernanceAccountInTx(tx, input.actorAccountId),
+        (async () => {
+            const byTeam = new Map<string, NonNullable<TeamActorContext['membership']>>();
+            // Actor id plus the two one-to-one relation LIMIT operands on PostgreSQL.
+            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const memberships = await tx.teamMembership.findMany({
+                    where: { teamId: { in: [...ids] }, accountId: input.actorAccountId },
+                    select: { id: true, teamId: true, role: true, status: true, createdAt: true,
+                        provisionedIdentity: { select: { id: true } },
+                        identityConnectionManagement: { select: { teamMembershipId: true } } },
+                });
+                for (const { teamId, createdAt, provisionedIdentity, identityConnectionManagement, ...membership } of memberships) {
+                    byTeam.set(teamId, { ...membership, joinedAt: createdAt.getTime(),
+                        managedExternally: provisionedIdentity !== null || identityConnectionManagement !== null });
+                }
+            }
+            return byTeam;
+        })(),
+        (async () => {
+            const counts = new Map<string, number>();
+            for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                const grouped = await tx.teamMembership.groupBy({
+                    by: ["teamId"],
+                    where: {
+                        teamId: { in: [...ids] }, role: TeamRole.owner, status: TeamMembershipStatus.active,
+                        account: { status: AccountStatus.active },
+                    },
+                    _count: { _all: true },
+                });
+                for (const row of grouped) counts.set(row.teamId, row._count._all);
+            }
+            return counts;
+        })(),
+    ]);
     const accountStatus = account?.status ?? AccountStatus.disabled;
     const homeAuthority = resolveHomeGovernanceAuthority(account);
     return new Map(teams.map(team => [team.id, composeTeamActorContext({
@@ -423,18 +479,18 @@ export async function resolveTeamActorContextForTeamInTx(
     // A missing Account row resolves to the same denied authority as an
     // inactive one. An authenticated actor whose Account was erased underneath
     // the request must not read as anything but powerless.
-    const account = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    const [account, membership, activeOwnerCount] = await Promise.all([
+        readHomeGovernanceAccountInTx(tx, input.actorAccountId),
+        tx.teamMembership.findUnique({
+            where: { teamId_accountId: { teamId: team.id, accountId: input.actorAccountId } },
+            select: { id: true, role: true, status: true, createdAt: true,
+                provisionedIdentity: { select: { id: true } },
+                identityConnectionManagement: { select: { teamMembershipId: true } } },
+        }),
+        countActiveTeamOwnersInTx(tx, { teamId: team.id }),
+    ]);
     const accountStatus = account?.status ?? AccountStatus.disabled;
     const homeAuthority = resolveHomeGovernanceAuthority(account);
-
-    const membership = await tx.teamMembership.findUnique({
-        where: { teamId_accountId: { teamId: team.id, accountId: input.actorAccountId } },
-        select: { id: true, role: true, status: true, createdAt: true,
-            provisionedIdentity: { select: { id: true } },
-            identityConnectionManagement: { select: { teamMembershipId: true } } },
-    });
-
-    const activeOwnerCount = await countActiveTeamOwnersInTx(tx, { teamId: team.id });
 
     return composeTeamActorContext({
         team,

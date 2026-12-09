@@ -1,5 +1,6 @@
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { afterTx, getTransactionContext, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { acquireAccountChangePublicationLocksInTx, markSessionAccountsChanged } from "@/app/changes/markAccountChanged";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readTeamChangePublicationAudienceInTx } from "../teamChanges";
@@ -34,6 +35,43 @@ type AdmittedTeamSessionAccessScope = Readonly<{
 }>;
 
 const admittedTeamSessionAccessScopes = new WeakMap<TeamSessionAccessImpacts, AdmittedTeamSessionAccessScope>();
+
+const admissionIntentStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
+    content: 0,
+    serializing: 1,
+    exclusive: 2,
+};
+
+type AdmittedTeamMutationScope = Readonly<{
+    teamId: string;
+    discussions: 'unchanged' | undefined;
+    intentStrength: number;
+    admittedAccountIds: ReadonlySet<string>;
+    membershipChange: SessionAccessMembershipChange | undefined;
+    allTeamMembersCovered: boolean;
+    affectedAccountIds: ReadonlySet<string>;
+    recheck: () => Promise<void>;
+}>;
+
+const admittedTeamMutationScopes = new WeakMap<object, AdmittedTeamMutationScope[]>();
+const noopRecheck = async (): Promise<void> => {};
+
+function teamMutationAdmissionScopeCovers(
+    enclosing: AdmittedTeamMutationScope,
+    nested: TeamMutationAdmissionScope,
+): boolean {
+    if (enclosing.teamId !== nested.teamId) return false;
+    if (enclosing.discussions === 'unchanged' && nested.discussions !== 'unchanged') return false;
+    const requestedStrength = admissionIntentStrength[nested.intent ?? "content"];
+    if (enclosing.intentStrength < requestedStrength) return false;
+    if (!nested.accountIds.every(accountId => enclosing.admittedAccountIds.has(accountId))) return false;
+    if (!nested.membershipChange) return true;
+    if (!enclosing.membershipChange) return false;
+    if (!sessionAccessChangeCovers(enclosing.membershipChange, nested.membershipChange)) return false;
+    if (enclosing.allTeamMembersCovered) return true;
+    return nested.affectedAccountIds !== undefined
+        && nested.affectedAccountIds.every(accountId => enclosing.affectedAccountIds.has(accountId));
+}
 
 function sessionAccessChangeCovers(
     enclosing: SessionAccessMembershipChange,
@@ -76,40 +114,73 @@ export type TeamMutationAdmissionScope = Readonly<{
     intent?: AccountAdmissionIntent;
 }>;
 
-async function readTeamMembershipEffectMachinesInTx(tx: Tx, change: SessionAccessMembershipChange, accountIds: readonly string[]) {
-    if (accountIds.length === 0) return [];
+async function readTeamMembershipEffectMachinesInTx(
+    tx: Tx,
+    change: SessionAccessMembershipChange,
+    accountIds: readonly string[],
+): Promise<Readonly<{ machines: readonly Readonly<{ id: string }>[]; groupIds: readonly string[] }>> {
+    if (accountIds.length === 0) return { machines: [], groupIds: [] };
+    if (change.kind === "teamGroupMembership" && change.teamGroupIds.length === 0) {
+        return { machines: [], groupIds: [] };
+    }
     const machineIds = new Set<string>();
-    if (change.kind !== "teamGroupMembership") {
-        const grants = await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: change.teamId }, select: { machineId: true } });
-        for (const grant of grants) machineIds.add(grant.machineId);
+    const [teamGrants, groups] = await Promise.all([
+        change.kind !== "teamGroupMembership"
+            ? tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: change.teamId }, select: { machineId: true } })
+            : Promise.resolve([]),
+        tx.teamGroup.findMany({
+            where: {
+                teamId: change.teamId,
+                ...(change.kind === "teamGroupMembership" ? { id: { in: [...change.teamGroupIds] } } : {}),
+            },
+            select: { id: true },
+        }),
+    ]);
+    for (const grant of teamGrants) machineIds.add(grant.machineId);
+    const groupIds = groups.map(group => group.id);
+    if (groupIds.length > 0) {
+        for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1 })) {
+            const grants = await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } });
+            for (const grant of grants) machineIds.add(grant.machineId);
+        }
     }
-    const groups = await tx.teamGroup.findMany({ where: { teamId: change.teamId,
-        ...(change.kind === "teamGroupMembership" ? { id: { in: [...change.teamGroupIds] } } : {}) }, select: { id: true } });
-    for (const ids of portableQueryChunks({ values: groups.map(group => group.id), bindingsPerValue: 1 })) {
-        const grants = await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } });
-        for (const grant of grants) machineIds.add(grant.machineId);
-    }
-    return [...machineIds].map(id => ({ id }));
+    return { machines: [...machineIds].map(id => ({ id })), groupIds };
 }
 
 export async function readTeamMutationAdmissionAccountIdsInTx(tx: Tx, input: TeamMutationAdmissionScope): Promise<readonly string[]> {
-    const teamPublicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
-        teamIds: [input.teamId], discussions: input.discussions,
-    });
-    if (!input.membershipChange) return [...new Set([...input.accountIds, ...teamPublicationAccountIds])].sort();
     const change = input.membershipChange;
-    const affectedAccountIds = input.affectedAccountIds ?? (await tx.teamMembership.findMany({
-        where: { teamId: input.teamId, ...(change.kind === "teamGroupMembership"
-            ? { groupMemberships: { some: { teamGroupId: { in: [...change.teamGroupIds] } } } } : {}) },
-        select: { accountId: true },
-    })).map(member => member.accountId);
-    const sessionAudience = await readSessionAccessMembershipChangeAudienceInTx(tx, {
-        accountIds: affectedAccountIds, changes: [change], additionalAdmissionAccountIds: input.accountIds,
-    });
-    const machines = await readTeamMembershipEffectMachinesInTx(tx, change, affectedAccountIds);
-    const machineAccountIds = await readMachineAccessImpactPublicationAudienceInTx(tx, {
-        machineIds: machines.map(machine => machine.id), accountIds: affectedAccountIds,
-    });
+    if (!change) {
+        const teamPublicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
+            teamIds: [input.teamId], discussions: input.discussions,
+        });
+        return [...new Set([...input.accountIds, ...teamPublicationAccountIds])].sort();
+    }
+    const [teamPublicationAccountIds, affectedAccountIds] = await Promise.all([
+        readTeamChangePublicationAudienceInTx(tx, {
+            teamIds: [input.teamId], discussions: input.discussions,
+        }),
+        input.affectedAccountIds !== undefined
+            ? Promise.resolve(input.affectedAccountIds)
+            : tx.teamMembership.findMany({
+                where: { teamId: input.teamId, ...(change.kind === "teamGroupMembership"
+                    ? { groupMemberships: { some: { teamGroupId: { in: [...change.teamGroupIds] } } } } : {}) },
+                select: { accountId: true },
+            }).then(members => members.map(member => member.accountId)),
+    ]);
+    if (affectedAccountIds.length === 0) {
+        return [...new Set([...input.accountIds, ...teamPublicationAccountIds])].sort();
+    }
+    const [sessionAudience, { machines }] = await Promise.all([
+        readSessionAccessMembershipChangeAudienceInTx(tx, {
+            accountIds: affectedAccountIds, changes: [change], additionalAdmissionAccountIds: input.accountIds,
+        }),
+        readTeamMembershipEffectMachinesInTx(tx, change, affectedAccountIds),
+    ]);
+    const machineAccountIds = machines.length > 0
+        ? await readMachineAccessImpactPublicationAudienceInTx(tx, {
+            machineIds: machines.map(machine => machine.id), accountIds: affectedAccountIds,
+        })
+        : [];
     return [...new Set([...input.accountIds, ...affectedAccountIds, ...sessionAudience.accountIds,
         ...machineAccountIds, ...teamPublicationAccountIds])].sort();
 }
@@ -119,16 +190,45 @@ export async function readTeamMutationAdmissionAccountIdsInTx(tx: Tx, input: Tea
 export async function acquireTeamMutationAccountAdmissionInTx(
     tx: Tx, input: TeamMutationAdmissionScope,
 ): Promise<() => Promise<void>> {
+    const txContext = getTransactionContext(tx, { optional: true });
+    if (txContext && !txContext.readOnly) {
+        const existingScopes = admittedTeamMutationScopes.get(txContext);
+        const covering = existingScopes?.find(scope => teamMutationAdmissionScopeCovers(scope, input));
+        if (covering) return covering.recheck;
+    }
     const accountIds = await readTeamMutationAdmissionAccountIdsInTx(tx, input);
-    await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true, intent: input.intent ?? "content" });
+    const intent = input.intent ?? "content";
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true, intent });
     const admitted = new Set(accountIds);
-    const recheck = async () => {
-        const current = await readTeamMutationAdmissionAccountIdsInTx(tx, input);
-        if (current.some(accountId => !admitted.has(accountId))) {
-            throw new TransactionReplayRequiredError("transaction-account-audience-changed");
-        }
-    };
-    await recheck();
+    const isSqlite = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
+    // SQLite's single writer is already reserved by Account admission and
+    // `acquireTeamMutationLockInTx` is a no-op, so re-reading the same audience
+    // tree cannot observe a concurrent writer change.
+    const recheck = isSqlite && accountIds.length > 0
+        ? noopRecheck
+        : async () => {
+            const current = await readTeamMutationAdmissionAccountIdsInTx(tx, input);
+            if (current.some(accountId => !admitted.has(accountId))) {
+                throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+            }
+        };
+    if (recheck !== noopRecheck) {
+        await recheck();
+    }
+    if (txContext && !txContext.readOnly) {
+        const scopes = admittedTeamMutationScopes.get(txContext) ?? [];
+        scopes.push({
+            teamId: input.teamId,
+            discussions: input.discussions,
+            intentStrength: admissionIntentStrength[intent],
+            admittedAccountIds: admitted,
+            membershipChange: input.membershipChange,
+            allTeamMembersCovered: input.membershipChange !== undefined && input.affectedAccountIds === undefined,
+            affectedAccountIds: new Set(input.affectedAccountIds ?? []),
+            recheck,
+        });
+        admittedTeamMutationScopes.set(txContext, scopes);
+    }
     return recheck;
 }
 
@@ -209,11 +309,13 @@ export async function withTeamSessionAccessEffectsInTx<T>(
         membershipChange: change,
         affectedAccountIds: uniqueAccountIds,
     });
-    const captured = await captureSessionAccessMembershipImpactsInTx(tx, {
-        accountIds: ownedAccountIds,
-        changes: [change],
-    });
-    const machines = await readTeamMembershipEffectMachinesInTx(tx, change, ownedAccountIds);
+    const [captured, { machines, groupIds: loadedTeamGroupIds }] = await Promise.all([
+        captureSessionAccessMembershipImpactsInTx(tx, {
+            accountIds: ownedAccountIds,
+            changes: [change],
+        }),
+        readTeamMembershipEffectMachinesInTx(tx, change, ownedAccountIds),
+    ]);
     const machineImpacts = await captureMachineAccessImpactsInTx(tx, {
         accountIds: ownedAccountIds,
         machineIds: machines.map(machine => machine.id),
@@ -231,18 +333,27 @@ export async function withTeamSessionAccessEffectsInTx<T>(
     await applyMachineAccessImpactsInTx(tx, { impacts: machineImpacts.values() });
     if (uniqueAccountIds.length > 0) {
         const artifactIds = new Set<string>();
-        if (change.kind !== 'teamGroupMembership') {
-            const grants = await tx.artifactGrant.findMany({ where: { teamId: change.teamId }, select: { artifactId: true } });
-            for (const grant of grants) artifactIds.add(grant.artifactId);
-        }
-        if (change.kind !== 'teamRole') {
-            const groupIds = change.kind === 'teamGroupMembership' ? change.teamGroupIds
-                : (await tx.teamGroup.findMany({ where: { teamId: change.teamId }, select: { id: true } })).map(group => group.id);
-            for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1 })) {
-                const grants = await tx.artifactGrant.findMany({ where: { teamGroupId: { in: [...ids] } }, select: { artifactId: true } });
-                for (const grant of grants) artifactIds.add(grant.artifactId);
-            }
-        }
+        const groupIds = change.kind === 'teamRole'
+            ? []
+            : change.kind === 'teamGroupMembership'
+                ? change.teamGroupIds
+                : ownedAccountIds.length > 0
+                    ? loadedTeamGroupIds
+                    : (await tx.teamGroup.findMany({ where: { teamId: change.teamId }, select: { id: true } })).map(group => group.id);
+        const [teamArtifactGrants, groupArtifactGrants] = await Promise.all([
+            change.kind !== 'teamGroupMembership'
+                ? tx.artifactGrant.findMany({ where: { teamId: change.teamId }, select: { artifactId: true } })
+                : Promise.resolve([]),
+            (async () => {
+                const rows: { artifactId: string }[] = [];
+                for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1 })) {
+                    rows.push(...await tx.artifactGrant.findMany({ where: { teamGroupId: { in: [...ids] } }, select: { artifactId: true } }));
+                }
+                return rows;
+            })(),
+        ]);
+        for (const grant of teamArtifactGrants) artifactIds.add(grant.artifactId);
+        for (const grant of groupArtifactGrants) artifactIds.add(grant.artifactId);
         afterTx(tx, () => {
             for (const artifactId of artifactIds) notifyHumanPresenceAccessChanged({ artifactId });
         });

@@ -1,4 +1,4 @@
-import { TeamCredentialErrorCodeV1Schema, teamCredentialErrorHttpStatusV1, TeamCredentialResourceAudienceInputV1Schema, TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceDeleteInputV1Schema, TeamCredentialResourceErrorV1Schema, TeamCredentialResourcePageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceListInputV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialResourceMutationResultV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialResourceActivityReadInputV1Schema, TeamCredentialResourceActivityPageV1Schema, TeamCredentialRequestPolicySupportInputV1Schema, TeamCredentialRequestPolicySupportOutputV1Schema, type TeamCredentialErrorCodeV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialErrorCodeV1Schema, teamCredentialErrorHttpStatusV1, TeamCredentialResourceAudienceGrantV1Schema, TeamCredentialResourceAudienceInputV1Schema, TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceDeleteInputV1Schema, TeamCredentialResourceErrorV1Schema, TeamCredentialResourceMemberGrantV1Schema, TeamCredentialResourcePageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceListInputV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialResourceMutationResultV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialResourceActivityReadInputV1Schema, TeamCredentialResourceActivityPageV1Schema, TeamCredentialRequestPolicySupportInputV1Schema, TeamCredentialRequestPolicySupportOutputV1Schema, TeamCredentialSessionUsePolicyV1Schema, type TeamCredentialErrorCodeV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialTestActionInputV1Schema, TeamCredentialTestActionOutputV1Schema, TeamCredentialPreparationOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceCandidateListInputV1Schema, TeamCredentialSourceCandidateListOutputV1Schema, TeamCredentialSourceResourceListInputV1Schema, TeamCredentialSourceResourceListOutputV1Schema, TeamCredentialSourceResourceAdministrationV1Schema, TeamCredentialUsageLimitDeleteInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, TeamCredentialUsageLimitListOutputV1Schema, TeamCredentialUsageLimitUpsertInputV1Schema, TeamCredentialUsageLimitUpsertOutputV1Schema, TeamCredentialUsageQueryInputV1Schema, TeamCredentialUsageQueryResultV1Schema, TeamCredentialExternalApiKeyCreateInputV1Schema, TeamCredentialExternalApiKeyAuthorizeInputV1Schema, TeamCredentialExternalApiKeyAuthorizeOutputV1Schema, TeamCredentialExternalApiKeyCreateOutputV1Schema, TeamCredentialExternalApiKeyListInputV1Schema, TeamCredentialExternalApiKeyListOutputV1Schema, TeamCredentialExternalApiKeyRevokeInputV1Schema, TeamCredentialExternalApiKeyRevokeOutputV1Schema, TeamCredentialExternalApiKeyRevokeAllInputV1Schema, TeamCredentialExternalApiKeyRevokeAllOutputV1Schema } from '@happier-dev/protocol/teams';
@@ -19,7 +19,8 @@ import { logger } from "@/utils/logging/log";
 import type { Fastify } from "@/app/api/types";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { db } from "@/storage/db";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeEffectiveEnv, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
@@ -52,7 +53,17 @@ import { authorizeRunnerBrokerReadiness } from "./runnerBrokerReadinessAuthoriza
 import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
 import { projectTeamCredentialCatalogModels } from './catalogModels';
 import { isTeamCredentialModelAllowed } from './providerModelProjection';
-import { readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
+import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
+import { classifyTeamCredentialBrokerMachineEligibility } from './brokerMachineEligibility';
+import { projectTeamCredentialResourceDisplayNameForRecipient } from './privateLabels';
+import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
+import {
+    resolveTeamCredentialResourceSourcesInTx,
+    type TeamCredentialResourceSourceResolution,
+} from './resourceSourceResolver';
+import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { projectSourceAuthenticationReadiness } from './sourceReadiness';
+import { projectMachinePoolPrivateLabelForRecipient } from '@/app/machines/pools/privateLabels';
 import { projectTeamCredentialCatalogBrokerReadiness, projectTeamCredentialBrokerSourceRefusal,
     readTeamCredentialBrokerReadiness, readTeamCredentialBrokerSourceEligibility, type TeamCredentialBrokerEligibility } from './brokerReadiness';
 import {
@@ -202,12 +213,330 @@ async function readTeamCredentialResourceCandidates(
     }));
 }
 
+async function projectMissingTeamCredentialReadinessSourcesInTx(
+    tx: Tx,
+    missingForProjection: readonly TeamCredentialResourceSummary[],
+): Promise<Map<string, TeamCredentialResourceSummary>> {
+    const projectedMissingById = new Map<string, TeamCredentialResourceSummary>();
+    const resourceIds = [...new Set(missingForProjection.map(resource => resource.id))];
+    if (resourceIds.length === 0) return projectedMissingById;
+
+    const rows: Array<{
+        id: string;
+        teamId: string;
+        custodianAccountId: string;
+        displayName: string;
+        enabled: boolean;
+        revision: number;
+        disclosureCeiling: string;
+        sessionUsePolicy: string;
+        sourceBindingJson: string;
+        requestPolicyJson: string | null;
+        brokerMachineId: string | null;
+        brokerPoolId: string | null;
+        allMembersDeliveryMode: string | null;
+    }> = [];
+    for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 })) {
+        rows.push(...await tx.teamCredentialResource.findMany({
+            where: { id: { in: [...chunk] } },
+            select: {
+                id: true,
+                teamId: true,
+                custodianAccountId: true,
+                displayName: true,
+                enabled: true,
+                revision: true,
+                disclosureCeiling: true,
+                sessionUsePolicy: true,
+                sourceBindingJson: true,
+                requestPolicyJson: true,
+                brokerMachineId: true,
+                brokerPoolId: true,
+                allMembersDeliveryMode: true,
+            },
+        }));
+    }
+    if (rows.length === 0) return projectedMissingById;
+
+    const rowById = new Map(rows.map(row => [row.id, row]));
+    const foundResourceIds = rows.map(row => row.id);
+    const custodianAccountIds = [...new Set(rows.map(row => row.custodianAccountId))];
+
+    const [groupGrantsRows, memberGrantsRows, machines, pools] = await Promise.all([
+        (async () => {
+            const out: Array<{ resourceId: string; teamGroupId: string; deliveryMode: string }> = [];
+            for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
+                out.push(...await tx.teamCredentialGroupGrant.findMany({
+                    where: { resourceId: { in: [...chunk] } },
+                    select: { resourceId: true, teamGroupId: true, deliveryMode: true },
+                    orderBy: { teamGroupId: "asc" },
+                }));
+            }
+            return out;
+        })(),
+        (async () => {
+            const out: Array<{ resourceId: string; teamMembershipId: string; deliveryMode: string }> = [];
+            for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
+                out.push(...await tx.teamCredentialMemberGrant.findMany({
+                    where: { resourceId: { in: [...chunk] } },
+                    select: { resourceId: true, teamMembershipId: true, deliveryMode: true },
+                    orderBy: { teamMembershipId: "asc" },
+                }));
+            }
+            return out;
+        })(),
+        (async () => {
+            const out: Array<{
+                id: string;
+                accountId: string;
+                kind: "personal" | "managed";
+                revokedAt: Date | null;
+                replacedByMachineId: string | null;
+                operationProtocolCapabilities: unknown;
+                operationProtocolCapabilitiesRevision: number | null;
+            }> = [];
+            for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                out.push(...await tx.machine.findMany({
+                    where: { accountId: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
+                    select: {
+                        id: true,
+                        accountId: true,
+                        kind: true,
+                        revokedAt: true,
+                        replacedByMachineId: true,
+                        operationProtocolCapabilities: true,
+                        operationProtocolCapabilitiesRevision: true,
+                    },
+                    orderBy: [{ accountId: "asc" }, { id: "asc" }],
+                }));
+            }
+            return out;
+        })(),
+        (async () => {
+            const out: Array<{ id: string; accountId: string; name: string }> = [];
+            for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1 })) {
+                out.push(...await tx.machinePool.findMany({
+                    where: { accountId: { in: [...chunk] } },
+                    select: { id: true, accountId: true, name: true },
+                    orderBy: [{ accountId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+                }));
+            }
+            return out;
+        })(),
+    ]);
+
+    const groupGrantsByResourceId = new Map<string, Array<{ teamGroupId: string; deliveryMode: string }>>();
+    for (const grant of groupGrantsRows) {
+        const list = groupGrantsByResourceId.get(grant.resourceId) ?? [];
+        list.push({ teamGroupId: grant.teamGroupId, deliveryMode: grant.deliveryMode });
+        groupGrantsByResourceId.set(grant.resourceId, list);
+    }
+    const memberGrantsByResourceId = new Map<string, Array<{ teamMembershipId: string; deliveryMode: string }>>();
+    for (const grant of memberGrantsRows) {
+        const list = memberGrantsByResourceId.get(grant.resourceId) ?? [];
+        list.push({ teamMembershipId: grant.teamMembershipId, deliveryMode: grant.deliveryMode });
+        memberGrantsByResourceId.set(grant.resourceId, list);
+    }
+
+    const brokerPresentationByAccountId = new Map<string, {
+        eligibleTargets: BrokerPresentation['eligibleTargets'];
+        eligiblePools: BrokerPresentation['eligiblePools'];
+    }>();
+    for (const accountId of custodianAccountIds) {
+        brokerPresentationByAccountId.set(accountId, { eligibleTargets: [], eligiblePools: [] });
+    }
+    for (const machine of machines) {
+        const presentation = brokerPresentationByAccountId.get(machine.accountId);
+        if (!presentation) continue;
+        const eligibility = classifyTeamCredentialBrokerMachineEligibility(machine);
+        if (eligibility === 'ineligible') continue;
+        presentation.eligibleTargets.push({
+            machineId: machine.id,
+            displayName: null,
+            ...(eligibility === 'eligible'
+                ? { availability: 'not_verified' as const, reason: 'broker_presence_not_checked' as const }
+                : { availability: 'update_required' as const }),
+        });
+    }
+    for (const pool of pools) {
+        brokerPresentationByAccountId.get(pool.accountId)?.eligiblePools.push({
+            poolId: pool.id,
+            displayName: projectMachinePoolPrivateLabelForRecipient({
+                serialized: pool.name,
+                recipientAccountId: pool.accountId,
+            }),
+            availability: 'not_verified',
+            reason: 'source_eligibility_not_checked',
+            availableMachineCount: null,
+        });
+    }
+
+    type ParsedBinding = ReturnType<typeof readTeamCredentialSourceBinding>;
+    const parsedSourceByResourceId = new Map<string, ParsedBinding>();
+    const sourceResolutionRequests: Array<{
+        resourceId: string;
+        custodianAccountId: string;
+        source: NonNullable<TeamCredentialResourceSummary['source']>;
+    }> = [];
+    for (const row of rows) {
+        const parsed = readTeamCredentialSourceBinding(row.sourceBindingJson);
+        parsedSourceByResourceId.set(row.id, parsed);
+        if (parsed.success) {
+            sourceResolutionRequests.push({
+                resourceId: row.id,
+                custodianAccountId: row.custodianAccountId,
+                source: parsed.data,
+            });
+        }
+    }
+    const resolvedSources = sourceResolutionRequests.length > 0
+        ? await resolveTeamCredentialResourceSourcesInTx(
+            tx,
+            sourceResolutionRequests.map(({ custodianAccountId, source }) => ({ custodianAccountId, source })),
+        )
+        : [];
+    const sourceResolutionByResourceId = new Map<string, TeamCredentialResourceSourceResolution>(
+        sourceResolutionRequests.map((request, index) => [request.resourceId, resolvedSources[index]!]),
+    );
+
+    for (const resource of missingForProjection) {
+        const row = rowById.get(resource.id);
+        if (!row) continue;
+        const custodianDisplayName = projectTeamCredentialResourceDisplayNameForRecipient({
+            serialized: row.displayName,
+            recipientAccountId: row.custodianAccountId,
+        });
+        if (custodianDisplayName === null) continue;
+
+        const parsedSource = parsedSourceByResourceId.get(row.id)!;
+        let source = parsedSource.success ? parsedSource.data : null;
+        let requestPolicyValue: unknown = null;
+        let corrupt = false;
+        try {
+            if (parsedSource.success || parsedSource.reason !== 'invalid_json') {
+                requestPolicyValue = row.requestPolicyJson === null ? null : JSON.parse(row.requestPolicyJson);
+            }
+        } catch {
+            corrupt = true;
+            source = null;
+            requestPolicyValue = null;
+        }
+        if (source === null) continue;
+
+        const parsedRequestPolicy = TeamCredentialResourceSummaryV1Schema.shape.requestPolicy.safeParse(requestPolicyValue);
+        const parsedCeiling = readTeamCredentialDeliveryConfiguration(row.disclosureCeiling);
+        const parsedSessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(row.sessionUsePolicy);
+        const parsedAllMembersMode = row.allMembersDeliveryMode === null
+            ? { success: true as const, data: null }
+            : readTeamCredentialAllowedRoutes(row.allMembersDeliveryMode);
+        for (const grant of groupGrantsByResourceId.get(row.id) ?? []) {
+            const routes = readTeamCredentialAllowedRoutes(grant.deliveryMode);
+            if (!TeamCredentialResourceAudienceGrantV1Schema.safeParse({
+                teamGroupId: grant.teamGroupId,
+                allowedRoutes: routes.success ? routes.data : null,
+            }).success) {
+                corrupt = true;
+            }
+        }
+        for (const grant of memberGrantsByResourceId.get(row.id) ?? []) {
+            const routes = readTeamCredentialAllowedRoutes(grant.deliveryMode);
+            if (!TeamCredentialResourceMemberGrantV1Schema.safeParse({
+                teamMembershipId: grant.teamMembershipId,
+                allowedRoutes: routes.success ? routes.data : null,
+            }).success) {
+                corrupt = true;
+            }
+        }
+        corrupt ||= !parsedSource.success
+            || !parsedRequestPolicy.success
+            || !parsedCeiling.success
+            || !parsedSessionPolicy.success
+            || !parsedAllMembersMode.success;
+
+        const brokerChoices = brokerPresentationByAccountId.get(row.custodianAccountId) ?? {
+            eligibleTargets: [],
+            eligiblePools: [],
+        };
+        const sourceResolution = sourceResolutionByResourceId.get(row.id) ?? null;
+        const placementRead = readTeamCredentialBrokerPlacement(row);
+        const placement = placementRead.ok ? placementRead.placement : null;
+
+        let status: Readonly<{
+            readiness: TeamCredentialResourceSummary['readiness'];
+            recoveryAction: TeamCredentialResourceSummary['recoveryAction'];
+        }>;
+        if (corrupt) {
+            status = { readiness: { kind: "resource_corrupt" }, recoveryAction: "source_owner_action" };
+        } else if (!row.enabled) {
+            status = { readiness: { kind: "resource_unavailable" }, recoveryAction: "choose_another_resource" };
+        } else if (!sourceResolution || sourceResolution.status !== "current") {
+            status = { readiness: { kind: "source_unavailable" }, recoveryAction: "source_owner_action" };
+        } else {
+            const authReadiness = projectSourceAuthenticationReadiness(sourceResolution);
+            if (authReadiness) {
+                status = { readiness: authReadiness, recoveryAction: "source_owner_action" };
+            } else if (source.kind === "provider_connection") {
+                status = { readiness: { kind: "resource_unavailable" }, recoveryAction: "choose_another_resource" };
+            } else if (parsedCeiling.success && parsedCeiling.data.policy.preferredAllowedModes.some(route => route !== 'brokered')) {
+                status = { readiness: { kind: "available" }, recoveryAction: null };
+            } else if (!placementRead.ok) {
+                status = { readiness: { kind: "resource_corrupt" }, recoveryAction: "source_owner_action" };
+            } else if (placementRead.placement === null) {
+                status = { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
+            } else if (placementRead.placement.kind === "machine_pool") {
+                status = brokerChoices.eligiblePools.some(pool => pool.poolId === row.brokerPoolId)
+                    ? { readiness: { kind: "broker_unavailable", reason: "projection_unavailable" }, recoveryAction: "retry" }
+                    : { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
+            } else if (!row.brokerMachineId) {
+                status = { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
+            } else {
+                const selected = brokerChoices.eligibleTargets.find(target => target.machineId === row.brokerMachineId);
+                if (!selected) {
+                    status = { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
+                } else if (selected.availability === "update_required") {
+                    status = { readiness: { kind: "update_required" }, recoveryAction: "update_required" };
+                } else {
+                    status = { readiness: { kind: "broker_unavailable", reason: "projection_unavailable" }, recoveryAction: "retry" };
+                }
+            }
+        }
+
+        const sourcePresentation: TeamCredentialResourceSummary['sourcePresentation'] = source.kind === "provider_connection"
+            ? null
+            : {
+                kind: "connected_service",
+                service: source.kind === "connected_account" ? source.target.account.service : source.target.service,
+            };
+        const selectedTarget = brokerChoices.eligibleTargets.find(target => target.machineId === row.brokerMachineId) ?? null;
+        const selectedPool = row.brokerPoolId === null
+            ? null
+            : brokerChoices.eligiblePools.find(pool => pool.poolId === row.brokerPoolId) ?? null;
+
+        projectedMissingById.set(resource.id, {
+            ...resource,
+            displayName: custodianDisplayName,
+            source,
+            sourcePresentation,
+            brokerPlacement: placement,
+            readiness: status.readiness,
+            recoveryAction: status.recoveryAction,
+            brokerPresentation: {
+                selectedTarget,
+                eligibleTargets: brokerChoices.eligibleTargets,
+                selectedPool,
+                eligiblePools: brokerChoices.eligiblePools,
+            },
+        });
+    }
+    return projectedMissingById;
+}
+
 /**
  * Composes the source owner's current broker/Provider facts into administration.
  * Other Team managers receive only safe readiness and Provider identity; exact
  * source bindings, Machine ids, Pool ids, and placement remain owner-private.
  */
-async function projectTeamCredentialBrokerAdministrationReadiness(
+export async function projectTeamCredentialBrokerAdministrationReadiness(
     app: Fastify,
     viewerAccountId: string,
     resources: readonly TeamCredentialResourceSummary[],
@@ -217,22 +546,9 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
         privateReadinessResources?.get(resource.id) === undefined
         && !(resource.custodianAccountId === viewerAccountId && resource.source !== null),
     );
-    const projectedMissingById = new Map<string, TeamCredentialResourceSummary>();
-    if (missingForProjection.length > 0) {
-        await inReadSnapshot(async tx => {
-            for (const resource of missingForProjection) {
-                const projected = await projectTeamCredentialResourceSummaryInTx(
-                    tx,
-                    resource.id,
-                    resource.custodianAccountId,
-                    resource.sourceOwnerDisplayName,
-                );
-                if (projected.ok && projected.resource.source !== null) {
-                    projectedMissingById.set(resource.id, projected.resource);
-                }
-            }
-        });
-    }
+    const projectedMissingById = missingForProjection.length > 0
+        ? await inReadSnapshot(tx => projectMissingTeamCredentialReadinessSourcesInTx(tx, missingForProjection))
+        : new Map<string, TeamCredentialResourceSummary>();
     const sourceViews = resources.flatMap(resource => {
         const prepared = privateReadinessResources?.get(resource.id);
         if (prepared !== undefined) {

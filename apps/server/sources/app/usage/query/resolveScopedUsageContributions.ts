@@ -1,9 +1,103 @@
-import type { UsageAccountingCoverageReason, UsageAccountingMetadata, UsageAnalyticsQueryRequest, UsageAnalyticsTokens, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import type { UsageAnalyticsSourceContext } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
-import { readScopedUsageAccountingEvidence, type ScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import {
+    readUsageAccountingMetadata,
+    UsageNativeAccountingSubjectSchema,
+    type UsageAccountingCoverageReason,
+    type UsageAccountingMetadata,
+    type UsageAnalyticsQueryRequest,
+    type UsageAnalyticsSourceContext,
+    type UsageAnalyticsTokens,
+    type UsageNativeAccountingSubject,
+    type UsageObservationCost,
+    type UsageObservationTokens,
+} from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { ScopedUsageAccountingEvidence, ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
 import { foldReleasedUsageContributions, foldScopedUsageContributions } from "./scopedUsageContributionFold";
 import { canMatchUsageFilters } from './usageQueryFilters';
+
+const nativeSubjectReadSchema = createStoredReadSchema(UsageNativeAccountingSubjectSchema);
+const EMPTY_ACCOUNTING_EVIDENCE: ScopedUsageAccountingEvidence = Object.freeze({
+    accounting: null,
+    subject: null,
+});
+const memoizedAccountingEvidence = new WeakMap<object, Readonly<{ metadata: unknown; evidence: ScopedUsageAccountingEvidence }>>();
+
+function parseUsageMetadataFast(value: unknown): Record<string, unknown> | null {
+    if (value == null) return null;
+    if (typeof value === 'string') {
+        if (!value.includes('usageAccounting') && !value.includes('accountingSubject')) return null;
+        try {
+            const parsed: unknown = JSON.parse(value);
+            return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? parsed as Record<string, unknown>
+                : null;
+        } catch {
+            return null;
+        }
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+}
+
+function readRowAccountingEvidence(
+    row: Pick<ScopedUsageEventRow, 'metadata' | 'accountingEvidence'>,
+): ScopedUsageAccountingEvidence {
+    if (row.accountingEvidence) return row.accountingEvidence;
+    const cached = memoizedAccountingEvidence.get(row);
+    if (cached && cached.metadata === row.metadata) return cached.evidence;
+    const metadataObj = parseUsageMetadataFast(row.metadata);
+    if (metadataObj === null) {
+        memoizedAccountingEvidence.set(row, { metadata: row.metadata, evidence: EMPTY_ACCOUNTING_EVIDENCE });
+        return EMPTY_ACCOUNTING_EVIDENCE;
+    }
+    const rawAccounting = metadataObj.usageAccounting;
+    const rawSubject = metadataObj.accountingSubject;
+    const hasAccountingObj = rawAccounting !== null && typeof rawAccounting === 'object' && !Array.isArray(rawAccounting);
+    const hasSubjectObj = rawSubject !== null && typeof rawSubject === 'object' && !Array.isArray(rawSubject);
+    if (!hasAccountingObj && !hasSubjectObj) {
+        memoizedAccountingEvidence.set(row, { metadata: row.metadata, evidence: EMPTY_ACCOUNTING_EVIDENCE });
+        return EMPTY_ACCOUNTING_EVIDENCE;
+    }
+    const accounting = hasAccountingObj ? readUsageAccountingMetadata(metadataObj) : null;
+    let subject: UsageNativeAccountingSubject | null = null;
+    if (hasSubjectObj) {
+        const parsed = nativeSubjectReadSchema.safeParse(rawSubject);
+        if (parsed.success) subject = parsed.data;
+    }
+    const evidence: ScopedUsageAccountingEvidence = accounting === null && subject === null
+        ? EMPTY_ACCOUNTING_EVIDENCE
+        : { accounting, subject };
+    memoizedAccountingEvidence.set(row, { metadata: row.metadata, evidence });
+    return evidence;
+}
+
+function encodeSubjectKeyPart(value: string | null): string {
+    if (value === null) return '\x01';
+    if (value.indexOf('\x00') === -1 && value.indexOf('\x01') === -1) return value;
+    return `\x01s${value.replaceAll('\x01', '\x01\x02').replaceAll('\x00', '\x01\x03')}`;
+}
+
+function usageAccountingSubjectKeyFromEvidence(
+    row: Pick<ScopedUsageEventRow, 'id' | 'sessionId' | 'agentId' | 'machineId'>,
+    evidence: ScopedUsageAccountingEvidence,
+): string {
+    const { accounting, subject } = evidence;
+    if (accounting?.nativeSessionKey) {
+        return `ns\x00${encodeSubjectKeyPart(accounting.nativeSessionKey)}`;
+    }
+    if (subject) {
+        return `n5\x00${encodeSubjectKeyPart(subject.machineId)}\x00${encodeSubjectKeyPart(subject.agent.pluginId)}\x00${encodeSubjectKeyPart(subject.agent.localId)}\x00${encodeSubjectKeyPart(subject.sourceRootKey)}\x00${encodeSubjectKeyPart(subject.nativeSessionKey)}`;
+    }
+    const nativeSessionId = accounting?.nativeSessionId;
+    if (nativeSessionId) {
+        return `n3\x00${encodeSubjectKeyPart(row.machineId ?? null)}\x00${encodeSubjectKeyPart(row.agentId)}\x00${encodeSubjectKeyPart(nativeSessionId)}`;
+    }
+    if (row.sessionId) {
+        return `s\x00${encodeSubjectKeyPart(row.sessionId)}\x00${encodeSubjectKeyPart(row.agentId)}`;
+    }
+    return `u\x00${encodeSubjectKeyPart(row.id)}`;
+}
 
 export interface ScopedUsageEventRow {
     id: string;
@@ -73,17 +167,18 @@ export interface ScopedUsageReplayFact {
 }
 
 export function toScopedUsageReplayFact(row: ScopedUsageReplayEvidence): ScopedUsageReplayFact {
-    const { accounting } = readScopedUsageAccountingEvidence(row);
+    const evidence = readRowAccountingEvidence(row);
+    const { accounting } = evidence;
     return { id: row.id, sessionId: row.sessionId, source: row.source,
         observedAtMs: row.observedAt.getTime(), createdAtMs: row.createdAt.getTime(),
-        subjectKey: usageAccountingSubjectKey(row),
+        subjectKey: usageAccountingSubjectKeyFromEvidence(row, evidence),
         ...(accounting?.path === 'runtime' && accounting.runtimeEventOrder
             ? { runtimeEventOrder: accounting.runtimeEventOrder } : {}) };
 }
 
 /** Capture path is not execution placement: admitted native replay may belong to a real Session. */
 export function resolveUsageContributionSourceContext(row: Pick<ScopedUsageEventRow, "metadata" | "sessionId" | "accountingEvidence">): UsageAnalyticsSourceContext {
-    const { accounting, subject } = readScopedUsageAccountingEvidence(row);
+    const { accounting, subject } = readRowAccountingEvidence(row);
     const path = accounting?.path ?? "unknown";
     const execution = path === "runtime" && row.sessionId ? "happier"
         : path === "native" && subject && subject.linkedSessionId === row.sessionId && row.sessionId ? "happier"
@@ -102,7 +197,7 @@ export function usageAccountingSubjectIdentity(row: Pick<ScopedUsageEventRow,
     'id' | 'sessionId' | 'agentId' | 'machineId' | 'metadata' | 'accountingEvidence'>): ScopedUsageSubjectIdentity {
     // A witnessed native subject owns accounting across live and collector
     // rows; the real Session remains attribution on the selected contribution.
-    const { accounting, subject } = readScopedUsageAccountingEvidence(row);
+    const { accounting, subject } = readRowAccountingEvidence(row);
     if (accounting?.nativeSessionKey) return ['native-stream', accounting.nativeSessionKey];
     if (subject) {
         const native = subject;
@@ -120,7 +215,7 @@ export function usageAccountingSubjectIdentity(row: Pick<ScopedUsageEventRow,
 }
 
 export function usageAccountingSubjectKey(row: Parameters<typeof usageAccountingSubjectIdentity>[0]): string {
-    return JSON.stringify(usageAccountingSubjectIdentity(row));
+    return usageAccountingSubjectKeyFromEvidence(row, readRowAccountingEvidence(row));
 }
 
 type ScopedUsageReplayOrderRow = ScopedUsageReplayEvidence | ScopedUsageReplayFact;
@@ -129,21 +224,84 @@ function observedAtMs(row: ScopedUsageReplayOrderRow): number {
     return 'observedAtMs' in row ? row.observedAtMs : row.observedAt.getTime();
 }
 
+function createdAtMs(row: ScopedUsageReplayOrderRow): number {
+    return 'createdAtMs' in row ? row.createdAtMs : row.createdAt.getTime();
+}
+
 function compareChronologically(left: ScopedUsageReplayOrderRow, right: ScopedUsageReplayOrderRow): number {
     const observedDifference = observedAtMs(left) - observedAtMs(right);
     if (observedDifference !== 0) return observedDifference;
-    const createdDifference = ('createdAtMs' in left ? left.createdAtMs : left.createdAt.getTime())
-        - ('createdAtMs' in right ? right.createdAtMs : right.createdAt.getTime());
+    const createdDifference = createdAtMs(left) - createdAtMs(right);
     if (createdDifference !== 0) return createdDifference;
     return left.id.localeCompare(right.id);
 }
 
 export function orderRuntimeObservations<Row extends ScopedUsageReplayOrderRow>(rows: readonly Row[]): Row[] {
-    const ordered = [...rows].sort(compareChronologically);
-    for (let start = 0; start < ordered.length;) {
-        const timestamp = observedAtMs(ordered[start]!);
+    const count = rows.length;
+    if (count <= 1) return [...rows];
+
+    // Fast path for already-ordered DB streams: one linear scan verifies
+    // chronological order and detects equal timestamps without allocating sort wrappers.
+    let alreadySorted = true;
+    let hasEqualTimestamp = false;
+    const first = rows[0]!;
+    let prevObs = observedAtMs(first);
+    let prevCrt = createdAtMs(first);
+    let prevId = first.id;
+    for (let i = 1; i < count; i += 1) {
+        const row = rows[i]!;
+        const obs = observedAtMs(row);
+        if (obs > prevObs) {
+            prevObs = obs;
+            prevCrt = createdAtMs(row);
+            prevId = row.id;
+            continue;
+        }
+        if (obs < prevObs) {
+            alreadySorted = false;
+            break;
+        }
+        hasEqualTimestamp = true;
+        const crt = createdAtMs(row);
+        if (crt < prevCrt || (crt === prevCrt && prevId.localeCompare(row.id) > 0)) {
+            alreadySorted = false;
+            break;
+        }
+        prevCrt = crt;
+        prevId = row.id;
+    }
+
+    let ordered: Row[];
+    let obsTimestamps: number[] | undefined;
+    if (alreadySorted) {
+        ordered = [...rows];
+        if (!hasEqualTimestamp) return ordered;
+    } else {
+        const entries = new Array<{ row: Row; obs: number; crt: number }>(count);
+        for (let i = 0; i < count; i += 1) {
+            const row = rows[i]!;
+            entries[i] = { row, obs: observedAtMs(row), crt: createdAtMs(row) };
+        }
+        entries.sort((left, right) => {
+            const obsDiff = left.obs - right.obs;
+            if (obsDiff !== 0) return obsDiff;
+            const crtDiff = left.crt - right.crt;
+            if (crtDiff !== 0) return crtDiff;
+            return left.row.id.localeCompare(right.row.id);
+        });
+        ordered = new Array<Row>(count);
+        obsTimestamps = new Array<number>(count);
+        for (let i = 0; i < count; i += 1) {
+            const entry = entries[i]!;
+            ordered[i] = entry.row;
+            obsTimestamps[i] = entry.obs;
+        }
+    }
+
+    for (let start = 0; start < count;) {
+        const timestamp = obsTimestamps ? obsTimestamps[start]! : observedAtMs(ordered[start]!);
         let end = start + 1;
-        while (end < ordered.length && observedAtMs(ordered[end]!) === timestamp) end++;
+        while (end < count && (obsTimestamps ? obsTimestamps[end]! : observedAtMs(ordered[end]!)) === timestamp) end++;
         if (end === start + 1) {
             start = end;
             continue;
@@ -177,41 +335,69 @@ function rankRuntimeObservations(rows: readonly ScopedUsageReplayOrderRow[]): Ma
     return ranks;
 }
 
+const subjectKeysSymbol = Symbol('scoped-usage-replay-subject-keys');
+type ReplayBasisWithKeys = Readonly<{
+    eligible: readonly (ScopedUsageEvidenceRow | ScopedUsageReplayFact)[];
+    subjects: Map<string, string>;
+    ranks: Map<string, number>;
+    [subjectKeysSymbol]?: readonly string[];
+}>;
+
 /** Admission and chronological ranks depend on the captured historical scope. */
 export function prepareScopedUsageReplayBasis(rows: readonly (ScopedUsageEvidenceRow | ScopedUsageReplayFact)[]) {
     const subjects = new Map<string, string>();
-    for (const row of rows) {
-        subjects.set(row.id, 'subjectKey' in row ? row.subjectKey : usageAccountingSubjectKey(row));
+    const subjectKeys = new Array<string>(rows.length);
+    for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        const key = 'subjectKey' in row ? row.subjectKey : usageAccountingSubjectKey(row);
+        subjects.set(row.id, key);
+        subjectKeys[i] = key;
     }
-    return { eligible: rows, subjects, ranks: rankRuntimeObservations(rows) };
+    const basis: ReplayBasisWithKeys = { eligible: rows, subjects, ranks: rankRuntimeObservations(rows), [subjectKeysSymbol]: subjectKeys };
+    return basis;
 }
 
 export function selectScopedUsageReplayContext(basis: ReturnType<typeof prepareScopedUsageReplayBasis>,
     startMs?: number, filters?: UsageAnalyticsQueryRequest['filters']): ScopedUsageReplayContext {
     const { eligible, ranks, subjects } = basis;
+    const subjectKeys = basis[subjectKeysSymbol];
     const selectedSubjects = new Set<string>();
-    const legacyRows: typeof eligible[number][] = [];
-    for (const row of eligible) {
+    let legacyRowIndices: number[] | undefined;
+    const count = eligible.length;
+    for (let i = 0; i < count; i += 1) {
+        const row = eligible[i]!;
+        const subjectKey = subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!;
         if ((startMs === undefined || observedAtMs(row) >= startMs)
-            && ('subjectKey' in row || canMatchUsageFilters(row, filters))) {
-            selectedSubjects.add(subjects.get(row.id)!);
+            && (filters === undefined || 'subjectKey' in row || canMatchUsageFilters(row, filters))) {
+            selectedSubjects.add(subjectKey);
         }
-        if (row.source === 'legacy_usage_report' && row.sessionId) legacyRows.push(row);
+        if (row.source === 'legacy_usage_report' && row.sessionId) {
+            (legacyRowIndices ??= []).push(i);
+        }
     }
     // A report in the view depends on linked modern history up to its
     // observation. Select those bodies even when they precede the window.
-    const legacySessions = new Set<string>();
-    for (const row of legacyRows) {
-        if (selectedSubjects.has(subjects.get(row.id)!)) legacySessions.add(row.sessionId!);
-    }
-    if (legacySessions.size) {
-        for (const row of eligible) {
-            if (row.sessionId && legacySessions.has(row.sessionId)) selectedSubjects.add(subjects.get(row.id)!);
+    if (legacyRowIndices) {
+        const legacySessions = new Set<string>();
+        for (const i of legacyRowIndices) {
+            const row = eligible[i]!;
+            const subjectKey = subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!;
+            if (selectedSubjects.has(subjectKey)) legacySessions.add(row.sessionId!);
+        }
+        if (legacySessions.size) {
+            for (let i = 0; i < count; i += 1) {
+                const row = eligible[i]!;
+                if (row.sessionId && legacySessions.has(row.sessionId)) {
+                    selectedSubjects.add(subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!);
+                }
+            }
         }
     }
     const selectedEventIds = new Set<string>();
-    for (const row of eligible) {
-        if (selectedSubjects.has(subjects.get(row.id)!)) selectedEventIds.add(row.id);
+    for (let i = 0; i < count; i += 1) {
+        const row = eligible[i]!;
+        const subjectKey = subjectKeys ? subjectKeys[i]! : subjects.get(row.id)!;
+        if (selectedSubjects.has(subjectKey)) selectedEventIds.add(row.id);
     }
     return { selectedEventIds, ranks, subjects };
 }
@@ -266,7 +452,7 @@ export function* resolveScopedUsageContributionsSteps(
 ): Generator<void, ResolvedScopedUsageContributions, void> {
     // Explicit replay admission selects event IDs before opening their bodies.
     const admitRow = (row: ScopedUsageEventRow): ScopedUsageEventRow =>
-        row.accountingEvidence ? row : { ...row, accountingEvidence: readScopedUsageAccountingEvidence(row) };
+        row.accountingEvidence ? row : { ...row, accountingEvidence: readRowAccountingEvidence(row) };
     let eligibleRows: readonly ScopedUsageEventRow[];
     let ranks: Map<string, number>;
     if (replayContext) {
