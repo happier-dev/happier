@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerCheckResultV1Schema, MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { CUA_PLUGIN } from '../../../../../../../packages/plugins/machine-cua/src/manifest';
@@ -65,11 +65,18 @@ it('keeps sandbox kinds in their native setup groups when a later catalog read c
         } });
     await answerExternalActionAccountForHome(harness, serverId, { ...controller, actionId: 'machines.provisioners.check', tokenEpoch: 0,
         requesterInvocation: 'optional', execute: async input => {
-            const { contribution } = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
-            if (contribution.pluginId === CUA_PLUGIN.manifest.id) return cuaCheck;
-            const id = contribution.localId;
-            return id === 'ready' ? { available: true } : { available: false, prerequisites: [{ requirement: { kind: 'systemTool', id }, status: 'unavailable',
-                ...(id === 'installable' ? { repairAction: { action: { pluginId: 'sandbox.kinds', localId: 'install' }, input: {} } } : {}) }] };
+            const request = ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(input);
+            const check = (contribution: typeof list.provisioners[number]['contribution']) => {
+                if (contribution.pluginId === CUA_PLUGIN.manifest.id) return MachineProvisionerCheckResultV1Schema.parse(cuaCheck);
+                const id = contribution.localId;
+                return MachineProvisionerCheckResultV1Schema.parse(id === 'ready' ? { available: true } : {
+                    available: false, prerequisites: [{ requirement: { kind: 'systemTool', id }, status: 'unavailable',
+                        ...(id === 'installable' ? { repairAction: { action: { pluginId: 'sandbox.kinds', localId: 'install' }, input: {} } } : {}) }],
+                });
+            };
+            return ManagedMachineActionOutputSchemasV1['machines.provisioners.check'].parse('contributions' in request
+                ? { checks: request.contributions.map(contribution => ({ ok: true, result: check(contribution) })) }
+                : check(request.contribution));
         } });
     const { MachineIsolationAddSandboxModal } = await import('./MachineIsolationAddSandboxModal');
     const setChrome = vi.fn();

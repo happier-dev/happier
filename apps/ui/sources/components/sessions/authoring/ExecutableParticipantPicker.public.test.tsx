@@ -19,17 +19,19 @@ await loadSyncSingletonForTests();
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
 const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
 
-function hosted(children: React.ReactNode) {
-  return <PluginUiHostPresentationScope
+async function renderHosted(children: React.ReactNode) {
+  const screen = await renderScreen(<PluginUiHostPresentationScope
     environment={projectHappierUiEnvironment(createPluginSurfaceContextFixture())}
     presentationHost={createPluginUiPrivatePresentationHost(undefined)}
-  >{children}</PluginUiHostPresentationScope>;
+  >{children}</PluginUiHostPresentationScope>);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  return screen;
 }
 
 describe('external executable participant picker through the real app presentation host', () => {
   it('keeps selection author-controlled, retains offline choices, and commits only on Done', async () => {
     expect(typeof publicComponents.ExecutableParticipantPicker).toBe('function');
-    const screen = await renderScreen(hosted(<ExecutableParticipantPickerExample multiple />));
+    const screen = await renderHosted(<ExecutableParticipantPickerExample multiple />);
     expect(screen.getTextContent()).toContain('Machine offline');
     expect(screen.findByTestId('author-participant-picker-done')?.props.disabled).toBe(true);
     await act(async () => screen.pressByTestId('author-participant-design'));
@@ -45,7 +47,7 @@ describe('external executable participant picker through the real app presentati
 
   it('selects immediately in single mode and searches through the same list owner', async () => {
     expect(typeof publicComponents.ExecutableParticipantPicker).toBe('function');
-    const screen = await renderScreen(hosted(<ExecutableParticipantPickerExample />));
+    const screen = await renderHosted(<ExecutableParticipantPickerExample />);
     // React test renderer exposes a generic props bag at this external boundary.
     const presented = screen.findByType(publicComponents.ExecutableParticipantPicker).props as React.ComponentProps<typeof publicComponents.ExecutableParticipantPicker>;
     const model = presented.sections.flatMap(section => section.options).find(option => option.id === 'review');
@@ -61,7 +63,7 @@ describe('external executable participant picker through the real app presentati
   });
 
   it('confirms a caller-configured choice even when no listed Session row is marked', async () => {
-    const screen = await renderScreen(hosted(<ExecutableParticipantPickerExample multiple configuredChoice />));
+    const screen = await renderHosted(<ExecutableParticipantPickerExample multiple configuredChoice />);
     expect(screen.findByTestId('author-participant-picker-done')?.props.disabled).toBe(false);
     await act(async () => screen.pressByTestId('author-participant-picker-done'));
     expect(screen.getTextContent()).toContain('Committed configured choice');

@@ -37,11 +37,11 @@ describe('WorkspaceRepositoryTreeBrowserView (expanded paths)', () => {
                     stats: { pendingAdded: 1 },
                 })],
             }) };
-            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY) {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 const path = (request.payload as { path: string }).path;
-                return { ok: true, path, entries: path === '/repo'
-                    ? [{ name: 'src', path: '/repo/src', type: 'directory' }]
-                    : [{ name: 'index.ts', path: '/repo/src/index.ts', type: 'file', sizeBytes: 42 }], truncated: false };
+                return { success: true, entries: path === '/repo'
+                    ? [{ name: 'src', type: 'directory' }]
+                    : [{ name: 'index.ts', type: 'file', size: 42 }], truncated: false };
             }
             // Exercise the real admitted download request without opening an OS save destination.
             if (request.method === 'daemon.filesystem.download') return { success: false, status: 'failed', error: 'Download refused by the Machine fixture' };

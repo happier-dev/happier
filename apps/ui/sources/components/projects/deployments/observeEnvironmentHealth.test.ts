@@ -43,6 +43,7 @@ it('publishes the metadata read refusal to the domain health row', async () => {
 // Replace only Home HTTP/credentials; keep Action admission, Resource and P40 real.
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+await import('@/sync/ops/actions/defaultActionExecutor');
 let serverId: string;
 beforeEach(async () => {
     await homes.reset();
@@ -281,7 +282,7 @@ it.each([true, false])('keeps selected Domain facts on unavailability, with acti
     const facts = { availability: 'observed', unavailableReason: null, observedAt: 1000, vantage: 'outside',
         certificate: { state: 'expiresSoon', expiresAt: 3000 },
         needsYou: { cause: 'certificate', reason: 'expiresSoon', vantage: 'outside' } } as const;
-    const input = { serverId, machineId: 'controller', environmentId: environment.id, targetLinkId: link.id, domainIds: [domain.id] };
+    const input = { serverId: 'srv_current_edge', machineId: 'controller', environmentId: environment.id, targetLinkId: link.id, domainIds: [domain.id] };
     const reference = { hostRead: 'deployments.health.edge', input };
     let mismatch: 'environment' | 'link' | 'revision' | undefined;
     const content = () => {
