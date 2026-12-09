@@ -113,6 +113,27 @@ export function isOpenAIResponsesBearerDestinationV1(destination: ProviderCreden
   return matchesCredentialDestination(destination, OPENAI_RESPONSES_BEARER_TRANSPORT_V1, 'openai-responses');
 }
 
+/** Standard authentication destinations understood by native Anthropic SDKs. */
+export const ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 = {
+  authToken: {
+    protocol: 'anthropic',
+    destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
+  },
+  apiKey: {
+    protocol: 'anthropic',
+    destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] },
+  },
+} satisfies Record<'authToken' | 'apiKey', AgentCredentialTransportSupportV1>;
+
+export function readAnthropicNativeCredentialOptionV1(
+  destination: ProviderCredentialTransportV1['destination'],
+): keyof typeof ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 | null {
+  const { authToken, apiKey } = ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1;
+  if (matchesCredentialDestination(destination, authToken, authToken.protocol)) return 'authToken';
+  if (matchesCredentialDestination(destination, apiKey, apiKey.protocol)) return 'apiKey';
+  return null;
+}
+
 function matchesTransport(
   transport: ProviderCredentialTransportV1,
   agent: AgentProviderRequirementsV1,

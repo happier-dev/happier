@@ -55,8 +55,10 @@ export { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/provid
 export { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 export { normalizeProviderCredentialHeaderName } from '@happier-dev/protocol/providers/credential-headers';
 export {
+    ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1,
     isOpenAIResponsesBearerDestinationV1,
     OPENAI_RESPONSES_BEARER_TRANSPORT_V1,
+    readAnthropicNativeCredentialOptionV1,
 } from '@happier-dev/protocol/providers/binding-compatibility';
 export {
     PROVIDER_REASONING_EFFORT_LEVELS_V1,

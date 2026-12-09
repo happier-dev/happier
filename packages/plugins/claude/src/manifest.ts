@@ -3,6 +3,7 @@ import { applyClaudeAccountSettings } from './agent/settings/applyAccountSetting
 import { CLAUDE_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
 import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -442,10 +443,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           credentialSupport: {
             supportsNoAuth: true,
             supportsAdditionalCredentials: true,
-            requiredApiKeyTransports: [
-              { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
-              { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
-            ],
+            requiredApiKeyTransports: Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1),
             apiKeyTransports: [
               {
                 protocol: 'anthropic',

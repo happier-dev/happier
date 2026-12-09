@@ -6,7 +6,7 @@ import type {
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash } from 'node:crypto';
-import { normalizeProviderCredentialHeaderName } from '@happier-dev/plugin-sdk/providers';
+import { normalizeProviderCredentialHeaderName, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 import { CLAUDE_PROVIDER_MODEL_ROLES } from './modelRoles.js';
 import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from '../auth/services/runtime/env.js';
 
@@ -132,8 +132,9 @@ function resolveCredential(input: AgentProviderBindingMaterializeInput): Readonl
     names.add(header);
     const rendered = destination.format === 'bearer' ? `Bearer ${secret}` : secret;
     redactionValues.push(secret, rendered);
-    if (header === 'authorization' && destination.format === 'bearer') authToken = secret;
-    else if (header === 'x-api-key' && destination.format === 'raw') apiKey = secret;
+    const nativeOption = readAnthropicNativeCredentialOptionV1(destination);
+    if (nativeOption === 'authToken') authToken = secret;
+    else if (nativeOption === 'apiKey') apiKey = secret;
     else headers[header] = rendered;
   }
   if (!apiKey && !authToken) {

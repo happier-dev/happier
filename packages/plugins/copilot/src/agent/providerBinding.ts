@@ -1,4 +1,5 @@
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 
 export const COPILOT_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   'COPILOT_PROVIDERS_CONFIG',
@@ -42,10 +43,12 @@ async function materialize(input: AgentProviderBindingMaterializeInput) {
       || transport.destination.kind !== 'httpHeader') {
       throw new Error('Copilot Provider binding credential does not match its selected transport');
     }
-    const header = transport.destination.name.toLowerCase();
-    if (header === 'authorization' && transport.destination.format === 'bearer') {
+    const option = protocol === 'anthropic'
+      ? readAnthropicNativeCredentialOptionV1(transport.destination)
+      : isOpenAIResponsesBearerDestinationV1(transport.destination) ? 'authToken' : null;
+    if (option === 'authToken') {
       selectedCredential = { kind: 'bearer', value };
-    } else if (protocol === 'anthropic' && header === 'x-api-key' && transport.destination.format === 'raw') {
+    } else if (option === 'apiKey') {
       selectedCredential = { kind: 'api-key', value };
     } else {
       throw new Error('Copilot Provider binding does not support this credential transport');

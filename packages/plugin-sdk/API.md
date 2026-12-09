@@ -3164,6 +3164,7 @@
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
 | `./protocol` | `tryReadGitHubChannelRepositoryCredentialSelectionV1` | value | any |
+| `./providers` | `ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1` | value | any |
 | `./providers` | `AgentProviderRequirementsV1` | type | any |
 | `./providers` | `BundledProviderCatalogParserId` | type | any |
 | `./providers` | `BundledProviderWireProtocol` | type | any |
@@ -3259,6 +3260,7 @@
 | `./providers` | `isOpenAIResponsesBearerDestinationV1` | value | any |
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
 | `./providers` | `providerCatalogFields` | value | any |
+| `./providers` | `readAnthropicNativeCredentialOptionV1` | value | any |
 | `./providers` | `readProviderReasoningEffortOption` | value | any |
 | `./providers` | `readProviderReasoningEffortSelection` | value | any |
 | `./providers` | `resolveProviderBindingCompatibilityWithFingerprintV1` | value | any |

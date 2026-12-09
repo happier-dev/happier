@@ -1,4 +1,5 @@
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isOpenAIResponsesBearerDestinationV1, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 
 export const KIMI_PROVIDER_SECRET_ENV = 'HAPPIER_KIMI_PROVIDER_API_KEY';
 export const KIMI_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
@@ -50,8 +51,8 @@ function validateCredential(input: AgentProviderBindingMaterializeInput): string
   const destination = transport.destination;
   const protocol = input.binding.endpoint.protocol;
   const expectedDestination = protocol === 'anthropic'
-    ? destination.kind === 'httpHeader' && destination.name.toLowerCase() === 'x-api-key' && destination.format === 'raw'
-    : destination.kind === 'httpHeader' && destination.name.toLowerCase() === 'authorization' && destination.format === 'bearer';
+    ? readAnthropicNativeCredentialOptionV1(destination) === 'apiKey'
+    : isOpenAIResponsesBearerDestinationV1(destination);
   if (!value || JSON.stringify(transport) !== JSON.stringify(input.binding.runtimeCredentialTransport)
     || !transport.protocols.includes(protocol) || !transport.uses.includes('runtime') || !expectedDestination) {
     throw new Error('Kimi Provider binding does not support this credential transport');

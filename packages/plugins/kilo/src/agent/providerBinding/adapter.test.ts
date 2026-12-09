@@ -148,34 +148,62 @@ describe('registered Kilo Provider binding', () => {
     } finally { await activation.dispose(); }
   });
 
-  it('materializes managed gateway custom bearer and companion headers', async () => {
+  it('requires native Anthropic authentication and uses the independent upstream key', async () => {
     const { activation, adapter } = await registeredAgent();
     try {
       const input = materializeInput(adapter, 'anthropic');
-      const transport = {
+      if (input.credential.kind !== 'apiKey') throw new Error('Expected the Anthropic credential fixture');
+      const gatewayOnly = {
         ...input.credential.transport,
         id: 'cloudflare-anthropic-gateway',
         destination: { kind: 'httpHeader', name: 'cf-aig-authorization', format: 'bearer' },
+      } as const;
+      const agent = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
+      expect(selectProviderRuntimeCredentialTransportV1({ agent, protocol: 'anthropic', transports: [gatewayOnly] })).toBeNull();
+      const transport = {
+        ...gatewayOnly,
         additionalCredentials: [{
           slotId: 'anthropicApiKey',
           destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' },
         }],
       } as const;
+      expect(selectProviderRuntimeCredentialTransportV1({ agent, protocol: 'anthropic', transports: [transport] })).toEqual(transport);
       const result = await adapter.materialize({ ...input,
         binding: { ...input.binding, runtimeCredentialTransport: transport },
         credential: { kind: 'apiKey', transport, value: 'gateway-token', additionalCredentials: [{ slotId: 'anthropicApiKey', value: 'upstream-key' }] },
       });
       const env = Object.fromEntries(result.env.map(entry => [entry.name, entry.value]));
-      expect(JSON.parse(env.KILO_CONFIG_CONTENT!)).toMatchObject({
-        provider: { [input.prepared.adapterBindingKey!]: { options: {
-          headers: {
-            'cf-aig-authorization': 'Bearer {env:HAPPIER_KILO_PROVIDER_API_KEY}',
-            'x-api-key': '{env:HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY}',
-          },
-        } } },
+      const options = JSON.parse(env.KILO_CONFIG_CONTENT!).provider[input.prepared.adapterBindingKey!].options;
+      expect(options).toEqual({
+        baseURL: 'https://provider.example/v1',
+        apiKey: '{env:HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY}',
+        headers: { 'X-App-Title': 'Happier', 'cf-aig-authorization': 'Bearer {env:HAPPIER_KILO_PROVIDER_API_KEY}' },
       });
       expect(env.HAPPIER_KILO_PROVIDER_API_KEY).toBe('gateway-token');
       expect(env.HAPPIER_KILO_PROVIDER_ANTHROPIC_API_KEY).toBe('upstream-key');
+    } finally { await activation.dispose(); }
+  });
+
+  it('passes a standard Anthropic bearer through the native authToken option', async () => {
+    const { activation, adapter } = await registeredAgent();
+    try {
+      const input = materializeInput(adapter, 'anthropic');
+      if (input.credential.kind !== 'apiKey') throw new Error('Expected the Anthropic credential fixture');
+      const transport = { ...input.credential.transport,
+        destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } } as const;
+      const agent = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
+      expect(selectProviderRuntimeCredentialTransportV1({ agent, protocol: 'anthropic', transports: [transport] })).toEqual(transport);
+      const result = await adapter.materialize({ ...input,
+        binding: { ...input.binding, runtimeCredentialTransport: transport },
+        credential: { kind: 'apiKey', transport, value: 'anthropic-gateway-key' },
+      });
+      const env = Object.fromEntries(result.env.map(entry => [entry.name, entry.value]));
+      const options = JSON.parse(env.KILO_CONFIG_CONTENT!).provider[input.prepared.adapterBindingKey!].options;
+      expect(options).toEqual({
+        baseURL: 'https://provider.example/v1',
+        authToken: '{env:HAPPIER_KILO_PROVIDER_API_KEY}',
+        headers: { 'X-App-Title': 'Happier' },
+      });
     } finally { await activation.dispose(); }
   });
 

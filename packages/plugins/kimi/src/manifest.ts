@@ -1,5 +1,6 @@
 import { createKimiAgentRuntime } from './agent/runtime/factory.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 
@@ -100,7 +101,7 @@ export const KIMI_PLUGIN = definePlugin({
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [
             { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
-            { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
+            ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1.apiKey,
           ] },
           authIsolation: { suppressConnectedServiceIds: [KIMI_CODE_CONNECTED_SERVICE_ID], ownedEnvKeys: [...KIMI_PROVIDER_OWNED_ENV_KEYS] },
           materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,

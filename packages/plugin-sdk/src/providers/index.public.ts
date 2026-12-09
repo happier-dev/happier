@@ -83,7 +83,12 @@ export { areProviderContributionKeysEqualV1 } from './projections.js';
 export { containsProviderRegisteredSensitiveValue } from './projections.js';
 export { normalizeProviderCredentialHeaderName } from './projections.js';
 export { resolveProviderBindingCompatibilityWithFingerprintV1 } from './projections.js';
-export { isOpenAIResponsesBearerDestinationV1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from './projections.js';
+export {
+    ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1,
+    isOpenAIResponsesBearerDestinationV1,
+    OPENAI_RESPONSES_BEARER_TRANSPORT_V1,
+    readAnthropicNativeCredentialOptionV1,
+} from './projections.js';
 export { resolveSessionModelSelectionIntentV1 } from './projections.js';
 
 export { formatProviderReasoningEffortLevelLabel, formatReasoningEffortTierLabel } from './projections.js';
