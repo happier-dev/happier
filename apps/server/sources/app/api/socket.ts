@@ -78,7 +78,7 @@ import {
     createSessionServerStartAutomationIngress,
     createSessionServerStartDaemonDispatcher,
 } from "./socket/sessionServerStartDispatcher";
-import { resolveMachineSocketInstallationIdentity } from "./socket/machineSocketInstallationProof";
+import { admitMachineSocket } from "./socket/machineSocketAdmission";
 import { rejectSocket, resolveSocketAuthUnavailableError } from "./socket/socketAuthError";
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import {
@@ -639,69 +639,28 @@ export function startSocket(app: Fastify): () => Promise<void> {
             };
             if (clientType === 'machine-scoped') {
                 setHandshakeStage("machine-lookup");
-                const signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
+                const admittedMachineId = machineId!;
                 const runner = ephemeralRunnerAdmission?.kind === 'machine-runtime' ? ephemeralRunnerAdmission.principal : null;
-                const boundMachineId = runner?.machineId ?? verified.terminalCredential?.machineId ?? verified.signIn?.machineId;
-                if (!boundMachineId || boundMachineId !== machineId || (!runner && !signInId)) {
-                    observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
-                }
-                const machine = await db.machine.findFirst({
-                    where: { accountId: verified.userId, id: boundMachineId, ...(runner ? {} : { signInId }) },
-                    select: {
-                        id: true,
-                        active: true,
-                        lastActiveAt: true,
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                        kind: true,
-                        installationId: true,
-                        installationPublicKey: true,
-                    },
-                });
-                if (!machine) {
-                    observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
-                }
-                if (machine.revokedAt || machine.replacedByMachineId) {
-                    observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
-                }
-                if (
-                    machine.kind === "ephemeral_session_runner"
-                    && ephemeralRunnerAdmission?.kind !== "machine-runtime"
-                ) {
-                    observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 403, error: "invalid-machine" });
-                }
-                const installationIdentity = resolveMachineSocketInstallationIdentity({
+                const admission = await admitMachineSocket({
                     accountId: verified.userId,
-                    machineId: machine.id,
-                    machine,
+                    credential: verified,
+                    machineId: admittedMachineId,
+                    runner,
                     socketAuth: socket.handshake.auth,
                 });
-                if (installationIdentity.kind === 'displaced') {
+                if (!admission.ok) {
                     observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 410, error: 'machine_revoked' });
+                    log({ module: 'websocket', event: 'machine_socket_rejected', machineId: admittedMachineId,
+                        reason: admission.reason }, 'Machine socket admission refused');
+                    return rejectHandshake(admission);
                 }
-                if (installationIdentity.kind !== 'verified') {
-                    observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
-                }
-                verifiedMachineInstallationId = installationIdentity.installationId;
-                if (
-                    ephemeralRunnerAdmission?.kind === "machine-runtime"
-                    && verifiedMachineInstallationId !== ephemeralRunnerAdmission.principal.installationId
-                ) {
-                    observeHandshakeStage("error");
-                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
-                }
+                verifiedMachineInstallationId = admission.installationId;
                 observeHandshakeStage("ok");
 
                 setHandshakeStage("machine-ownership");
                 const ownershipClaim = await machineOwnershipRegistry.claimOwner({
                     accountId: verified.userId,
-                    machineId: machineId!,
+                    machineId: admittedMachineId,
                     socketId: socket.id,
                     owner: {
                         ...readMachineDaemonOwnershipMetadataFromSocketAuth(socket.handshake.auth),
@@ -722,13 +681,15 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 // newer binary on this exact installation. Withdraw connection facts
                 // before connect can expose this new RPC owner to callers.
                 if (!await withdrawMachineConnectionCapabilitiesForSocketClaim({
-                    accountId: verified.userId, machineId: machine.id, installationId: machine.installationId,
+                    accountId: verified.userId, machineId: admittedMachineId, installationId: admission.installationId,
                     isCurrent: () => machineOwnershipRegistry.isOwner({
-                        accountId: verified.userId, machineId: machine.id, socketId: socket.id,
+                        accountId: verified.userId, machineId: admittedMachineId, socketId: socket.id,
                     }),
                 })) {
                     observeHandshakeStage('error');
                     await releaseMachineOwnershipIfClaimed();
+                    log({ module: 'websocket', event: 'machine_socket_rejected', machineId: admittedMachineId,
+                        reason: 'ownership_capability_withdrawal' }, 'Machine socket admission refused');
                     return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
                 }
                 observeHandshakeStage("ok");
@@ -759,7 +720,8 @@ export function startSocket(app: Fastify): () => Promise<void> {
             socket.data.tokenEpoch = verified.tokenEpoch;
             socket.data.authTokenKind = verified.authTokenKind;
             socket.data.signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
-            socket.data.authMachineId = verified.terminalCredential?.machineId ?? verified.signIn?.machineId;
+            socket.data.authMachineId = verified.terminalCredential?.machineId ?? verified.signIn?.machineId
+                ?? (verified.legacySignIn && verifiedMachineInstallationId ? machineId : undefined);
             socket.data.signedCredential = {
                 accountId: verified.userId,
                 tokenEpoch: verified.tokenEpoch,

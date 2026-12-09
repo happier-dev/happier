@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { io } from "socket.io-client";
+import { createPersistentTokenGenerator } from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +30,27 @@ const PUBLISHED_METADATA = {
     host: "policy-host", platform: "linux", happyCliVersion: "0.3.0",
     homeDir: "/home/policy", happyHomeDir: "/home/policy/.happier",
 };
+const authSeed = "machine-socket-installation-authority-test";
+
+async function createPredecessorSocketMachine() {
+    const account = await db.account.create({ data: { encryptionMode: "e2ee" } });
+    const issuer = await createPersistentTokenGenerator({ service: "handy", seed: authSeed });
+    const token = await issuer.new({ user: account.id, extras: { session: randomUUID() } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = randomUUID();
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        installationKeyIsPredecessor: true, metadata: "opaque-predecessor-metadata", active: false,
+    } });
+    const machineAuth = buildMachineScopedSocketAuth({
+        token, machineId: machine.id, installationId,
+        installationPublicKey: encodeBase64(keys.publicKey, "base64url"),
+        installationProof: signMachineInstallationProof({
+            privateKey: keys.secretKey, payload: { version: 1, accountId: account.id, machineId: machine.id, installationId },
+        }),
+    });
+    return { accountId: account.id, machineId: machine.id, machineAuth };
+}
 
 async function createSocketMachine(owner?: { accountId: string; token: string }) {
     const accountId = owner?.accountId ?? (await db.account.create({ data: { encryptionMode: "plain" } })).id;
@@ -122,10 +144,37 @@ describe("Machine installation authority through the Home socket", () => {
             tempDirPrefix: "happier-machine-installation-authority-",
             initAuth: true,
             sqliteConnectionLimit: 1,
-            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
+            env: { HANDY_MASTER_SECRET: authSeed, AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("reconnects a retained predecessor Machine using its legacy credential and installation proof", () => withSocketIngress(async connect => {
+        const fixture = await createPredecessorSocketMachine();
+        const admitted = await connect(fixture.machineAuth);
+        const published = await admitted.timeout(5_000).emitWithAck(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
+            machineId: fixture.machineId, capabilities: { sessionSpawn: { protocolVersions: [1] } },
+        });
+        expect(published).toEqual({ v: 1, result: "success", revision: 1 });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: fixture.machineId }, select: { signInId: true } }))
+            .toEqual({ signInId: null });
+        admitted.disconnect();
+    }));
+
+    it("requires the same Account and current predecessor installation proof for a legacy credential", () => withSocketIngress(async connect => {
+        const fixture = await createPredecessorSocketMachine();
+        const foreign = await createPredecessorSocketMachine();
+        const denial = (socketAuth: Record<string, unknown>) => connect(socketAuth).then(socket => {
+            socket.disconnect();
+            return { connected: true };
+        }, (error: { data?: { error?: string } }) => error.data);
+        expect(await denial({ ...fixture.machineAuth, token: foreign.machineAuth.token }))
+            .toMatchObject({ error: "invalid-machine" });
+        expect(await denial({ ...fixture.machineAuth, installationProof: undefined }))
+            .toMatchObject({ error: "invalid-machine" });
+        await db.machine.update({ where: { id: fixture.machineId }, data: { installationKeyIsPredecessor: false } });
+        expect(await denial(fixture.machineAuth)).toMatchObject({ error: "invalid-machine" });
+    }));
 
     it("binds a Machine-scoped connection to the verified credential's Machine", () => withSocketIngress(async connect => {
         const source = await createSocketMachine();
