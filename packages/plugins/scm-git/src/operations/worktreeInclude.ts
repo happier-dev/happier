@@ -1,27 +1,14 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import type { ScmWorktreeCreateResponse } from '@happier-dev/plugin-sdk/scm';
 
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { runScmCommand } from '../runtime.js';
 
-export type WorktreeIncludeRefusalReason =
-    | 'path_traversal'
-    | 'outside_repo_root'
-    | 'symlink'
-    | 'invalid_path'
-    | 'not_regular_file';
-
-export type WorktreeIncludeRefusedEntry = Readonly<{
-    path: string;
-    reason: WorktreeIncludeRefusalReason;
-}>;
-
-export type WorktreeIncludeCopySummary = Readonly<{
-    copiedPaths: readonly string[];
-    skippedPaths: readonly string[];
-    refusedPaths: readonly WorktreeIncludeRefusedEntry[];
-}>;
+export type WorktreeIncludeCopySummary = NonNullable<Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude']>;
+type WorktreeIncludeRefusedEntry = WorktreeIncludeCopySummary['refusedPaths'][number];
+type WorktreeIncludeRefusalReason = WorktreeIncludeRefusedEntry['reason'];
 
 const WORKTREE_INCLUDE_FILENAME = '.worktreeinclude';
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/u;
