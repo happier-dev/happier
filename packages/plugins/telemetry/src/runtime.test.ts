@@ -9,6 +9,7 @@ import protobuf from 'protobufjs';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCanonicalJsonSigningInput, type PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { otlpSchema } from './otlp/schema.js';
 import { createCaptureRuntime } from './runtime.js';
 import { createCaptureReader } from './read.js';
@@ -439,16 +440,19 @@ describe('capture runtime through real HTTP and SQLite', () => {
                 subscribe() { throw new Error('Finding publication does not subscribe'); },
             } } },
         });
-        try {
+        async function recordOrders(requestTraceId: string, start: number) {
             await f.runtime.ingest.exclusive(() => f.runtime.ingest.write([{
-                kind: 'span', id: 'orders', source: 'otlp', at: 1,
-                worktree: partition, traceId, spanId, spanKind: 2, endpointRoute: '/orders',
+                kind: 'span', id: `orders-${requestTraceId}`, source: 'otlp', at: start,
+                worktree: partition, traceId: requestTraceId, spanId, spanKind: 2, endpointRoute: '/orders',
             }, ...[1, 2].map(index => ({
-                kind: 'query' as const, id: `wire-${index}`, source: 'wire' as const, at: index + 1,
-                worktree: partition, traceId, spanId: `1234567890abcde${index}`, parentSpanId: spanId,
-                executionIdentity: `execution-${index}`, databaseMemberKey: worktreeDatabaseMemberKey,
+                kind: 'query' as const, id: `wire-${requestTraceId}-${index}`, source: 'wire' as const, at: start + index,
+                worktree: partition, traceId: requestTraceId, spanId: `1234567890abcde${index}`, parentSpanId: spanId,
+                executionIdentity: `execution-${requestTraceId}-${index}`, databaseMemberKey: worktreeDatabaseMemberKey,
                 shape: 'SELECT ?', statementKind: 'select' as const, parameterIdentity: `parameter-${index}`,
             }))]));
+        }
+        try {
+            await recordOrders(traceId, 1);
             await publisher({ source: worktreeSource, sourceScope: worktreeSourceScope, partition, traceIds: [traceId],
                 async selectSubjects(trace) {
                     const selected = selectWorktreeFindingSubjects(trace, worktreeFindingSubjects);
@@ -465,6 +469,18 @@ describe('capture runtime through real HTTP and SQLite', () => {
             expect(events).toEqual(cleared ? [] : [
                 expect.objectContaining({ observation: expect.objectContaining({ kind: 'suspected_n_plus_one' }) }),
             ]);
+            if (!cleared) {
+                const secondTraceId = '2274567890abcdef1234567890abcdef';
+                await recordOrders(secondTraceId, 5);
+                await publisher({ source: worktreeSource, sourceScope: worktreeSourceScope, partition,
+                    traceIds: [traceId, secondTraceId], selectSubjects: trace => selectWorktreeFindingSubjects(trace, worktreeFindingSubjects),
+                });
+                const observations = events.map(event => CapturedDatabaseFindingV1Schema.parse(event).observation);
+                const [first, repeated, second] = observations.map(observation => observation.evidenceIdentity);
+                expect(observations).toHaveLength(3);
+                expect(repeated).toBe(first);
+                expect(second).not.toBe(first);
+            }
         } finally {
             await f.runtime.ingest.settled();
             f.close();

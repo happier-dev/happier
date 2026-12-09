@@ -50,9 +50,11 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                     const subject = selected.get(repetition);
                     if (!subject) return;
                     const { v, sourceRef, observedWindow, coverage, summary } = finding;
-                    const evidenceIdentity = computeCanonicalDomainSeparatedDigest('happier.database.capture-binding-shape.v1', [
-                        automationSubjectKeyV1(subject), repetition.shape,
-                    ]);
+                    const evidenceIdentity = source.kind === 'worktree'
+                        ? finding.evidenceIdentity
+                        : computeCanonicalDomainSeparatedDigest('happier.database.capture-binding-shape.v1', [
+                            automationSubjectKeyV1(subject), repetition.shape,
+                        ]);
                     result.push({ evidenceIds: repetition.observationIds,
                         finding: { subject, observationReceivedAt, observedDelta: 1,
                             observation: { v, sourceRef, sourceScope, evidenceIdentity, kind: repetition.kind, observedWindow, coverage, summary } } });
@@ -65,6 +67,12 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 ? projected.filter(({ evidenceIds }) => evidenceIds.every(id => retained.has(id)))
                 : projected;
             if (eligible.length === 0) return;
+            if (source.kind === 'worktree') {
+                for (const { finding } of eligible) {
+                    await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
+                }
+                return;
+            }
             // Batch marker reads and writes within the store's database limits.
             const seen = new Set(await runtime.store.existingDatabaseFindings(
                 partition,
