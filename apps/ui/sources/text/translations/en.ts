@@ -25920,6 +25920,7 @@ const enPlanSurface = {
         withColumn: ({ plan }: { plan: string }) => `With ${plan}`,
         replacesFromToday: ({ plan, price }: { plan: string; price: string }) => `Replaces ${plan} (${price}/mo) from today.`,
         dueToday: "Due today",
+        estimatedBeforeTax: "Estimated before tax",
         thenEveryMonth: ({ price }: { price: string }) => `Then ${price} every month.`,
         upgradeCta: ({ price }: { price: string }) => `Upgrade · ${price}/mo`,
         notNow: "Not now",

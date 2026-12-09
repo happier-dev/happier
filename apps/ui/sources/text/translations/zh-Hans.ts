@@ -1649,6 +1649,7 @@ export const zhHans: TranslationStructure = {
         withColumn: ({ plan }: { plan: string }) => `使用 ${plan}`,
         replacesFromToday: ({ plan, price }: { plan: string; price: string }) => `从今天起替换 ${plan}（${price}/月）。`,
         dueToday: "今日应付",
+        estimatedBeforeTax: "税前估算",
         thenEveryMonth: ({ price }: { price: string }) => `之后每月 ${price}。`,
         upgradeCta: ({ price }: { price: string }) => `升级 · ${price}/月`,
         notNow: "暂不",

@@ -8,6 +8,15 @@ import { SupporterKindV1Schema } from './supporterV1.js';
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
 
+export const ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH = '/v1/billing/plan-switch/estimate';
+export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
+  estimate: z.nullable(z.object({
+    amountMinor: z.int().check(z.minimum(0)),
+    currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+  })),
+}));
+export type AccountPlanSwitchEstimateV1 = z.infer<typeof AccountPlanSwitchEstimateV1Schema>;
+
 export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
 export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
 export const CUSTOMER_REFERRAL_LINK_PARAM = 'via';

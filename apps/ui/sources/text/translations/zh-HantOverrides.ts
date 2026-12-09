@@ -1545,6 +1545,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         starWithCount: ({ count }: { count: string }) => `加星 · ${count}`,
     },
     planSurface: {
+        estimatedBeforeTax: "稅前估算",
         compareCurrentAndNext: "你目前的方案與下一級方案",
         referrals: {
             title: "好友推薦",

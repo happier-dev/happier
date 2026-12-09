@@ -1,7 +1,8 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { billingRoutes } from "./registerBillingRoutes";
 
 const accountId = "authenticated-account";
@@ -32,6 +33,11 @@ const env = {
 };
 
 describe("authenticated billing sessions", () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-billing-sessions-" }); }, 120_000);
+    beforeEach(() => { harness.resetEnv(); });
+    afterAll(async () => { await harness?.close(); });
+
     it("re-reads a signed dispute's order identity and retries unavailable provider reads", async () => {
         const key = Buffer.from("dispute-fixture-key");
         const webhookEnv = { POLAR_ACCESS_TOKEN: "fixture", POLAR_WEBHOOK_SECRET: `whsec_${key.toString("base64")}` };
@@ -199,6 +205,57 @@ describe("authenticated billing sessions", () => {
         });
     });
 
+    it("estimates a verified monthly switch without mutating the Polar subscription", async () => {
+        const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const switchEnv = {
+            POLAR_ACCESS_TOKEN: "test-token",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, teams: null, supporter: null,
+                plans: [
+                    {
+                        id: "lite", name: "Lite",
+                        limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 14, pinnedSessions: 100, artifactStorageBytes: null },
+                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: liteProductId }],
+                    },
+                    {
+                        id: "plus", name: "Plus",
+                        limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: 30, pinnedSessions: 500, artifactStorageBytes: null },
+                        prices: [{ interval: "month", amountMinor: 699, currency: "usd", polarProductId: productId }],
+                    },
+                ],
+            }),
+        };
+        const now = Date.now();
+        const dayMs = 86_400_000;
+        let currency = "usd";
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({
+                    items: [{
+                        id: "sub-live-lite", status: "active", product_id: liteProductId, recurring_interval: "month",
+                        product: { metadata: { happier_kind: "lite" } }, metadata: { reference_id: accountId },
+                        amount: 299, currency, recurring_interval_count: 1, discount_id: null,
+                        current_period_start: new Date(now - 15 * dayMs).toISOString(),
+                        current_period_end: new Date(now + 15 * dayMs).toISOString(),
+                    }],
+                    pagination: { total_count: 1, max_page: 1 },
+                });
+            }
+            throw new Error(`unexpected Polar mutation: ${init?.method} ${url.pathname}`);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: switchEnv, fetchImpl }), async (app) => {
+            const preview = { method: "GET", url: "/v1/billing/plan-switch/estimate?product=plan%3Aplus%3Amonth", headers } as const;
+            const result = await app.inject(preview);
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ estimate: { amountMinor: 200, currency: "usd" } });
+            expect(result.headers["cache-control"]).toBe("no-store");
+            currency = "eur";
+            expect((await app.inject(preview)).json()).toEqual({ estimate: null });
+            expect((await app.inject({ ...preview, headers: {} })).statusCode).toBe(401);
+        });
+    });
+
     it("does not create another checkout when an in-place plan switch fails", async () => {
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -257,8 +314,11 @@ describe("authenticated billing sessions", () => {
             expect(failed.statusCode).toBe(503);
             expect(failed.json()).toEqual({ error: "provider_unavailable" });
         });
-        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: {} }), async (app) => {
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: { REVENUECAT_SECRET_KEY: "test-store-secret" } }), async (app) => {
             expect((await app.inject(request)).statusCode).toBe(503);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: {} }), async (app) => {
+            expect((await app.inject(request)).statusCode).toBe(404);
         });
     });
 });

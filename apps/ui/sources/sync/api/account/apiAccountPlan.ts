@@ -1,5 +1,7 @@
 import {
+    ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH,
     AccountPlanResponseV1Schema,
+    AccountPlanSwitchEstimateV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
     NATIVE_REFERRAL_OFFER_PATH,
     NativeReferralOfferV1Schema,
@@ -63,6 +65,16 @@ export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetc
     if (response.status === 404) return { kind: 'unavailable' };
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
+}
+
+export async function fetchAccountPlanSwitchEstimate(planId: string, signal: AbortSignal) {
+    const path = ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH;
+    const query = new URLSearchParams({ product: `plan:${planId}:month` });
+    return serverFetch(`${path}?${query}`, { method: 'GET', signal }, undefined, async (response) => {
+        if (response.status === 404 || response.status === 503) return null;
+        if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+        return AccountPlanSwitchEstimateV1Schema.parse(await response.json()).estimate;
+    });
 }
 
 /** An optional, authenticated purchase result. It carries no Account verification evidence. */

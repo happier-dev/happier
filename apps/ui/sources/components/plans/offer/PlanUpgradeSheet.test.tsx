@@ -68,6 +68,19 @@ describe('PlanUpgradeSheet', () => {
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
     });
 
+    it('shows the signed-in billing estimate in its own currency', async () => {
+        const columns = ladder('plus');
+        const billing = { loadSwitchEstimate: async () => ({ amountMinor: 321, currency: 'eur' }) };
+        const screen = await renderScreen(
+            <PlanUpgradeSheet current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
+                {...billing} billedBy="Polar" onClose={vi.fn()} onConfirm={async () => 'opened'} />,
+        );
+        await act(async () => { await Promise.resolve(); });
+        expect(screen.findHostByTestId('plan-upgrade-due-today')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('€3.21');
+        expect(screen.getTextContent()).toContain('Estimated before tax');
+    });
+
     it.each(['ios', 'android'] as const)('compares the plans and opens the store checkout without a web price on %s', async (os) => {
         const platformOS = Platform.OS;
         Platform.OS = os;

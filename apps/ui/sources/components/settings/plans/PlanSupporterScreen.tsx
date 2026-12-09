@@ -39,12 +39,13 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { fetchAccountSupporter, fetchCloudNextSupporterNumber, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { checkPurchaseAgain, openBillingManage, openPlanCheckout, type CheckoutOpenResult, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t, type TranslationKeyNoParams } from '@/text';
@@ -95,11 +96,13 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     useBackupVaultCheckoutEmailOffer(focused ? props.vaultCheckoutId : undefined);
     // The Cloud Plans page shows this month's quota, so its plan read asks for it.
     const entry = useAccountPlan(selectEntry, { quota: cloudPlans, enabled: focused });
-    return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer} />;
+    return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer}
+        loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
 });
 
 export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     entry: AccountPlanEntry;
+    loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
     /** Happier Cloud with paid offers: the Plans page. Otherwise Support Happier. */
     cloudPlans: boolean;
     isCloudServer: boolean;
@@ -340,10 +343,18 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             void startCheckout(chosenId).then(reportCheckout);
             return;
         }
+        const loadEstimate = props.loadSwitchEstimate;
+        const estimateScope = loadEstimate && hostedCheckout && accountBilling
+            && data.plan?.source === 'polar' && data.plan.via === 'account'
+            ? captureActiveServerAccountScopeLifetime() : null;
         showPlanUpgradeSheet({
             current: currentColumn,
             target,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store') : null,
+            ...(estimateScope && estimateScope.scope.accountId === accountId && loadEstimate ? {
+                estimateScope,
+                loadSwitchEstimate: (signal: AbortSignal) => loadEstimate(chosenId, signal),
+            } : {}),
             onConfirm: () => startCheckout(chosenId),
         });
     };

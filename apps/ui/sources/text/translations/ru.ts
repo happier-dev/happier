@@ -1663,6 +1663,7 @@ export const ru: TranslationStructure = {
         withColumn: ({ plan }: { plan: string }) => `С ${plan}`,
         replacesFromToday: ({ plan, price }: { plan: string; price: string }) => `Заменяет ${plan} (${price}/мес) с сегодняшнего дня.`,
         dueToday: "К оплате сегодня",
+        estimatedBeforeTax: "Оценка без учёта налогов",
         thenEveryMonth: ({ price }: { price: string }) => `Затем ${price} каждый месяц.`,
         upgradeCta: ({ price }: { price: string }) => `Перейти · ${price}/мес`,
         notNow: "Не сейчас",

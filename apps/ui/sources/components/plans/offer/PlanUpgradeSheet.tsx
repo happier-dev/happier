@@ -2,16 +2,18 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
-import type { AccountPlanQuotaV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import type { AccountPlanQuotaV1, AccountPlanSwitchEstimateV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { log } from '@/log';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import type { PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
 import { getPreferredLanguage, t } from '@/text';
@@ -24,6 +26,7 @@ import {
 } from '../planQuotaRows';
 
 import {
+  formatMinorAmount,
   formatPlanCheckoutError,
   formatPrice,
   includesHostedCustody,
@@ -34,12 +37,17 @@ import {
 import { PlanChanges } from './PlanChanges';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
 
+type SwitchEstimate = AccountPlanSwitchEstimateV1['estimate'];
+type LoadSwitchEstimate = (signal: AbortSignal) => Promise<SwitchEstimate>;
+
 type PlanUpgradeInput = Readonly<{
     mode?: 'upgrade';
     current: PlanLadderColumn;
     target: PlanLadderColumn;
     /** Who bills the purchase ("Polar", "App Store"); null where the platform does not say. */
     billedBy: string | null;
+    loadSwitchEstimate?: LoadSwitchEstimate;
+    estimateScope?: ServerAccountScopeLifetime;
     /** Opens the plan's checkout; the page's pending line takes over once it opened. */
     onConfirm: () => Promise<CheckoutOpenResult>;
   }>;
@@ -79,9 +87,38 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const [error, setError] = React.useState<string | null>(null);
   // Native apps show no web price: the store's own sheet, opened by the primary, says what it costs.
   const price = shownPlanPrice(target.price)?.amount ?? null;
-  // Switching from a paid plan: the checkout settles the part of this month already paid, so the sheet states
-  // only what replaces what. A first plan is due in full today.
   const replacing = current.price !== null && current.price.amountMinor > 0;
+  const { loadSwitchEstimate, estimateScope } = props;
+  const [quote, setQuote] = React.useState<{ load: LoadSwitchEstimate; amount: NonNullable<SwitchEstimate> } | null>(null);
+  const estimate = quote && quote.load === loadSwitchEstimate && (!estimateScope || estimateScope.isCurrent())
+    ? quote.amount : null;
+  React.useEffect(() => {
+    if (!price || !replacing || !loadSwitchEstimate || (estimateScope && !estimateScope.isCurrent())) return;
+    const controller = new AbortController();
+    const retirement = estimateScope?.onRetire(() => {
+      controller.abort();
+      setQuote(null);
+    });
+    void loadSwitchEstimate(controller.signal).then((amount) => {
+      if (!controller.signal.aborted) setQuote(amount ? { load: loadSwitchEstimate, amount } : null);
+    }).catch(() => {
+      if (!controller.signal.aborted) log.log('Plan switch estimate request failed');
+    });
+    return () => {
+      retirement?.dispose();
+      controller.abort();
+    };
+  }, [estimateScope, loadSwitchEstimate, price, replacing]);
+  const total = replacing ? (estimate ? {
+    label: t('planSurface.estimatedBeforeTax'),
+    value: formatMinorAmount(estimate.amountMinor, estimate.currency),
+    testID: 'plan-upgrade-due-today',
+  } : null) : price ? {
+    label: t('planSurface.dueToday'),
+    value: price,
+    description: t('planSurface.thenEveryMonth', { price }),
+    testID: 'plan-upgrade-due-today',
+  } : null;
 
   // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
   const phoneSheet = useIsBottomSheet();
@@ -182,16 +219,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
                 : t('planSurface.billedMonthlyCancel'),
             },
           ]}
-          {...(replacing
-            ? {}
-            : {
-                total: {
-                  label: t('planSurface.dueToday'),
-                  value: price,
-                  description: t('planSurface.thenEveryMonth', { price }),
-                  testID: 'plan-upgrade-due-today',
-                },
-              })}
+          {...(total ? { total } : {})}
         />
       ) : null}
       {/* The failure stays in the sheet, right above the way to try again (the footer's note holds the legal links). */}

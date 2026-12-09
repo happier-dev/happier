@@ -2,6 +2,8 @@ import type { PlanPriceV1, PlansConfigV1 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
 import { normalizeVerifiedEmail } from "@happier-dev/protocol/auth/verifiedEmail";
 import {
+    ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH,
+    AccountPlanSwitchEstimateV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
     BACKUP_VAULT_CHECKOUT_RETURN_PARAM,
     BackupVaultCheckoutEmailV1Schema,
@@ -22,7 +24,7 @@ import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
-import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
+import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
@@ -47,12 +49,22 @@ function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
     if (product === "supporter:once" || product === "supporter_once") {
         return { ...resolvePolarSupporterProduct(config.supporter, "once"), isPlan: false };
     }
+    return resolveMonthlyPlanPrice(config, product);
+}
+
+function resolveMonthlyPlanPrice(config: PlansConfigV1, product: string) {
     const selector = product === "lite" || product === "plus" || product === "pro" ? `plan:${product}:month` : product;
     // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.
     const match = /^plan:(.+):month$/.exec(selector);
     const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
     const price = plan?.prices.find(({ interval }) => interval === 'month');
     return { productId: price?.polarProductId, isPlan: Boolean(plan), price };
+}
+
+async function readActiveStorePlan(accountId: string, now: Date) {
+    const { candidates } = await inReadSnapshot(tx => readProviderPlanCandidatesInTx(tx, accountId, now));
+    return candidates.find(({ source, endsAt }) =>
+        (source === "app_store" || source === "play") && (endsAt === null || endsAt > now));
 }
 
 /** Use the existing Vault subscription when Polar can identify one unambiguous contract. */
@@ -132,6 +144,31 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         }
     });
 
+    app.get(ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, {
+        preHandler: app.authenticate,
+        schema: {
+            querystring: z.object({ product: checkoutRequest.shape.product }),
+            response: { 200: AccountPlanSwitchEstimateV1Schema, 503: billingSessionResponse[503] },
+        },
+    }, async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
+        const config = readPlansConfig(env ?? await readRequestHomeEnv(request));
+        if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
+        if (!config.config) return reply.send({ estimate: null });
+        const { price } = resolveMonthlyPlanPrice(config.config, request.query.product);
+        const now = new Date();
+        if (!price?.polarProductId || await readActiveStorePlan(request.userId, now)) return reply.send({ estimate: null });
+        try {
+            const estimate = await estimatePolarAccountPlanSwitch(polar, request.userId, config.config, price, now);
+            return reply.send({ estimate });
+        } catch (error) {
+            if (!(error instanceof PolarRequestError)) throw error;
+            log({ module: "billing", level: "warn" }, "Polar plan switch estimate unavailable");
+            return reply.code(503).send({ error: "provider_unavailable" });
+        }
+    });
+
     app.post("/v1/billing/checkout", {
         preHandler: app.authenticate,
         schema: { body: checkoutRequest, response: {
@@ -202,10 +239,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
         try {
             if (isPlan) {
-                const now = new Date();
-                const { candidates } = await inReadSnapshot(tx => readProviderPlanCandidatesInTx(tx, request.userId, now));
-                const activeStore = candidates.find(({ source, endsAt }) =>
-                    (source === "app_store" || source === "play") && (endsAt === null || endsAt > now));
+                const activeStore = await readActiveStorePlan(request.userId, new Date());
                 if (activeStore) return reply.code(409).send({
                     error: "store_subscription_active",
                     store: activeStore.source === "play" ? "play_store" : "app_store",

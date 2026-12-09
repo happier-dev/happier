@@ -1684,6 +1684,7 @@ export const pt: TranslationStructure = {
         withColumn: ({ plan }: { plan: string }) => `Com ${plan}`,
         replacesFromToday: ({ plan, price }: { plan: string; price: string }) => `Substitui o ${plan} (${price}/mês) a partir de hoje.`,
         dueToday: "A pagar hoje",
+        estimatedBeforeTax: "Estimativa antes de impostos",
         thenEveryMonth: ({ price }: { price: string }) => `Depois, ${price} por mês.`,
         upgradeCta: ({ price }: { price: string }) => `Fazer upgrade · ${price}/mês`,
         notNow: "Agora não",

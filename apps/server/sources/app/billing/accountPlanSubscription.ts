@@ -1,4 +1,4 @@
-import type { PlansConfigV1 } from '@happier-dev/protocol';
+import type { AccountPlanSwitchEstimateV1, PlanPriceV1, PlansConfigV1 } from '@happier-dev/protocol';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarClient, PolarSubscription } from './polarClient';
@@ -27,6 +27,33 @@ export function selectPolarAccountPlanSubscription(
     );
     if (matches.length > 1) return { status: 'ambiguous' };
     return matches.length === 1 ? { status: 'single', subscription: matches[0]! } : { status: 'none' };
+}
+
+/** Estimate the remaining-period upgrade from verified Polar facts and the selected catalog price. */
+export async function estimatePolarAccountPlanSwitch(
+    polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
+    accountId: string,
+    config: PlansConfigV1,
+    target: PlanPriceV1,
+    now: Date,
+): Promise<AccountPlanSwitchEstimateV1['estimate']> {
+    const found = await readPolarAccountPlanSubscription(polar, accountId, config);
+    if (found.status !== 'single') return null;
+    const subscription = found.subscription;
+    const currency = subscription.currency?.toLowerCase();
+    const currentAmount = subscription.amount;
+    if (subscription.status !== 'active' || subscription.recurring_interval_count !== 1
+        || subscription.discount_id !== null || !subscription.product_id
+        || subscription.product_id === target.polarProductId
+        || !config.plans.some(plan => plan.prices.some(price => price.interval === 'month' && price.polarProductId === subscription.product_id))
+        || !currency || !/^[a-z]{3}$/.test(currency) || currency !== target.currency.toLowerCase()
+        || currentAmount == null || !Number.isSafeInteger(currentAmount) || currentAmount < 0
+        || target.amountMinor <= currentAmount) return null;
+    const start = Date.parse(subscription.current_period_start ?? '');
+    const end = Date.parse(subscription.current_period_end ?? '');
+    const at = now.getTime();
+    if (!(start <= at && at < end)) return null;
+    return { amountMinor: Math.round((target.amountMinor - currentAmount) * ((end - at) / (end - start))), currency };
 }
 
 export async function changePolarAccountPlanSubscription(

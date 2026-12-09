@@ -1633,6 +1633,7 @@ export const ja: TranslationStructure = {
         withColumn: ({ plan }: { plan: string }) => `${plan}なら`,
         replacesFromToday: ({ plan, price }: { plan: string; price: string }) => `本日から${plan}（月${price}）に代わります。`,
         dueToday: "本日のお支払い",
+        estimatedBeforeTax: "税抜きの見積もり",
         thenEveryMonth: ({ price }: { price: string }) => `以後は毎月${price}。`,
         upgradeCta: ({ price }: { price: string }) => `アップグレード · 月${price}`,
         notNow: "今はしない",
