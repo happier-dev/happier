@@ -36,6 +36,8 @@ export {
 export type {
     VoiceAttemptFailureKind, VoiceAttemptRecoveryAction, VoiceAttemptPresentation,
 } from '@happier-dev/protocol/voice/attemptPresentation';
+export { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from '@happier-dev/protocol/voice/settings/hostedConversation';
+export { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
 import type { InteractionsService } from '../interactions.js';
 import type { PluginSettingsActionRuntime } from '../settingsActions.js';

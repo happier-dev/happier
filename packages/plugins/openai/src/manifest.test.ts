@@ -2,8 +2,11 @@ import {
   derivePluginDaemonContributionRegistrationRights,
   ingestPluginManifestV2,
 } from '@happier-dev/protocol';
+import { HAPPIER_HOSTED_VOICE_CONTRIBUTION } from '@happier-dev/protocol/voice/settings/hostedConversation';
+import { HAPPIER_HOSTED_VOICE_IDENTITY } from '@happier-dev/plugin-sdk/voice';
 import { describe, expect, it } from 'vitest';
 
+import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from './constants.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
 describe('OpenAI Voice plugin manifest', () => {
@@ -67,8 +70,10 @@ describe('OpenAI Voice plugin manifest', () => {
     ]);
   });
 
-  it('declares hosted and BYO processing and retention without promising provider deletion', () => {
-    const settings = PLUGIN_MANIFEST.contributes.voiceProviders[0]?.settings;
+  it('discloses processing and retention for BYO and custom OpenAI connections', () => {
+    const settings = PLUGIN_MANIFEST.contributes.voiceProviders.find(
+      provider => provider.id === OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID,
+    )?.settings;
     const disclosure = settings?.privacyDisclosure;
     expect(disclosure).toMatchObject({
       key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
@@ -78,12 +83,20 @@ describe('OpenAI Voice plugin manifest', () => {
     expect(fallback).toMatch(/conversation/iu);
     expect(fallback).toMatch(/OpenAI/iu);
     expect(fallback).toMatch(/own OpenAI account.*settings and terms/iu);
-    expect(fallback).toMatch(/voice bridge.*third-party speech and model providers/iu);
-    expect(fallback).toMatch(/outside Happier’s end-to-end encryption/iu);
+    expect(fallback).toMatch(/custom endpoint.*selected Provider connection/iu);
     expect(settings?.privacyFacts).toMatchObject({
       retention: { key: 'settingsVoice.pages.privacy.servicePolicy' },
     });
     expect(fallback).not.toMatch(/delete.*OpenAI|OpenAI.*delet/iu);
+  });
+
+  it('discloses hosted processing on the Happier Voice contribution', () => {
+    expect(HAPPIER_HOSTED_VOICE_CONTRIBUTION).toMatchObject(HAPPIER_HOSTED_VOICE_IDENTITY);
+    expect(HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration.id).toBe(HAPPIER_HOSTED_VOICE_IDENTITY.localId);
+    const disclosure = HAPPIER_HOSTED_VOICE_CONTRIBUTION.declaration.settings?.privacyDisclosure;
+    const fallback = typeof disclosure === 'string' ? disclosure : disclosure?.fallback ?? '';
+    expect(fallback).toMatch(/voice bridge.*speech and model providers/iu);
+    expect(fallback).toMatch(/outside Happier’s end-to-end encryption/iu);
   });
 
   it('declares one canonical prepare-phase credential slot for all OpenAI auth sources', () => {

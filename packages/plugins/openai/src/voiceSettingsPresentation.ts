@@ -1,6 +1,7 @@
 /** Curated controls over the OpenAI plugin's canonical configuration. */
+import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
+
 import { OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL, OPENAI_REALTIME_DEFAULT_SETTINGS } from './protocol/voice/settings.js';
-import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
 export const OPENAI_REALTIME_SETTINGS_SECTION = Object.freeze({
   kind: 'voice.provider-settings.v1' as const,

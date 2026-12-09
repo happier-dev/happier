@@ -7,8 +7,7 @@ import type {
   VoiceRealtimeJsonValue,
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
-import { HAPPIER_HOSTED_VOICE_IDENTITY } from '@happier-dev/protocol/voice/settings/providerSettings';
-import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
+import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';

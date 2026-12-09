@@ -1,5 +1,5 @@
-import { OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from '@happier-dev/plugin-sdk/voice';
 import { VoiceCredentialSlotIdSchema } from '@happier-dev/plugin-sdk/voice';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 

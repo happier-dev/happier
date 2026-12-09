@@ -145,6 +145,9 @@ const APPROVED_ROOT_VOICE_PROJECTION_EXPORTS = [
     'VoiceAttemptPresentation',
     'VoiceAttemptPresentationSchema',
     'ConnectedAccountHttpHeadersRequest',
+    'HAPPIER_HOSTED_VOICE_IDENTITY',
+    'OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1',
+    'OPENAI_REALTIME_VOICE_ENGINE_FIELDS',
     'VOICE_SPEECH_OUTPUT_MAX_BYTES',
     'VoiceAccountOperationService',
     'VoiceAvailabilityPlatform',
@@ -202,7 +205,17 @@ const VOICE_COMPOSITION_EXPORTS = [
     'withVoiceSchemaField',
 ] as const;
 
-const PROTOCOL_OWNED_VOICE_DTO_PROJECTIONS = [
+const PROTOCOL_OWNED_VOICE_PROJECTIONS = [
+    ...['HAPPIER_HOSTED_VOICE_IDENTITY', 'OPENAI_REALTIME_VOICE_ENGINE_FIELDS'].map((name) => ({
+        publicName: name,
+        ownerModule: '@happier-dev/protocol/voice/settings/hostedConversation',
+        ownerName: name,
+    })),
+    {
+        publicName: 'OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1',
+        ownerModule: '@happier-dev/protocol/providers/capabilities/v1',
+        ownerName: 'OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1',
+    },
     ...[
         'VoiceAttemptFailureKind',
         'VoiceAttemptFailureKindSchema',
@@ -410,9 +423,9 @@ function assignedVoiceSdkEntrypoint(publicName: string): string {
 }
 
 describe('Voice package-local publication projection', () => {
-    it('projects every Voice DTO through its assigned SDK boundary', () => {
+    it('projects Voice contracts through their assigned SDK boundaries', () => {
         const program = readSdkProgram();
-        for (const projection of PROTOCOL_OWNED_VOICE_DTO_PROJECTIONS) {
+        for (const projection of PROTOCOL_OWNED_VOICE_PROJECTIONS) {
             const owner = exportedSymbol(
                 program,
                 assignedVoiceSdkEntrypoint(projection.publicName),

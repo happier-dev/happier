@@ -9,6 +9,7 @@ export type { VoiceCredentialDeclaration } from './projections.js';
 export type { VoiceCredentialOperationProjection } from './projections.js';
 export type { VoiceCredentialSlotId } from './projections.js';
 export { VoiceCredentialSlotIdSchema } from './projections.js';
+export { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1, OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from './projections.js';
 export { VOICE_SPEECH_OUTPUT_MAX_BYTES } from './projections.js';
 export type { VoiceModelPackContributionV1 } from './projections.js';
 export { VoiceModelPackContributionV1Schema } from './projections.js';

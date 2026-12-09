@@ -4729,6 +4729,9 @@
 | `./usage` | `readUsageAppCallsEnvironmentIds` | value | any |
 | `./usage` | `usageAppCallsSourceId` | value | any |
 | `./voice` | `ConnectedAccountHttpHeadersRequest` | type | any |
+| `./voice` | `HAPPIER_HOSTED_VOICE_IDENTITY` | value | any |
+| `./voice` | `OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1` | value | any |
+| `./voice` | `OPENAI_REALTIME_VOICE_ENGINE_FIELDS` | value | any |
 | `./voice` | `PluginVoiceProviderDefinition` | type | any |
 | `./voice` | `RegisteredVoiceProviderRuntime` | type | any |
 | `./voice` | `VOICE_SPEECH_OUTPUT_MAX_BYTES` | value | any |
