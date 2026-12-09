@@ -49,6 +49,8 @@ The per-machine confirmation is deliberate: `localhost` and private-network addr
 
 If a supported local Provider such as Ollama or LM Studio is discovered, it appears under **On this machine** and uses the same connection and machine-grant flow.
 
+In Happier 0.3 development builds, choose **Ollama Cloud** in **Settings → Providers** to connect directly to models hosted by Ollama. Add an [Ollama API key](https://ollama.com/settings/keys) through Saved Secrets, then select a model from the hosted catalog. The catalog is public. A successful turn confirms that your key can run the selected model.
+
 ## Environment switchers
 
 Shell-based endpoint switchers commonly export `ANTHROPIC_BASE_URL` and tokens or launch `claude` directly. Those exports can still affect a Happier process started from the same terminal, but they are not durable for remotely started sessions.

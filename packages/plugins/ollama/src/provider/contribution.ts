@@ -94,6 +94,71 @@ export const OLLAMA_PROVIDER_CONTRIBUTION = {
   },
 } satisfies ProviderContributionV1;
 
+const OLLAMA_CLOUD_ORIGIN = 'https://ollama.com';
+const OLLAMA_CLOUD_OPENAI_BASE_URL = `${OLLAMA_CLOUD_ORIGIN}/v1`;
+const OLLAMA_CLOUD_OPENAI_ADDRESS = { origin: OLLAMA_CLOUD_ORIGIN, pathSegments: ['v1'] };
+
+export const OLLAMA_CLOUD_PROVIDER_CONTRIBUTION = {
+  v: 1,
+  id: 'ollama-cloud',
+  name: 'Ollama Cloud',
+  websiteUrl: OLLAMA_CLOUD_ORIGIN,
+  kind: 'cloud',
+  endpointTemplates: [
+    {
+      id: 'ollama-native',
+      protocol: 'ollama-native',
+      baseUrl: OLLAMA_CLOUD_ORIGIN,
+      addressConstraint: { origin: OLLAMA_CLOUD_ORIGIN, pathSegments: [] },
+      capabilities: OLLAMA_PROVIDER_CONTRIBUTION.endpointTemplates[0].capabilities,
+    },
+    {
+      id: 'ollama-openai-chat',
+      protocol: 'openai-chat',
+      baseUrl: OLLAMA_CLOUD_OPENAI_BASE_URL,
+      addressConstraint: OLLAMA_CLOUD_OPENAI_ADDRESS,
+      capabilities: OLLAMA_PROVIDER_CONTRIBUTION.endpointTemplates[1].capabilities,
+    },
+    {
+      id: 'ollama-openai-responses',
+      protocol: 'openai-responses',
+      baseUrl: OLLAMA_CLOUD_OPENAI_BASE_URL,
+      addressConstraint: OLLAMA_CLOUD_OPENAI_ADDRESS,
+      capabilities: OLLAMA_PROVIDER_CONTRIBUTION.endpointTemplates[2].capabilities,
+    },
+    {
+      id: 'ollama-anthropic',
+      protocol: 'anthropic',
+      baseUrl: OLLAMA_CLOUD_ORIGIN,
+      addressConstraint: { origin: OLLAMA_CLOUD_ORIGIN, pathSegments: [] },
+      capabilities: {
+        streaming: 'supported',
+        toolRoundTrips: 'supported',
+        statefulResponses: 'unknown',
+        reasoningControls: 'unknown',
+      },
+    },
+  ],
+  credential: {
+    kind: 'apiKey',
+    slotId: 'apiKey',
+    required: true,
+    keyUrl: `${OLLAMA_CLOUD_ORIGIN}/settings/keys`,
+    transports: [{
+      id: 'ollama-cloud-bearer',
+      protocols: ['ollama-native', 'openai-chat', 'openai-responses', 'anthropic'],
+      uses: ['probe', 'runtime'],
+      destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+    }],
+  },
+  catalog: {
+    source: 'probe',
+    manualModelPolicy: 'allowed',
+    sourceRegistryVersion: OLLAMA_CATALOG_SOURCE_REGISTRY_VERSION,
+    probes: OLLAMA_PROVIDER_CONTRIBUTION.catalog.probes,
+  },
+} satisfies ProviderContributionV1;
+
 function ownDataProperty(value: unknown, key: string): unknown {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Provider catalog response must be an object');

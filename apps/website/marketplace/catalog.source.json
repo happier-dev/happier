@@ -150,6 +150,15 @@
         }
       },
       {
+        "id": "ollama-cloud-provider",
+        "title": "Ollama Cloud",
+        "description": "Connect to models hosted by Ollama using an Ollama API key.",
+        "reference": {
+          "type": "providerContribution",
+          "contributionKey": "happier.provider.ollama/ollama-cloud"
+        }
+      },
+      {
         "id": "supabase-mcp",
         "title": "Supabase",
         "description": "Give an agent tools for a connected Supabase project.",

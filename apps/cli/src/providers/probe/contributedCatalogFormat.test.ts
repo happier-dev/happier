@@ -136,6 +136,41 @@ describe('externally contributed Provider catalog format', () => {
     }
   });
 
+  it('reads the direct Ollama Cloud catalog through its activated Provider', async () => {
+    const plugin = await createPluginTestkit({ manifest: ollamaManifest, module: { activate: activateOllama } });
+    try {
+      const provider = ProviderContributionV1Schema.parse(ollamaManifest.contributes.providers?.find(row => row.id === 'ollama-cloud'));
+      if (provider.catalog.source !== 'probe') throw new Error('Expected the direct cloud catalog');
+      const probe = provider.catalog.probes[0]!;
+      const endpoint = provider.endpointTemplates.find(candidate => candidate.id === probe.endpointTemplateId);
+      if (!endpoint?.baseUrl) throw new Error('Expected a hosted catalog endpoint');
+      const requests: string[] = [];
+      const client = createProviderProbeHttpClient({
+        resolveAddresses: async () => ['93.184.216.34'],
+        transport: async request => {
+          requests.push(request.url);
+          expect(request.headers.authorization).toBeUndefined();
+          return {
+            status: 200, headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ models: [
+              { model: 'gemma4:31b', capabilities: ['completion', 'tools', 'thinking'] },
+              { model: 'embed-model', capabilities: ['embedding'] },
+            ] })),
+          };
+        },
+      });
+      const result = await client.getCatalog({
+        endpointUrl: endpoint.baseUrl, path: probe.path, parser: probe.parser,
+        publicHeaders: {}, contributedCatalogParsers: plugin.registration('providers', provider.id)?.catalogParsers,
+        authorizeDestination: async () => {},
+      });
+      expect(requests).toEqual(['https://ollama.com/api/tags']);
+      expect(result.catalog.models).toEqual([{
+        id: 'gemma4:31b', capabilities: { toolRoundTrips: 'supported', reasoningControls: 'supported' },
+      }]);
+    } finally { await plugin.dispose(); }
+  });
+
   it('dispatches the Gateway plugin parser through activation and the real HTTP catalog consumer', async () => {
     const testkit = await createPluginTestkit({ manifest: vercelManifest, module: { activate: activateVercel } });
     try {

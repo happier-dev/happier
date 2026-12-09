@@ -1,13 +1,13 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
-import { OLLAMA_PROVIDER_CONTRIBUTION, parseOllamaListTable, parseOllamaTags } from './provider/contribution.js';
+import { OLLAMA_CLOUD_PROVIDER_CONTRIBUTION, OLLAMA_PROVIDER_CONTRIBUTION, parseOllamaListTable, parseOllamaTags } from './provider/contribution.js';
 import { OLLAMA_PUBLIC_MANAGED_PROVIDER_RUNTIME } from './provider/publicManagedRuntime.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.ollama',
   version: '0.0.0',
   displayName: 'Ollama',
-  description: 'Use models served locally by Ollama.',
+  description: 'Connect to local Ollama and Ollama Cloud models.',
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
@@ -30,6 +30,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       declaration: OLLAMA_PROVIDER_CONTRIBUTION,
       runtime: OLLAMA_PUBLIC_MANAGED_PROVIDER_RUNTIME,
       catalogParsers: { 'ollama-tags': parseOllamaTags, 'ollama-list-table': parseOllamaListTable },
+    },
+    'ollama-cloud': {
+      declaration: OLLAMA_CLOUD_PROVIDER_CONTRIBUTION,
+      catalogParsers: { 'ollama-tags': parseOllamaTags },
     },
   },
   systemTools: {

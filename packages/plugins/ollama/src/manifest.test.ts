@@ -25,7 +25,10 @@ describe('Ollama plugin manifest', () => {
         optional: [],
       },
       contributes: {
-        providers: [{ id: 'ollama', managedRuntime: { kind: 'managed' } }],
+        providers: [
+          { id: 'ollama', managedRuntime: { kind: 'managed' } },
+          { id: 'ollama-cloud', credential: { required: true } },
+        ],
         systemTools: [{ id: 'ollama-cli', executableNames: ['ollama'] }],
       },
     });
