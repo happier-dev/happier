@@ -60,7 +60,7 @@ describe('session startup acknowledgement', () => {
         expect(JSON.stringify(diagnostic)).not.toMatch(/private-control-token|127\.0\.0\.1|refused-readiness-control/);
     });
 
-    it.each(['service ingress', 'restart reattachment', 'foreground promotion', 'committed Team Session'] as const)(
+    it.each(['service ingress', 'service responses', 'restart reattachment', 'foreground promotion', 'committed Team Session'] as const)(
         'settles fresh wrapper creation only after the captured child marker and runner authority are published: %s', async (phase) => {
         const home = await mkdtemp(join(tmpdir(), 'happier-fresh-wrapper-readiness-'));
         vi.stubEnv('HAPPIER_HOME_DIR', home);
@@ -114,7 +114,14 @@ describe('session startup acknowledgement', () => {
         });
         const app = createDaemonControlApp({ getChildren: () => [...sessions.values()], machineId: 'machine-fresh-wrapper',
             spawnSession: async () => { throw new Error('unexpected second spawn'); }, stopSession: async () => ({ status: 'not_found' }),
-            requestShutdown: () => {}, controlToken: 'fresh-wrapper-token', onHappySessionWebhook: handler });
+            requestShutdown: () => {}, controlToken: 'fresh-wrapper-token', onHappySessionWebhook: handler,
+            ...(phase === 'service responses' ? { agentRuntimeDaemonServices: {
+                // Substitute the dispatch effect at the HTTP boundary. Readiness, capability and serialization stay real.
+                dispatch: async ({ operation }) => operation.kind === 'mcp.plugin.close'
+                    ? { ok: true, result: { kind: 'mcp.plugin.closed' } }
+                    : { ok: false, error: { code: 'plugin_mcp_preparation_unavailable', message: 'Preparation unavailable',
+                        failureCause: { phase: 'mcp.plugin.prepare', errorClass: 'Error', errorCode: null, httpStatus: 403 } } },
+            } } : {}) });
         try {
             const metadata = createTestMetadata({ hostPid: runnerPid, startedBy: 'daemon', happyHomeDir: home, path: home });
             if (phase === 'committed Team Session') {
@@ -172,6 +179,20 @@ describe('session startup acknowledgement', () => {
                     invocationContext: tracked.runnerAgentInvocationContext! })).resolves.toBe(true);
                 expect(tracked.processStartTimeMs).toBe(12_345);
                 expect(tracked.processCommandHash).toBe(hashProcessCommand('/runtime/scope-exit'));
+            } else if (phase === 'service responses') {
+                const requestService = (kind: 'mcp.plugin.close' | 'mcp.plugin.discover') => app.inject({
+                    method: 'POST', url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
+                    headers: { 'x-happier-daemon-token': authority.capability },
+                    payload: { v: 1, context: { token: authority.capability, sessionId },
+                        operation: { kind, preparationId: '03ed912b-1966-4fbc-a219-fa3eab03fdce' } },
+                });
+                const closed = await requestService('mcp.plugin.close');
+                expect(closed.statusCode, closed.body).toBe(200);
+                expect(closed.json()).toEqual({ ok: true, result: { kind: 'mcp.plugin.closed' } });
+                const refused = await requestService('mcp.plugin.discover');
+                expect(refused.statusCode, refused.body).toBe(200);
+                expect(refused.json()).toMatchObject({ ok: false, error: { code: 'plugin_mcp_preparation_unavailable',
+                    failureCause: { phase: 'mcp.plugin.prepare', errorCode: null, httpStatus: 403 } } });
             } else {
                 const requestService = () => app.inject({ method: 'POST', url: AGENT_RUNTIME_DAEMON_SERVICES_PATH,
                     headers: { 'x-happier-daemon-token': authority.capability },

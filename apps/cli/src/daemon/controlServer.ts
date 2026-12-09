@@ -15,7 +15,7 @@ import { SessionFollowOccurrenceNotificationSchema, type SessionFollowOccurrence
 import { SessionActivityChangedResponseSchema, projectSessionFollowOccurrenceDiagnostic, type SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
+import { ResponseSerializationError, serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
@@ -3354,6 +3354,18 @@ export function createDaemonControlApp({
   });
 
   typed.post(AGENT_RUNTIME_DAEMON_SERVICES_PATH, {
+    // The carrier uses one-way Protocol projections. Validate outgoing wire data in the parse direction.
+    serializerCompiler: (route) => {
+      const { schema } = route;
+      if (!(schema instanceof z.core.$ZodType)) return serializerCompiler(route);
+      return (data) => {
+        const result = z.core.safeParse(schema, data);
+        if (result.error) {
+          throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
+        }
+        return JSON.stringify(result.data);
+      };
+    },
     schema: {
       body: AgentRuntimeDaemonServiceRequestV1Schema,
       response: {
