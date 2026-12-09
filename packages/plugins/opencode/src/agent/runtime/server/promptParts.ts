@@ -85,12 +85,6 @@ export function buildOpenCodePromptParts(params: Readonly<{
   return (async () => {
     const verifiedImages = await resolveVerifiedAgentInputImages(images, params.inputFiles,
       params.signal ? { signal: params.signal } : undefined);
-    if (!verifiedImages) {
-      throw new OpenCodePromptProjectionError(
-        'opencode_image_input_untrusted',
-        'OpenCode image upload could not be verified',
-      );
-    }
     for (const verified of verifiedImages) {
       parts.push({
         type: 'file',

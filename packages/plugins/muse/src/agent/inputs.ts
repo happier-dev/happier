@@ -73,7 +73,6 @@ export async function resolveMuseTurnInput(input: AgentSessionSendRequest['input
   }
   if (imageInputs?.length) {
     const images = await resolveVerifiedAgentInputImages(imageInputs, context.inputFiles, { signal: context.signal });
-    if (!images) return null;
     for (const image of images) parts.push({ type: 'image', mediaType: image.mimeType, base64Data: image.base64 });
   }
   return parts;

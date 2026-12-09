@@ -39,7 +39,9 @@ it.each([false, true])('sends only host-verified image bytes (corrupt=%s)', asyn
         provenance: { kind: 'sessionAttachmentUpload' },
       }] } },
     });
-    expect(result).toMatchObject({ status: corrupt ? 'unsupported' : 'admitted' });
+    expect(result).toMatchObject(corrupt
+      ? { status: 'rejected', retryable: false, diagnostic: { code: 'browser_media_unavailable' } }
+      : { status: 'admitted' });
     if (!corrupt) await events.until('turn-complete', { signal: new AbortController().signal });
     await fixture.closeSession();
     const audit = await fixture.readAudit();

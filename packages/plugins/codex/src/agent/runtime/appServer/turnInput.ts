@@ -23,11 +23,6 @@ function asRecordArray(value: unknown): MetadataRecord[] {
     return Array.isArray(value) ? value.map(asRecord).filter((entry): entry is MetadataRecord => Boolean(entry)) : [];
 }
 
-export class CodexBrowserImageUnavailableError extends Error {
-    readonly code = 'browser_media_unavailable';
-    constructor() { super('Codex browser image bytes could not be verified by the Session host'); }
-}
-
 /** Resolve browser references before the native codec; plugins never read host media paths. */
 export async function resolveCodexBrowserImageStructuredInput(
     value: unknown,
@@ -39,12 +34,10 @@ export async function resolveCodexBrowserImageStructuredInput(
         asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
     if (!asRecordArray(envelope?.imageInputs).some(isBrowserImage)) return value;
     const references = readAgentInputImageReferences(envelope);
-    if (!references) throw new CodexBrowserImageUnavailableError();
-    const browserImages = references.filter(isBrowserImage);
+    const browserImages = references?.filter(isBrowserImage) ?? null;
     const verifiedImages = await resolveVerifiedAgentInputImages(browserImages, inputFiles, { signal });
-    if (!verifiedImages) throw new CodexBrowserImageUnavailableError();
     let browserIndex = 0;
-    const imageInputs = references.map((image) => {
+    const imageInputs = references?.map((image) => {
         if (!isBrowserImage(image)) return image;
         const verified = verifiedImages[browserIndex++]!;
         // The App Server's URL input carries browser pixels. Upload references

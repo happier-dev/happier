@@ -3,7 +3,7 @@ import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { classifyJsonRpcSubmissionFailure, readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
   AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentRuntimeJsonValueSchema, createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
   buildWorkflowRunSystemRecordLocalId, createWorkflowActivityPublisher, SessionWorkflowRunSnapshotV1Schema,
   type SessionWorkflowRunSnapshotV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
@@ -520,7 +520,9 @@ async function openMuseConversation<SessionId extends string | undefined>(
         try {
           nativeInput = await resolveMuseTurnInput(input.input, { msp, nativeSessionId,
             inputFiles: scopeServices.inputFiles, signal: options?.signal });
-        } catch {
+        } catch (error) {
+          if (error instanceof AgentInputImageUnavailableError) return { status: 'rejected', retryable: error.retryable,
+            diagnostic: { code: error.code, severity: 'error', message: error.message } };
           return { status: 'unavailable', retryable: true,
             diagnostic: { code: 'PLUGIN_EXEC_FAILED', severity: 'error' } };
         }

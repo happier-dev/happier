@@ -99,7 +99,7 @@ describe('buildOpenCodePromptParts', () => {
           provenance: { kind: 'sessionAttachmentUpload' },
         }],
       },
-    }))).rejects.toMatchObject({ code: 'opencode_image_input_untrusted' });
+    }))).rejects.toMatchObject({ code: 'browser_media_unavailable' });
   });
 
   it('accepts an additive mentions field and emits one part per reference (D-4, R-4)', async () => {

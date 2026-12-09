@@ -16,7 +16,7 @@ import {
     type SessionContextUsageSnapshotV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
-import { readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeMcpUsageWitness } from './mcpUsage.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
 import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from '../../../mcp/managedPolicy.js';
@@ -506,11 +506,6 @@ async function* createPromptStream(prompt: SDKUserMessage['message']['content'],
     };
 }
 
-class ClaudeBrowserImageUnavailableError extends Error {
-    readonly code = 'browser_media_unavailable' as const;
-    constructor() { super('Browser image bytes could not be verified by the Session host'); }
-}
-
 async function resolvePromptContent(
     prompt: string,
     structuredInput: unknown,
@@ -518,8 +513,7 @@ async function resolvePromptContent(
 ): Promise<SDKUserMessage['message']['content']> {
     const references = readAgentInputImageReferences(structuredInput);
     if (references?.length === 0) return prompt;
-    const images = references && await resolveVerifiedAgentInputImages(references, inputFiles);
-    if (!images) throw new ClaudeBrowserImageUnavailableError();
+    const images = await resolveVerifiedAgentInputImages(references, inputFiles);
     const content: Exclude<SDKUserMessage['message']['content'], string> = [{ type: 'text', text: prompt }];
     for (const image of images) {
         content.push({ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.base64 } });
@@ -2969,7 +2963,7 @@ export function createClaudeAgentSdkTurnOperations(
                 const startupFailure = readClaudeMcpStartupFailure(error);
                 const outcome: ClaudeRuntimePromptSubmissionOutcome = {
                     kind: 'rejected_before_effect',
-                    ...(error instanceof ClaudeBrowserImageUnavailableError ? { code: error.code } : {}),
+                    ...(error instanceof AgentInputImageUnavailableError ? { code: error.code, retryable: error.retryable } : {}),
                     ...startupFailure,
                     failureCause: projectSessionRuntimeFailureCause(error, startupFailure ? 'client_start' : 'turn_start', 'agent.turn'),
                     reason: sanitizeProviderErrorPreview(
@@ -2996,8 +2990,8 @@ export function createClaudeAgentSdkTurnOperations(
             let content: SDKUserMessage['message']['content'];
             try { content = await resolvePromptContent(message, meta?.structuredInput, params.ctx.agentRuntime.inputFiles); }
             catch (error) {
-                if (!(error instanceof ClaudeBrowserImageUnavailableError)) throw error;
-                return { kind: 'rejected_before_effect', code: error.code, reason: error.message };
+                if (!(error instanceof AgentInputImageUnavailableError)) throw error;
+                return { kind: 'rejected_before_effect', code: error.code, reason: error.message, retryable: error.retryable };
             }
             const uuid = await reserveHostPromptEcho();
             if (runtimeDisposed || !turnInFlight || activeQuery !== turnQuery) {

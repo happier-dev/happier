@@ -23,6 +23,7 @@ import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import {
+  AgentInputImageUnavailableError,
   AgentRuntimeJsonValueSchema,
   canPublishSessionResumeIdentity,
   buildAgentAccountUsageRecordId,
@@ -114,7 +115,6 @@ import {
 } from './permissionProfile.js';
 import {
   buildCodexAppServerTurnInput,
-  CodexBrowserImageUnavailableError,
   resolveCodexBrowserImageStructuredInput,
   type CodexAppServerTurnInputItem,
 } from './turnInput.js';
@@ -3919,7 +3919,7 @@ export function createCodexAppServerRuntime(
       try {
         structuredInput = await resolveCodexBrowserImageStructuredInput(input.structuredInput, params.host.inputFiles, options?.signal);
       } catch (error) {
-        if (!(error instanceof CodexBrowserImageUnavailableError)) throw error;
+        if (!(error instanceof AgentInputImageUnavailableError)) throw error;
         return { status: 'rejected', diagnostic: error.code };
       }
       const turnInput: CodexAppServerInput = {

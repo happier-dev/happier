@@ -3,6 +3,7 @@ import type {
   AgentExecutionRunConversationRuntimeV1,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
@@ -120,6 +121,9 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         return { status: 'admitted' };
       } catch (error) {
         if (activeTurnId === request.delivery.turnId) activeTurnId = null;
+        if (error instanceof AgentInputImageUnavailableError) {
+          return { status: 'rejected', diagnostic: diagnostic(error.code, error.message), retryable: error.retryable };
+        }
         const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;
         return {
           status: identityUnproven ? 'unavailable' : 'rejected',

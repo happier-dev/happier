@@ -9,7 +9,7 @@ import type {
   AgentSessionModelsSnapshot,
   AgentSessionModesSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
@@ -544,6 +544,9 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       void waitForCompletion(options?.signal).catch(() => undefined);
       return { status: 'admitted' as const };
     } catch (error) {
+      if (error instanceof AgentInputImageUnavailableError) {
+        return { status: 'rejected' as const, diagnostic: diagnostic(error.code, error.message), retryable: error.retryable };
+      }
       if (ownedPendingSend) {
         const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;
         publishInputCustody(

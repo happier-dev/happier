@@ -17,7 +17,7 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { compareVersions, createExecutionRunHostBackendFromConversationRuntime, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, compareVersions, createExecutionRunHostBackendFromConversationRuntime, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -469,11 +469,13 @@ async function submitClaudeProviderInput(
     if (references?.length && /^\s*[!/]/u.test(request.input.text)) {
       return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', retryable: false, reason: 'Claude terminal commands cannot send image attachments.' };
     }
-    const verifiedImages = references && await resolveVerifiedAgentInputImages(references, inputFiles, options);
-    if (!verifiedImages) {
-      return { kind: 'rejected_before_effect', code: 'browser_media_unavailable', reason: 'Claude could not read the verified image attachments.' };
+    try {
+      const verifiedImages = await resolveVerifiedAgentInputImages(references, inputFiles, options);
+      terminalImages = verifiedImages.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
+    } catch (error) {
+      if (!(error instanceof AgentInputImageUnavailableError)) throw error;
+      return { kind: 'rejected_before_effect', code: error.code, reason: error.message, retryable: error.retryable };
     }
-    terminalImages = verifiedImages.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
   }
   const skillReferences: Readonly<{ name: string; path: string }>[] = [];
   for (const value of Array.isArray(structured?.skillMentions) ? structured.skillMentions : []) {

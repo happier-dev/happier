@@ -1202,6 +1202,7 @@
 | `./agents/runtime` | `AgentFiniteExecutionRunHostOptions` | type | daemon |
 | `./agents/runtime` | `AgentFiniteExecutionRunProgressEvent` | type | daemon |
 | `./agents/runtime` | `AgentFiniteExecutionRunResult` | type | daemon |
+| `./agents/runtime` | `AgentInputImageUnavailableError` | value | any |
 | `./agents/runtime` | `AgentLaunchEnvironment` | type | daemon |
 | `./agents/runtime` | `AgentPermissionIntent` | type | daemon |
 | `./agents/runtime` | `AgentPreflightExecutableSelectorV1` | type | daemon |

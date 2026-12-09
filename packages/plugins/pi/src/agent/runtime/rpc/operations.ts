@@ -35,6 +35,7 @@ import {
   type SessionCapabilityNoticeV1,
 } from '@happier-dev/plugin-sdk/sessions';
 import {
+  AgentInputImageUnavailableError,
   createAgentSessionPreAdmissionBuffer,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
@@ -1407,13 +1408,7 @@ function createPiConversationRuntime(params: Readonly<{
       }
       let accepted = false;
       try {
-        const verified = references?.length === 0 ? [] : references === null
-          ? null : await resolveVerifiedAgentInputImages(references, params.inputFiles, options);
-        if (!verified) {
-          const reason = diagnostic('session_media_unavailable', 'The Session image could not be verified.');
-          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
-          return { status: 'rejected', diagnostic: reason, retryable: false };
-        }
+        const verified = await resolveVerifiedAgentInputImages(references, params.inputFiles, options);
         options?.signal?.throwIfAborted();
         const images = verified.map((image): PiRpcImage => ({ type: 'image', data: image.base64, mimeType: image.mimeType }));
         await params.operations.openSession(
@@ -1437,10 +1432,16 @@ function createPiConversationRuntime(params: Readonly<{
               publishAgentSessionInputCustody(request, { kind: 'accepted' }, publishCustody);
               accepted = true;
             },
+            images,
           );
         }
         return { status: 'admitted' };
       } catch (error) {
+        if (error instanceof AgentInputImageUnavailableError) {
+          const reason = diagnostic(error.code, error.message);
+          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: error.retryable }, publishCustody);
+          return { status: 'rejected', diagnostic: reason, retryable: error.retryable };
+        }
         const outcomeUnknown = error instanceof PiRpcSubmissionOutcomeUnknownError;
         const providerFailure = error instanceof PiRpcNegativeAcknowledgementError
           ? readPiPromptRejectionDiagnostic(error)

@@ -140,7 +140,7 @@ describe('Pi Agent runtime', () => {
     });
 
     await expect(send('missing')).resolves.toMatchObject({
-      status: 'rejected', diagnostic: { code: 'session_media_unavailable' },
+      status: 'rejected', diagnostic: { code: 'browser_media_unavailable' },
     });
     expect(boundary.write.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
     await expect(send('visible')).resolves.toMatchObject({ status: 'admitted' });
