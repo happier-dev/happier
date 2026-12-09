@@ -125,12 +125,11 @@ export function installSettingsViewCommonModuleMocks(
 
     vi.mock('expo-router', async () => {
         const activeOptions = settingsViewModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock().module;
+        const module = createExpoRouterMock().module;
+        return activeOptions.router
+            ? Object.assign(module, await activeOptions.router())
+            : module;
     });
 
     vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
