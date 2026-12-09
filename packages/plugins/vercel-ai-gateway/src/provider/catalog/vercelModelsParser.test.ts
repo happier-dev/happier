@@ -31,6 +31,14 @@ describe('Vercel AI Gateway catalog', () => {
     expect(parseVercelModels({ data: [] }).models).toEqual([]);
   });
 
+  it('accepts only decoded own data for the catalog envelope and display names', () => {
+    let reads = 0;
+    expect(() => parseVercelModels({ get data() { reads++; return []; } })).toThrow(TypeError);
+    expect(() => parseVercelModels({ data: [{ id: 'vendor/language', type: 'language', get name() { reads++; return 'Alias'; } }] }))
+      .toThrow(TypeError);
+    expect(reads).toBe(0);
+  });
+
   it('projects 1,000 models with one row-kind read per catalog entry', () => {
     let reads = 0;
     const data = Array.from({ length: 1000 }, (_, i) => ({ get type() { reads++; return 'language'; }, id: `vmc/model-${i}` }));
