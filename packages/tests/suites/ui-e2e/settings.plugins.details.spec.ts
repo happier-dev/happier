@@ -2196,13 +2196,18 @@ test.describe('ui e2e: plugin settings reload', () => {
             ),
             180_000,
         );
+        const addProvider = page.getByTestId('settings-providers-invitation-add')
+            .or(page.getByTestId('settings-providers-add'))
+            .filter({ visible: true }).first();
+        await addProvider.click({ timeout: 120_000 });
         const packedProviderContributionKey =
             'acme.vertical-a/packed-managed-provider';
         const packedProvider = page.getByTestId(
-            `settings-provider-available:${packedProviderContributionKey}`,
+            `providers.add:item:contribution:${packedProviderContributionKey}`,
         );
         await expect(packedProvider).toBeVisible({ timeout: 120_000 });
         await packedProvider.click();
+        await page.getByTestId('providers.add:primary').click({ timeout: 120_000 });
         await expect(page.getByTestId('settings-provider-authoring-built-in'))
             .toBeVisible({ timeout: 120_000 });
         const connectProvider = page.getByTestId(
