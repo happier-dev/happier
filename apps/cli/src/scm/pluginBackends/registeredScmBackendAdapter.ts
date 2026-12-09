@@ -342,6 +342,13 @@ function createWorkspaceIntegrationAdapter(
     };
 }
 
+const defaultHostRegisteredScmBackends = new WeakSet<ScmBackend>();
+
+/** Backends created by the canonical plugin adapter on the default host runner. */
+export function isDefaultHostRegisteredScmBackend(backend: ScmBackend): boolean {
+    return defaultHostRegisteredScmBackends.has(backend);
+}
+
 export function createRegisteredScmBackendAdapter(input: Readonly<{
     definition: Readonly<{ id: string; kind?: string }>;
     qualifiedId: string;
@@ -371,7 +378,7 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
         }));
     }
 
-    return {
+    const adapter: ScmBackend = {
         id: input.qualifiedId,
         localId: input.definition.id,
         ...(input.definition.kind ? { kind: input.definition.kind } : {}),
@@ -655,4 +662,8 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
             input.registration.handlers.workspaceIntegration,
         ),
     };
+    if (!input.scmCommandRunner) {
+        defaultHostRegisteredScmBackends.add(adapter);
+    }
+    return adapter;
 }

@@ -17,6 +17,8 @@ function lineageKey(lineage: GitFileLineage): string {
     return JSON.stringify([lineage.path, lineage.previousPath, lineage.beforeBlobId, lineage.afterBlobId]);
 }
 
+const GIT_FULL_OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
 /** The one tree comparison reader serves turn, session, pending and immutable history. */
 export async function readGitComparisonFiles(input: Readonly<{ cwd: string; before: string; after: string;
     env?: Parameters<typeof readGitCheckpointDiffOutput>[0]['env'] }>): Promise<Readonly<{
@@ -24,6 +26,11 @@ export async function readGitComparisonFiles(input: Readonly<{ cwd: string; befo
     reasons: readonly string[];
     enumerationComplete: boolean;
 }>> {
+    // Comparing an immutable Git object against itself always yields an empty tree diff;
+    // skip spawning `git diff` and allocating a temporary diff output directory.
+    if (input.before === input.after && GIT_FULL_OID_PATTERN.test(input.before)) {
+        return { files: [], reasons: [], enumerationComplete: true };
+    }
     const rawArgs = ['--raw', '--no-abbrev', '-z', '--find-renames', '--find-copies'] as const;
     // One Git process returns the inventory and every patch over the same immutable endpoints;
     // raw lineage and exact-text sections are paired within that response. The inventory is read
