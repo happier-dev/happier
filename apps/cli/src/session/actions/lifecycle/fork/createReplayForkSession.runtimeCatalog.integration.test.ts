@@ -10,6 +10,7 @@ import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHos
 import { withCliApiToken } from '@/auth/cliApiToken';
 import { createForkSessionLifecycleActionHandler } from '../createForkSessionLifecycleActionHandler';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { resolveSessionForkBackendTarget } from '@/session/fork/backendTarget';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import type { ForkSurfaceV1 } from '@happier-dev/agents';
 import { deriveSessionCreationTagV1, ProviderConnectionIdSchema } from '@happier-dev/protocol';
@@ -75,6 +76,7 @@ function createBuiltInForkResolution(): ForkBackendResolution {
   return {
     ok: true,
     catalogAgentId: 'codex',
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     agentHintAgentId: 'codex',
     backendTargetV2: {
       kind: 'backend',
@@ -309,21 +311,27 @@ describe('createReplayForkSession', () => {
     const parentTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'test', creationKey: 'parent' });
     const spawnSession = vi.fn<ForkSpawnSession>().mockResolvedValue({ type: 'success', sessionId: 'child-session' });
     const resolveReplayChildLaunch = vi.fn().mockResolvedValue({ directory: '/controller/shared' });
-    const result = await withReplayHome('controller', () => createReplayForkSession({
-      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
-      parentSessionId: 'parent-session',
-      parentMetadata: {
-        machineId: 'controller',
-        sessionDirectoryV1: { v: 1, kind: 'managed' },
-        sessionCreationCorrespondenceV1: { v: 1, sessionCreationTag: parentTag, recipe: {
+    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } };
+    const parentMetadata = {
+      flavor: 'grok',
+      machineId: 'controller',
+      sessionDirectoryV1: { v: 1, kind: 'managed' },
+      sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+        identity: { sessionCreationTag: parentTag },
+        recipe: {
           execution: { machineId: 'controller', directory: { kind: 'managed' } },
           organization: { folderId: null, tagIds: [] },
-          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
-          configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
-          terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null, inPlaceWorkspace,
-        } },
-      },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
+          inPlaceWorkspace,
+        },
+      }),
+    };
+    const forkBackendResolution = await resolveSessionForkBackendTarget({ credentials, parentMetadata });
+    if (!forkBackendResolution.ok) throw new Error(forkBackendResolution.errorMessage);
+    const result = await withReplayHome('controller', () => createReplayForkSession({
+      credentials,
+      parentSessionId: 'parent-session',
+      parentMetadata,
       directory: agent === 'controller' ? '/controller/parent-runtime' : '/guest/shared',
       effectiveCutoffSeqInclusive: 3,
       spawnNonce: 'fork-in-place',
@@ -331,7 +339,7 @@ describe('createReplayForkSession', () => {
       replaySummaryRunner: null,
       replayMaxSeedChars: undefined,
       maxTextChars: undefined,
-      forkBackendResolution: createBuiltInForkResolution(),
+      forkBackendResolution,
       inheritedForkOverrides: { metadata: {}, spawn: {} },
       forkSurface: { resolveReplayChildLaunch },
       spawnSession,
@@ -340,16 +348,20 @@ describe('createReplayForkSession', () => {
     expect(result).toEqual({ ok: true, childSessionId: 'child-session' });
     expect(resolveReplayChildLaunch).not.toHaveBeenCalled();
     expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({
+      backendTarget: { backendId: 'grok' },
       directoryKind: 'managed',
       managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/shared' },
-      sessionCreationCorrespondence: { recipe: { inPlaceWorkspace } },
+      sessionCreationCorrespondence: { recipe: { inPlaceWorkspace, agentTarget: forkBackendResolution.agentTarget } },
     });
     expect(spawnSession.mock.calls[0]?.[0]).not.toHaveProperty('managedDirectorySeed');
     const childTag = spawnSession.mock.calls[0]?.[0]?.sessionCreationTag;
     expect(childTag).not.toBe(parentTag);
     expect(getOrCreateSessionByTagMock).toHaveBeenCalledWith(expect.objectContaining({
       metadata: expect.objectContaining({
-        sessionCreationCorrespondenceV1: expect.objectContaining({ sessionCreationTag: childTag, recipe: expect.objectContaining({ inPlaceWorkspace }) }),
+        sessionCreationCorrespondenceV1: expect.objectContaining({ sessionCreationTag: childTag, recipe: expect.objectContaining({
+          inPlaceWorkspace,
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
+        }) }),
       }),
     }));
   });

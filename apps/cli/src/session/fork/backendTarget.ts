@@ -4,6 +4,7 @@ import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/co
 import type { StoredCredentials } from '@/persistence';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { AgentExecutionTargetV1, BackendTargetRefV1, BackendTargetRefV2 } from '@happier-dev/protocol';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { isInvalidNestedLegacyCustomAcpPlaceholder, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -31,7 +32,7 @@ export type SessionForkBackendTargetResolution =
   | Readonly<{
       ok: true;
       catalogAgentId: null;
-      agentTarget?: never;
+      agentTarget?: AgentExecutionTargetV1;
       agentHintAgentId: string;
       backendTargetV2: BackendTargetRefV2;
       backendTarget: Readonly<{ kind: 'configuredAcpBackend'; backendId: string }>;
@@ -115,6 +116,7 @@ export async function resolveSessionForkBackendTarget(
       return {
         ok: true,
         catalogAgentId: null,
+        agentTarget: buildConfiguredAcpAgentSelectionV1(resolvedConfiguredBackend.backendId).agentTarget,
         agentHintAgentId: `acp:${candidateConfiguredBackendId}`,
         backendTargetV2: backendTargetRefs.backendTargetV2,
         backendTarget,

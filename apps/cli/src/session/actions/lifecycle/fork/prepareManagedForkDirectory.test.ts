@@ -55,6 +55,9 @@ describe('prepareForkSessionBirth', () => {
       },
       directory: '/private/parent-allocation',
       spawnNonce: 'fork-managed',
+      forkBackendResolution: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      },
     });
     if (!prepared)
       throw new Error('A managed parent must yield a managed Fork child');

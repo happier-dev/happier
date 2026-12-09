@@ -147,6 +147,22 @@ describe('configured ACP fork composed with daemon spawn admission', () => {
         resetActiveAccountSettingsSnapshotForTests();
     });
 
+    it('projects the admitted configured ACP definition into fork child birth', async () => {
+        const forkResolution = await resolveSessionForkBackendTarget({ credentials, parentMetadata: {
+            flavor: `acp:${RESUMABLE_BACKEND_ID}`,
+        } });
+
+        expect(forkResolution).toMatchObject({
+            ok: true,
+            catalogAgentId: null,
+            agentTarget: {
+                kind: 'agent',
+                identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+                definitionId: RESUMABLE_BACKEND_ID,
+            },
+        });
+    });
+
     it('admits the fork-resolved configured backend target for native resume when the Account proves load-session support', async () => {
         const { forkResolution, admission } = await forkThenAdmitSpawn({
             parentMetadata: buildConfiguredAcpBackendSessionMetadata({

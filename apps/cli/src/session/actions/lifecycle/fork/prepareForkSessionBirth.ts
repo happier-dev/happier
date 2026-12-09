@@ -4,9 +4,10 @@ import {
   readSessionCreationCorrespondence,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import type { AgentExecutionTargetV1, SessionCreationTagV1 } from '@happier-dev/protocol';
+import type { SessionCreationTagV1 } from '@happier-dev/protocol';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import type { ForkBackendResolution } from './forkLifecycleTypes';
 
 /** Give managed allocations and native children with a launch profile their own birth provenance. */
 export function prepareForkSessionBirth(input: Readonly<{
@@ -14,10 +15,10 @@ export function prepareForkSessionBirth(input: Readonly<{
   parentMetadata: Record<string, unknown>;
   directory: string;
   spawnNonce: string;
+  forkBackendResolution: Pick<ForkBackendResolution, 'agentTarget'>;
 }>, nativeLaunch?: Readonly<{
   directory: string;
   profile: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'> | undefined;
-  agentTarget: AgentExecutionTargetV1 | undefined;
 }>): Readonly<{ directory: string; directoryKind: 'managed' | 'path'; sessionCreationTag: SessionCreationTagV1 } & Pick<
   SpawnSessionOptions, 'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed'
 >> | null {
@@ -25,7 +26,7 @@ export function prepareForkSessionBirth(input: Readonly<{
   const parentRecipe = correspondence?.recipe;
   const inPlaceWorkspace = parentRecipe?.inPlaceWorkspace;
   const managed = inPlaceWorkspace !== undefined || readSessionDirectoryKind(input.parentMetadata) === 'managed';
-  const agentTarget = nativeLaunch ? nativeLaunch.agentTarget : parentRecipe?.agentTarget;
+  const { agentTarget } = input.forkBackendResolution;
   if (!managed && (!parentRecipe || !nativeLaunch?.profile || !agentTarget)) return null;
 
   const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: `session.fork:${input.parentSessionId}`, creationKey: input.spawnNonce });
