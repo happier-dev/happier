@@ -55,7 +55,7 @@ it.each(['e2ee', 'plain'] as const)('reads canonical %s Settings once without ac
     expect(randomBytes).not.toHaveBeenCalled();
 });
 
-it.each(['matching', 'changed'] as const)('admits actual Settings migration at the write boundary with %s material', async scenario => {
+it.each(['matching', 'changed'] as const)('admits Settings migration on a deliberate write with %s material', async scenario => {
     const secret = new Uint8Array(32).fill(52);
     const credentials = { token: createAccountTokenForTests('migration-settings-account'), secret: encodeBase64(secret, 'base64url') };
     const serverUrl = 'https://settings-migration.example.test';
@@ -92,13 +92,19 @@ it.each(['matching', 'changed'] as const)('admits actual Settings migration at t
     };
     const settingsScope = { serverId, accountId: 'migration-settings-account' };
     storage.setState({ settingsScope, settings: settingsParse({}), settingsVersion: 0 });
-    await syncSettings({ credentials, encryption, settingsScope, settingsSecretsKey: canonicalKey,
-        settingsSecretsReadKeys: [canonicalKey, legacyKey], pendingSettings: {}, clearPendingSettings: () => {},
+    // 31eab6aeeba moved retained-format normalization from GET to the next deliberate mutation.
+    const sync = syncSettings({ credentials, encryption, settingsScope, settingsSecretsKey: canonicalKey,
+        settingsSecretsReadKeys: [canonicalKey, legacyKey], pendingSettings: { analyticsOptOut: true }, clearPendingSettings: () => {},
         requestContext: { scope: settingsScope, endpointUrl: serverUrl, request } });
+    if (scenario === 'changed') {
+        await expect(sync).rejects.toMatchObject({ code: 'account_settings_encryption_material_unavailable' });
+    } else {
+        await expect(sync).resolves.toBeUndefined();
+    }
     expect(requests).toEqual(['GET /v1/account/encryption/currentness', 'GET /v2/account/settings',
         'GET /v1/account/encryption/currentness', ...(scenario === 'matching' ? ['POST /v2/account/settings'] : [])]);
     expect(migratedValue).toBe(scenario === 'matching' ? 'legacy-value' : null);
-    expect(storage.getState().settingsVersion).toBe(scenario === 'matching' ? 8 : 7);
+    expect(storage.getState().settingsVersion).toBe(scenario === 'matching' ? 8 : 0);
 });
 
 it.each(['mismatched at entry', 'changed before entry', 'changed during baseline'] as const)(

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { MachineEncryption } from '@/sync/encryption/machineEncryption';
 import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
@@ -249,15 +250,21 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
             encryption: { getSessionEncryption: () => null },
         });
 
+        const requestOrigin = { owner: 'session-rpc', purpose: 'watch',
+            callSite: 'sync/api/session/apiSocket.sessionRPC.plaintext.test.ts' };
         const response = await apiSocket.sessionRPC<{ ok: true; value: number }, { hello: string }>(
             's1',
             'watch',
             { hello: 'world' },
-            { timeoutMs: null },
+            { timeoutMs: null, requestOrigin },
         );
 
         // Socket.IO's timeout(undefined) clears the per-emit override; it arms no timer.
         expect(timeout.mock.calls).toEqual([[undefined]]);
+        const issuedRequest = emitWithAck.mock.calls[0]?.[1];
+        if (!issuedRequest || !('traceId' in issuedRequest) || typeof issuedRequest.traceId !== 'string') {
+            throw new Error('Expected the issued session RPC diagnostic trace');
+        }
         expect(emitWithAck).toHaveBeenCalledWith(
             expect.any(String),
             {
@@ -266,6 +273,9 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
                 timeoutMs: null,
                 // Ordinary calls carry a diagnostic-only trace id (f3e31f32da).
                 traceId: expect.any(String),
+                // 1206d4b51ed added the canonical diagnostic origin to RPC requests.
+                requestOrigin: encodeRequestOrigin(createRequestOrigin({ process: 'ui', declaration: requestOrigin,
+                    traceId: issuedRequest.traceId })),
             },
         );
         expect(response).toEqual({ ok: true, value: 790 });

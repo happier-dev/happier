@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol/sessions';
+import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import {
     fetchAccountEncryptionMigrationSessionInventory,
@@ -28,7 +29,7 @@ function buildSessionRow(params: Readonly<{
         activeAt: 1,
         archivedAt: null,
         encryptionMode: params.encryptionMode ?? 'plain',
-        metadata: 'shared-metadata',
+        metadata: JSON.stringify(SessionSharedMetadataV1Schema.parse({ v: 1 })),
         metadataVersion: 7,
         ...(layout === 1
             ? {
