@@ -19,7 +19,10 @@ function rangeParameter(defaultValue: DatabaseValueV1 | undefined, instant: numb
 }
 
 export function bindSavedDatabaseQueryParametersV1(
-    input: Pick<DatabaseStatementReadSavedQueryInputV1, 'parameters' | 'range'>,
+    input: Readonly<{
+        parameters: readonly DatabaseValueV1[];
+        range?: DatabaseStatementReadSavedQueryInputV1['range'];
+    }>,
     value: Pick<SavedDatabaseQueryV1, 'connectionRef' | 'sql' | 'parameters'>,
 ): Readonly<{ connectionRef: SavedDatabaseQueryV1['connectionRef']; statement: DatabaseStatementV1 }> {
     const { range } = input;
