@@ -139,32 +139,50 @@ export function createDesignExpressionHost(input: Readonly<{
         async loadAvailableExpressions() {
             if (signal.aborted) return [];
             try {
-                const listed = await executeAction('artifact.list', { kind: ASSET_PACK_ARTIFACT_KIND } as JsonValue, { signal });
-                if (signal.aborted || !isRecord(listed) || !Array.isArray(listed.artifacts)) return [];
                 const options: DesignCommentExpressionOption[] = [];
-                for (const entry of listed.artifacts) {
+                const seenCursors = new Set<string>();
+                let cursor: string | undefined;
+                for (;;) {
                     if (signal.aborted) break;
-                    const artifactId = isRecord(entry) && typeof entry.artifactId === 'string'
-                        ? entry.artifactId
-                        : isRecord(entry) && typeof entry.id === 'string'
-                            ? entry.id
-                            : null;
-                    if (!artifactId) continue;
-                    const pack = await readAssetPack(artifactId).catch(() => null);
-                    if (!pack || !PICKER_ITEM_TYPES.has(pack.itemType)) continue;
-                    for (const member of pack.items) {
-                        options.push({
-                            label: member.label,
-                            expression: {
-                                kind: 'pack_asset',
-                                packId: artifactId,
-                                assetId: member.id,
-                                version: pack.version,
+                    const listed = await executeAction(
+                        'artifact.list',
+                        {
+                            kind: ASSET_PACK_ARTIFACT_KIND,
+                            ...(cursor !== undefined ? { cursor } : {}),
+                        } as JsonValue,
+                        { signal },
+                    );
+                    if (signal.aborted || !isRecord(listed) || !Array.isArray(listed.items)) break;
+                    for (const entry of listed.items) {
+                        if (signal.aborted) break;
+                        const artifactId = isRecord(entry) && typeof entry.artifactId === 'string'
+                            ? entry.artifactId
+                            : isRecord(entry) && typeof entry.id === 'string'
+                                ? entry.id
+                                : null;
+                        if (!artifactId) continue;
+                        const pack = await readAssetPack(artifactId).catch(() => null);
+                        if (!pack || !PICKER_ITEM_TYPES.has(pack.itemType)) continue;
+                        for (const member of pack.items) {
+                            options.push({
                                 label: member.label,
-                            },
-                            previewUrl: memberDataUrl(member),
-                        });
+                                expression: {
+                                    kind: 'pack_asset',
+                                    packId: artifactId,
+                                    assetId: member.id,
+                                    version: pack.version,
+                                    label: member.label,
+                                },
+                                previewUrl: memberDataUrl(member),
+                            });
+                        }
                     }
+                    const nextCursor = typeof listed.nextCursor === 'string' && listed.nextCursor.length > 0
+                        ? listed.nextCursor
+                        : undefined;
+                    if (!nextCursor || seenCursors.has(nextCursor)) break;
+                    seenCursors.add(nextCursor);
+                    cursor = nextCursor;
                 }
                 return options;
             } catch {

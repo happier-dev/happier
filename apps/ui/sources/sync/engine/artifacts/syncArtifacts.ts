@@ -239,7 +239,7 @@ async function resolveArtifactDataKeys(params: {
     return resolved;
 }
 
-async function resolveArtifactDataKey(params: {
+export async function resolveArtifactDataKey(params: {
     artifact: Pick<Artifact, 'id' | 'dataEncryptionKey' | 'kindHint'>;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
@@ -272,7 +272,7 @@ function artifactRevisionProvenance(credentials: AuthCredentials, savedBy?: Arti
     return actor ? { savedBy: actor, ...(source ? { source } : {}), ...(restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion }) } : undefined;
 }
 
-async function resolveArtifactProvenanceDataKey(params: Readonly<{
+export async function resolveArtifactProvenanceDataKey(params: Readonly<{
     artifact: Pick<Artifact, 'id' | 'provenanceDataEncryptionKey'>;
     encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
     workClass?: CryptoWorkerWorkClass;

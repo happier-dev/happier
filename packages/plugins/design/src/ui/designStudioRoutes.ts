@@ -135,3 +135,10 @@ export function readDesignRepoEvidence(
   const parsed = DesignEvidenceV1Schema.safeParse(launchField(launchInput, 'repoEvidence'));
   return parsed.success && parsed.data.source === 'repo' ? parsed.data : undefined;
 }
+
+export function readDesignStudioStarter(
+  launchInput: unknown,
+): DesignStudioStarter | undefined {
+  const raw = launchField(launchInput, 'starter');
+  return raw === 'figma' || raw === 'assets' ? raw : undefined;
+}

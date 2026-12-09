@@ -15,26 +15,40 @@ describe('createDesignExpressionHost', () => {
         document.body.innerHTML = '';
     });
 
-    it('resolves pack assets via artifact.get with exact bodyVersion, resolves linked GIFs via acquire, and loads picker options lazily on demand', async () => {
-        const packBody = JSON.stringify({
+    it('resolves pack assets via artifact.get with exact bodyVersion, resolves linked GIFs via acquire, and loads picker options lazily on demand from canonical paged artifact.list', async () => {
+        const packBody1 = JSON.stringify({
             kind: 'asset',
             version: '2',
             itemType: 'sticker',
             items: [{ id: 'confetti', label: 'confetti', mediaType: 'image/png', contentBase64: PNG_BASE64 }],
         });
+        const packBody2 = JSON.stringify({
+            kind: 'asset',
+            version: '1',
+            itemType: 'emoji',
+            items: [{ id: 'sparkle', label: 'sparkle', mediaType: 'image/png', contentBase64: PNG_BASE64 }],
+        });
         const executeAction = vi.fn(async (actionId: string, input: unknown) => {
             if (actionId === 'artifact.list') {
-                return { artifacts: [{ artifactId: 'pack-1' }] };
+                const cursor = (input as { cursor?: string } | undefined)?.cursor;
+                if (!cursor) {
+                    return { items: [{ artifactId: 'pack-1' }], nextCursor: 'cursor-page-2' };
+                }
+                if (cursor === 'cursor-page-2') {
+                    return { items: [{ artifactId: 'pack-2' }] };
+                }
+                return { items: [] };
             }
             if (actionId === 'artifact.get') {
+                const artifactId = (input as { artifactId: string }).artifactId;
                 return {
                     artifact: {
-                        artifactId: 'pack-1',
-                        header: { kind: 'asset_pack.v1', title: 'Party' },
+                        artifactId,
+                        header: { kind: 'asset_pack.v1', title: artifactId === 'pack-1' ? 'Party' : 'Sparkles' },
                         ownerAccountId: 'owner',
                         access: 'owner',
-                        body: packBody,
-                        revision: { headerVersion: 1, bodyVersion: 2 },
+                        body: artifactId === 'pack-1' ? packBody1 : packBody2,
+                        revision: { headerVersion: 1, bodyVersion: artifactId === 'pack-1' ? 2 : 1 },
                         seq: 1,
                         createdAt: 1,
                         updatedAt: 1,
@@ -112,9 +126,11 @@ describe('createDesignExpressionHost', () => {
         const addBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add expression"]');
         expect(addBtn).not.toBeNull();
         await act(async () => { addBtn!.click(); });
-        const optionBtn = [...container.querySelectorAll<HTMLButtonElement>('.dce-expr-picker button')]
-            .find((btn) => btn.textContent === 'confetti');
+        const optionBtns = [...container.querySelectorAll<HTMLButtonElement>('.dce-expr-picker button')];
+        const optionBtn = optionBtns.find((btn) => btn.textContent === 'confetti');
+        const page2OptionBtn = optionBtns.find((btn) => btn.textContent === 'sparkle');
         expect(optionBtn).toBeDefined();
+        expect(page2OptionBtn).toBeDefined();
         await act(async () => { optionBtn!.click(); });
         const sendBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!;
         expect(sendBtn.disabled).toBe(false);

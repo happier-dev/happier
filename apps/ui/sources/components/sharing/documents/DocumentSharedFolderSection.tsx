@@ -104,6 +104,9 @@ export function DocumentSharedFolderSection(
         }
         setCurrentFolder(placed.value.folder);
         setUndoFolderId(options?.skipPreview ? undefined : previousFolderId);
+        if (placed.value.keyPreparation.failedArtifactIds.length > 0) {
+          setErrorMessage(t('common.error'));
+        }
       } finally {
         setBusy(false);
       }

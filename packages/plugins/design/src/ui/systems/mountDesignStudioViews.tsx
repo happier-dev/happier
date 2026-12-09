@@ -12,9 +12,11 @@ import {
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import {
@@ -271,6 +273,212 @@ function ImportDesign({
   );
 }
 
+function ImportFigma({
+  executeAction,
+  signal,
+  appearance,
+  projectKey,
+  projectSourceId,
+  onBack,
+  onImported,
+}: StudioViewBase &
+  Readonly<{
+    projectKey?: string;
+    projectSourceId?: string;
+    onImported(artifactId: string, diagnostics: readonly unknown[]): void;
+  }>) {
+  const { phone } = useDesignAppearance(appearance);
+  const file = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  async function read(selected: File) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const source: JsonValue = selected.name.toLowerCase().endsWith('.fig')
+        ? { kind: 'fig-file', base64: encodeBase64(new Uint8Array(await selected.arrayBuffer())) }
+        : { kind: 'figma-rest-json', text: await selected.text() };
+      if (signal.aborted) return;
+      const result = await executeAction(
+        DESIGN_ACTION_IDS.importFigma,
+        {
+          source,
+          ...(projectKey ? { projectKey } : {}),
+          ...(projectSourceId ? { projectSourceId } : {}),
+        },
+        { signal },
+      );
+      if (signal.aborted) return;
+      if (isPluginActionApprovalRequestCreated(result)) {
+        throw new Error('Approve the request to finish importing from Figma.');
+      }
+      if (!isRecord(result) || typeof result.artifactId !== 'string' || !Array.isArray(result.diagnostics)) {
+        throw new Error('The imported Design work could not be opened.');
+      }
+      onImported(result.artifactId, result.diagnostics);
+    } catch (reason) {
+      if (!signal.aborted) {
+        setError(errorMessage(reason, 'The Figma file could not be imported.'));
+      }
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <Shell phone={phone}>
+      <div className="dss-col">
+        <button type="button" className="dce-btn ghost" onClick={onBack}>
+          Back to Design
+        </button>
+        <h1>Import from Figma</h1>
+        <p>
+          Choose a Figma export (.fig or Figma REST JSON) to import frames into a new Design work.
+        </p>
+        <input
+          ref={file}
+          type="file"
+          aria-label="Import Figma"
+          accept=".fig,.json"
+          hidden
+          onChange={(event) => {
+            const selected = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (selected) void read(selected);
+          }}
+        />
+        <button
+          type="button"
+          className="dce-btn primary"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={() => file.current?.click()}
+        >
+          {busy ? 'Importing…' : 'Choose Figma file'}
+        </button>
+        {error ? <p role="alert">{error}</p> : null}
+      </div>
+    </Shell>
+  );
+}
+
+function ImportAssets({
+  executeAction,
+  signal,
+  appearance,
+  serverId,
+  projectKey,
+  projectSourceId,
+  onBack,
+  onImported,
+}: StudioViewBase &
+  Readonly<{
+    serverId: string;
+    projectKey?: string;
+    projectSourceId?: string;
+    onImported(artifactId: string): void;
+  }>) {
+  const { phone } = useDesignAppearance(appearance);
+  const file = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  async function read(selectedFiles: readonly File[]) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      for (const item of selectedFiles) {
+        if (!DESIGN_IMAGE_MIME_TYPES.some((type) => type === item.type)) {
+          throw new Error('Choose PNG, JPEG, WebP, GIF, or SVG images.');
+        }
+      }
+      const title = selectedFiles.length === 1
+        ? selectedFiles[0]!.name.replace(/\.[^.]+$/u, '') || 'Imported assets'
+        : 'Imported assets';
+      const created = await executeAction(
+        DESIGN_ACTION_IDS.create,
+        {
+          title,
+          ...(projectKey ? { projectKey } : {}),
+          ...(projectSourceId ? { projectSourceId } : {}),
+        },
+        { signal },
+      );
+      if (signal.aborted) return;
+      if (isPluginActionApprovalRequestCreated(created)) {
+        throw new Error('Approve the request to finish creating your design.');
+      }
+      if (!isRecord(created) || typeof created.artifactId !== 'string') {
+        throw new Error('Design work could not be created.');
+      }
+      const parsedRevision = ArtifactRevisionV1Schema.safeParse(created.revision);
+      let expectedRevision = parsedRevision.success ? parsedRevision.data : { headerVersion: 1, bodyVersion: 1 };
+      for (const item of selectedFiles) {
+        const bytes = new Uint8Array(await item.arrayBuffer());
+        if (signal.aborted) return;
+        const added = await executeAction(
+          DESIGN_ACTION_IDS.assetsAdd,
+          {
+            ref: { serverId, artifactId: created.artifactId },
+            expectedRevision,
+            mime: item.type,
+            data: encodeBase64(bytes),
+            ...(item.type === 'image/svg+xml' ? { svgMode: 'keep-original' } : {}),
+          },
+          { signal },
+        );
+        if (signal.aborted) return;
+        if (isPluginActionApprovalRequestCreated(added)) {
+          throw new Error('Approve the request to finish importing assets.');
+        }
+        const nextRevision = isRecord(added) ? ArtifactRevisionV1Schema.safeParse(added.revision) : { success: false as const };
+        if (nextRevision.success) expectedRevision = nextRevision.data;
+      }
+      onImported(created.artifactId);
+    } catch (reason) {
+      if (!signal.aborted) {
+        setError(errorMessage(reason, 'The assets could not be imported.'));
+      }
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+  return (
+    <Shell phone={phone}>
+      <div className="dss-col">
+        <button type="button" className="dce-btn ghost" onClick={onBack}>
+          Back to Design
+        </button>
+        <h1>Import assets</h1>
+        <p>
+          Choose PNG, JPEG, WebP, GIF, or SVG assets to start a new Design work with them.
+        </p>
+        <input
+          ref={file}
+          type="file"
+          aria-label="Import assets"
+          accept={DESIGN_IMAGE_MIME_TYPES.join(',')}
+          multiple
+          hidden
+          onChange={(event) => {
+            const selected = event.currentTarget.files ? [...event.currentTarget.files] : [];
+            event.currentTarget.value = '';
+            if (selected.length > 0) void read(selected);
+          }}
+        />
+        <button
+          type="button"
+          className="dce-btn primary"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={() => file.current?.click()}
+        >
+          {busy ? 'Importing…' : 'Choose images or SVGs'}
+        </button>
+        {error ? <p role="alert">{error}</p> : null}
+      </div>
+    </Shell>
+  );
+}
+
 function ProjectFlow({
   appearance,
   ...props
@@ -301,6 +509,21 @@ export type DesignStudioView =
       onSaved(artifactId: string): void;
     }>
   | Readonly<{
+      kind: 'import-figma';
+      projectKey?: string;
+      projectSourceId?: string;
+      onBack(): void;
+      onImported(artifactId: string, diagnostics: readonly unknown[]): void;
+    }>
+  | Readonly<{
+      kind: 'import-assets';
+      serverId: string;
+      projectKey?: string;
+      projectSourceId?: string;
+      onBack(): void;
+      onImported(artifactId: string): void;
+    }>
+  | Readonly<{
       kind: 'project';
       serverId: string;
       project: DesignStudioProject;
@@ -329,6 +552,10 @@ export function mountDesignStudioView(
       <SavedSystem {...props} {...view} />
     ) : view.kind === 'import' ? (
       <ImportDesign {...props} {...view} />
+    ) : view.kind === 'import-figma' ? (
+      <ImportFigma {...props} {...view} />
+    ) : view.kind === 'import-assets' ? (
+      <ImportAssets {...props} {...view} />
     ) : (
       <ProjectFlow {...props} {...view} />
     ),

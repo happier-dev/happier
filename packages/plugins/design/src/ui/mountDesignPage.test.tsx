@@ -483,3 +483,133 @@ it('H-R4-1 inserts a PNG through the own-Account Design image write, never a gue
     }), expect.anything());
     expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.anything(), expect.anything());
 });
+
+it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so rotated/revoked link history loads in Studio', async () => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
+        if (id === 'artifact.get') return { artifact };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
+        if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }] };
+        if (id === 'artifact.public_link.list') return { publicShares: [] };
+        if (id === 'discussion.list') {
+            return {
+                v: 1,
+                serverId: 'home',
+                nextCursor: null,
+                incomplete: false,
+                discussions: [
+                    {
+                        id: 'disc-revoked-1',
+                        ownerAccountId: 'owner',
+                        encryptionMode: 'plain',
+                        anchor: null,
+                        access: 'owner',
+                        keyReadiness: true,
+                        dataEncryptionKey: null,
+                        creationLocalId: null,
+                        title: 'Public review',
+                        latestMessage: {
+                            id: 'm1',
+                            localId: null,
+                            seq: 1,
+                            authorAccountId: null,
+                            accountActor: null,
+                            producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share-old' },
+                            content: { v: 1, parts: [{ t: 'text', text: 'Tighten hero spacing' }], publicReview: { name: 'Samira' } },
+                            createdAt: 1_700_000_000_000,
+                        },
+                        messageSeq: 1,
+                        lastReadSeq: 0,
+                        unreadCount: 1,
+                        unreadMentionCount: 0,
+                        recentAuthorAccountIds: [],
+                        archivedAt: null,
+                        capabilities: {
+                            postMessages: true,
+                            rename: true,
+                            archive: true,
+                            restore: false,
+                            askAgent: false,
+                            sendToSession: false,
+                            manageAccess: true,
+                            leave: false,
+                        },
+                    },
+                ],
+            };
+        }
+        if (id === 'discussion.read' && input.discussionId === 'disc-revoked-1') {
+            return {
+                v: 1,
+                serverId: 'home',
+                discussionId: 'disc-revoked-1',
+                messageSeq: 1,
+                hasMoreOlder: false,
+                incomplete: false,
+                messages: [
+                    {
+                        id: 'm1',
+                        discussionId: 'disc-revoked-1',
+                        localId: null,
+                        seq: 1,
+                        authorAccountId: null,
+                        accountActor: null,
+                        producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share-old' },
+                        mentionedAccountIds: [],
+                        messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'disc-revoked-1' }, messageId: 'm1' },
+                        content: { v: 1, parts: [{ t: 'text', text: 'Tighten hero spacing' }], publicReview: { name: 'Samira' } },
+                        createdAt: 1_700_000_000_000,
+                    },
+                ],
+            };
+        }
+        throw new Error(`unexpected action: ${id} (${JSON.stringify(input)})`);
+    });
+    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    const commentsTab = [...root.querySelectorAll<HTMLButtonElement>('button[role="tab"]')]
+        .find(btn => btn.textContent?.includes('Comments'));
+    expect(commentsTab).toBeTruthy();
+    await act(async () => { commentsTab!.click(); });
+    await vi.waitFor(() => {
+        expect(root.textContent).toContain('Previous link reviews');
+        expect(root.textContent).toContain('Tighten hero spacing');
+    });
+    expect(executeAction).toHaveBeenCalledWith('discussion.list', expect.objectContaining({ state: 'active' }), expect.anything());
+    expect(executeAction).toHaveBeenCalledWith('discussion.read', expect.objectContaining({ discussionId: 'disc-revoked-1' }), expect.anything());
+});
+
+it('routes figma and assets starters to their respective intake views instead of the DESIGN.md importer', async () => {
+    const executeAction = vi.fn(async (id: string) => {
+        if (id === DESIGN_ACTION_IDS.importFigma) return { artifactId: 'imported-figma-1', diagnostics: [] };
+        if (id === DESIGN_ACTION_IDS.create) return { artifactId: 'created-assets-1', revision: { headerVersion: 1, bodyVersion: 1 } };
+        if (id === DESIGN_ACTION_IDS.assetsAdd) return { artifactId: 'created-assets-1', revision: { headerVersion: 1, bodyVersion: 2 }, assetIds: ['asset-1'] };
+        throw new Error(`unexpected action: ${id}`);
+    });
+
+    const figmaFixture = studioFixture(1440);
+    await act(() => mountDesignPageFixture({
+        ...figmaFixture.context,
+        subPath: 'import',
+        launchInput: { starter: 'figma' },
+        hostApi: { executeAction, replacePageLocation: vi.fn(async (subPath: string) => ({ subPath })) },
+    }));
+    expect(figmaFixture.root.textContent).toContain('Import from Figma');
+    expect(figmaFixture.root.textContent).not.toContain('Import DESIGN.md');
+    const figmaFileInput = figmaFixture.root.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(figmaFileInput?.accept).toContain('.fig');
+    await act(async () => figmaFixture.lifetime.abort());
+    figmaFixture.root.remove();
+
+    const assetsFixture = studioFixture(1440);
+    await act(() => mountDesignPageFixture({
+        ...assetsFixture.context,
+        subPath: 'import',
+        launchInput: { starter: 'assets' },
+        hostApi: { executeAction, replacePageLocation: vi.fn(async (subPath: string) => ({ subPath })) },
+    }));
+    expect(assetsFixture.root.textContent).toContain('Import assets');
+    expect(assetsFixture.root.textContent).not.toContain('Import DESIGN.md');
+    const assetsFileInput = assetsFixture.root.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(assetsFileInput?.accept).toContain('image/png');
+});

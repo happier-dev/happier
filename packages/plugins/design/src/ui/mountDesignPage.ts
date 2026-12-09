@@ -4,7 +4,7 @@ import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
@@ -16,7 +16,7 @@ import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactRea
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
@@ -132,9 +132,32 @@ export async function mountDesignPage(context: RenderContext) {
         return sub;
     };
     const expressionHost = createDesignExpressionHost({ executeAction, binary, signal });
+    const fetchPublicReviewDiscussions: DesignEditorMountInput['fetchPublicReviewDiscussions'] = async (query, fetchOptions) => {
+        const listed = await executeAction(
+            'discussion.list',
+            {
+                state: 'active',
+                ...(query.after ? { cursor: query.after } : {}),
+                ...(query.limit !== undefined ? { limit: query.limit } : {}),
+            } as JsonValue,
+            fetchOptions,
+        );
+        if (fetchOptions.signal.aborted) return { discussions: [], next: null };
+        const parsed = DiscussionListResultV1Schema.safeParse(listed);
+        if (!parsed.success) return { discussions: [], next: null };
+        const discussions = parsed.data.discussions
+            .filter((discussion) => {
+                if (discussion.anchor !== null) return false;
+                if (discussion.latestMessage.producerV1?.kind === 'public_share_guest') return true;
+                const content = discussion.latestMessage.content;
+                return content !== null && content !== undefined && 'publicReview' in content && content.publicReview !== undefined;
+            })
+            .map((discussion) => ({ id: discussion.id }));
+        return { discussions, next: parsed.data.nextCursor ?? null };
+    };
     const baseEditor = {
         executeAction, watchDiscussion, watchOperation, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
-        expressionHost,
+        expressionHost, fetchPublicReviewDiscussions,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
         selfAccountId: accountId, onStatus: (message: string) => {
@@ -611,7 +634,27 @@ export async function mountDesignPage(context: RenderContext) {
     } else if (route?.kind === 'system') {
         showSavedSystem(route.artifactId);
     } else if (route?.kind === 'import') {
-        showStudioView({ kind: 'import', onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
+        const starter = readDesignStudioStarter(launchInput);
+        if (starter === 'figma') {
+            showStudioView({
+                kind: 'import-figma',
+                ...(studioProject?.projectKey ? { projectKey: studioProject.projectKey } : {}),
+                ...projectSource,
+                onBack: goHome,
+                onImported: (id, diagnostics) => { void open(id, { followLocation: true, diagnostics }).catch(unavailable); },
+            });
+        } else if (starter === 'assets') {
+            showStudioView({
+                kind: 'import-assets',
+                serverId,
+                ...(studioProject?.projectKey ? { projectKey: studioProject.projectKey } : {}),
+                ...projectSource,
+                onBack: goHome,
+                onImported: id => { void open(id, { followLocation: true }).catch(unavailable); },
+            });
+        } else {
+            showStudioView({ kind: 'import', onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
+        }
     } else if (route?.kind === 'project') {
         // A restored page has lost the Project facts the tab passed; the tab reopens the flow with them.
         if (!studioProject) showStatus('Open this from the Project’s Design tab.');

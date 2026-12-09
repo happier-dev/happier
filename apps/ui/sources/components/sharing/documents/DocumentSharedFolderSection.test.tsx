@@ -1,8 +1,15 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -158,6 +165,145 @@ describe('DocumentSharedFolderSection', () => {
       await screen.pressByTestIdAsync('document-shared-folder.undo');
       await vi.waitFor(() => expect(writes).toHaveLength(2));
       expect(writes[1]!.body).toEqual({ folderId: 'folder-1' });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('commits E2EE recipient key pairs using the canonical account key opener and surfaces key-preparation failures', async () => {
+    const ownerSecret = new Uint8Array(32).fill(9);
+    const ownerCredentials = {
+      token: 'unused-override',
+      secret: encodeBase64(ownerSecret, 'base64url'),
+    };
+    const ownerEncryption = await createEncryptionFromAuthCredentials(ownerCredentials);
+    const dataKey = new Uint8Array(32).fill(42);
+    const ownerEnvelope = encodeBase64(
+      await ownerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }),
+      'base64',
+    );
+    const bobKeys = nacl.box.keyPair();
+    const bobBinding = createSignedAccountContentBinding(bobKeys.publicKey);
+
+    let failKeyCommit = false;
+    const committed: ServedHomeRequest[] = [];
+    const folder2 = {
+      id: 'folder-2',
+      name: 'Shared Designs',
+      parentId: null,
+      projectKey: null,
+      ownerAccountId: accountId,
+      access: 'owner',
+    };
+    const folder3 = {
+      id: 'folder-3',
+      name: 'Restricted Designs',
+      parentId: null,
+      projectKey: null,
+      ownerAccountId: accountId,
+      access: 'owner',
+    };
+    let currentFolder: Record<string, unknown> | null = null;
+
+    served = await serveActionHomes({
+      homes: [{
+        key: 'home',
+        serverUrl: 'https://home.example.test',
+        accountId,
+        currentAccount: true,
+        accountMode: 'e2ee',
+        encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: ownerSecret }),
+        credentials: {
+          token: `eyJhbGciOiJub25lIn0.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.sig`,
+          secret: ownerCredentials.secret,
+        },
+      }],
+      route: (request) => {
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') {
+          return Response.json({ folder: currentFolder });
+        }
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+          return Response.json({ folders: [folder2, folder3] });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder/preview' && request.method === 'POST') {
+          return Response.json({ currentFolderId: currentFolder ? String(currentFolder.id) : null, accessLost: [] });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
+          const body = request.body as { folderId: string | null };
+          currentFolder = body.folderId === 'folder-2' ? folder2 : body.folderId === 'folder-3' ? folder3 : null;
+          return Response.json({
+            folder: currentFolder,
+            prepare: [{ artifactId: 'art-1', recipientAccountIds: ['acct-bob'] }],
+          });
+        }
+        if (request.path === '/v1/artifacts/art-1/access/recipients' && request.method === 'GET') {
+          return Response.json({
+            artifactId: 'art-1',
+            ownerAccountId: accountId,
+            encryptionMode: 'e2ee',
+            access: 'owner',
+            dataEncryptionKey: ownerEnvelope,
+            callerDataEncryptionKey: ownerEnvelope,
+            provenanceDataEncryptionKey: null,
+            recipients: [{
+              recipientAccountId: 'acct-bob',
+              contentKey: {
+                status: 'available',
+                accountSigningPublicKey: bobBinding.publicKey,
+                contentPublicKey: encodeBase64(bobBinding.contentPublicKey, 'base64'),
+                contentPublicKeySignature: encodeBase64(bobBinding.contentPublicKeySig, 'base64'),
+              },
+              contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(bobBinding.contentPublicKey),
+              encryptedDataKey: null,
+              recipientContentPublicKeyFingerprint: null,
+            }],
+          });
+        }
+        if (request.path === '/v1/artifacts/art-1/access/key-envelopes' && request.method === 'POST') {
+          if (failKeyCommit) return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+          committed.push(request);
+          return Response.json({ appliedRecipientAccountIds: ['acct-bob'], skippedRecipientAccountIds: [] });
+        }
+        return undefined;
+      },
+    });
+
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(
+      <DocumentSharedFolderSection scope={scope} artifactId="art-1" editable />,
+    );
+    try {
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('document-shared-folder.option.folder-2')).not.toBeNull(),
+      );
+
+      // Moving into folder-2 opens the E2EE artifact key and commits Bob's wrapped key pair.
+      await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
+      await vi.waitFor(() => expect(committed).toHaveLength(1));
+      const body = committed[0]!.body as {
+        artifactId: string;
+        recipientKeyEnvelopes: Array<{ recipientAccountId: string; encryptedDataKey: string }>;
+      };
+      expect(body.artifactId).toBe('art-1');
+      expect(body.recipientKeyEnvelopes.length).toBeGreaterThan(0);
+      expect(body.recipientKeyEnvelopes.map((r) => r.recipientAccountId)).toEqual(['acct-bob']);
+      expect(
+        openEncryptedDataKeyEnvelopeV1({
+          envelope: decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey, 'base64'),
+          recipientSecretKeyOrSeed: bobKeys.secretKey,
+        }),
+      ).toEqual(dataKey);
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('document-shared-folder.undo')).not.toBeNull(),
+      );
+      expect(screen.findByTestId('document-shared-folder.error')).toBeNull();
+
+      // When E2EE key preparation fails, surface the error instead of reporting silent success.
+      failKeyCommit = true;
+      await screen.pressByTestIdAsync('document-shared-folder.option.folder-3');
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull(),
+      );
     } finally {
       await screen.unmount();
     }

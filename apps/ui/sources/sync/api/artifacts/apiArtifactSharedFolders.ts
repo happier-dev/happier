@@ -27,7 +27,15 @@ import type { z } from 'zod/mini';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import {
+  resolveArtifactDataKey,
+  resolveArtifactProvenanceDataKey,
+  type ArtifactDataKeyCache,
+} from '@/sync/engine/artifacts/syncArtifacts';
+import {
+  captureActionAccountContext,
+  captureActionAccountTransport,
+} from '@/sync/ops/actions/actionAccountContext';
 
 export type ArtifactSharedFolderFailureCode =
   | ArtifactSharedFolderFailureV1['error']
@@ -113,15 +121,26 @@ export async function prepareSharedFolderArtifactKeys(
     return { preparedPairs: 0, skippedPlain: 0, failedArtifactIds: [] };
   }
 
-  const transport = await captureActionAccountTransport(scope, options.signal);
+  const accountContext = options.openDataKey
+    ? null
+    : await captureActionAccountContext(scope.serverId, options.signal, undefined, scope);
+  const transport = accountContext
+    ? null
+    : await captureActionAccountTransport(scope, options.signal);
+  const artifactDataKeys: ArtifactDataKeyCache = new Map();
   let preparedPairs = 0;
   let skippedPlain = 0;
   const failedArtifactIds: string[] = [];
   try {
-    const accessApi = createArtifactAccessApi(transport.credentials, {
-      request: transport.request,
+    const credentials = accountContext ? accountContext.credentials : transport!.credentials;
+    const request = accountContext ? accountContext.request : transport!.request;
+    const accessApi = createArtifactAccessApi(credentials, {
+      request,
       serverId: scope.serverId,
     });
+    const resolvedEncryption = accountContext
+      ? (await accountContext.resolveAccountEncryption(options.signal)).encryption
+      : null;
     for (const [artifactId, recipientSet] of byArtifact.entries()) {
       try {
         const census = await accessApi.readRecipients(artifactId, options.signal);
@@ -132,23 +151,37 @@ export async function prepareSharedFolderArtifactKeys(
         const callerEnvelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
         const dataKey = options.openDataKey
           ? await options.openDataKey(artifactId, callerEnvelope)
-          : null;
+          : await resolveArtifactDataKey({
+              artifact: { id: artifactId, dataEncryptionKey: callerEnvelope },
+              encryption: resolvedEncryption,
+              artifactDataKeys,
+              workClass: 'interactive',
+            });
         if (!dataKey) {
           failedArtifactIds.push(artifactId);
           continue;
         }
-        const provenanceDataKey =
-          census.provenanceDataEncryptionKey && options.openProvenanceDataKey
-            ? await options.openProvenanceDataKey(artifactId, census.provenanceDataEncryptionKey)
-            : undefined;
+        const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
+        const provenanceDataKey = provenanceEnvelope
+          ? options.openProvenanceDataKey
+            ? (await options.openProvenanceDataKey(artifactId, provenanceEnvelope)) ?? undefined
+            : accountContext
+              ? (await resolveArtifactProvenanceDataKey({
+                  artifact: { id: artifactId, provenanceDataEncryptionKey: provenanceEnvelope },
+                  encryption: resolvedEncryption,
+                  artifactDataKeys,
+                  workClass: 'interactive',
+                })) ?? undefined
+              : undefined
+          : undefined;
         const committed = await runArtifactRecipientKeyPreparationV1({
           artifactId,
           dataKey,
           openedDataEncryptionKey: callerEnvelope,
           recipientAccountIds: [...recipientSet],
           ...(provenanceDataKey !== undefined ? { provenanceDataKey } : {}),
-          ...(census.callerProvenanceDataEncryptionKey !== undefined
-            ? { openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey }
+          ...(provenanceEnvelope
+            ? { openedProvenanceDataEncryptionKey: provenanceEnvelope }
             : {}),
           randomBytes: getRandomBytes,
           readCensus: () => Promise.resolve(census),
@@ -161,7 +194,8 @@ export async function prepareSharedFolderArtifactKeys(
       }
     }
   } finally {
-    transport.dispose();
+    accountContext?.dispose();
+    transport?.dispose();
   }
   return { preparedPairs, skippedPlain, failedArtifactIds };
 }
