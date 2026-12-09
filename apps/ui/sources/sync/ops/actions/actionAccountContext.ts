@@ -926,7 +926,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const { artifact: _artifact, ...document } = content;
                 return document;
             },
-            readMany: async (artifactIds, options) => (await readArtifactContents(artifactIds, options)).map(result => {
+            readMany: async (artifactIds, options?) => (await readArtifactContents(artifactIds, options)).map(result => {
                 if (result.status === 'rejected') return result;
                 if (!result.value) return { status: 'fulfilled' as const, value: null };
                 const { artifact: _artifact, ...document } = result.value;
