@@ -8,7 +8,8 @@ import { readSessionPresentationControl, type SessionPresentationRecord,
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
-import { useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
@@ -36,6 +37,10 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import type { SessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+
+function selectMachineDisplayName(machine: Machine | null): string | null {
+    return getMachineDisplayName(machine);
+}
 
 export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAttentionGroupCard(props: Readonly<{
     session: SessionPresentationRecord;
@@ -74,9 +79,11 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
         sessionId: props.serverId ? null : session.id,
         metadata: ownerMetadata,
     });
-    const legacyMachine = useMachine(props.serverId ? '' : machineId);
-    const scopedMachine = useServerScopedMachine(props.serverId, props.serverId ? machineId : '');
-    const machine = props.serverId ? scopedMachine : legacyMachine;
+    const machineLabel = useServerScopedMachine(
+        props.serverId,
+        statusOnly ? '' : machineId,
+        selectMachineDisplayName,
+    );
     const transcriptInteraction = React.useMemo(() => {
         return deriveTranscriptInteractionFromSession({
             access: session.access,
@@ -161,7 +168,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 identityDisplay={props.identityDisplay}
                 connected={props.connected}
                 sessionTitle={readInboxSessionTitle(session, props.serverId)}
-                machineLabel={statusOnly ? null : getMachineDisplayName(machine)}
+                machineLabel={statusOnly ? null : machineLabel}
                 pathLabel={recordingVisible ? props.contextLine ?? null : null}
                 onOpenSession={props.onSelect ?? openSession}
                 selected={props.selected}

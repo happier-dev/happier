@@ -2,9 +2,9 @@ import type { ProjectSourceGrantV1, ProjectSourceOwnerV1 } from '@happier-dev/pr
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import type { TeamRole } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
-import { resolveTeamGroupMembershipsForAccountsInTx } from '@/app/teams/groups/effectiveGroupMembership';
+import { resolveTeamGroupMembershipContextsInTx } from '@/app/teams/groups/effectiveGroupMembership';
 
 export interface ProjectSourcePrincipalReadContext {
     readonly role: TeamRole;
@@ -36,17 +36,27 @@ export async function admitProjectSourcePrincipalSelectionInTx(tx: Tx,
 ): Promise<boolean> {
     const sourcePrincipals = [input.owner, ...input.audience.map(grant => grant.principal)];
     const teamIds = [...new Set(sourcePrincipals.flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
+    const sourceTeamPrincipalIds = new Set(sourcePrincipals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []));
     // A whole Team is selectable only where the Source itself names that Team.
     const requestedTeamIds = [...new Set(input.teamIds)];
-    if (requestedTeamIds.some(teamId => !sourcePrincipals.some(principal => principal.kind === 'team' && principal.teamId === teamId))) return false;
+    if (requestedTeamIds.some(teamId => !sourceTeamPrincipalIds.has(teamId))) return false;
     if (requestedTeamIds.length > 0 && await tx.team.count({ where: { id: { in: requestedTeamIds }, archivedAt: null } }) !== requestedTeamIds.length) return false;
+    const requestedTeamIdsByGroupId = new Map<string, Set<string>>();
+    for (const requested of input.groups) {
+        let teams = requestedTeamIdsByGroupId.get(requested.id);
+        if (!teams) { teams = new Set(); requestedTeamIdsByGroupId.set(requested.id, teams); }
+        teams.add(requested.teamId);
+    }
     const eligibleGroupIds = new Set<string>();
-    for (const ids of portableQueryChunks({ values: [...new Set(input.groups.map(group => group.id))], bindingsPerValue: 1, fixedBindings: 1 })) {
+    for (const ids of portableQueryChunks({ values: [...requestedTeamIdsByGroupId.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
         const groups = await tx.teamGroup.findMany({ where: { id: { in: [...ids] }, archivedAt: null,
             team: { archivedAt: null } }, select: { id: true, teamId: true } });
         for (const group of groups) {
+            const requestedTeams = requestedTeamIdsByGroupId.get(group.id);
             if (projectSourceAdmitsGroup(sourcePrincipals, group)
-                && input.groups.every(requested => requested.id !== group.id || requested.teamId === group.teamId)) eligibleGroupIds.add(group.id);
+                && (!requestedTeams || (requestedTeams.size === 1 && requestedTeams.has(group.teamId)))) {
+                eligibleGroupIds.add(group.id);
+            }
         }
     }
     if (input.groups.some(group => !eligibleGroupIds.has(group.id))) return false;
@@ -61,21 +71,39 @@ export async function admitProjectSourcePrincipalSelectionInTx(tx: Tx,
     const teamAccountIds = accountIds.filter(accountId => !directAccountIds.has(accountId));
     if (teamAccountIds.length === 0) return true;
     const contexts = new Map<string, Map<string, Omit<ProjectSourcePrincipalReadContext, 'groupIds'> & { groupIds: Set<string> }>>();
-    for (const teamId of teamIds) {
-        for (const ids of portableQueryChunks({ values: teamAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-            const memberships = await tx.teamMembership.findMany({ where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
-                teamId, accountId: { in: [...ids] } },
-                select: { accountId: true, role: true } });
+    const maxBatchedTeams = Math.max(1, Math.floor(portableQueryMaxChunkSize({ bindingsPerValue: 2, fixedBindings: 4 }) / 2));
+    for (let teamOffset = 0; teamOffset < teamIds.length; teamOffset += maxBatchedTeams) {
+        const teamChunk = teamIds.slice(teamOffset, teamOffset + maxBatchedTeams);
+        for (const ids of portableQueryChunks({ values: teamAccountIds, bindingsPerValue: 1, fixedBindings: 3 + teamChunk.length })) {
+            const memberships = await tx.teamMembership.findMany({
+                where: {
+                    ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
+                    teamId: { in: teamChunk },
+                    accountId: { in: [...ids] },
+                },
+                select: { teamId: true, accountId: true, role: true },
+            });
             for (const membership of memberships) {
                 let accountContexts = contexts.get(membership.accountId);
                 if (!accountContexts) { accountContexts = new Map(); contexts.set(membership.accountId, accountContexts); }
-                accountContexts.set(teamId, { role: membership.role, groupIds: new Set() });
+                accountContexts.set(membership.teamId, { role: membership.role, groupIds: new Set() });
             }
         }
-        const groups = await resolveTeamGroupMembershipsForAccountsInTx(tx, { teamId, accountIds: teamAccountIds });
-        for (const group of groups) {
-            if (!group.effective) continue;
-            contexts.get(group.accountId)?.get(teamId)?.groupIds.add(group.teamGroupId);
+    }
+    const groupTeamIds = [...new Set(sourcePrincipals.flatMap(principal => principal.kind === 'group' ? [principal.teamId] : []))];
+    for (let teamOffset = 0; teamOffset < groupTeamIds.length; teamOffset += maxBatchedTeams) {
+        const groupTeamChunk = groupTeamIds.slice(teamOffset, teamOffset + maxBatchedTeams);
+        for (const ids of portableQueryChunks({ values: teamAccountIds, bindingsPerValue: 1, fixedBindings: 3 + groupTeamChunk.length * 2 })) {
+            const groups = await resolveTeamGroupMembershipContextsInTx(tx, {
+                where: {
+                    teamMembership: { teamId: { in: groupTeamChunk }, accountId: { in: [...ids] } },
+                    group: { teamId: { in: groupTeamChunk } },
+                },
+            });
+            for (const group of groups) {
+                if (!group.effective) continue;
+                contexts.get(group.accountId)?.get(group.teamId)?.groupIds.add(group.teamGroupId);
+            }
         }
     }
     // This is structural eligibility of references. At dispatch the real actor's

@@ -4,6 +4,7 @@ import { useQuickOpenFilesLauncher } from '@/components/workspaces/files/useQuic
 import * as React from 'react';
 import { Platform, View, type ScrollViewProps } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 
 import { RepositoryTreeToolbar } from '@/components/workspaces/files/repositoryTree/RepositoryTreeToolbar';
 import { RepositoryTreeCreateMenu, type RepositoryTreeCreateMenuItemId } from '@/components/workspaces/files/repositoryTree/RepositoryTreeCreateMenu';
@@ -33,7 +34,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
 import { CheckoutReachabilityLine, CheckoutReachabilityScope, describeCheckoutUnreachable, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
-import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import type { Machine, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { useWorkspaceFileTransfers, type WorkspaceUploadEntry } from '@/hooks/workspaces/transfers/useWorkspaceFileTransfers';
 import { RepositoryTreeDropOverlay } from '@/components/workspaces/files/repositoryTree/RepositoryTreeDropOverlay';
@@ -186,7 +187,32 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         view: storedView, setView, showGallery, galleryPath,
         searchQuery: uncontrolledSearchQuery, setSearchQuery: setUncontrolledSearchQuery } = useRepositoryTreeBrowserState(tryBuildWorkspaceCacheKey(workspaceScope) ?? '');
     // Changed-only and file-query modes belong to the tree; a Code page always lists its folder.
-    const machine = useServerScopedMachine(workspaceScope.serverId, workspaceScope.machineId);
+    // Narrow transfer capability + display-name projection so 20s activeAt heartbeats never re-render the tree.
+    const machineFacts = useServerScopedMachine(
+        workspaceScope.serverId,
+        workspaceScope.machineId,
+        useShallow((machine: Machine | null) => {
+            const runnerFiniteTransferRpcDeclared = machine?.kind === 'ephemeral_session_runner' && isMachineFiniteTransferRpcDeclared({
+                capabilities: machine.operationProtocolCapabilities,
+                revision: machine.operationProtocolCapabilitiesRevision,
+                active: machine.active,
+                revokedAt: machine.revokedAt,
+            });
+            return {
+                operationProtocolCapabilities: machine?.operationProtocolCapabilities,
+                operationProtocolCapabilitiesRevision: machine?.operationProtocolCapabilitiesRevision,
+                active: machine?.active,
+                revokedAt: machine?.revokedAt,
+                finiteTransferApplicationSupported: machine?.kind === 'ephemeral_session_runner'
+                    ? runnerFiniteTransferRpcDeclared
+                    : isMachineDaemonFiniteTransferApplicationSupported(machine?.daemonState),
+                irohApplicationSupported: machine?.kind === 'ephemeral_session_runner'
+                    ? runnerFiniteTransferRpcDeclared
+                    : isMachineDaemonIrohTransferApplicationSupported(machine?.daemonState),
+                displayedName: readDisplayedMachineName(machine),
+            };
+        }),
+    );
     const presence = useMachinePresenceSummary(workspaceScope.serverId, workspaceScope.machineId);
     const machineRpcTargetAvailable = props.effectsEnabled !== false && presence.reachability === 'reachable';
     // Said once: here, unless the page above already says its checkout's machine isn't answering.
@@ -220,27 +246,18 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             void probeIrohMachineTransferLifecycleAvailability();
         }
     }, [homeApplicationCarrierEligibility]);
-    const runnerFiniteTransferRpcDeclared = machine?.kind === 'ephemeral_session_runner' && isMachineFiniteTransferRpcDeclared({
-        capabilities: machine?.operationProtocolCapabilities,
-        revision: machine?.operationProtocolCapabilitiesRevision,
-        active: machine?.active,
-        revokedAt: machine?.revokedAt,
-    });
     const transferPreselection = resolveMachineCarrierPreselection({
         applicationCarrierEligibility: homeApplicationCarrierEligibility,
         serverFeatures: serverSnapshot.status === 'ready' ? serverSnapshot.features : null,
         targetEndpoint: readCurrentMachineIrohEndpoint({
-            capabilities: machine?.operationProtocolCapabilities,
-            revision: machine?.operationProtocolCapabilitiesRevision,
-            active: machine?.active,
-            revokedAt: machine?.revokedAt,
+            capabilities: machineFacts.operationProtocolCapabilities,
+            revision: machineFacts.operationProtocolCapabilitiesRevision,
+            active: machineFacts.active,
+            revokedAt: machineFacts.revokedAt,
         }),
         host: resolveMachineCarrierHostEligibility({ browserIroh: resolveBrowserIrohHostDecision(), nativeLifecycleAvailable: nativeMachineCarrierAvailable }),
-        finiteTransferApplicationSupported: machine?.kind === 'ephemeral_session_runner'
-            ? runnerFiniteTransferRpcDeclared
-            : isMachineDaemonFiniteTransferApplicationSupported(machine?.daemonState),
-        irohApplicationSupported: machine?.kind === 'ephemeral_session_runner'
-            ? runnerFiniteTransferRpcDeclared : isMachineDaemonIrohTransferApplicationSupported(machine?.daemonState),
+        finiteTransferApplicationSupported: machineFacts.finiteTransferApplicationSupported,
+        irohApplicationSupported: machineFacts.irohApplicationSupported,
     });
     const transferActionsAvailable = !workspaceScope.workspace && props.transferEffectsEnabled !== false && machineRpcTargetAvailable && transferPreselection.kind !== 'unavailable';
 
@@ -735,7 +752,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     // An attached workspace's files live in the workspace, so states name it rather than its controller (remote workspaces F7).
     const managedWorkspaceName = useManagedMachineName(workspaceScope.workspace ? workspaceScope.serverId : null,
         workspaceScope.workspace?.managedId ?? null);
-    const machineName = props.machineName ?? (workspaceScope.workspace ? managedWorkspaceName : readDisplayedMachineName(machine));
+    const machineName = props.machineName ?? (workspaceScope.workspace ? managedWorkspaceName : machineFacts.displayedName);
     const createMenuSelectRef = React.useRef(onSelectCreateMenuItem);
     createMenuSelectRef.current = onSelectCreateMenuItem;
     const selectCreateMenuItem = React.useCallback((itemId: RepositoryTreeCreateMenuItemId) => createMenuSelectRef.current(itemId), []);

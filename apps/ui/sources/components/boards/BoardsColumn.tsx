@@ -105,10 +105,14 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
 }>) {
     const pathname = usePathname();
     const bodies = useWorkBoards().boards;
+    const bodiesById = React.useMemo(() => new Map(bodies.map((board) => [board.id, board] as const)), [bodies]);
     const boards = useWorkBoardSummaries();
     const [query, setQuery] = React.useState('');
     const needle = query.trim().toLowerCase();
-    const matchingBoards = needle ? boards.filter(board => board.name.toLowerCase().includes(needle)) : boards;
+    const matchingBoards = React.useMemo(
+        () => (needle ? boards.filter((board) => board.name.toLowerCase().includes(needle)) : boards),
+        [boards, needle],
+    );
     const createBoard = useCreateBoard();
     // Beside a page, /boards shows the first board, so its row is selected; as the page itself (a phone main
     // screen) nothing is open yet, so nothing is selected.
@@ -117,6 +121,10 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
     // the open board says its own.
     const failure = resolveCollectionSaveFailure(useWorkBoardSaveState(), openId);
     const create = React.useMemo(() => ({ label: t('boards.newBoard'), testID: 'boards-column:new', onPress: createBoard }), [createBoard]);
+    const search = React.useMemo(
+        () => ({ value: query, onChangeText: setQuery, placeholder: t('common.search'), testID: 'boards-column:search', collapsible: true as const }),
+        [query],
+    );
     const empty = useWorkBoardReadState().status === 'ready' && boards.length === 0;
     return (
         <View testID="boards-column" style={styles.column}>
@@ -131,14 +139,14 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
                 phonePage={props.surface === 'page' ? BOARDS_PHONE_PAGE : null}
                 title={t('boards.title')}
                 create={create}
-                search={{ value: query, onChangeText: setQuery, placeholder: t('common.search'), testID: 'boards-column:search', collapsible: true }}
+                search={search}
             >
                 <BoardReadState place="column" size="line" retained={boards.length > 0} />
                 {/* The board rows share Inbox membership without mounting its detail rows. */}
                 <BoardsInboxBoundary boards={matchingBoards}>
                     {matchingBoards.length > 0 ? <CollectionRows>
                         {matchingBoards.map((summary) => <BoardRow key={summary.id} summary={summary}
-                            board={bodies.find(board => board.id === summary.id) ?? null} selected={openId === summary.id} />)}
+                            board={bodiesById.get(summary.id) ?? null} selected={openId === summary.id} />)}
                     </CollectionRows> : null}
                 </BoardsInboxBoundary>
                 {/* Beside the page, the page says it (BoardsIndex); as the page itself, the column does. */}

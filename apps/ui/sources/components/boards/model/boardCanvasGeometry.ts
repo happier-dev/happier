@@ -45,28 +45,53 @@ export function resolveBoardCardDrop(input: Readonly<{
     const point = clampToCanvas(snapping ? { x: snapValue(x), y: snapValue(y) } : { x, y });
     const member = input.footprint;
     if (!member) return point;
-    const occupied = (input.occupied ?? []).filter(other => other.key !== member.key);
-    const free = (candidate: BoardCanvasPoint) => !occupied.some(other => intersects(member, candidate, other));
-    if (free(point)) return point;
+    const { gapPx, gridStepPx: step } = BOARD_CANVAS_METRICS;
+    const obstacles: Readonly<{ x: number; y: number; rightEdge: number; bottomEdge: number }>[] = [];
+    for (const other of input.occupied ?? []) {
+        if (other.key === member.key) continue;
+        obstacles.push({
+            x: other.x,
+            y: other.y,
+            rightEdge: other.x + other.width + gapPx,
+            bottomEdge: other.y + other.height + gapPx,
+        });
+    }
+    const pointRight = point.x + member.width + gapPx;
+    const pointBottom = point.y + member.height + gapPx;
+    if (!obstacles.some(other => point.x < other.rightEdge && other.x < pointRight
+        && point.y < other.bottomEdge && other.y < pointBottom)) return point;
     // A nearest point outside a union of forbidden rectangles lies on their edges (or the
     // requested axis). Testing their intersections also finds diagonal openings between cards.
     const xs = new Set([point.x, 0]), ys = new Set([point.y, 0]);
-    const step = BOARD_CANVAS_METRICS.gridStepPx;
-    for (const other of occupied) {
-        const left = other.x - member.width - BOARD_CANVAS_METRICS.gapPx;
-        const right = other.x + other.width + BOARD_CANVAS_METRICS.gapPx;
-        const top = other.y - member.height - BOARD_CANVAS_METRICS.gapPx;
-        const bottom = other.y + other.height + BOARD_CANVAS_METRICS.gapPx;
+    for (const other of obstacles) {
+        const left = other.x - member.width - gapPx;
+        const top = other.y - member.height - gapPx;
         xs.add(Math.max(0, snapping ? Math.floor(left / step) * step : Math.floor(left)));
-        xs.add(snapping ? ceilToBoardCanvasGrid(right) : Math.ceil(right));
+        xs.add(snapping ? ceilToBoardCanvasGrid(other.rightEdge) : Math.ceil(other.rightEdge));
         ys.add(Math.max(0, snapping ? Math.floor(top / step) * step : Math.floor(top)));
-        ys.add(snapping ? ceilToBoardCanvasGrid(bottom) : Math.ceil(bottom));
+        ys.add(snapping ? ceilToBoardCanvasGrid(other.bottomEdge) : Math.ceil(other.bottomEdge));
     }
+    const sortedXs = [...xs].sort((a, b) => Math.abs(a - point.x) - Math.abs(b - point.x));
+    const sortedYs = [...ys].sort((a, b) => Math.abs(a - point.y) - Math.abs(b - point.y));
     let best = point, distance = Infinity;
-    for (const x of xs) for (const y of ys) {
-        const candidateDistance = (x - point.x) ** 2 + (y - point.y) ** 2;
-        if (candidateDistance >= distance || !free({ x, y })) continue;
-        best = { x, y }; distance = candidateDistance;
+    for (const x of sortedXs) {
+        const dx2 = (x - point.x) ** 2;
+        if (dx2 >= distance) break;
+        const memberRight = x + member.width + gapPx;
+        const xOverlaps = obstacles.filter(other => x < other.rightEdge && other.x < memberRight);
+        for (const y of sortedYs) {
+            const candidateDistance = dx2 + (y - point.y) ** 2;
+            if (candidateDistance >= distance) break;
+            const memberBottom = y + member.height + gapPx;
+            let blocked = false;
+            for (const other of xOverlaps) {
+                if (y < other.bottomEdge && other.y < memberBottom) { blocked = true; break; }
+            }
+            if (blocked) continue;
+            best = { x, y };
+            distance = candidateDistance;
+            break;
+        }
     }
     return best;
 }
@@ -120,12 +145,64 @@ export function resolveBoardCanvasPositions(input: Readonly<{
     const { cardWidthPx, gapPx } = BOARD_CANVAS_METRICS;
     const stride = cardWidthPx + gapPx;
     const right = (input.columnCount - 1) * stride + cardWidthPx;
+    type PlacedRect = Readonly<{ key: string; x: number; y: number; width: number; height: number; rightEdge: number; bottomEdge: number }>;
     const occupied: (BoardCanvasFootprint & BoardCanvasPoint)[] = [];
+    // Per-column y-sorted obstacle buckets + dense-prefix skyline eliminate O(N^3) auto-flow scans.
+    const columnObstacles: PlacedRect[][] = Array.from({ length: input.columnCount }, () => []);
+    const columnDenseIdx = new Array<number>(input.columnCount).fill(0);
+    const columnDenseY = new Array<number>(input.columnCount).fill(0);
     const next = new Map<string, BoardCanvasPoint>();
+
+    const advanceColumnDense = (col: number) => {
+        const list = columnObstacles[col]!;
+        const colX = col * stride;
+        let denseY = columnDenseY[col]!;
+        let idx = columnDenseIdx[col]!;
+        for (let i = idx; i < list.length; i += 1) {
+            const obs = list[i]!;
+            if (obs.y > denseY) break;
+            if (obs.x <= colX && obs.rightEdge > colX && obs.bottomEdge > denseY) {
+                denseY = ceilToBoardCanvasGrid(obs.bottomEdge);
+            }
+        }
+        while (idx < list.length && list[idx]!.bottomEdge <= denseY) idx += 1;
+        columnDenseY[col] = denseY;
+        columnDenseIdx[col] = idx;
+    };
+
+    const insertIntoColumn = (col: number, rect: PlacedRect) => {
+        const list = columnObstacles[col]!;
+        let pos = list.length;
+        while (pos > 0 && list[pos - 1]!.y > rect.y) pos -= 1;
+        list.splice(pos, 0, rect);
+        if (pos < columnDenseIdx[col]!) columnDenseIdx[col] = pos;
+        advanceColumnDense(col);
+    };
+
     const place = (member: BoardCanvasFootprint, point: BoardCanvasPoint) => {
+        const width = member.width;
+        const height = member.height;
         const previous = input.previous.get(member.key);
         next.set(member.key, previous?.x === point.x && previous.y === point.y ? previous : point);
-        occupied.push({ ...member, ...point });
+        const placed = { key: member.key, width, height, x: point.x, y: point.y };
+        occupied.push(placed);
+        const rect: PlacedRect = {
+            key: member.key,
+            x: point.x,
+            y: point.y,
+            width,
+            height,
+            rightEdge: point.x + width + gapPx,
+            bottomEdge: point.y + height + gapPx,
+        };
+        const firstCol = Math.max(0, Math.floor((rect.x - cardWidthPx - gapPx) / stride));
+        const lastCol = Math.min(input.columnCount - 1, Math.floor(rect.rightEdge / stride));
+        for (let col = firstCol; col <= lastCol; col += 1) {
+            const colX = col * stride;
+            if (colX < rect.rightEdge && rect.x < colX + cardWidthPx + gapPx) {
+                insertIntoColumn(col, rect);
+            }
+        }
     };
     // Reserve every hand-placed rectangle before considering any auto card, regardless of Board order.
     // Stored positions can collide (a card that was not visible when its neighbour was set down); the
@@ -142,21 +219,59 @@ export function resolveBoardCanvasPositions(input: Readonly<{
         place(member, resolveBoardCardDrop({ origin: input.positionsByItemRef[member.key]!, translation: { x: 0, y: 0 },
             snap: input.snap, footprint: member, occupied }));
     }
+    const resolveColumnFreeY = (col: number, x: number, width: number, height: number): number => {
+        const memberRight = x + width + gapPx;
+        if (width <= cardWidthPx) {
+            let y = columnDenseY[col]!;
+            const list = columnObstacles[col]!;
+            for (let i = columnDenseIdx[col]!; i < list.length; i += 1) {
+                const other = list[i]!;
+                if (other.y >= y + height + gapPx) break;
+                if (x < other.rightEdge && other.x < memberRight && other.bottomEdge > y) {
+                    y = ceilToBoardCanvasGrid(other.bottomEdge);
+                }
+            }
+            return y;
+        }
+        // Multi-column span (e.g. 2-column widget): scan every covered column's y-sorted bucket.
+        const endCol = Math.min(input.columnCount - 1, Math.ceil((x + width + gapPx) / stride) - 1);
+        let y = 0;
+        for (let c = col; c <= endCol; c += 1) {
+            if (columnDenseY[c]! > y) y = columnDenseY[c]!;
+        }
+        const cursors = new Array<number>(endCol - col + 1);
+        for (let c = col; c <= endCol; c += 1) cursors[c - col] = columnDenseIdx[c]!;
+        for (;;) {
+            let bestY = Infinity;
+            let bestIdx = -1;
+            for (let offset = 0; offset < cursors.length; offset += 1) {
+                const list = columnObstacles[col + offset]!;
+                const cur = cursors[offset]!;
+                if (cur < list.length && list[cur]!.y < bestY) {
+                    bestY = list[cur]!.y;
+                    bestIdx = offset;
+                }
+            }
+            if (bestIdx === -1 || bestY >= y + height + gapPx) break;
+            const other = columnObstacles[col + bestIdx]![cursors[bestIdx]!]!;
+            cursors[bestIdx]! += 1;
+            if (x < other.rightEdge && other.x < memberRight && other.bottomEdge > y) {
+                y = ceilToBoardCanvasGrid(other.bottomEdge);
+            }
+        }
+        return y;
+    };
     // Auto flow is a projection of the current members, not saved layout. Recompute in Board
     // order so filtering closes vacated slots; identical inputs still reuse each point and map.
     for (const member of input.members) {
         if (input.positionsByItemRef[member.key]) continue;
+        const width = member.width;
+        const height = member.height;
         let best: BoardCanvasPoint | null = null;
         for (let column = 0; column < input.columnCount; column += 1) {
             const x = column * stride;
-            if (column > 0 && x + member.width > right) break;
-            let y = 0;
-            for (;;) {
-                const hits = occupied.filter(other => intersects(member, { x, y }, other));
-                if (!hits.length) break;
-                y = Math.max(...hits.map(other => other.y + other.height + gapPx));
-                y = ceilToBoardCanvasGrid(y);
-            }
+            if (column > 0 && x + width > right) break;
+            const y = resolveColumnFreeY(column, x, width, height);
             if (!best || y < best.y) best = { x, y };
         }
         place(member, best!);

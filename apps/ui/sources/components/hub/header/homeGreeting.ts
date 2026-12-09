@@ -18,11 +18,16 @@ export function resolveHomeGreeting(input: Readonly<{ hour: number; name: string
         : part === 'afternoon' ? t('homeIndex.greetingAfternoon', { name }) : t('homeIndex.greetingEvening', { name });
 }
 
+const HOME_GREETING_PROFILE_KEYS = ['name', 'username'] as const;
+
+function selectHomeGreetingName(profile: ReturnType<typeof useProfile>): string | null {
+    return formatAccountDisplayName(profile)?.split(/\s+/)[0] || null;
+}
+
 /** Home's hero line: "Good afternoon, Leeroy". The hour is read when Home mounts. */
 export function useHomeGreeting(): string {
-    const profile = useProfile();
     // A greeting uses the first word of the canonical account label.
-    const name = formatAccountDisplayName(profile)?.split(/\s+/)[0] || null;
+    const name = useProfile(selectHomeGreetingName, HOME_GREETING_PROFILE_KEYS);
     const [hour] = React.useState(() => new Date().getHours());
     return resolveHomeGreeting({ hour, name });
 }

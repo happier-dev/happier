@@ -36,6 +36,7 @@ type WidgetEdit =
     | Readonly<{ kind: 'widget_remove' }>;
 
 const NO_CONTEXT = Object.freeze({});
+const EMPTY_COMPACT_ACTION_IDS: readonly string[] = Object.freeze([]);
 /** Every action sits in the overflow: the header shows one quiet "⋯". */
 const ALWAYS_OVERFLOW = Number.POSITIVE_INFINITY;
 
@@ -108,12 +109,19 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const surfaceDefault = useWidgetFrameSurfaceDefault('board');
     const frameStyle = placement.frameStyle ?? surfaceDefault;
 
-    const choices = resolveWidgetSizeChoicesV1('workBoard', candidate?.sizeDeclaration);
-    const sizeControl: WidgetSizeControl | undefined = candidate && choices.defaultSize ? {
-        surface: 'workBoard', sizes: choices.sizes,
-        size,
-        onSet: size => { void edit({ kind: 'widget_size', size }); },
-    } : undefined;
+    const choices = React.useMemo(
+        () => resolveWidgetSizeChoicesV1('workBoard', candidate?.sizeDeclaration),
+        [candidate?.sizeDeclaration],
+    );
+    const sizeControl: WidgetSizeControl | undefined = React.useMemo(
+        () => (candidate && choices.defaultSize ? {
+            surface: 'workBoard',
+            sizes: choices.sizes,
+            size,
+            onSet: (nextSize: WidgetSizeV1) => { void edit({ kind: 'widget_size', size: nextSize }); },
+        } : undefined),
+        [candidate, choices.defaultSize, choices.sizes, edit, size],
+    );
     const actions = React.useMemo((): ItemAction[] => {
         return orderWidgetMenu({
             instance: buildWidgetInstanceActions({ editInputs: inputs.editInputs, onRename: rename.begin,
@@ -142,9 +150,15 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         const height = event.nativeEvent.layout.height;
         setBodyHeight((current) => (current === height ? current : height));
     }, []);
+    const activeWithScope = props.active && scope !== null;
+    const deferredBodyHeight = activeWithScope ? 0 : bodyHeight;
+    const recordRevision = React.useMemo(
+        () => (activeWithScope ? stableJsonStringify({ instance, context: props.boardContext }) : ''),
+        [activeWithScope, instance, props.boardContext],
+    );
     const body = React.useMemo(() => ({
         kind: 'content' as const,
-        children: props.active && scope ? (
+        children: activeWithScope && scope ? (
             <View onLayout={onBodyLayout}><WidgetSurface
                 scope={scope}
                 admittedViewer={admittedViewer}
@@ -153,7 +167,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 descriptor={candidate}
                 providedContext={NO_CONTEXT}
                 groupBindings={props.boardContext}
-                recordRevision={stableJsonStringify({ instance, context: props.boardContext })}
+                recordRevision={recordRevision}
                 presentation="content"
                 size={size}
                 appRuntime={appRuntime}
@@ -161,8 +175,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 {...(inputs.onRepairInputs ? { onRepairInputs: inputs.onRepairInputs } : {})}
                 testID={`${props.testID}.widget`}
             /></View>
-        ) : <View testID={`${props.testID}.deferred`} style={{ minHeight: bodyHeight }} />,
-    }), [admittedViewer, othersCanWrite, appRuntime, bodyHeight, candidate, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.active, props.testID, scope, size, props.boardContext]);
+        ) : <View testID={`${props.testID}.deferred`} style={{ minHeight: deferredBodyHeight }} />,
+    }), [activeWithScope, admittedViewer, othersCanWrite, appRuntime, candidate, deferredBodyHeight, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.testID, recordRevision, scope, size, props.boardContext]);
 
     return (
         <>
@@ -180,7 +194,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                         <ItemRowActions
                             title={title}
                             compactThreshold={ALWAYS_OVERFLOW}
-                            compactActionIds={[]}
+                            compactActionIds={EMPTY_COMPACT_ACTION_IDS}
                             overflowTriggerTestID={`${props.testID}.menu`}
                             overflowTriggerAccessibilityLabel={t('boards.widgets.menuA11y', { widget: title })}
                             onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}

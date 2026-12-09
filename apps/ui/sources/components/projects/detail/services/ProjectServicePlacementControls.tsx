@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useShallow } from 'zustand/react/shallow';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ProjectSetupReviewV1 } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { createProjectManifestActionClient } from '@/components/projects/projectSetup/projectManifestActionClient';
 import { ProjectSetupReviewFacts } from '@/components/projects/projectSetup/ProjectSetupReview';
@@ -52,6 +54,14 @@ import { isProjectServiceTargetFromSource, type ProjectServiceSource } from './p
 
 /** The SOURCE checkout a declared service belongs to: its Home, accepted ref and own Machine. */
 export type { ProjectServiceSource } from './projectServiceSource';
+
+const selectMachineDisplayName = (machine: Machine | null): string | null =>
+  machine ? getMachineDisplayName(machine) : null;
+
+const selectPendingMachineFacts = (machine: Machine | null): Readonly<{ name: string | null; sharedRunAs: string | null }> => ({
+  name: machine ? getMachineDisplayName(machine) : null,
+  sharedRunAs: machine?.isShared ? machine.metadata?.username ?? null : null,
+});
 
 type ReadyPlacement = Extract<
   ProjectServicePlacementGetResultV1,
@@ -364,15 +374,23 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const runsOn = placement.displayPlacement?.placement.runsOn ?? null;
   const portable = props.declaration?.portable === true;
   const label = useWorkerDestinationLabel(props.source.serverId, runsOn, props.source.machineId);
-  const sourceMachine = useServerScopedMachine(props.source.serverId, props.source.machineId);
-  const sourceName = (sourceMachine ? getMachineDisplayName(sourceMachine) : null) ?? t('projectWorkers.primary');
-  const actualMachine = useServerScopedMachine(props.source.serverId, displayedActual?.machineId ?? '');
-  const unavailableMachine = useServerScopedMachine(props.source.serverId, observed?.status === 'unavailable' ? observed.machineId ?? '' : '');
+  const sourceMachineName = useServerScopedMachine(props.source.serverId, props.source.machineId, selectMachineDisplayName);
+  const sourceName = sourceMachineName ?? t('projectWorkers.primary');
+  const actualMachineName = useServerScopedMachine(props.source.serverId, displayedActual?.machineId ?? '', selectMachineDisplayName);
+  const unavailableMachineName = useServerScopedMachine(
+    props.source.serverId,
+    observed?.status === 'unavailable' ? observed.machineId ?? '' : '',
+    selectMachineDisplayName,
+  );
   const pendingDestination = move && move.phase !== 'refused' ? move.destination : null;
   const pendingLabel = useWorkerDestinationLabel(props.source.serverId, pendingDestination, props.source.machineId);
   const pendingMachineId = move && move.phase !== 'refused' && move.phase !== 'operation' && move.phase !== 'resolving'
     ? move.selectedMachineId : null;
-  const pendingMachine = useServerScopedMachine(props.source.serverId, pendingMachineId ?? '');
+  const pendingMachineFacts = useServerScopedMachine(
+    props.source.serverId,
+    pendingMachineId ?? '',
+    useShallow(selectPendingMachineFacts),
+  );
 
   const operation = observation.operation;
   const operationError = operation?.snapshot.error;
@@ -406,7 +424,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const disabled = !ready || placement.busy || moving || !custodyKnown || !portable || moveBlockedReason !== null;
   const notice = noticeText(placement.notice);
   const toName = pendingMachineId
-    ? (pendingMachine ? getMachineDisplayName(pendingMachine) : pendingMachineId)
+    ? (pendingMachineFacts.name ?? pendingMachineId)
     : pendingLabel.name ?? (pendingDestination?.kind === 'primary' ? sourceName : '');
   const operationBanner = move?.phase === 'operation' ? (
     <AttentionBanner
@@ -460,15 +478,15 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
   const actualName = displayedActual
     ? displayedActual.machineId === props.source.machineId
       ? t('projectServices.thisMachine', { name: sourceName })
-      : (actualMachine ? getMachineDisplayName(actualMachine) : null) ?? t('projectServices.otherMachine')
+      : actualMachineName ?? t('projectServices.otherMachine')
     : null;
   const unavailableReason = observed?.status === 'unavailable'
     ? observed.reasonCode === 'observation_changed' || observed.reasonCode === 'topology_unavailable'
       ? t('projectServices.changed')
       : observed.machineId
         ? resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: 'project_service_binding_unavailable',
-            machineName: unavailableMachine ? getMachineDisplayName(unavailableMachine)
-              : observed.machineId === props.source.machineId ? sourceName : t('projectServices.otherMachine') }).body
+            machineName: unavailableMachineName
+              ?? (observed.machineId === props.source.machineId ? sourceName : t('projectServices.otherMachine')) }).body
         : t('projectServices.settingsUnavailable')
     : null;
   // A live occurrence is named where it actually runs; desired intent only describes the next start.
@@ -724,7 +742,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
       {move?.phase === 'confirm' || move?.phase === 'requesting' ? (
         <View testID={move.setupReview ? `${testID}.move.setup` : undefined}>
           {move.setupReview ? <ProjectSetupReviewFacts testID={`${testID}.move.setup`} reviewedEffect={move.setupReview.reviewedEffect}
-            machineName={toName} sharedRunAs={pendingMachine?.isShared ? pendingMachine.metadata?.username ?? null : null} /> : null}
+            machineName={toName} sharedRunAs={pendingMachineFacts.sharedRunAs} /> : null}
           <AttentionBanner
           testID={`${testID}.move`}
           tone="neutral"

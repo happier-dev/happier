@@ -13,9 +13,11 @@ import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccou
 import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+const PROFILE_SCOPE_KEYS = { profileScope: true } as const;
+
 export function useBackupVaultCheckoutEmailOffer(checkoutId: string | undefined) {
     const { replaceAdmitted } = useRouter();
-    const profileScope = useStorage(state => checkoutId ? state.profileScope : null);
+    const profileScope = useStorage(state => checkoutId ? state.profileScope : null, PROFILE_SCOPE_KEYS);
 
     React.useEffect(() => {
         if (!profileScope || !checkoutId || !BackupVaultCheckoutIdV1Schema.safeParse(checkoutId).success) return;

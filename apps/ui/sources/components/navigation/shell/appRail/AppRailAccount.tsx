@@ -20,6 +20,8 @@ import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/Wor
 
 import { APP_RAIL_AVATAR_SIZE_PX, APP_RAIL_ITEM_EDGES_PX, APP_RAIL_ITEM_SIZE_PX } from './appRailMetrics';
 
+const ACCOUNT_IDENTITY_PROFILE_KEYS = ['id', 'name', 'username', 'avatar', 'linkedProviders'] as const;
+
 type AccountIdentity =
     | Readonly<{ kind: 'signedIn'; name: string; profileId: string; imageUrl: string | null; thumbhash?: string }>
     | Readonly<{ kind: 'notLinked'; title: string }>;
@@ -74,7 +76,11 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const { state } = props;
-    const liveIdentity = useProfile(profile => resolveAccountIdentity(profile, state.accountService));
+    const selectAccountIdentity = React.useCallback(
+        (profile: ReturnType<typeof useProfile>) => resolveAccountIdentity(profile, state.accountService),
+        [state.accountService],
+    );
+    const liveIdentity = useProfile(selectAccountIdentity, ACCOUNT_IDENTITY_PROFILE_KEYS);
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
     const identity: AccountIdentity = localChrome ? {
         kind: 'signedIn', name: t('settings.account'), profileId: localChrome.profileId,

@@ -14,9 +14,14 @@ import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
 import type { OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
-import { useMachine } from '@/sync/store/hooks';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+
+function selectMachineSentenceName(machine: Machine | null): string | null {
+  return machine ? getMachineSentenceName(machine) : null;
+}
 
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import { InboxWorkRow } from '../InboxWorkRow';
@@ -129,12 +134,15 @@ export const MachineVitalsNoticeInboxRow = React.memo(
     }>,
   ) {
     const { theme } = useUnistyles();
-    const machine = useMachine(props.notice.machineId);
+    const machineSentenceName = useServerScopedMachine(
+      null,
+      props.notice.machineName ? '' : props.notice.machineId,
+      selectMachineSentenceName,
+    );
     const name =
       props.notice.machineName ??
-      (machine
-        ? getMachineSentenceName(machine)
-        : t('machineVitals.inbox.aMachine'));
+      machineSentenceName ??
+      t('machineVitals.inbox.aMachine');
     const { title, detail } = describeMachineVitalsNotice(props.notice, name);
     const recovered = props.notice.phase === 'recovered';
     const tone = recovered

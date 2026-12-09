@@ -21,6 +21,15 @@ import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/Wor
 const AVATAR_SIZE_PX = HAPPIER_ICON_BUTTON_SIZE - 6;
 /** The row's last control: half the 2 px gap to the glyph before it, the header's free edge after it. */
 const HIT_REACH = { left: 1, right: 8 } as const;
+const AVATAR_PROFILE_KEYS = ['id', 'avatar', 'linkedProviders'] as const;
+
+function selectAvatarIdentity(profile: ReturnType<typeof useProfile>) {
+  return {
+    profileId: profile.id,
+    imageUrl: getAvatarUrl(profile),
+    thumbhash: profile.avatar?.thumbhash,
+  };
+}
 
 const styles = StyleSheet.create(() => ({
   frame: {
@@ -36,9 +45,7 @@ const AvatarTrigger = React.memo(function AvatarTrigger(
   props: Readonly<{ state: ConnectionStatusTriggerState }>,
 ) {
   const { theme } = useUnistyles();
-  const profileId = useProfile((profile) => profile.id);
-  const imageUrl = useProfile((profile) => getAvatarUrl(profile));
-  const thumbhash = useProfile((profile) => profile.avatar?.thumbhash);
+  const { profileId, imageUrl, thumbhash } = useProfile(selectAvatarIdentity, AVATAR_PROFILE_KEYS);
   const { state } = props;
   const localChrome = React.useContext(WorkspaceLocalChromeContext);
   return (

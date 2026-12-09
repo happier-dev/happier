@@ -7,8 +7,16 @@ import type {
 
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+
+const MISSING_MACHINE = Symbol('missing_machine');
+
+function selectMachineDisplayNameOrMissing(machine: Machine | null): string | null | typeof MISSING_MACHINE {
+  if (!machine) return MISSING_MACHINE;
+  return getMachineDisplayName(machine) ?? null;
+}
 
 export type WorkerDestinationLabel = Readonly<{
   /** The destination's own name (a Machine or a Pool), or null while it is not known. */
@@ -82,27 +90,33 @@ export function useWorkerDestinationLabel(
       : destination?.kind === 'machine'
         ? destination.machineId
         : '';
-  const machine = useServerScopedMachine(serverId, machineId);
+  const machineNameOrMissing = useServerScopedMachine(serverId, machineId, selectMachineDisplayNameOrMissing);
   const scopes = React.useMemo(
     () => (destination?.kind === 'pool' ? [{ serverId, machines: [] }] : []),
     [destination?.kind, serverId],
   );
   const projection = useMachinePoolProjections(scopes)[0];
-  if (!choice) return { name: null, missing: false };
-  if (choice.kind === 'primary')
-    return {
-      name: machine
-        ? (getMachineDisplayName(machine) ?? t('projectWorkers.primary'))
-        : t('projectWorkers.primary'),
-      missing: false,
-    };
-  if (destination?.kind === 'machine') {
-    return machine
-      ? { name: getMachineDisplayName(machine) ?? machineId, missing: false }
-      : { name: null, missing: true };
-  }
   const poolId = destination?.kind === 'pool' ? destination.poolId : null;
-  const pool = projection?.pools.find((view) => view.pool.id === poolId);
-  if (pool) return { name: pool.pool.name, missing: false };
-  return { name: null, missing: projection?.ready === true };
+  const poolName = poolId ? projection?.pools.find((view) => view.pool.id === poolId)?.pool.name ?? null : null;
+  const projectionReady = projection?.ready === true;
+  const choiceKind = choice?.kind ?? null;
+  const destinationKind = destination?.kind ?? null;
+  return React.useMemo((): WorkerDestinationLabel => {
+    if (!choiceKind) return { name: null, missing: false };
+    if (choiceKind === 'primary') {
+      return {
+        name: machineNameOrMissing !== MISSING_MACHINE
+          ? (machineNameOrMissing ?? t('projectWorkers.primary'))
+          : t('projectWorkers.primary'),
+        missing: false,
+      };
+    }
+    if (destinationKind === 'machine') {
+      return machineNameOrMissing !== MISSING_MACHINE
+        ? { name: machineNameOrMissing ?? machineId, missing: false }
+        : { name: null, missing: true };
+    }
+    if (poolName !== null) return { name: poolName, missing: false };
+    return { name: null, missing: projectionReady };
+  }, [choiceKind, destinationKind, machineId, machineNameOrMissing, poolName, projectionReady]);
 }
