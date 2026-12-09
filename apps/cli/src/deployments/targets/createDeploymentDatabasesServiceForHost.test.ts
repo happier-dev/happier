@@ -986,6 +986,17 @@ describe('managed database attachment at the deployment owner', () => {
                 try { return await resolved.connection.execute(request); }
                 finally { await resolved.connection.close(); }
             }
+            const describeFallback = await service.resolve({ operation: 'describe', target }, 'read');
+            try {
+                expect(describeFallback.descriptor.capabilities).toContainEqual(
+                    expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+                );
+                await expect(describeFallback.connection.execute({ operation: 'describe', target })).resolves.toMatchObject({
+                    ok: true, operation: 'describe', descriptor: { capabilities: expect.arrayContaining([
+                        expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+                    ]) },
+                });
+            } finally { await describeFallback.connection.close(); }
             await expect(execute({ operation: 'statement.run', target, mode: 'read',
                 statement: { sql: 'SELECT current_database() AS database', parameters: [] } })).resolves.toMatchObject({ ok: true });
             expect(grants).not.toHaveBeenCalled();
@@ -997,6 +1008,10 @@ describe('managed database attachment at the deployment owner', () => {
                 source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
             });
             bind('readOnlyPassword');
+            const describeDirect = await service.resolve({ operation: 'describe', target }, 'read');
+            try {
+                expect(describeDirect.descriptor.capabilities).toContainEqual({ operation: 'edits.apply', available: true });
+            } finally { await describeDirect.connection.close(); }
             const nativeAt = httpPaths.length;
             await expect(execute(structure)).resolves.toMatchObject({ ok: true, structure: { primaryKey: ['id'],
                 columns: [{ name: 'id', nativeType: 'bigint' }, { name: 'label', nativeType: 'text' }] } });
@@ -1009,11 +1024,15 @@ describe('managed database attachment at the deployment owner', () => {
                 statements: [{ sql: "UPDATE items SET label = 'applied' WHERE id = 9007199254740993", parameters: [] }] } satisfies DatabaseOperationInputV1;
             await expect(execute(write, 'write')).rejects.toMatchObject({ code: 'write_connection_setup_required' });
             bind('write');
-            await expect(execute(write, 'write')).resolves.toMatchObject({ ok: true, results: [{ affectedRows: '1' }] });
+            const resolvedWrite = await service.resolve(write, 'write');
+            try {
+                expect(resolvedWrite.descriptor.capabilities).toContainEqual({ operation: 'edits.apply', available: true });
+                await expect(resolvedWrite.connection.execute(write)).resolves.toMatchObject({ ok: true, results: [{ affectedRows: '1' }] });
+            } finally { await resolvedWrite.connection.close(); }
             await expect(execute(rows)).resolves.toMatchObject({ ok: true, result: { rows: [{ cells: [
                 { type: 'integer', value: '9007199254740993' }, { type: 'text', value: 'applied' },
             ] }] } });
-            expect(grantedRoles).toEqual(['readOnlyPassword', 'readOnlyPassword', 'write', 'readOnlyPassword']);
+            expect(grantedRoles).toEqual(['readOnlyPassword', 'readOnlyPassword', 'readOnlyPassword', 'write', 'readOnlyPassword']);
             stored.state.environment.content.bindings = stored.state.environment.content.bindings.filter(binding =>
                 !('role' in binding && binding.role === 'readOnlyPassword'));
             grants.mockClear();

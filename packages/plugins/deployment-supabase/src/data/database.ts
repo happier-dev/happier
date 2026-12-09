@@ -28,7 +28,7 @@ function encodeParameter(parameter: ReturnType<typeof postgresqlParameter>) {
 function descriptor(target: DatabaseManagedDeploymentTargetV1, placement: DatabaseDescriptorV1['placement']): DatabaseDescriptorV1 {
   return { target, label: target.database, engine: 'postgresql', origin: { label: 'Supabase' }, placement,
     capabilities: DATABASE_OPERATION_NAMES_V1.map(operation => isCatalogRead(operation)
-      || operation === 'describe' || operation === 'statement.run' || operation === 'edits.apply'
+      || operation === 'describe' || operation === 'statement.run'
       ? { operation, available: true }
       : { operation, available: false, code: unavailable.code, reason: unavailable.reason }) };
 }

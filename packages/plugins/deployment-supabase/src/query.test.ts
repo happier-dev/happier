@@ -84,6 +84,7 @@ describe('Supabase managed database runtime', () => {
       const { result, listing } = await managed(h, read, true);
       expect(listing).toMatchObject({ targets: [{ target: managedTarget, placement, capabilities: expect.arrayContaining([
         { operation: 'describe', available: true }, { operation: 'statement.run', available: true },
+        expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
       ]) }], completeness: { complete: true } });
       expect(result).toMatchObject({ ok: true, operation: 'statement.run', results: [{
         columns: ['value', 'empty', 'absent', 'payload'].map(name => ({ name, nativeType: 'unknown', semanticType: 'unknown' })),
@@ -93,6 +94,15 @@ describe('Supabase managed database runtime', () => {
       expect(h.requests.every(request => request.url === 'https://api.supabase.com/v1/projects/preview-ref/database/query/read-only')).toBe(true);
       expect(h.requests.every(request => request.credentialBinding?.kind === 'connectedAccountPurpose' && request.credentialBinding.purpose === 'deploy-manage')).toBe(true);
       expect(JSON.parse(new TextDecoder().decode(h.requests.at(-1)?.body))).toEqual({ query: read.statement.sql, parameters: ['9007199254740993', ''] });
+      expect((await managed(h, { operation: 'describe', target: managedTarget })).result).toMatchObject({
+        ok: true, operation: 'describe', descriptor: { capabilities: expect.arrayContaining([
+          expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
+        ]) },
+      });
+      expect((await managed(h, { operation: 'edits.apply', target: managedTarget,
+        relation: { schema: 'public', name: 'items' }, changes: [] })).result).toMatchObject({
+        ok: false, status: 'unavailable', code: 'database_operation_unavailable',
+      });
     } finally { await h.kit.dispose(); }
   });
 

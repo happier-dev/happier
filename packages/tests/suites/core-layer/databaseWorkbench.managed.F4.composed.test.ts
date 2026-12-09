@@ -35,6 +35,7 @@ import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventA
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID } from '../../../plugins/database-workbench/src/insights/events';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
@@ -51,7 +52,8 @@ import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStor
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
+import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchFixture } from '../../src/testkit/databaseWorkbench';
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
 import { repoRootDir } from '../../src/testkit/paths';
 import { fetchJson } from '../../src/testkit/http';
@@ -317,14 +319,14 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
       const discovered = DatabaseTargetsListResultV1Schema.parse(await invokeDatabase(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope }));
       const selectedDescriptor = discovered.targets.find(descriptor => descriptor.target.kind === 'managed_deployment'
         && descriptor.target.targetLinkId === link.targetLinkId);
-      expect(selectedDescriptor, 'F4 linked database must be reachable through real target discovery').toBeDefined();
-      const target = DatabaseManagedDeploymentTargetV1Schema.parse(selectedDescriptor?.target);
+      if (!selectedDescriptor) throw new Error('F4 linked database must be reachable through real target discovery');
+      const target = DatabaseManagedDeploymentTargetV1Schema.parse(selectedDescriptor.target);
       expect(target).toEqual(expectedTarget);
       // AM1 binds the public automation subject to the selected data Link.
       const automationSubject = { ok: true, subject: { kind: 'database', serverId: fixture.serverId,
         target: { kind: 'managed_deployment', environmentId: environment.environmentId,
           targetLinkId: link.targetLinkId } } };
-      expect(selectedDescriptor?.automationSubject).toEqual(automationSubject);
+      expect(selectedDescriptor.automationSubject).toEqual(automationSubject);
       async function semantic(actionId: DatabaseActionIdV1, input: unknown, surface?: 'cli' | 'person') {
         return DatabaseOperationResultV1Schema.parse(await invokeDatabase(actionId, input, surface));
       }
@@ -443,7 +445,9 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         const described = await semantic(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target });
         expect(described).toMatchObject({ ok: true, operation: 'describe', descriptor: {
           automationSubject,
-          capabilities: expect.arrayContaining([expect.objectContaining({ operation: 'edits.apply', available: true })]) } });
+          capabilities: expect.arrayContaining([expect.objectContaining(provider === 'supabase'
+            ? { operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }
+            : { operation: 'edits.apply', available: true })]) } });
         // TS.P3.F5e-managed-write: the supported selected managed read above is
         // P3-F5e-known-good-managed-read. Bind the existing direct connection
         // Saved Secret through the public P42 path; no provider admin fallback.
@@ -501,6 +505,15 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           return AutomationV3RunListResponseSchema.parse(response.data).runs;
         };
         if (provider === 'neon' && branch === boundary.managedBranches[0]) {
+          const resources = MachineResourcesPolicyGetResultV1Schema.parse(await invoke('machines.resources.policy.get', machine.target));
+          if (resources.status !== 'ready') throw new Error('F4 collector fixture Machine resource policy unavailable');
+          const reserve = await account.executeReviewed('machines.resources.policy.set', {
+            ...machine.target, expectedRevision: resources.revision,
+            patch: { alerts: { disk: { threshold: { freeFraction: 0.01 } } } },
+          }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
+          if (!reserve.ok) throw new Error(`F4 collector fixture disk reserve refused (${reserve.errorCode})`);
+          expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
+          await installDatabaseCapturePluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken });
           const otherAccount = await fixture.createAccount('plan85-unshared-owner');
           const otherMachine = await fixture.enrollDaemon(otherAccount);
           const refused = await otherAccount.executeReviewed('deployments.environments.create', {
@@ -534,12 +547,8 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           if (!enabled.ok) throw new Error(`Plan 85 collector role refused (${enabled.errorCode})`);
           expect(enabled.result).toMatchObject({ status: 'applied', policy: {
             active: expect.arrayContaining([DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1]) } });
-          await waitFor(() => {
-            const selected = collectorReadStatus.get(address.environmentId);
-            const refused = collectorReadStatus.get(privateEnvironment.environmentId);
-            if (selected === 200 && [403, 404].includes(refused ?? 0)) return true;
-            throw new Error(`Collector binding read statuses ${selected ?? 'missing'} / ${refused ?? 'missing'}`);
-          }, { timeoutMs: 90_000, context: 'Home must admit the collector custodian only to the selected Environment' });
+          expect(collectorReadStatus.has(address.environmentId)).toBe(false);
+          expect(collectorReadStatus.has(privateEnvironment.environmentId)).toBe(false);
 
           const availability = await fetchJson<unknown>(fixture.server.baseUrl + PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], {
             method: 'POST', headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
@@ -572,8 +581,11 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
             if (!result.ok) throw new Error(`Plan 85 trigger refused (${result.errorCode})`);
             return WorkflowTriggerWriteResultV1Schema.parse(result.result);
           };
+          const readsBeforeArm = databaseSourceReads;
           const armed = await arm(target.targetLinkId);
           const neighboring = await arm(randomUUID());
+          await waitFor(() => databaseSourceReads > readsBeforeArm,
+            { context: 'Installed Workbench reads the armed finding definitions' });
           function trace(databaseName?: string, sql = 'SELECT $1::integer AS plan85_id') {
             const traceId = randomBytes(16).toString('hex');
             const spanId = randomBytes(8).toString('hex');
@@ -596,14 +608,31 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
             expect(await response.json()).not.toHaveProperty('partialSuccess');
           }
           const first = trace(database);
-          await emit(selectedToken, first);
+          try {
+            await waitFor(async () => {
+              await emit(selectedToken, first);
+              return true;
+            }, { context: 'Selected collector receives its first armed workload', shouldRetryOnError(error) {
+              const cause = error instanceof Error ? error.cause : undefined;
+              return typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ECONNREFUSED';
+            } });
+          } catch (error) {
+            console.info('F4 collector fixture daemon diagnostics', await readDaemonDiagnostics(machine.daemon));
+            throw error;
+          }
+          await emit(refusedToken, trace(database));
+          await waitFor(() => {
+            const selected = collectorReadStatus.get(address.environmentId);
+            const refused = collectorReadStatus.get(privateEnvironment.environmentId);
+            if (selected === 200 && [403, 404].includes(refused ?? 0)) return true;
+            throw new Error(`Collector binding read statuses ${selected ?? 'missing'} / ${refused ?? 'missing'}`);
+          }, { context: 'Home must admit collector binding reads only for the selected Environment after workload traffic' });
           await waitFor(async () => (await runs(armed.set.automationId)).some(run => run.state === 'succeeded'),
             { timeoutMs: 90_000, context: 'Configured installed Workbench finding completes real Workflow Run' });
           expect(await runs(armed.set.automationId)).toHaveLength(1);
           await emit(selectedToken, first);
           await emit(selectedToken, trace(`${database}_neighbor`));
           await emit(selectedToken, trace());
-          await emit(refusedToken, trace(database));
           // Export distinct application requests in the same batches the OTLP receiver accepts in production.
           const remaining = 999;
           const requestsPerExport = 50;
