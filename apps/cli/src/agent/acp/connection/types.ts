@@ -1,3 +1,5 @@
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   RequestError,
   type AgentApp,
