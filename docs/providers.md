@@ -628,7 +628,11 @@ identity, not an inferred shared billing Account or a fabricated Connected Accou
 
 OpenRouter's hosted connection refreshes its catalog through `/api/v1/models/user`
 using the bound inference key. The returned model list reflects the user's routing
-preferences. OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
+preferences. A Responses binding can use a manually entered `@preset/<slug>`
+ID for a saved OpenRouter routing policy. The same binding preserves `openrouter/auto`
+and the vendor's `:nitro` and `:floor` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [routing shortcuts](https://learn.openrouter.ai/courses/control-routing/provider-selection)
+
+OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
 key allowance through `/api/v1/key`, labelled **this key**. Its separately bound
 management key supplies account credits through `/api/v1/credits`. Vercel uses
 its ordinary key for `/v1/credits`, producing remaining USD credits and lifetime
