@@ -37,8 +37,8 @@ describe('canonical Action agent-start adapter', () => {
     expect(resolved.effectiveInput).toEqual(input);
     expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 }, resolved.requests[0], context))
       .toMatchObject({ ok: true });
-    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
-      machineReach: { kind: 'own_machine' } } }, resolved.requests[0], context))
+    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      machineDriveReach: { kind: 'own_machine' } }, resolved.requests[0], context))
       .toMatchObject({ ok: false, error: { errorCode: 'machine_reach_denied' } });
     if (kind === 'ensure_or_start') {
       expect(isAgentStartActionInvocationV1(actionId, { runId: 'existing', start: input.start })).toBe(false);
@@ -465,9 +465,10 @@ describe('canonical Action agent-start adapter', () => {
       roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default',
     };
     expect(admitActionAgentStartV1({}, result.requests[0], context)).toMatchObject({ ok: true, stamped: { workDepth: 1 } });
-    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
-    } }, result.requests[0], context)).toMatchObject({ ok: false, refusal: {
+    expect(admitActionAgentStartV1({
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      machineDriveReach: { kind: 'own_machine' },
+    }, result.requests[0], context)).toMatchObject({ ok: false, refusal: {
       code: 'machine_reach_denied',
     } });
     expect(admitActionAgentStartV1({}, result.requests[0], { ...context,
@@ -478,9 +479,10 @@ describe('canonical Action agent-start adapter', () => {
       directory: { kind: 'path', path: '/repo' }, agentTarget: nativeTarget,
     }, context: {}, baseline });
     if (!actualStart.ok || !actualStart.requests[0]) throw new Error('expected_enrolled_agent_start');
-    expect(admitActionAgentStartV1({ sessionAgentSpawnPolicyV1: {
-      ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' },
-    } }, actualStart.requests[0], context)).toMatchObject({ ok: false, refusal: {
+    expect(admitActionAgentStartV1({
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      machineDriveReach: { kind: 'own_machine' },
+    }, actualStart.requests[0], context)).toMatchObject({ ok: false, refusal: {
       code: 'machine_reach_denied',
     } });
     expect(resolve({ agentStart: { directory: { kind: 'path', path: '/repo' }, agentTarget: nativeTarget,
