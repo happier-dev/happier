@@ -336,41 +336,54 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
         return page ? bounded({ items: page.items, nextCursor: page.nextCursor, hasMore: page.nextCursor !== null }, request)
           : { ok: false, code: 'source_unreachable', message: 'Muse retained history boundary is unavailable.' };
       }
-      const projection = transcriptProjection();
-      try {
-        if (!request.cursor) {
-          const { result } = await metadata(msp, request.remoteSessionId, request.signal, false);
-          const values = readMuseHistoryItems(result.history);
-          if (values) {
-            await projection.replayItems(values);
-            const value: AgentExternalSessionsTranscriptPage = { items: projection.items, nextCursor: null,
-              tailCursor: typeof result.viewCursor === 'string' ? result.viewCursor : null, hasMore: false };
-            if (value.items.length <= request.maxItems) {
-              const inline = bounded(value, request);
-              if (inline.ok) return inline;
-            }
-          }
-        }
-      } finally { projection.dispose(); }
-      // A caller-bounded window uses the native view cursor, never an offset in
-      // a locally sliced folded array (which cannot establish a native tail).
+      // Call bounded view/page FIRST so initial open never downloads & discards
+      // full session/read { excludeItems: false } history. Fall back to
+      // session/read only for inline-only sessions where view/page is empty,
+      // lacks a view boundary, or is unsupported.
       const events: NativeMessage[] = [];
       let cursor = request.cursor;
       let nextCursor: string | null = null;
       let tailCursor: string | undefined;
-      do {
-        const page = await readMuseViewPage(msp.client, { sessionId: request.remoteSessionId,
-          direction: request.direction === 'older' ? 'backward' : 'forward', limit: request.maxItems - events.length,
-          ...(cursor ? { cursor } : {}), maxBytes: request.maxSerializedBytes,
-        }, request.signal);
-        tailCursor ??= endCursor(page);
-        if (request.direction === 'older') events.unshift(...page.events); else events.push(...page.events);
-        nextCursor = page.nextCursor;
-        cursor = nextCursor ?? undefined;
-      } while (cursor !== undefined && events.length < request.maxItems);
-      const window = await projectBoundedPage(msp, request, { events, nextCursor }, request.cursor, direction);
-      return bounded({ ...window, hasMore: window.nextCursor !== null,
-        ...(!request.cursor && request.direction === 'older' ? { tailCursor: tailCursor ?? null } : {}) }, request);
+      let fallbackToInlineRead = false;
+      try {
+        do {
+          const page = await readMuseViewPage(msp.client, { sessionId: request.remoteSessionId,
+            direction, limit: request.maxItems - events.length,
+            ...(cursor ? { cursor } : {}), maxBytes: request.maxSerializedBytes,
+          }, request.signal);
+          tailCursor ??= endCursor(page);
+          if (request.direction === 'older') events.unshift(...page.events); else events.push(...page.events);
+          nextCursor = page.nextCursor;
+          cursor = nextCursor ?? undefined;
+        } while (cursor !== undefined && events.length < request.maxItems);
+        if (!request.cursor && events.length === 0) fallbackToInlineRead = true;
+      } catch (error) {
+        if (request.cursor || request.signal.aborted) throw error;
+        const kind = readMuseMspErrorKind(error);
+        if (isMuseMspSessionNotFound(kind) || kind === 'invalidParams' || kind === 'agent_unavailable') throw error;
+        fallbackToInlineRead = true;
+      }
+      if (!fallbackToInlineRead) {
+        const window = await projectBoundedPage(msp, request, { events, nextCursor }, request.cursor, direction);
+        return bounded({ ...window, hasMore: window.nextCursor !== null,
+          ...(!request.cursor && request.direction === 'older' ? { tailCursor: tailCursor ?? null } : {}) }, request);
+      }
+      const projection = transcriptProjection();
+      try {
+        const { result } = await metadata(msp, request.remoteSessionId, request.signal, false);
+        const values = readMuseHistoryItems(result.history);
+        if (values) {
+          await projection.replayItems(values);
+          const value: AgentExternalSessionsTranscriptPage = { items: projection.items, nextCursor: null,
+            tailCursor: typeof result.viewCursor === 'string' ? result.viewCursor : null, hasMore: false };
+          if (value.items.length <= request.maxItems) {
+            const inline = bounded(value, request);
+            if (inline.ok) return inline;
+          }
+        }
+        return bounded({ items: [], nextCursor: null, hasMore: false,
+          ...(request.direction === 'older' ? { tailCursor: typeof result.viewCursor === 'string' ? result.viewCursor : null } : {}) }, request);
+      } finally { projection.dispose(); }
     });
   },
   async readAfterTranscript(request) {
