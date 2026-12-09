@@ -24,6 +24,7 @@ export type RunClawpatchReviewInput = Readonly<{
   featureIds?: readonly string[];
   provider?: string;
   model?: string;
+  reasoningEffort?: string;
   instructions?: string;
   onProgress?: (progress?: Readonly<{ phase: 'start' | 'done'; featureId: string; index: number; total: number }>) => void;
   environment?: Readonly<Record<string, string>>;
@@ -56,7 +57,11 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
   const statePath = (name: string) => ({ root: 'pluginData' as const, relativePath: `${input.stateRelativePath}/${name}` });
   const readState = async (name: string) => new TextDecoder().decode(await input.fs.readFile(statePath(name), { signal: input.signal }));
   const common = ['--no-input', '--root', input.cwd, '--state-dir', directory, '--json'];
-  const provider = [...(input.provider ? ['--provider', input.provider] : []), ...(input.model ? ['--model', input.model] : [])];
+  const providerArgs = [
+    ...(input.provider ? ['--provider', input.provider] : []),
+    ...(input.model ? ['--model', input.model] : []),
+    ...(input.reasoningEffort ? ['--reasoning-effort', input.reasoningEffort] : []),
+  ];
   const invoke = async (args: readonly string[]) => {
     checkCancellation(input.signal);
     input.onProgress?.();
@@ -119,7 +124,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       await writeFile(configPath, JSON.stringify({ ...config, provider: { ...config.provider, codexConfig: input.codexConfig } }));
       common.unshift('--config', configPath);
     }
-    if (!succeeded(await invoke(['map', ...provider]))) throw new Error('Native slice mapping failed');
+    if (!succeeded(await invoke(['map', ...providerArgs]))) throw new Error('Native slice mapping failed');
     let featureIds = input.featureIds;
     if (featureIds === undefined) {
       const names: string[] = [];
@@ -139,7 +144,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     const promptPath = join(selection.path, 'instructions.txt');
     if (input.instructions) await writeFile(promptPath, input.instructions);
     const result = await invoke(['review', '--feature-list', selectionPath,
-      ...(input.instructions ? ['--prompt-file', promptPath] : []), ...provider]);
+      ...(input.instructions ? ['--prompt-file', promptPath] : []), ...providerArgs]);
     // A failed native review still writes its run and full findings. Its start
     // diagnostic identifies that run; never discover it by scanning old history.
     const response = succeeded(result) ? decode(result) : null;

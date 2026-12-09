@@ -138,6 +138,34 @@ describe('native clawpatch review', () => {
         expect(await readdir(join(f.state, 'findings'))).toContain('old.json');
       } finally { await runtime.dispose(); }
     });
+  it('uses the admitted Thinking level when mapping and reviewing the repository', async () => {
+    const f = await fixture();
+    const runtime = await createClawpatchExecutionRunFactory().open({
+      kind: 'create', runId: 'native-thinking', cwd: f.directory,
+      profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      configuration: {
+        mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 },
+        options: { reasoning_effort: { value: 'high', updatedAtMs: 1 } },
+      },
+      input: { text: 'Review the repository', structuredInput: { scope: 'repository', engines: {},
+        scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: f.directory } } },
+    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: {
+      exec: f.exec, fs: f.fs,
+    } } as unknown as AgentExecutionRunRuntimeContextV1);
+    try {
+      const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
+        if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
+      }); });
+      expect(terminal.kind).toBe('run-complete');
+      expect(f.commands.filter(args => args[0] === 'map' || args[0] === 'review')).toEqual([
+        expect.arrayContaining(['map', '--reasoning-effort', 'high']),
+        expect.arrayContaining(['review', '--reasoning-effort', 'high']),
+      ]);
+    } finally { await runtime.dispose(); }
+  });
+
   it.each([
     { workspaceWrites: 'deny', unset: [], expected: 'read-only' },
     { workspaceWrites: 'allow', unset: [], expected: 'bypass' },
