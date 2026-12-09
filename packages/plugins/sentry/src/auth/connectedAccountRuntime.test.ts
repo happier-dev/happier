@@ -264,6 +264,15 @@ describe('Sentry connected-account runtime — confirmation outcomes', () => {
     });
   });
 
+  it('reports HTTP 400 as an upstream request rejection and keeps the token unstaged', async () => {
+    const harness = createHarness({ modeId: SENTRY_CLOUD_MODE_ID, values: { region: 'us' },
+      responses: [jsonResponse(400, { detail: 'Origin header is not allowed' })] });
+    await expect(completeConnection(harness)).resolves.toMatchObject({
+      status: 'unavailable', diagnostic: { code: 'sentry-verification-request-rejected' },
+    });
+    expect(harness.stored.has(SENTRY_TOKEN_CREDENTIAL_KEY)).toBe(false);
+  });
+
   it('reports an unreadable 200 body as unparseable rather than as an empty organization list', async () => {
     const harness = createHarness({
       modeId: SENTRY_CLOUD_MODE_ID,

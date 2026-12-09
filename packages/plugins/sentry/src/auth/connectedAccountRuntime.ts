@@ -211,6 +211,15 @@ async function confirmSentryIdentity(
       ),
     };
   }
+  if (response.status === 400) {
+    return {
+      status: 'unavailable',
+      diagnostic: diagnostic(
+        SENTRY_FAILURE_CODES.verificationRequestRejected,
+        'Sentry rejected the connection verification request (HTTP 400).',
+      ),
+    };
+  }
   if (response.status !== 200) {
     return {
       status: 'unavailable',

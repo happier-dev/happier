@@ -165,6 +165,7 @@ export const SENTRY_FAILURE_CODES = Object.freeze({
   noAccessibleOrganizations: 'sentry-no-accessible-organizations',
   deploymentUnconfirmed: 'sentry-deployment-unconfirmed',
   verificationUnavailable: 'sentry-verification-unavailable',
+  verificationRequestRejected: 'sentry-verification-request-rejected',
   verificationUnknown: 'sentry-verification-unknown',
 } as const);
 
