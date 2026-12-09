@@ -7,6 +7,8 @@ import {
   buildSessionStopHoldV1,
   clearSessionExplicitStopV1FromMetadata,
   readSessionExplicitStopV1FromMetadata,
+  readSessionStopHoldCauseV1,
+  recordSessionStopHoldV1,
   resolveSessionExplicitControlIntent,
   writeSessionExplicitStopV1ToMetadata,
 } from './sessionExplicitStopV1.js';
@@ -65,6 +67,18 @@ describe('explicit Session Stop intent', () => {
       ownerMetadata: JSON.parse(JSON.stringify(projected.ownerMetadata)),
     });
     expect(readSessionExplicitStopV1FromMetadata(reloaded)).toEqual(recorded);
+  });
+
+  it("keeps a person's hold, including an unreadable one, from a manager Stop; a person's Stop replaces any hold", () => {
+    const managerStop = { ...stop, requestId: 'manager-stop', managerSessionId: 'lead' };
+    for (const held of [{ sessionExplicitStopV1: stop }, { sessionExplicitStopV1: { v: 99 } }]) {
+      expect(readSessionStopHoldCauseV1(held)).toBe('held_by_person');
+      expect(recordSessionStopHoldV1(held, managerStop)).toBe(held);
+      expect(recordSessionStopHoldV1(held, stop)).toEqual({ sessionExplicitStopV1: stop });
+    }
+    const managerHeld = { sessionExplicitStopV1: managerStop };
+    expect(recordSessionStopHoldV1(managerHeld, stop)).toEqual({ sessionExplicitStopV1: stop });
+    expect(recordSessionStopHoldV1({}, managerStop)).toEqual({ sessionExplicitStopV1: managerStop });
   });
 
   it('does not clear a newer Stop from a completed earlier resume', () => {

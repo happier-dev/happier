@@ -119,6 +119,12 @@ export function writeSessionExplicitStopV1ToMetadata<M extends Record<string, un
   return { ...metadata, [SESSION_EXPLICIT_STOP_METADATA_KEY]: SessionExplicitStopV1Schema.parse(stop) };
 }
 
+/** A managing Session's Stop never replaces a person's hold, which only a person resumes; a person's Stop replaces any hold. */
+export function recordSessionStopHoldV1<M extends Record<string, unknown>>(metadata: M, stop: SessionExplicitStopV1): M {
+  if (stop.managerSessionId !== undefined && readSessionStopHoldCauseV1(metadata) === 'held_by_person') return metadata;
+  return writeSessionExplicitStopV1ToMetadata(metadata, stop);
+}
+
 /** A completed older resume cannot clear a newer Stop. */
 export function clearSessionExplicitStopV1FromMetadata(
   metadata: Record<string, unknown>, expectedRequestId: string,
