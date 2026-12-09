@@ -1,4 +1,3 @@
-import { ShortcutsSheet } from './shortcutsSheet/ShortcutsSheet';
 import * as React from 'react';
 import { followSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createStore, type StoreApi } from 'zustand/vanilla';
@@ -492,9 +491,11 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => ({
         ...rootHandlers,
         'shortcutsHelp.open': () => {
-            Modal.show({ component: ShortcutsSheet, props: {
-                platform, host: webHost, singleKeyShortcutsEnabled, disabledCommandIds, overrides,
-            } });
+            void import('./shortcutsSheet/ShortcutsSheet').then(({ ShortcutsSheet }) => {
+                Modal.show({ component: ShortcutsSheet, props: {
+                    platform, host: webHost, singleKeyShortcutsEnabled, disabledCommandIds, overrides,
+                } });
+            });
         },
     }), [disabledCommandIds, overrides, platform, rootHandlers, singleKeyShortcutsEnabled, webHost]);
     const handlerKeySignature = buildHandlerKeySignature(handlers);

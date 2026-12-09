@@ -180,6 +180,8 @@ describe('W56-C root preload graph detachment and targeted admission reuse cost 
         expect(reachable.has('PKG:@happier-dev/protocol/plugins/actions/clientInvocationV1')).toBe(false);
         expect(reachable.has('sources/theme/css/prepareThemeCss.ts')).toBe(false);
         expect(reachable.has('PKG:@happier-dev/plugin-sdk/ui/theme-surfaces')).toBe(false);
+        expect(reachable.has('sources/keyboard/shortcutsSheet/ShortcutsSheet.tsx')).toBe(false);
+        expect(reachable.has('PKG:@happier-dev/protocol/actions/settings/keyboardPreferenceMutations')).toBe(false);
         expect(reachable.has('sources/components/teams/setup/teamSetupPlan.ts')).toBe(false);
         expect(reachable.has('PKG:@happier-dev/protocol/machines/setup/machineRecipeV1')).toBe(false);
         expect(reachable.has('sources/updates/useUpdatesSummary.ts')).toBe(false);
