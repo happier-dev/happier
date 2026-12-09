@@ -21,6 +21,8 @@ import { ScmChangeRow, resolveScmChangeStatsColumnWidth } from '@/components/wor
 import { filterDirectoryLikeScmFileStatuses } from '@/scm/isDirectoryLikeScmFileStatus';
 import type { RepositoryCheckpointTurnMetadata } from '@happier-dev/protocol/sessions/changes/types';
 
+const EMPTY_ATTRIBUTED_FILES: SessionAttributedFile[] = Object.freeze([]) as unknown as SessionAttributedFile[];
+
 type ChangedFilesListProps = {
     theme: any;
     changedFilesViewMode: ChangedFilesViewMode;
@@ -41,14 +43,66 @@ type ChangedFilesListProps = {
     showSectionHeader?: boolean;
 };
 
+type ChangedFileItemRowProps = Readonly<{
+    theme: any;
+    file: ScmFileStatus;
+    accessibilityQualification?: string | null;
+    density: 'comfortable' | 'compact';
+    statsColumnWidth: number;
+    showDivider: boolean;
+    onFilePress: (file: ScmFileStatus) => void;
+    onFilePressPinned?: (file: ScmFileStatus) => void;
+    onToggleSelectionForFile?: (file: ScmFileStatus) => void;
+    renderFileActions?: (file: ScmFileStatus) => React.ReactNode;
+    renderFileTrailingActions?: (file: ScmFileStatus) => React.ReactNode;
+}>;
 
-export function ChangedFilesList({
+const ChangedFileItemRow = React.memo(function ChangedFileItemRow({
+    theme,
+    file,
+    accessibilityQualification,
+    density,
+    statsColumnWidth,
+    showDivider,
+    onFilePress,
+    onFilePressPinned,
+    onToggleSelectionForFile,
+    renderFileActions,
+    renderFileTrailingActions,
+}: ChangedFileItemRowProps) {
+    const handlePress = React.useCallback(() => onFilePress(file), [file, onFilePress]);
+    const handlePressPinned = React.useMemo(
+        () => (onFilePressPinned ? () => onFilePressPinned(file) : undefined),
+        [file, onFilePressPinned],
+    );
+    const handleToggleSelection = React.useMemo(
+        () => (onToggleSelectionForFile ? () => onToggleSelectionForFile(file) : undefined),
+        [file, onToggleSelectionForFile],
+    );
+    return (
+        <ScmChangeRow
+            theme={theme}
+            file={file}
+            accessibilityQualification={accessibilityQualification ?? undefined}
+            density={density}
+            leadingElement={renderFileActions ? renderFileActions(file) : null}
+            trailingElement={renderFileTrailingActions ? renderFileTrailingActions(file) : null}
+            onPress={handlePress}
+            onPressPinned={handlePressPinned}
+            onToggleSelection={handleToggleSelection}
+            statsColumnWidth={statsColumnWidth}
+            showDivider={showDivider}
+        />
+    );
+});
+
+export const ChangedFilesList = React.memo(function ChangedFilesList({
     theme,
     changedFilesViewMode,
     allRepositoryChangedFiles,
-    turnAttributedFiles = [],
-    turnAgentReportedFiles = [],
-    turnCheckpointFiles = [],
+    turnAttributedFiles = EMPTY_ATTRIBUTED_FILES,
+    turnAgentReportedFiles = EMPTY_ATTRIBUTED_FILES,
+    turnCheckpointFiles = EMPTY_ATTRIBUTED_FILES,
     turnCheckpointMetadata = null,
     sessionAttributedFiles,
     onFilePress,
@@ -59,70 +113,64 @@ export function ChangedFilesList({
     rowDensity = 'comfortable',
     showSectionHeader = true,
 }: ChangedFilesListProps) {
+    const activeAttributedSource = changedFilesViewMode === 'turn'
+        ? turnAttributedFiles
+        : changedFilesViewMode === 'turn_agent_reported'
+            ? turnAgentReportedFiles
+            : changedFilesViewMode === 'turn_checkpoint'
+                ? turnCheckpointFiles
+                : changedFilesViewMode === 'repository'
+                    ? null
+                    : sessionAttributedFiles;
+
     const repositoryChangedFiles = React.useMemo(() => {
+        if (changedFilesViewMode !== 'repository') return null;
         return filterDirectoryLikeScmFileStatuses(allRepositoryChangedFiles);
-    }, [allRepositoryChangedFiles]);
+    }, [allRepositoryChangedFiles, changedFilesViewMode]);
 
-    const filteredSessionAttributedFiles = React.useMemo(() => {
-        return filterPresentableSessionAttributedFiles(sessionAttributedFiles);
-    }, [sessionAttributedFiles]);
+    const activeAttributedFiles = React.useMemo(() => {
+        if (activeAttributedSource === null) return null;
+        return filterPresentableSessionAttributedFiles(activeAttributedSource);
+    }, [activeAttributedSource]);
 
-    const filteredTurnAttributedFiles = React.useMemo(() => {
-        return filterPresentableSessionAttributedFiles(turnAttributedFiles);
-    }, [turnAttributedFiles]);
-    const filteredTurnAgentReportedFiles = React.useMemo(() => {
-        return filterPresentableSessionAttributedFiles(turnAgentReportedFiles);
-    }, [turnAgentReportedFiles]);
-    const filteredTurnCheckpointFiles = React.useMemo(() => {
-        return filterPresentableSessionAttributedFiles(turnCheckpointFiles);
-    }, [turnCheckpointFiles]);
-    const repositoryStatsColumnWidth = React.useMemo(
-        () => resolveScmChangeStatsColumnWidth(repositoryChangedFiles),
-        [repositoryChangedFiles],
-    );
-    const turnStatsColumnWidth = React.useMemo(
-        () => resolveScmChangeStatsColumnWidth(filteredTurnAttributedFiles.map((entry) => entry.file)),
-        [filteredTurnAttributedFiles],
-    );
-    const agentReportedTurnStatsColumnWidth = React.useMemo(
-        () => resolveScmChangeStatsColumnWidth(filteredTurnAgentReportedFiles.map((entry) => entry.file)),
-        [filteredTurnAgentReportedFiles],
-    );
-    const checkpointTurnStatsColumnWidth = React.useMemo(
-        () => resolveScmChangeStatsColumnWidth(filteredTurnCheckpointFiles.map((entry) => entry.file)),
-        [filteredTurnCheckpointFiles],
-    );
-    const sessionStatsColumnWidth = React.useMemo(
-        () => resolveScmChangeStatsColumnWidth(filteredSessionAttributedFiles.map((entry) => entry.file)),
-        [filteredSessionAttributedFiles],
-    );
+    const statsColumnWidth = React.useMemo(() => {
+        if (repositoryChangedFiles !== null) {
+            return resolveScmChangeStatsColumnWidth(repositoryChangedFiles);
+        }
+        return resolveScmChangeStatsColumnWidth(
+            (activeAttributedFiles ?? EMPTY_ATTRIBUTED_FILES).map((entry) => entry.file),
+        );
+    }, [activeAttributedFiles, repositoryChangedFiles]);
 
     if (changedFilesViewMode === 'repository') {
+        const files = repositoryChangedFiles!;
         return (
             <>
                 {showSectionHeader ? (
                     <ChangedFilesSectionHeader theme={theme} color={theme.colors.text.secondary}>
-                        {t('files.repositoryChangedFiles', { count: repositoryChangedFiles.length })}
+                        {t('files.repositoryChangedFiles', { count: files.length })}
                     </ChangedFilesSectionHeader>
                 ) : null}
-                {repositoryChangedFiles.map((file, index) => (
-                    <ScmChangeRow
+                {files.map((file, index) => (
+                    <ChangedFileItemRow
                         key={`repo-all-${file.fullPath}-${index}`}
                         theme={theme}
                         file={file}
                         density={rowDensity}
-                        leadingElement={renderFileActions ? renderFileActions(file) : null}
-                        trailingElement={renderFileTrailingActions ? renderFileTrailingActions(file) : null}
-                        onPress={() => onFilePress(file)}
-                        onPressPinned={onFilePressPinned ? () => onFilePressPinned(file) : undefined}
-                        onToggleSelection={onToggleSelectionForFile ? () => onToggleSelectionForFile(file) : undefined}
-                        statsColumnWidth={repositoryStatsColumnWidth}
-                        showDivider={index < repositoryChangedFiles.length - 1}
+                        renderFileActions={renderFileActions}
+                        renderFileTrailingActions={renderFileTrailingActions}
+                        onFilePress={onFilePress}
+                        onFilePressPinned={onFilePressPinned}
+                        onToggleSelectionForFile={onToggleSelectionForFile}
+                        statsColumnWidth={statsColumnWidth}
+                        showDivider={index < files.length - 1}
                     />
                 ))}
             </>
         );
     }
+
+    const filteredEntries = activeAttributedFiles ?? EMPTY_ATTRIBUTED_FILES;
 
     if (changedFilesViewMode === 'turn') {
         return (
@@ -143,7 +191,7 @@ export function ChangedFilesList({
                                 color: theme.colors.text.primary,
                             }}
                         >
-                            {t('files.latestTurnChanges', { count: filteredTurnAttributedFiles.length })}
+                            {t('files.latestTurnChanges', { count: filteredEntries.length })}
                         </Text>
                         <Text
                             style={{
@@ -157,29 +205,29 @@ export function ChangedFilesList({
                     </View>
                 ) : null}
 
-                {filteredTurnAttributedFiles.length === 0 ? (
+                {filteredEntries.length === 0 ? (
                     <View style={{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }}>
-                        <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta'),  }}>
+                        <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta') }}>
                             {t(resolveChangedFilesEmptyStateTranslationKey(changedFilesViewMode))}
                         </Text>
                     </View>
                 ) : (
-                    filteredTurnAttributedFiles.map((entry, index) => (
+                    filteredEntries.map((entry, index) => (
                         <View key={`turn-${entry.file.fullPath}-${index}`}>
-                        <ScmChangeRow
-                            theme={theme}
-                            file={entry.file}
-                            accessibilityQualification={sessionAttributedFileAccessibilityQualification(entry)}
-                            density={rowDensity}
-                            leadingElement={renderFileActions ? renderFileActions(entry.file) : null}
-                            trailingElement={renderFileTrailingActions ? renderFileTrailingActions(entry.file) : null}
-                            onPress={() => onFilePress(entry.file)}
-                            onPressPinned={onFilePressPinned ? () => onFilePressPinned(entry.file) : undefined}
-                            onToggleSelection={onToggleSelectionForFile ? () => onToggleSelectionForFile(entry.file) : undefined}
-                            statsColumnWidth={turnStatsColumnWidth}
-                            showDivider={index < filteredTurnAttributedFiles.length - 1}
-                        />
-                        <ChangedFileEvidenceDisclosure entry={entry} />
+                            <ChangedFileItemRow
+                                theme={theme}
+                                file={entry.file}
+                                accessibilityQualification={sessionAttributedFileAccessibilityQualification(entry)}
+                                density={rowDensity}
+                                renderFileActions={renderFileActions}
+                                renderFileTrailingActions={renderFileTrailingActions}
+                                onFilePress={onFilePress}
+                                onFilePressPinned={onFilePressPinned}
+                                onToggleSelectionForFile={onToggleSelectionForFile}
+                                statsColumnWidth={statsColumnWidth}
+                                showDivider={index < filteredEntries.length - 1}
+                            />
+                            <ChangedFileEvidenceDisclosure entry={entry} />
                         </View>
                     ))
                 )}
@@ -190,8 +238,6 @@ export function ChangedFilesList({
 
     if (changedFilesViewMode === 'turn_agent_reported' || changedFilesViewMode === 'turn_checkpoint') {
         const isCheckpointMode = changedFilesViewMode === 'turn_checkpoint';
-        const files = isCheckpointMode ? filteredTurnCheckpointFiles : filteredTurnAgentReportedFiles;
-        const statsColumnWidth = isCheckpointMode ? checkpointTurnStatsColumnWidth : agentReportedTurnStatsColumnWidth;
         const checkpointUnavailable = isCheckpointMode && turnCheckpointMetadata?.contentConfidence === 'unavailable';
         return (
             <>
@@ -212,8 +258,8 @@ export function ChangedFilesList({
                             }}
                         >
                             {isCheckpointMode
-                                ? t('files.checkpointTurnChanges', { count: files.length })
-                                : t('files.agentReportedTurnChanges', { count: files.length })}
+                                ? t('files.checkpointTurnChanges', { count: filteredEntries.length })
+                                : t('files.agentReportedTurnChanges', { count: filteredEntries.length })}
                         </Text>
                         <Text
                             style={{
@@ -229,29 +275,29 @@ export function ChangedFilesList({
                     </View>
                 ) : null}
 
-                {files.length === 0 && !checkpointUnavailable ? (
+                {filteredEntries.length === 0 && !checkpointUnavailable ? (
                     <View style={{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }}>
-                        <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta'),  }}>
+                        <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta') }}>
                             {t(resolveChangedFilesEmptyStateTranslationKey(changedFilesViewMode))}
                         </Text>
                     </View>
-                ) : files.length > 0 ? (
-                    files.map((entry, index) => (
+                ) : filteredEntries.length > 0 ? (
+                    filteredEntries.map((entry, index) => (
                         <View key={`${isCheckpointMode ? 'turn-checkpoint' : 'turn-agent'}-${entry.file.fullPath}-${index}`}>
-                        <ScmChangeRow
-                            theme={theme}
-                            file={entry.file}
-                            accessibilityQualification={sessionAttributedFileAccessibilityQualification(entry)}
-                            density={rowDensity}
-                            leadingElement={renderFileActions ? renderFileActions(entry.file) : null}
-                            trailingElement={renderFileTrailingActions ? renderFileTrailingActions(entry.file) : null}
-                            onPress={() => onFilePress(entry.file)}
-                            onPressPinned={onFilePressPinned ? () => onFilePressPinned(entry.file) : undefined}
-                            onToggleSelection={onToggleSelectionForFile ? () => onToggleSelectionForFile(entry.file) : undefined}
-                            statsColumnWidth={statsColumnWidth}
-                            showDivider={index < files.length - 1}
-                        />
-                        <ChangedFileEvidenceDisclosure entry={entry} />
+                            <ChangedFileItemRow
+                                theme={theme}
+                                file={entry.file}
+                                accessibilityQualification={sessionAttributedFileAccessibilityQualification(entry)}
+                                density={rowDensity}
+                                renderFileActions={renderFileActions}
+                                renderFileTrailingActions={renderFileTrailingActions}
+                                onFilePress={onFilePress}
+                                onFilePressPinned={onFilePressPinned}
+                                onToggleSelectionForFile={onToggleSelectionForFile}
+                                statsColumnWidth={statsColumnWidth}
+                                showDivider={index < filteredEntries.length - 1}
+                            />
+                            <ChangedFileEvidenceDisclosure entry={entry} />
                         </View>
                     ))
                 ) : null}
@@ -282,32 +328,32 @@ export function ChangedFilesList({
                 </View>
             ) : null}
 
-            {filteredSessionAttributedFiles.length === 0 ? (
+            {filteredEntries.length === 0 ? (
                 <View style={{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }}>
-                    <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta'),  }}>
+                    <Text style={{ color: theme.colors.text.secondary, ...Typography.variant('meta') }}>
                         {t('files.noSessionAttributedChanges')}
                     </Text>
                 </View>
             ) : (
-                filteredSessionAttributedFiles.map((entry, index) => (
+                filteredEntries.map((entry, index) => (
                     <View key={`session-${entry.file.fullPath}-${index}`}>
-                    <ScmChangeRow
-                        theme={theme}
-                        file={entry.file}
-                        accessibilityQualification={sessionAttributedFileAccessibilityQualification(entry)}
-                        density={rowDensity}
-                        leadingElement={renderFileActions ? renderFileActions(entry.file) : null}
-                        trailingElement={renderFileTrailingActions ? renderFileTrailingActions(entry.file) : null}
-                        onPress={() => onFilePress(entry.file)}
-                        onPressPinned={onFilePressPinned ? () => onFilePressPinned(entry.file) : undefined}
-                        onToggleSelection={onToggleSelectionForFile ? () => onToggleSelectionForFile(entry.file) : undefined}
-                        statsColumnWidth={sessionStatsColumnWidth}
-                        showDivider={index < filteredSessionAttributedFiles.length - 1}
-                    />
-                    <ChangedFileEvidenceDisclosure entry={entry} />
+                        <ChangedFileItemRow
+                            theme={theme}
+                            file={entry.file}
+                            accessibilityQualification={sessionAttributedFileAccessibilityQualification(entry)}
+                            density={rowDensity}
+                            renderFileActions={renderFileActions}
+                            renderFileTrailingActions={renderFileTrailingActions}
+                            onFilePress={onFilePress}
+                            onFilePressPinned={onFilePressPinned}
+                            onToggleSelectionForFile={onToggleSelectionForFile}
+                            statsColumnWidth={statsColumnWidth}
+                            showDivider={index < filteredEntries.length - 1}
+                        />
+                        <ChangedFileEvidenceDisclosure entry={entry} />
                     </View>
                 ))
             )}
         </>
     );
-}
+});

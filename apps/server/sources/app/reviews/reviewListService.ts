@@ -19,6 +19,7 @@ import { type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistory
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 type CountRow = { reviewId: string; findingSeverity: string | null; total: number | bigint; needsDecision: number | bigint };
+const VALID_FINDING_SEVERITIES: ReadonlySet<string> = new Set(ReviewFindingSeveritySchema.options);
 type ReviewCounts = ReviewListItemV1['counts'];
 const sql = prismaRuntime.sql;
 function dialect() {
@@ -66,7 +67,9 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         : parsed.spaceMembershipMode === 'filter_or_manual' ? { reviewMetadata: { isNot: null }, OR: [smart, membership] }
         : { reviewMetadata: { isNot: null }, ...membership };
     const conditions: Prisma.ArtifactWhereInput[] = [selection];
-    if (reviewIds !== undefined && parsed.sharedWithTeamId === undefined) conditions.push({ id: { in: reviewIds } });
+    const unsharedReviewIds = reviewIds !== undefined && parsed.sharedWithTeamId === undefined
+        ? [...new Set(reviewIds)]
+        : undefined;
     if (parsed.cursor) {
         let decoded: unknown;
         try { decoded = JSON.parse(Buffer.from(parsed.cursor, 'base64url').toString('utf8')); }
@@ -87,12 +90,26 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     });
     if (team && !team.ok) throw Object.assign(new Error(team.error), { code: team.error });
     const access = team?.ok ? { owned: null, received: team.received } : await readArtifactCandidateAccessInTx(tx, actorAccountId);
-    const rows = mergeResourceGrantArmPages(await Promise.all([...(access.owned ? [access.owned] : []),
-        ...artifactReceivedCandidateArms(access, actorAccountId, 20 + (reviewIds?.length ?? 0))].map(arm =>
-        tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...conditions, arm] },
-            orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: parsed.limit + 1,
-            select: { id: true, accountId: true, createdAt: true, updatedAt: true, reviewMetadata: true },
-        }))), (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id.localeCompare(left.id), parsed.limit + 1)
+    const baseFixedBindings = Object.keys(metadata).length + 20
+        + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length;
+    const idChunks: readonly (readonly string[] | undefined)[] = unsharedReviewIds === undefined
+        ? [undefined]
+        : portableQueryChunks({ values: unsharedReviewIds, bindingsPerValue: 1, fixedBindings: baseFixedBindings });
+    const armPages: Array<Awaited<ReturnType<typeof tx.artifact.findMany<{
+        select: { id: true; accountId: true; createdAt: true; updatedAt: true; reviewMetadata: true };
+    }>>>> = [];
+    for (const chunk of idChunks) {
+        const chunkConditions = chunk === undefined ? conditions : [...conditions, { id: { in: [...chunk] } }];
+        const arms = [...(access.owned ? [access.owned] : []),
+            ...artifactReceivedCandidateArms(access, actorAccountId, baseFixedBindings + (chunk?.length ?? 0))];
+        armPages.push(...await Promise.all(arms.map(arm =>
+            tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...chunkConditions, arm] },
+                orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: parsed.limit + 1,
+                select: { id: true, accountId: true, createdAt: true, updatedAt: true, reviewMetadata: true },
+            }),
+        )));
+    }
+    const rows = mergeResourceGrantArmPages(armPages, (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id.localeCompare(left.id), parsed.limit + 1)
         .map(row => { const { artifactId: _artifactId, ...metadata } = row.reviewMetadata!; return { ...metadata, reviewId: row.id, ownerAccountId: row.accountId, createdAt: row.createdAt, updatedAt: row.updatedAt }; });
     const page = rows.slice(0, parsed.limit);
     if (page.length === 0) return { items: [], cursor: null };
@@ -195,9 +212,11 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
         const needsDecision = Number(row.needsDecision);
         review.total += total;
         review.needsDecision += needsDecision;
-        const severity = ReviewFindingSeveritySchema.safeParse(row.findingSeverity);
-        if (severity.success) review.findingsBySeverity[severity.data] = total;
-        if (severity.data === 'blocker') review.blockingCount = needsDecision;
+        if (typeof row.findingSeverity === 'string' && VALID_FINDING_SEVERITIES.has(row.findingSeverity)) {
+            const severity = row.findingSeverity as ReviewFindingSeverity;
+            review.findingsBySeverity[severity] = total;
+            if (severity === 'blocker') review.blockingCount = needsDecision;
+        }
     }
     return counts;
 }
@@ -288,11 +307,18 @@ export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRe
         where: { ...artifactVisibleWhere, AND: [earlier, arm],
             reviewMetadata: projectSourceId === null ? { isNot: null } : { is: { projectSourceId } },
             reviewComments: { some: matchingRoot } },
-        select: { id: true, createdAt: true, reviewComments: { where: matchingRoot, select: { id: true } } },
+        select: { id: true, accountId: true, createdAt: true, reviewComments: { where: matchingRoot, select: { id: true } } },
     })))).flat();
-    const earlierReviewIds = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId,
-        artifactIds: rows.map(row => row.id) });
-    const byReview = new Map(rows.filter(row => earlierReviewIds.has(row.id)).map(row => [row.id, row]));
+    if (rows.length === 0) return { matches: [] };
+    const sharedIds = rows.filter(row => row.accountId !== input.actorAccountId).map(row => row.id);
+    const earlierSharedIds = sharedIds.length === 0
+        ? null
+        : await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: sharedIds });
+    const byReview = new Map(
+        rows
+            .filter(row => row.accountId === input.actorAccountId || earlierSharedIds!.has(row.id))
+            .map(row => [row.id, row]),
+    );
     return { matches: [...byReview.values()]
         .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id))
         .flatMap(row => row.reviewComments.map(comment => ({ reviewId: row.id, commentId: comment.id, createdAt: row.createdAt.getTime() }))) };

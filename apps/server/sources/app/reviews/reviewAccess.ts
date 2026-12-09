@@ -4,7 +4,7 @@ import type { ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 
 /** One request's admitted Artifact authority for a durable Review. */
-export type ReviewAccessCapability = Readonly<ResourceGrantAccess & { reviewId: string }>;
+export type ReviewAccessCapability = Readonly<ResourceGrantAccess & { reviewId: string; currentRoundOrdinal?: number }>;
 
 /** Admitted Review display facts for the current read snapshot. */
 export type ReviewDetailAdmission = ReviewAccessCapability & Readonly<{
@@ -26,8 +26,10 @@ export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput &
     const where = { artifactId: input.reviewId };
     if (artifact) {
         const metadata = await tx.reviewMetadata.findUnique({ where });
-        return metadata ? { ...capability, detail: { metadata, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt },
+        return metadata ? { ...capability, currentRoundOrdinal: metadata.currentRoundOrdinal,
+            detail: { metadata, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt },
             ...(artifact.content ? { content: artifact.content } : {}) } : null;
     }
-    return await tx.reviewMetadata.findUnique({ where, select: { artifactId: true } }) ? capability : null;
+    const metadata = await tx.reviewMetadata.findUnique({ where, select: { artifactId: true, currentRoundOrdinal: true } });
+    return metadata ? { ...capability, currentRoundOrdinal: metadata.currentRoundOrdinal } : null;
 }

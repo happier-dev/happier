@@ -32,6 +32,51 @@ import { ChangedFilesReviewFindCount } from '@/components/workspaces/scm/review/
 import { walkthroughStopFindKey } from './walkthroughFind';
 import type { WalkthroughReviewedSource } from './walkthroughReviewedProjection';
 import { useWalkthroughReviewedStop } from './useWalkthroughReviewed';
+import type { WalkthroughCurrentStopSource } from './WalkthroughContents';
+
+const NOOP_SUBSCRIBE = () => () => {};
+
+function useStopIsCurrent(
+    source: WalkthroughCurrentStopSource | undefined,
+    stopId: string,
+    explicitCurrent: boolean | undefined,
+): boolean {
+    const subscribe = React.useCallback(
+        (listener: () => void) => source ? source.subscribeStop(stopId, listener) : NOOP_SUBSCRIBE(),
+        [source, stopId],
+    );
+    const read = () => {
+        if (!source) return explicitCurrent === true;
+        return source.getCurrentStopId() === stopId;
+    };
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
+const WalkthroughStopNumberLeaf = React.memo(function WalkthroughStopNumberLeaf(props: Readonly<{
+    stopId: string;
+    number: number;
+    reviewed: boolean;
+    hosted?: boolean;
+    explicitCurrent?: boolean;
+    currentStopSource?: WalkthroughCurrentStopSource;
+}>) {
+    const current = useStopIsCurrent(props.currentStopSource, props.stopId, props.explicitCurrent);
+    return <WalkthroughStopNumber number={props.number} reviewed={props.reviewed} current={current} size={props.hosted ? 'rail' : 'stream'} />;
+});
+
+const WalkthroughMarkKeyHintLeaf = React.memo(function WalkthroughMarkKeyHintLeaf(props: Readonly<{
+    stopId: string;
+    reviewed: boolean;
+    explicitShowKeys?: boolean;
+    showKeysWhenCurrent?: boolean;
+    currentStopSource?: WalkthroughCurrentStopSource;
+}>) {
+    const current = useStopIsCurrent(props.currentStopSource, props.stopId, props.explicitShowKeys);
+    const visible = props.currentStopSource
+        ? Boolean(props.showKeysWhenCurrent && current && !props.reviewed)
+        : Boolean(props.explicitShowKeys && !props.reviewed);
+    return visible ? <KeyboardCommandHint testID={`walkthrough-mark-key-${props.stopId}`} commandId="review.change.keep" /> : null;
+});
 
 /** Find over the reading: the review Find model, whether it is open, and the place its current match is in. */
 export type WalkthroughFindProps = Readonly<{
@@ -225,11 +270,13 @@ export type WalkthroughStopSectionProps = Readonly<{
     stop: WalkthroughStop;
     reviewedSource?: WalkthroughReviewedSource;
     current?: boolean;
+    currentStopSource?: WalkthroughCurrentStopSource;
     phone?: boolean;
     /** Inside a page that has its own title (a Review's Changes): the stop heads a section there, not the page. */
     hosted?: boolean;
     /** The Mark reviewed key, as bound here, on the stop the keyboard acts on; drawn only where that key runs. */
     showKeys?: boolean;
+    showKeysWhenCurrent?: boolean;
     /** Marking needs the exact code and the person's account; absent hides the control. */
     onToggleReviewed?: (stop: WalkthroughStop) => void;
     marksDisabledReason?: string | null;
@@ -274,7 +321,7 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
         >
             <View style={styles.stopHeader}>
                 <View style={props.hosted ? styles.numberSlotSection : styles.numberSlot}>
-                    <WalkthroughStopNumber number={stop.number} reviewed={stop.reviewed} current={props.current} size={props.hosted ? 'rail' : 'stream'} />
+                    <WalkthroughStopNumberLeaf stopId={stop.id} number={stop.number} reviewed={stop.reviewed} hosted={props.hosted} explicitCurrent={props.current} currentStopSource={props.currentStopSource} />
                 </View>
                 <Text accessibilityRole="header" style={props.hosted ? styles.stopTitleSection : styles.stopTitle}>{stop.title}</Text>
                 {importance ? <Text style={[styles.importance, props.hosted ? styles.importanceSection : null]}>{importance}</Text> : null}
@@ -345,7 +392,7 @@ export const WalkthroughStopSection = React.memo(function WalkthroughStopSection
                                 <Text style={[styles.actionText, stop.reviewed ? styles.actionTextMarked : styles.actionTextStrong]}>
                                     {stop.reviewed ? t('walkthrough.reviewed') : t('walkthrough.markReviewed')}
                                 </Text>
-                                {props.showKeys && !stop.reviewed ? <KeyboardCommandHint testID={`walkthrough-mark-key-${stop.id}`} commandId="review.change.keep" /> : null}
+                                <WalkthroughMarkKeyHintLeaf stopId={stop.id} reviewed={stop.reviewed} explicitShowKeys={props.showKeys} showKeysWhenCurrent={props.showKeysWhenCurrent} currentStopSource={props.currentStopSource} />
                             </HappierPressable>
                         ) : null}
                         {props.onAsk ? (

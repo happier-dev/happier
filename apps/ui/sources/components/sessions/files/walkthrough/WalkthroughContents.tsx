@@ -15,12 +15,21 @@ import type { WalkthroughOtherChange, WalkthroughStop } from './walkthroughReadi
 import type { WalkthroughReviewedSource } from './walkthroughReviewedProjection';
 import { useWalkthroughReviewedCount, useWalkthroughReviewedStop } from './useWalkthroughReviewed';
 
+export type WalkthroughCurrentStopSource = Readonly<{
+    getCurrentStopId: () => string | null;
+    subscribe: (listener: () => void) => () => void;
+    subscribeStop: (stopId: string, listener: () => void) => () => void;
+}>;
+
+const NOOP_SUBSCRIBE = () => () => {};
+
 export type WalkthroughContentsProps = Readonly<{
     stops: readonly WalkthroughStop[];
     others: readonly WalkthroughOtherChange[];
     reviewedCount: number | null;
     reviewedSource?: WalkthroughReviewedSource;
-    currentStopId: string | null;
+    currentStopId?: string | null;
+    currentStopSource?: WalkthroughCurrentStopSource;
     onSelectStop: (stopId: string) => void;
     onSelectOthers?: () => void;
     placement: 'rail' | 'sheet';
@@ -38,20 +47,33 @@ function otherCue(others: readonly WalkthroughOtherChange[], tagLockfiles: boole
     }).join(' · ');
 }
 
-function WalkthroughContentsRow(props: Readonly<{
+const WalkthroughContentsRow = React.memo(function WalkthroughContentsRow(props: Readonly<{
     stop: WalkthroughStop; source?: WalkthroughReviewedSource; sheet: boolean; on: boolean;
+    currentStopSource?: WalkthroughCurrentStopSource;
     onSelectStop: WalkthroughContentsProps['onSelectStop']; stopAccessory?: WalkthroughContentsProps['stopAccessory'];
 }>) {
     const { theme } = useUnistyles();
     const stop = useWalkthroughReviewedStop(props.source, props.stop);
-    const { sheet, on } = props;
+    const { sheet, currentStopSource, onSelectStop } = props;
+    const stopId = stop.id;
+    const subscribeRow = React.useCallback(
+        (listener: () => void) => currentStopSource ? currentStopSource.subscribeStop(stopId, listener) : NOOP_SUBSCRIBE(),
+        [currentStopSource, stopId],
+    );
+    const readRowOn = () => {
+        if (!currentStopSource) return props.on;
+        const activeId = currentStopSource.getCurrentStopId();
+        return activeId === stopId;
+    };
+    const on = React.useSyncExternalStore(subscribeRow, readRowOn, readRowOn);
+    const handlePress = React.useCallback(() => onSelectStop(stopId), [onSelectStop, stopId]);
     return (
         <HappierPressable
                 testID={`walkthrough-contents-${stop.id}`}
                 accessibilityRole="link"
                 selected={on}
                 accessibilityLabel={t('walkthrough.stopA11y', { number: stop.number, title: stop.title })}
-                onPress={() => props.onSelectStop(stop.id)}
+                onPress={handlePress}
                 style={(state) => [
                     styles.row,
                     sheet ? styles.rowSheet : null,
@@ -70,7 +92,7 @@ function WalkthroughContentsRow(props: Readonly<{
                 {props.stopAccessory ? <View style={styles.accessory}>{props.stopAccessory(stop.id)}</View> : null}
         </HappierPressable>
     );
-}
+});
 
 function WalkthroughContentsCount(props: Readonly<{ source?: WalkthroughReviewedSource; count: number | null; total: number; sheet: boolean }>) {
     const count = useWalkthroughReviewedCount(props.source, props.count ?? 0);
@@ -84,7 +106,9 @@ export const WalkthroughContents = React.memo(function WalkthroughContents(props
     const { theme } = useUnistyles();
     const sheet = props.placement === 'sheet';
     const rows = props.stops.map(stop => <WalkthroughContentsRow key={stop.id} stop={stop} source={props.reviewedSource}
-        sheet={sheet} on={stop.id === props.currentStopId} onSelectStop={props.onSelectStop} stopAccessory={props.stopAccessory} />);
+        sheet={sheet} on={props.currentStopSource ? false : stop.id === props.currentStopId}
+        currentStopSource={props.currentStopSource}
+        onSelectStop={props.onSelectStop} stopAccessory={props.stopAccessory} />);
     const others = props.others.length > 0 ? (
         <>
             {sheet ? <Text style={styles.sheetSub}>{t('walkthrough.otherChanges')}</Text> : <View style={styles.separator} />}

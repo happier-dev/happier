@@ -100,8 +100,8 @@ it('batches human reviewer admission and writes while reusing mutation round fac
                 const body: unknown = await response.json();
                 expect(response.status, JSON.stringify(body)).toBe(200);
                 const result = ReviewHumanStateV1Schema.parse(body);
-                // Admission checks existence once; the mutation reads its current round once.
-                expect(metadataReads).toHaveLength(2);
+                // Admission reads existence + currentRoundOrdinal once; mutations reuse that admitted round.
+                expect(metadataReads).toHaveLength(1);
                 return result;
             } finally { restore(); }
         };
@@ -124,7 +124,7 @@ it('batches human reviewer admission and writes while reusing mutation round fac
         expect(verdict.verdicts).toMatchObject([{ accountId: owner.id, revision: 1, verdict: 'approve' }]);
         expect((await mutate('verdicts', { roundOrdinal: 1, verdict: 'approve' })).verdicts).toEqual(verdict.verdicts);
         expect(sqlFor('INSERT|UPDATE', 'ReviewVerdict')).toHaveLength(0);
-        console.info(`[review-human-mutation] reviewers=${reviewers.length} membershipReads=2 admissionInserts=2 requiredUpdates=2 metadataReads=2`);
+        console.info(`[review-human-mutation] reviewers=${reviewers.length} membershipReads=2 admissionInserts=2 requiredUpdates=2 metadataReads=1`);
     }
 });
 

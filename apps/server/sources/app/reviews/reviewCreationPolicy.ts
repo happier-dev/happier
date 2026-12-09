@@ -2,21 +2,33 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { ArtifactMutationAdmission } from '@/app/artifacts/artifactAccessService';
-import { resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCreationPolicy } from '@/app/teams/creationPolicy';
 import { validateResourceGrantPrincipalsInTx } from '@/app/teams/resourceGrantAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { classifySubjectExternalToTeamsInTx, enforceTeamsExternalSharingPolicyInTx } from '@/app/session/access/sessionAccessExternalSharingPolicy';
+import { classifySubjectsExternalToTeamsInTx, enforceTeamsExternalSharingPolicyInTx } from '@/app/session/access/sessionAccessExternalSharingPolicy';
+
+function projectSourceAuthentication(authentication?: SessionAccessAuthentication) {
+    return authentication
+        ? { env: authentication.env, authenticationAuthority: authentication.authority,
+            authenticationEvidence: authentication.authenticationEvidence }
+        : {};
+}
+
+function teamIdsFromProjectSourceAccess(
+    access: Extract<Awaited<ReturnType<typeof resolveProjectSourceAccessInTx>>, { ok: true }>,
+): readonly string[] {
+    return [...new Set([access.owner, ...access.source.audience.map(grant => grant.principal)]
+        .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
+}
 
 async function resolveReviewProjectTeamIdsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; projectSourceId: string; authentication?: SessionAccessAuthentication;
 }>): Promise<readonly string[] | null> {
     const access = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId,
-        input.authentication ? { env: input.authentication.env, authenticationAuthority: input.authentication.authority,
-            authenticationEvidence: input.authentication.authenticationEvidence } : {});
+        projectSourceAuthentication(input.authentication));
     if (!access.ok) return null;
-    return [...new Set([access.owner, ...access.source.audience.map(grant => grant.principal)]
-        .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
+    return teamIdsFromProjectSourceAccess(access);
 }
 
 /** A new Review chooses its audience once; updates and exact-id retries do not call this owner. */
@@ -78,33 +90,48 @@ export async function mayAdmitReviewExternalGrantsInTx(tx: Tx, input: Readonly<{
     }
     if (sourceByArtifactId.size === 0) return true;
 
+    const uniqueSourceIds = [...new Set(sourceByArtifactId.values())];
+    const sourceAccessById = await resolveProjectSourcesAccessInTx(
+        tx,
+        input.actorAccountId,
+        uniqueSourceIds,
+        projectSourceAuthentication(input.authentication),
+    );
     const teamIdsBySourceId = new Map<string, readonly string[]>();
-    for (const projectSourceId of new Set(sourceByArtifactId.values())) {
-        const teamIds = await resolveReviewProjectTeamIdsInTx(tx, {
-            actorAccountId: input.actorAccountId,
-            projectSourceId,
-            authentication: input.authentication,
-        });
-        if (!teamIds) return false;
-        teamIdsBySourceId.set(projectSourceId, teamIds);
+    for (const projectSourceId of uniqueSourceIds) {
+        const access = sourceAccessById.get(projectSourceId);
+        if (!access || !access.ok) return false;
+        teamIdsBySourceId.set(projectSourceId, teamIdsFromProjectSourceAccess(access));
     }
 
-    const externalTeamIds = new Set<string>();
+    const candidateTeamIdsByPrincipal = new Map<PrincipalRefV1, Set<string>>();
+    const allCandidateTeamIds = new Set<string>();
     for (const principal of uniquePrincipals) {
         const candidateTeamIds = new Set<string>();
         for (const item of affectedItems) {
             if (principal.kind === 'account' && principal.accountId === item.accountId) continue;
             const sourceId = sourceByArtifactId.get(item.id);
             if (!sourceId) continue;
-            for (const teamId of teamIdsBySourceId.get(sourceId) ?? []) candidateTeamIds.add(teamId);
+            for (const teamId of teamIdsBySourceId.get(sourceId) ?? []) {
+                candidateTeamIds.add(teamId);
+                allCandidateTeamIds.add(teamId);
+            }
         }
-        if (candidateTeamIds.size === 0) continue;
-        const external = await classifySubjectExternalToTeamsInTx(tx, {
-            primaryTeamIds: [...candidateTeamIds],
-            subject: principal,
+        if (candidateTeamIds.size > 0) candidateTeamIdsByPrincipal.set(principal, candidateTeamIds);
+    }
+
+    const externalTeamIds = new Set<string>();
+    if (allCandidateTeamIds.size > 0 && candidateTeamIdsByPrincipal.size > 0) {
+        const classifications = await classifySubjectsExternalToTeamsInTx(tx, {
+            primaryTeamIds: [...allCandidateTeamIds],
+            subjects: [...candidateTeamIdsByPrincipal.keys()],
         });
-        for (const [teamId, isExternal] of external) {
-            if (isExternal) externalTeamIds.add(teamId);
+        for (const [principal, candidateTeamIds] of candidateTeamIdsByPrincipal) {
+            const external = classifications.get(principal);
+            if (!external) continue;
+            for (const teamId of candidateTeamIds) {
+                if (external.get(teamId)) externalTeamIds.add(teamId);
+            }
         }
     }
     if (externalTeamIds.size === 0) return true;

@@ -22,15 +22,56 @@ export type ReviewCommentsListProps = Readonly<{
 
 type CommentRow = Readonly<{ comment: ReviewCommentV1; isReply: boolean; isThreadEnd: boolean }>;
 
+type ExpandedCommentStore = Readonly<{
+    isExpanded: (commentId: string) => boolean;
+    setExpanded: (commentId: string, expanded: boolean) => void;
+    subscribe: (commentId: string, listener: () => void) => () => void;
+}>;
+
+function createExpandedCommentStore(): ExpandedCommentStore {
+    const expandedIds = new Set<string>();
+    const listenersById = new Map<string, Set<() => void>>();
+    return {
+        isExpanded: (commentId) => expandedIds.has(commentId),
+        setExpanded: (commentId, expanded) => {
+            const wasExpanded = expandedIds.has(commentId);
+            if (wasExpanded === expanded) return;
+            if (expanded) expandedIds.add(commentId);
+            else expandedIds.delete(commentId);
+            const listeners = listenersById.get(commentId);
+            if (!listeners) return;
+            for (const listener of listeners) listener();
+        },
+        subscribe: (commentId, listener) => {
+            let listeners = listenersById.get(commentId);
+            if (!listeners) {
+                listeners = new Set();
+                listenersById.set(commentId, listeners);
+            }
+            listeners.add(listener);
+            return () => {
+                listeners!.delete(listener);
+                if (listeners!.size === 0) listenersById.delete(commentId);
+            };
+        },
+    };
+}
+
 const ReviewCommentListRow = React.memo(function ReviewCommentListRow(props: CommentRow
     & Pick<ReviewCommentsListProps, 'serverId' | 'labels' | 'cardActions' | 'onReply'>
-    & Readonly<{ expanded: boolean; setExpanded: (commentId: string, expanded: boolean) => void }>) {
-    const { comment, setExpanded } = props;
-    const onExpandedChange = React.useCallback((expanded: boolean) => setExpanded(comment.id, expanded), [comment.id, setExpanded]);
+    & Readonly<{ expandedStore: ExpandedCommentStore }>) {
+    const { comment, expandedStore } = props;
+    const commentId = comment.id;
+    const expanded = React.useSyncExternalStore(
+        React.useCallback((listener: () => void) => expandedStore.subscribe(commentId, listener), [commentId, expandedStore]),
+        () => expandedStore.isExpanded(commentId),
+        () => expandedStore.isExpanded(commentId),
+    );
+    const onExpandedChange = React.useCallback((next: boolean) => expandedStore.setExpanded(commentId, next), [commentId, expandedStore]);
     return <ReviewCommentThreadRow comment={comment} isReply={props.isReply} isThreadEnd={props.isThreadEnd}
-        serverId={props.serverId} expanded={props.expanded} onExpandedChange={onExpandedChange}
+        serverId={props.serverId} expanded={expanded} onExpandedChange={onExpandedChange}
         labels={props.labels} cardActions={props.cardActions} onReply={props.onReply}
-        testID={`review-comment-row-${comment.id}`} />;
+        testID={`review-comment-row-${commentId}`} />;
 });
 
 const commentRowKey = (row: CommentRow) => row.comment.id;
@@ -56,31 +97,27 @@ function groupCommentRows(comments: readonly ReviewCommentV1[]): readonly Commen
     });
 }
 
-export function ReviewCommentsList(props: ReviewCommentsListProps) {
+export const ReviewCommentsList = React.memo(function ReviewCommentsList(props: ReviewCommentsListProps) {
     // A card can leave the viewport while its reader still has its detail expanded.
-    const [expandedCommentIds, setExpandedCommentIds] = React.useState<ReadonlySet<string>>(() => new Set());
-    const setCommentExpanded = React.useCallback((commentId: string, expanded: boolean) => {
-        setExpandedCommentIds((current) => {
-            const next = new Set(current);
-            if (expanded) next.add(commentId);
-            else next.delete(commentId);
-            return next;
-        });
-    }, []);
+    // Keyed subscriptions wake only the toggled row instead of invalidating list extraData.
+    const [expandedStore] = React.useState(createExpandedCommentStore);
     const rows = React.useMemo(() => groupCommentRows(props.comments), [props.comments]);
-    // The recycler revisits visible cells; each memoized row receives only its own expanded bit.
     const rowInputs = React.useMemo(() => ({
         serverId: props.serverId,
         labels: props.labels,
         cardActions: props.cardActions,
         onReply: props.onReply,
-        expandedCommentIds,
-    }), [props.serverId, props.labels, props.cardActions, props.onReply, expandedCommentIds]);
+        expandedStore,
+    }), [props.serverId, props.labels, props.cardActions, props.onReply, expandedStore]);
     const renderItem = React.useCallback(({ item }: Readonly<{ item: CommentRow }>) => (
         <ReviewCommentListRow {...item} serverId={rowInputs.serverId}
-            expanded={rowInputs.expandedCommentIds.has(item.comment.id)} setExpanded={setCommentExpanded}
+            expandedStore={rowInputs.expandedStore}
             labels={rowInputs.labels} cardActions={rowInputs.cardActions} onReply={rowInputs.onReply} />
-    ), [rowInputs, setCommentExpanded]);
+    ), [rowInputs]);
+    const listEmpty = React.useMemo(
+        () => <SurfaceStateCard size="line" kind="empty" title={props.labels.empty} />,
+        [props.labels.empty],
+    );
     return (
         <VirtualizedList
             testID={props.testID}
@@ -89,11 +126,11 @@ export function ReviewCommentsList(props: ReviewCommentsListProps) {
             extraData={rowInputs}
             keyExtractor={commentRowKey}
             keyboardShouldPersistTaps="handled"
-            ListEmptyComponent={<SurfaceStateCard size="line" kind="empty" title={props.labels.empty} />}
+            ListEmptyComponent={listEmpty}
             ListFooterComponent={props.listFooter}
             renderItem={renderItem}
         />
     );
-}
+});
 
 const styles = StyleSheet.create({ list: { flex: 1, minHeight: 0 } });

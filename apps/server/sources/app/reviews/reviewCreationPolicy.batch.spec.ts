@@ -1,20 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const {
-    resolveProjectSourceAccessInTx,
-    classifySubjectExternalToTeamsInTx,
+    resolveProjectSourcesAccessInTx,
+    classifySubjectsExternalToTeamsInTx,
     enforceTeamsExternalSharingPolicyInTx,
 } = vi.hoisted(() => ({
-    resolveProjectSourceAccessInTx: vi.fn(),
-    classifySubjectExternalToTeamsInTx: vi.fn(),
+    resolveProjectSourcesAccessInTx: vi.fn(),
+    classifySubjectsExternalToTeamsInTx: vi.fn(),
     enforceTeamsExternalSharingPolicyInTx: vi.fn(),
 }));
 
 vi.mock('@/app/projects/sources/projectSourceService', () => ({
-    resolveProjectSourceAccessInTx,
+    resolveProjectSourceAccessInTx: vi.fn(),
+    resolveProjectSourcesAccessInTx,
 }));
 vi.mock('@/app/session/access/sessionAccessExternalSharingPolicy', () => ({
-    classifySubjectExternalToTeamsInTx,
+    classifySubjectsExternalToTeamsInTx,
     enforceTeamsExternalSharingPolicyInTx,
 }));
 
@@ -22,8 +23,8 @@ import { mayAdmitReviewExternalGrantsInTx } from './reviewCreationPolicy';
 
 describe('mayAdmitReviewExternalGrantsInTx batching cost contract (B11)', () => {
     it('batches 10 reviews x 4 principals without O(items x principals) query fan-out', async () => {
-        resolveProjectSourceAccessInTx.mockReset();
-        classifySubjectExternalToTeamsInTx.mockReset();
+        resolveProjectSourcesAccessInTx.mockReset();
+        classifySubjectsExternalToTeamsInTx.mockReset();
         enforceTeamsExternalSharingPolicyInTx.mockReset();
 
         const findMany = vi.fn(async ({ where }: { where: { artifactId: { in: string[] } } }) =>
@@ -34,13 +35,15 @@ describe('mayAdmitReviewExternalGrantsInTx batching cost contract (B11)', () => 
         );
         const tx = { reviewMetadata: { findMany } } as never;
 
-        resolveProjectSourceAccessInTx.mockImplementation(async (_tx: unknown, _actor: string, sourceId: string) => ({
-            ok: true,
-            owner: { kind: 'team', teamId: sourceId === 'src-1' ? 'team-1' : 'team-2' },
-            source: { audience: [] },
-        }));
-        classifySubjectExternalToTeamsInTx.mockImplementation(async (_tx: unknown, input: { primaryTeamIds: string[] }) =>
-            new Map(input.primaryTeamIds.map(teamId => [teamId, true])),
+        resolveProjectSourcesAccessInTx.mockImplementation(async (_tx: unknown, _actor: string, sourceIds: readonly string[]) =>
+            new Map(sourceIds.map((sourceId) => [sourceId, {
+                ok: true,
+                owner: { kind: 'team', teamId: sourceId === 'src-1' ? 'team-1' : 'team-2' },
+                source: { audience: [] },
+            }])),
+        );
+        classifySubjectsExternalToTeamsInTx.mockImplementation(async (_tx: unknown, input: { primaryTeamIds: readonly string[]; subjects: readonly unknown[] }) =>
+            new Map(input.subjects.map((subject) => [subject, new Map(input.primaryTeamIds.map((teamId) => [teamId, true]))])),
         );
         enforceTeamsExternalSharingPolicyInTx.mockResolvedValue(new Map());
 
@@ -64,10 +67,12 @@ describe('mayAdmitReviewExternalGrantsInTx batching cost contract (B11)', () => 
         expect(allowed).toBe(true);
         // 1 batched metadata query (not 10 x 4 = 40)
         expect(findMany).toHaveBeenCalledTimes(1);
-        // 2 unique project sources resolved once each (not 40)
-        expect(resolveProjectSourceAccessInTx).toHaveBeenCalledTimes(2);
-        // 3 unique principals classified once each (not 40)
-        expect(classifySubjectExternalToTeamsInTx).toHaveBeenCalledTimes(3);
+        // 1 batched ProjectSource access query for both unique project sources
+        expect(resolveProjectSourcesAccessInTx).toHaveBeenCalledTimes(1);
+        expect(resolveProjectSourcesAccessInTx.mock.calls[0]?.[2]).toEqual(['src-1', 'src-2']);
+        // 1 batched externality classification for all 3 unique principals
+        expect(classifySubjectsExternalToTeamsInTx).toHaveBeenCalledTimes(1);
+        expect(classifySubjectsExternalToTeamsInTx.mock.calls[0]?.[1].subjects).toHaveLength(3);
         // 1 batched external sharing policy check (not 40)
         expect(enforceTeamsExternalSharingPolicyInTx).toHaveBeenCalledTimes(1);
     });

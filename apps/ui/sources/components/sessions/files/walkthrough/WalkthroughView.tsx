@@ -36,7 +36,7 @@ import {
   type ScmDiffSummaryRestoreState,
   type ScmDiffSummaryViewModel,
 } from '@/sync/domains/scm/diffSummary/state';
-import { WalkthroughContents } from './WalkthroughContents';
+import { WalkthroughContents, type WalkthroughCurrentStopSource } from './WalkthroughContents';
 import { WalkthroughEditorialHeader } from './WalkthroughEditorialHeader';
 import { useReviewKeyboard } from '@/components/workspaces/scm/review/hunkReview/useReviewKeyboard';
 import { isKeyboardTargetHidden } from '@/keyboard/runtime';
@@ -170,6 +170,70 @@ const STREAM_COLUMN_MAX_WIDTH_PX = 760;
 const CURRENT_STOP_READING_LINE_PX = 96;
 const PREVIOUS_STOP = 'walkthrough.stop.previous';
 const NEXT_STOP = 'walkthrough.stop.next';
+const NOOP_SUBSCRIBE = () => () => {};
+
+type WalkthroughCurrentStopStore = WalkthroughCurrentStopSource & Readonly<{
+    setCurrentStopId: (next: string | null) => void;
+    seedIfUnset: (next: string | null) => void;
+}>;
+
+function createWalkthroughCurrentStopStore(initial: string | null): WalkthroughCurrentStopStore {
+    let current = initial;
+    const anyListeners = new Set<() => void>();
+    const stopListeners = new Map<string, Set<() => void>>();
+    const notifyStop = (id: string | null) => {
+        if (!id) return;
+        const listeners = stopListeners.get(id);
+        if (!listeners) return;
+        for (const listener of listeners) listener();
+    };
+    return {
+        getCurrentStopId: () => current,
+        seedIfUnset: (next) => {
+            if (current === null && next !== null) current = next;
+        },
+        setCurrentStopId: (next) => {
+            if (current === next) return;
+            const prev = current;
+            current = next;
+            notifyStop(prev);
+            notifyStop(next);
+            for (const listener of anyListeners) listener();
+        },
+        subscribe: (listener) => {
+            anyListeners.add(listener);
+            return () => { anyListeners.delete(listener); };
+        },
+        subscribeStop: (stopId, listener) => {
+            let listeners = stopListeners.get(stopId);
+            if (!listeners) {
+                listeners = new Set();
+                stopListeners.set(stopId, listeners);
+            }
+            listeners.add(listener);
+            return () => {
+                listeners!.delete(listener);
+                if (listeners!.size === 0) stopListeners.delete(stopId);
+            };
+        },
+    };
+}
+
+function resolveCurrentStopInList(
+    stops: readonly WalkthroughStop[],
+    rawId: string | null,
+    fallbackId: string | null,
+): WalkthroughStop | null {
+    if (rawId) {
+        const found = stops.find((stop) => stop.id === rawId);
+        if (found) return found;
+    }
+    if (fallbackId) {
+        const fallback = stops.find((stop) => stop.id === fallbackId);
+        if (fallback) return fallback;
+    }
+    return stops[0] ?? null;
+}
 
 /**
  * The Walkthrough view of a comparison (lab WT1-A, A3, Ap, A2p; WT2; WT3 bands). Layout A: one reading
@@ -210,12 +274,20 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const phoneRootRef = React.useRef<View>(null);
   const firstUnread =
     (reviewedSource?.getSnapshot().stops ?? reading.stops).find((stop) => !stop.reviewed) ?? reading.stops[0];
-  const [currentStopId, setCurrentStopId] = React.useState<string | null>(
-    props.initialStopId ?? firstUnread?.id ?? null,
+  const firstUnreadId = firstUnread?.id ?? null;
+  const [currentStopStore] = React.useState(() =>
+    createWalkthroughCurrentStopStore(props.initialStopId ?? firstUnreadId),
   );
+  currentStopStore.seedIfUnset(props.initialStopId ?? firstUnreadId);
+  if (reading.stops.length > 0 && currentStopStore.getCurrentStopId() !== null && !reading.stops.some((stop) => stop.id === currentStopStore.getCurrentStopId())) {
+    currentStopStore.setCurrentStopId(firstUnreadId);
+  }
   const [overviewOpen, setOverviewOpen] = React.useState(
     props.initialOverviewOpen === true,
   );
+  const toggleOverview = React.useCallback(() => {
+    setOverviewOpen((open) => !open);
+  }, []);
   const [checkingAdmission, setCheckingAdmission] = React.useState(false);
   const onCheckAdmission = props.onCheckAdmission;
   const checkAdmission = React.useCallback(() => {
@@ -227,12 +299,14 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const initialStopIds = React.useRef(
     new Set(reading.stops.map((stop) => stop.id)),
   );
-
-  const currentStop =
-    reading.stops.find((stop) => stop.id === currentStopId) ??
-    firstUnread ??
-    null;
-  const currentIndex = currentStop ? reading.stops.indexOf(currentStop) : -1;
+  const stopsRef = React.useRef(reading.stops);
+  stopsRef.current = reading.stops;
+  const firstUnreadIdRef = React.useRef(firstUnreadId);
+  firstUnreadIdRef.current = firstUnreadId;
+  const resolveCurrentStop = React.useCallback(
+    () => resolveCurrentStopInList(stopsRef.current, currentStopStore.getCurrentStopId(), firstUnreadIdRef.current),
+    [currentStopStore],
+  );
 
   // Find over every stop's code and the changes outside stops, through the Files review's Find owner. A step
   // into an other change opens its code in place of its row; those stay open until Find closes, so nothing above the
@@ -242,7 +316,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const captions = React.useMemo(() => reading.captionsByPath.size > 0 ? { byPath: reading.captionsByPath, focus: captionFocus } : null,
     [captionFocus, reading.captionsByPath]);
   useWalkthroughCaptionCommands(captionFocus, props.active !== false ? captions?.byPath ?? null : null, (path, caption) => {
-    const stopId = caption?.stopId ?? currentStop?.id;
+    const stopId = caption?.stopId ?? resolveCurrentStop()?.id;
     return stopId === undefined ? null : walkthroughStopCaptionFocusKey(stopId, path);
   });
   const [revealedOthers, setRevealedOthers] = React.useState<ReadonlySet<string>>(EMPTY_KEYS);
@@ -282,7 +356,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   }, [savedOpen]);
   const scrollToStop = React.useCallback(
     (stopId: string) => {
-      setCurrentStopId(stopId);
+      currentStopStore.setCurrentStopId(stopId);
       stopJump.current = null;
       const offset = stopOffsets.current.get(stopId);
       const scroll = scrollRef.current;
@@ -291,12 +365,13 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       stopJump.current = { requestedY: y, landedY: null };
       scroll.scrollTo({ y, animated: false });
     },
-    [phone],
+    [currentStopStore, phone],
   );
   // A reading that begins past its first stop (the next unread one) opens on it, so the stop the bar and rail name
   // is the one on screen; once measured, and only if the reader has not scrolled first.
+  const initialSelectedStopId = currentStopStore.getCurrentStopId();
   const landingStopId = React.useRef(
-    currentStopId !== null && currentStopId !== reading.stops[0]?.id ? currentStopId : null,
+    initialSelectedStopId !== null && initialSelectedStopId !== reading.stops[0]?.id ? initialSelectedStopId : null,
   );
   const streamMeasured = React.useRef(false);
   const land = React.useCallback(() => {
@@ -312,25 +387,22 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   }, [land]);
   const move = React.useCallback(
     (direction: 1 | -1) => {
+      const stopsList = stopsRef.current;
+      const activeStop = resolveCurrentStop();
+      const activeIndex = activeStop ? stopsList.indexOf(activeStop) : -1;
       const next =
-        reading.stops[
+        stopsList[
           Math.min(
-            reading.stops.length - 1,
-            Math.max(0, currentIndex + direction),
+            stopsList.length - 1,
+            Math.max(0, activeIndex + direction),
           )
         ];
       if (next) scrollToStop(next.id);
     },
-    [currentIndex, reading.stops, scrollToStop],
+    [resolveCurrentStop, scrollToStop],
   );
-  const previousStop = () => move(-1);
-  const nextStop = () => move(1);
-  const hasPreviousStop = currentIndex > 0;
-  const hasNextStop = currentIndex >= 0 && currentIndex < reading.stops.length - 1;
-  useCurrentUiContextLocalCommands(props.active !== false && reading.phase !== 'inventory' ? [
-    ...(hasPreviousStop ? [{ key: PREVIOUS_STOP, title: t('walkthrough.previousStop'), description: PREVIOUS_STOP, invoke: previousStop }] : []),
-    ...(hasNextStop ? [{ key: NEXT_STOP, title: t('walkthrough.nextStop'), description: NEXT_STOP, invoke: nextStop }] : []),
-  ] : []);
+  const previousStop = React.useCallback(() => move(-1), [move]);
+  const nextStop = React.useCallback(() => move(1), [move]);
   const scrollToOthers = React.useCallback(() => {
     if (othersOffset.current !== null)
       scrollRef.current?.scrollTo({
@@ -348,6 +420,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         animated: false,
       });
   }, [phone]);
+  const stopNav = React.useMemo(() => ({ scrollToStop, scrollToFindings }), [scrollToStop, scrollToFindings]);
 
   const onScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -374,30 +447,34 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         const y = stopOffsets.current.get(stop.id);
         if (typeof y === 'number' && y <= line) reached = stop.id;
       }
-      if (reached)
-        setCurrentStopId((current) =>
-          current === reached ? current : reached,
-        );
+      if (reached) currentStopStore.setCurrentStopId(reached);
     },
-    [nativeViewport, reading.stops],
+    [currentStopStore, nativeViewport, reading.stops],
   );
 
   const onToggleReviewed = props.onToggleReviewed;
   const onAsk = props.onAsk;
   const marksBlocked = Boolean(props.marksDisabledReason);
+  const hasStops = reading.stops.length > 0;
   const toggleCurrent = React.useMemo(
     () =>
-      onToggleReviewed && currentStop && !marksBlocked
-        ? () => onToggleReviewed(reviewedSource?.getStop(currentStop.id) ?? currentStop)
+      onToggleReviewed && hasStops && !marksBlocked
+        ? () => {
+            const activeStop = resolveCurrentStop();
+            if (activeStop) onToggleReviewed(reviewedSource?.getStop(activeStop.id) ?? activeStop);
+          }
         : undefined,
-    [currentStop, marksBlocked, onToggleReviewed, reviewedSource],
+    [hasStops, marksBlocked, onToggleReviewed, resolveCurrentStop, reviewedSource],
   );
   const askCurrent = React.useMemo(
     () =>
-      onAsk && currentStop && !props.offline
-        ? () => onAsk(currentStop)
+      onAsk && hasStops && !props.offline
+        ? () => {
+            const activeStop = resolveCurrentStop();
+            if (activeStop) onAsk(activeStop);
+          }
         : undefined,
-    [currentStop, onAsk, props.offline],
+    [hasStops, onAsk, props.offline, resolveCurrentStop],
   );
 
   const openContentsSheet = React.useCallback(() => {
@@ -416,7 +493,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
           props.reviewedProgressAvailable === false
             ? null
             : reading.reviewedCount,
-        currentStopId: currentStop?.id ?? null,
+        currentStopId: resolveCurrentStop()?.id ?? null,
         onSelectStop: (stopId: string) => {
           close();
           scrollToStop(stopId);
@@ -436,11 +513,11 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       onRequestClose: close,
     });
   }, [
-    currentStop?.id,
     props.reviewedProgressAvailable,
     reading.others,
     reading.reviewedCount,
     reading.stops,
+    resolveCurrentStop,
     reviewedSource,
     scrollToOthers,
     scrollToStop,
@@ -687,7 +764,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       }}
     >
       {props.hosted ? null : props.review?.beforeHeader}
-      {props.hosted ? null : <WalkthroughEditorialHeader
+      {props.hosted ? null : <WalkthroughHeaderHost
         reading={reading}
         scopeLabel={props.scopeLabel}
         scopeDetail={props.scopeDetail}
@@ -699,8 +776,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         phone={phone}
         narrow={props.layout === 'narrow'}
         overviewOpen={overviewOpen}
-        onToggleOverview={() => setOverviewOpen((open) => !open)}
-        highlightedStopId={currentStop?.id ?? null}
+        onToggleOverview={toggleOverview}
+        currentStopSource={currentStopStore}
         onSelectStop={scrollToStop}
         writingLabel={props.review?.writingLabel}
         uncertain={uncertainStart}
@@ -729,17 +806,16 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   );
   const marksDisabled = props.marksDisabledReason ?? null;
   const renderStopFindings = props.review?.renderStopFindings;
-  const stopNav = { scrollToStop, scrollToFindings };
   const stops = reading.stops.map((stop) => {
     const findings = renderStopFindings?.(stop, stopNav) ?? null;
     const section = (
       <WalkthroughStopSection
         stop={stop}
         reviewedSource={reviewedSource}
-        current={stop.id === currentStop?.id}
+        currentStopSource={currentStopStore}
         phone={phone}
         hosted={props.hosted}
-        showKeys={!phone && stop.id === currentStop?.id}
+        showKeysWhenCurrent={!phone}
         onToggleReviewed={props.onToggleReviewed}
         marksDisabledReason={marksDisabled}
         onAsk={props.offline ? undefined : props.onAsk}
@@ -843,42 +919,21 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       </>
     );
 
+  const stopCommands = (
+    <WalkthroughStopCommands
+      active={props.active !== false && reading.phase !== 'inventory'}
+      stops={reading.stops}
+      fallbackCurrentStopId={firstUnreadId}
+      currentStopSource={currentStopStore}
+      onPrevious={previousStop}
+      onNext={nextStop}
+    />
+  );
+
   if (phone) {
-    const sectionControl = currentStop ? (
-      <HappierPressable
-        testID="walkthrough-section-control"
-        accessibilityRole="button"
-        accessibilityLabel={`${t('walkthrough.contents')}. ${t('walkthrough.stopA11y', { number: currentStop.number, title: currentStop.title })}`}
-        onPress={openContentsSheet}
-        style={(state) => [
-          styles.section,
-          state.pressed ? styles.sectionPressed : null,
-        ]}
-      >
-        <Text style={styles.sectionCount}>
-          {t('walkthrough.stopOf', {
-            number: currentStop.number,
-            total: reading.stops.length,
-          })}
-        </Text>
-        {/* Hosted, each stop heads its own section, so the bar says only where the reader is: the title is said once. */}
-        {props.hosted ? <View style={styles.sectionGrow} /> : (
-          <Text style={styles.sectionTitle} numberOfLines={1}>
-            {currentStop.title}
-          </Text>
-        )}
-        {props.review?.stopAccessory?.(currentStop.id)}
-        <Icon
-          name="caret-down"
-          size={ICON_SIZE.sm}
-          color={theme.colors.text.tertiary}
-        />
-      </HappierPressable>
-    ) : (
-      <View />
-    );
     return (
       <View ref={phoneRootRef} collapsable={false} testID="walkthrough-view" style={styles.root}>
+        {stopCommands}
         {notices}
         <ScrollView
           ref={scrollRef}
@@ -891,42 +946,32 @@ export const WalkthroughView = React.memo(function WalkthroughView(
           scrollEventThrottle={32}
         >
           {header}
-          {sectionControl}
+          <WalkthroughPhoneSectionControl
+            stops={reading.stops}
+            fallbackCurrentStopId={firstUnreadId}
+            currentStopSource={currentStopStore}
+            hosted={props.hosted}
+            stopAccessory={props.review?.stopAccessory}
+            onOpenContents={openContentsSheet}
+          />
           <View onLayout={measureStream}>
             <WalkthroughEvidencePresentation.Provider value={evidencePresentation}>{body}</WalkthroughEvidencePresentation.Provider>
           </View>
         </ScrollView>
-        {currentStop && reading.phase !== 'inventory' ? (
-          <PagePinnedBar testID="walkthrough-phone-bar" style={styles.phoneBar}>
-            <PhoneBarButton
-              testID="walkthrough-previous"
-              icon="caret-up"
-              label={t('walkthrough.previousStop')}
-              onPress={previousStop}
-              disabled={!hasPreviousStop}
-            />
-            {props.onToggleReviewed ? (
-              <WalkthroughPhoneMark stop={currentStop} source={reviewedSource} disabled={Boolean(marksDisabled)} onToggleReviewed={props.onToggleReviewed} />
-            ) : (
-              <View style={styles.phoneBarGrow} />
-            )}
-            {(props.onAsk || props.askPending) && !props.offline ? (
-              <PhoneBarButton
-                testID="walkthrough-phone-ask"
-                icon="chat-circle-dots"
-                label={t('walkthrough.askAboutStopA11y')}
-                onPress={() => props.onAsk?.(currentStop)}
-                disabled={!props.onAsk}
-              />
-            ) : null}
-            <PhoneBarButton
-              testID="walkthrough-next"
-              icon="caret-down"
-              label={t('walkthrough.nextStop')}
-              onPress={nextStop}
-              disabled={!hasNextStop}
-            />
-          </PagePinnedBar>
+        {reading.phase !== 'inventory' && reading.stops.length > 0 ? (
+          <WalkthroughPhonePinnedBar
+            stops={reading.stops}
+            fallbackCurrentStopId={firstUnreadId}
+            currentStopSource={currentStopStore}
+            reviewedSource={reviewedSource}
+            marksDisabled={Boolean(marksDisabled)}
+            onToggleReviewed={props.onToggleReviewed}
+            onAsk={props.onAsk}
+            askPending={props.askPending}
+            offline={Boolean(props.offline)}
+            onPrevious={previousStop}
+            onNext={nextStop}
+          />
         ) : null}
         <ChangedFilesReviewFindSurface model={find} surfaceId={findSurfaceId} surfaceRef={phoneRootRef}
           presented={props.active !== false} />
@@ -946,7 +991,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
             ? null
             : reading.reviewedCount
         }
-        currentStopId={currentStop?.id ?? null}
+        currentStopSource={currentStopStore}
         onSelectStop={scrollToStop}
         onSelectOthers={scrollToOthers}
         stopAccessory={props.review?.stopAccessory}
@@ -966,6 +1011,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       }}
       style={styles.root}
     >
+      {stopCommands}
       {notices}
       <View style={styles.row}>
         {rail}
@@ -996,6 +1042,146 @@ export const WalkthroughView = React.memo(function WalkthroughView(
 });
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
+
+function useCurrentStopFromSource(
+  source: WalkthroughCurrentStopSource,
+  stops: readonly WalkthroughStop[],
+  fallbackCurrentStopId: string | null,
+): WalkthroughStop | null {
+  const rawId = React.useSyncExternalStore(source.subscribe, source.getCurrentStopId, source.getCurrentStopId);
+  return resolveCurrentStopInList(stops, rawId, fallbackCurrentStopId);
+}
+
+const WalkthroughStopCommands = React.memo(function WalkthroughStopCommands(props: Readonly<{
+  active: boolean;
+  stops: readonly WalkthroughStop[];
+  fallbackCurrentStopId: string | null;
+  currentStopSource: WalkthroughCurrentStopSource;
+  onPrevious: () => void;
+  onNext: () => void;
+}>) {
+  const currentStop = useCurrentStopFromSource(props.currentStopSource, props.stops, props.fallbackCurrentStopId);
+  const currentIndex = currentStop ? props.stops.indexOf(currentStop) : -1;
+  const hasPreviousStop = currentIndex > 0;
+  const hasNextStop = currentIndex >= 0 && currentIndex < props.stops.length - 1;
+  useCurrentUiContextLocalCommands(props.active ? [
+    ...(hasPreviousStop ? [{ key: PREVIOUS_STOP, title: t('walkthrough.previousStop'), description: PREVIOUS_STOP, invoke: props.onPrevious }] : []),
+    ...(hasNextStop ? [{ key: NEXT_STOP, title: t('walkthrough.nextStop'), description: NEXT_STOP, invoke: props.onNext }] : []),
+  ] : []);
+  return null;
+});
+
+/** Subscribes to currentStopSource only while the overview strip is expanded. */
+const WalkthroughHeaderHost = React.memo(function WalkthroughHeaderHost(
+  props: Omit<React.ComponentProps<typeof WalkthroughEditorialHeader>, 'highlightedStopId'> & Readonly<{
+    currentStopSource: WalkthroughCurrentStopSource;
+  }>,
+) {
+  const { currentStopSource, ...headerProps } = props;
+  const overviewOpen = headerProps.overviewOpen;
+  const subscribe = React.useCallback(
+    (listener: () => void) => overviewOpen ? currentStopSource.subscribe(listener) : NOOP_SUBSCRIBE(),
+    [currentStopSource, overviewOpen],
+  );
+  const readId = () => overviewOpen ? currentStopSource.getCurrentStopId() : null;
+  const highlightedStopId = React.useSyncExternalStore(subscribe, readId, readId);
+  return <WalkthroughEditorialHeader {...headerProps} highlightedStopId={highlightedStopId} />;
+});
+
+const WalkthroughPhoneSectionControl = React.memo(function WalkthroughPhoneSectionControl(props: Readonly<{
+  stops: readonly WalkthroughStop[];
+  fallbackCurrentStopId: string | null;
+  currentStopSource: WalkthroughCurrentStopSource;
+  hosted?: boolean;
+  stopAccessory?: (stopId: string) => React.ReactNode;
+  onOpenContents: () => void;
+}>) {
+  const { theme } = useUnistyles();
+  const currentStop = useCurrentStopFromSource(props.currentStopSource, props.stops, props.fallbackCurrentStopId);
+  if (!currentStop) return <View />;
+  return (
+    <HappierPressable
+      testID="walkthrough-section-control"
+      accessibilityRole="button"
+      accessibilityLabel={`${t('walkthrough.contents')}. ${t('walkthrough.stopA11y', { number: currentStop.number, title: currentStop.title })}`}
+      onPress={props.onOpenContents}
+      style={(state) => [
+        styles.section,
+        state.pressed ? styles.sectionPressed : null,
+      ]}
+    >
+      <Text style={styles.sectionCount}>
+        {t('walkthrough.stopOf', {
+          number: currentStop.number,
+          total: props.stops.length,
+        })}
+      </Text>
+      {props.hosted ? <View style={styles.sectionGrow} /> : (
+        <Text style={styles.sectionTitle} numberOfLines={1}>
+          {currentStop.title}
+        </Text>
+      )}
+      {props.stopAccessory?.(currentStop.id)}
+      <Icon
+        name="caret-down"
+        size={ICON_SIZE.sm}
+        color={theme.colors.text.tertiary}
+      />
+    </HappierPressable>
+  );
+});
+
+const WalkthroughPhonePinnedBar = React.memo(function WalkthroughPhonePinnedBar(props: Readonly<{
+  stops: readonly WalkthroughStop[];
+  fallbackCurrentStopId: string | null;
+  currentStopSource: WalkthroughCurrentStopSource;
+  reviewedSource?: WalkthroughReviewedSource;
+  marksDisabled: boolean;
+  onToggleReviewed?: WalkthroughViewProps['onToggleReviewed'];
+  onAsk?: WalkthroughViewProps['onAsk'];
+  askPending?: boolean;
+  offline: boolean;
+  onPrevious: () => void;
+  onNext: () => void;
+}>) {
+  const currentStop = useCurrentStopFromSource(props.currentStopSource, props.stops, props.fallbackCurrentStopId);
+  if (!currentStop) return null;
+  const currentIndex = props.stops.indexOf(currentStop);
+  const hasPreviousStop = currentIndex > 0;
+  const hasNextStop = currentIndex >= 0 && currentIndex < props.stops.length - 1;
+  return (
+    <PagePinnedBar testID="walkthrough-phone-bar" style={styles.phoneBar}>
+      <PhoneBarButton
+        testID="walkthrough-previous"
+        icon="caret-up"
+        label={t('walkthrough.previousStop')}
+        onPress={props.onPrevious}
+        disabled={!hasPreviousStop}
+      />
+      {props.onToggleReviewed ? (
+        <WalkthroughPhoneMark stop={currentStop} source={props.reviewedSource} disabled={props.marksDisabled} onToggleReviewed={props.onToggleReviewed} />
+      ) : (
+        <View style={styles.phoneBarGrow} />
+      )}
+      {(props.onAsk || props.askPending) && !props.offline ? (
+        <PhoneBarButton
+          testID="walkthrough-phone-ask"
+          icon="chat-circle-dots"
+          label={t('walkthrough.askAboutStopA11y')}
+          onPress={() => props.onAsk?.(currentStop)}
+          disabled={!props.onAsk}
+        />
+      ) : null}
+      <PhoneBarButton
+        testID="walkthrough-next"
+        icon="caret-down"
+        label={t('walkthrough.nextStop')}
+        onPress={props.onNext}
+        disabled={!hasNextStop}
+      />
+    </PagePinnedBar>
+  );
+});
 
 function PhoneBarButton(
   props: Readonly<{

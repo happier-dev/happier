@@ -48,6 +48,7 @@ const keyOf = (item: ReviewListItemV1) => item.reviewId;
 const passThrough = (children: React.ReactNode) => children;
 type ReviewRow = ReviewListResponseV1['items'][number];
 const EMPTY_ITEMS: readonly ReviewRow[] = Object.freeze([]);
+const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
 /**
  * Home's Reviews section is a glance, not the collection: the first rows that wait on the person, then the whole
  * collection one press away (U8 G2). It matches the other short Home lists' preview length.
@@ -108,8 +109,14 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const open = React.useCallback((key: string | null) => {
         if (key !== null) router.push(artifactViewRoute(key) as never);
     }, [router]);
-    const projectIds = React.useMemo(() => [...new Set(list.items?.map(item => item.projectSourceId) ?? [])], [list.items]);
-    const sourceIds = React.useMemo(() => projectIds.filter((id): id is string => id !== null), [projectIds]);
+    const projectIds = React.useMemo(() => {
+        if (!list.items?.length) return EMPTY_STRINGS as readonly (string | null)[];
+        return [...new Set(list.items.map(item => item.projectSourceId))];
+    }, [list.items]);
+    const sourceIds = React.useMemo(() => {
+        const filtered = projectIds.filter((id): id is string => id !== null);
+        return filtered.length === 0 ? EMPTY_STRINGS : filtered;
+    }, [projectIds]);
     const lifetime = useActiveServerAccountScopeLifetime();
     const names = useProjectSourceNames(lifetime, sourceIds, !besideColumn && !overview && projectIds.length > 1 && focused && presented);
     const sourceNames = React.useMemo(() => new Map(sourceIds.map((id, index) => [id, names[index]])), [names, sourceIds]);
@@ -131,16 +138,23 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     // The Artifact owner opens sealed headers; the collection only presents those exact titles.
     const { titles } = view;
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
+        const factCache = new WeakMap<ReviewRow, ReturnType<typeof reviewRowFact>>();
+        const rowFactOf = (item: ReviewRow) => {
+            if (factCache.has(item)) return factCache.get(item) ?? null;
+            const computed = reviewRowFact(item);
+            factCache.set(item, computed);
+            return computed;
+        };
         const titleOf = (item: ReviewRow) => titles.get(item.reviewId) || reviewLabel;
         const ageOf = (item: ReviewRow) => formatShortRelativeTimeAt(item.createdAt, Date.now());
         const roundOf = (item: ReviewRow) => item.currentRoundOrdinal > 1
             ? t('reviewWalkthrough.detail.round', { round: item.currentRoundOrdinal }) : undefined;
         // No fact, no lead: an empty lead would still draw its separator.
-        const factOf = (item: ReviewRow) => reviewRowFact(item)
+        const factOf = (item: ReviewRow) => rowFactOf(item)
             ? <ReviewRowFactText item={item} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
         // A fact that already says the state ("Couldn't finish") is not repeated in the byline.
         const bylineOf = (item: ReviewRow) => [reviewSubjectLabel(item.subjectKind),
-            reviewRowFact(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
+            rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
             .filter(Boolean).join(' · ');
         return {
             wrapItem: (item, children) => <WorkspaceDestinationRow href={artifactViewRoute(item.reviewId)} existingMenu
@@ -151,9 +165,9 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
             titlePending: item => titles.has(item.reviewId) && titles.get(item.reviewId) === undefined,
             columnTitles: { title: reviewLabel },
-            accessibilityLabel: item => [titleOf(item), reviewRowFact(item)?.label, bylineOf(item), ageOf(item)]
+            accessibilityLabel: item => [titleOf(item), rowFactOf(item)?.label, bylineOf(item), ageOf(item)]
                 .filter(Boolean).join(' · '),
-            byline: item => narrowRows && reviewRowFact(item) ? null : bylineOf(item),
+            byline: item => narrowRows && rowFactOf(item) ? null : bylineOf(item),
             ...(narrowRows ? { bylineLead: factOf } : { reason: factOf }),
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
@@ -184,8 +198,12 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
                 title={t('reviewWalkthrough.collection.columnEmpty')} />
             // Start a review, and the all-sessions review habit set up in place (lab list-empty, LE3).
             : <ReviewsEmptyInvitation startReview={scope ? startReview : undefined} />)} /></ReviewRowActionsContext.Provider>;
+    const relevantServerIds = React.useMemo(
+        () => (scope ? [scope.serverId] : EMPTY_STRINGS),
+        [scope?.serverId],
+    );
     const homeNotice = surface === 'hub' ? null : <HomeReachabilityGate variant="line" presentation="inline"
-        relevantServerIds={scope ? [scope.serverId] : []}>{null}</HomeReachabilityGate>;
+        relevantServerIds={relevantServerIds}>{null}</HomeReachabilityGate>;
     const startWithReviews = scope && list.items?.length ? startReview : undefined;
     if (surface !== 'home') return <CoreCollectionScope>
         {surface === 'column' ? <ReviewsControls view={view} layout="column" startReview={startWithReviews} /> : null}

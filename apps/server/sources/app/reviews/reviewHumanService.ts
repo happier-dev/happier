@@ -7,8 +7,8 @@ import {
     type ReviewRequestedReviewerV1,
     type ReviewVerdictV1,
 } from '@happier-dev/protocol/reviews/reviewHumanV1';
-import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
+import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import { PrincipalRefV1Schema, type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ReviewAccessCapability } from './reviewAccess';
 import { readAdmittedReviewCountsInTx } from './reviewListService';
 import type { Tx } from '@/storage/inTx';
@@ -25,6 +25,51 @@ type HumanRows = Readonly<{
     needsYou: ReviewNeedsYouV1;
 }>;
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+/** Fail-closed fast path for canonical stored PrincipalRefV1 JSON; non-canonical inputs delegate to Zod. */
+function parseStoredPrincipalRef(value: unknown): PrincipalRefV1 {
+    if (isPlainObject(value)) {
+        const kind = value.kind;
+        if (kind === 'account') {
+            const accountId = value.accountId;
+            if (typeof accountId === 'string' && accountId.length > 0 && Object.keys(value).length === 2) {
+                return { kind: 'account', accountId };
+            }
+        } else if (kind === 'team') {
+            const teamId = value.teamId;
+            if (typeof teamId === 'string' && teamId.length > 0 && Object.keys(value).length === 2) {
+                return { kind: 'team', teamId };
+            }
+        } else if (kind === 'group') {
+            const teamId = value.teamId;
+            const groupId = value.groupId;
+            if (typeof teamId === 'string' && teamId.length > 0 && typeof groupId === 'string' && groupId.length > 0 && Object.keys(value).length === 3) {
+                return { kind: 'group', teamId, groupId };
+            }
+        }
+    }
+    return PrincipalRefV1Schema.parse(value);
+}
+
+/** Fail-closed fast path for canonical stored content envelopes; non-canonical inputs delegate to Zod. */
+function parseStoredContentEnvelope(value: unknown): StoredJsonContentEnvelope {
+    if (isPlainObject(value)) {
+        const t = value.t;
+        if (t === 'plain' && 'v' in value && Object.keys(value).length === 2) {
+            return { t: 'plain', v: value.v };
+        }
+        if (t === 'encrypted' && typeof value.c === 'string' && value.c.length > 0 && Object.keys(value).length === 2) {
+            return { t: 'encrypted', c: value.c };
+        }
+    }
+    return StoredJsonContentEnvelopeSchema.parse(value);
+}
+
 function projectRequest(row: Readonly<{
     id: string;
     roundOrdinal: number;
@@ -32,7 +77,7 @@ function projectRequest(row: Readonly<{
     required: boolean;
     eligibleAccounts: readonly Readonly<{ accountId: string }>[];
 }>, audience: ReadonlySet<string>): ReviewRequestedReviewerV1 {
-    const principal = PrincipalRefV1Schema.parse(row.principal);
+    const principal = parseStoredPrincipalRef(row.principal);
     return { id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
         needsAccess: row.eligibleAccounts.some(account => !audience.has(account.accountId)) };
 }
@@ -58,14 +103,27 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
     if (input.reviews.length === 0) return result;
     const countsPromise = input.facts === undefined ? readAdmittedReviewCountsInTx(tx, input.reviews.map(row => row.reviewId)) : undefined;
     let counts: ReadonlyMap<string, { total: number; needsDecision: number }> | undefined;
-    for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: input.facts === undefined ? 1 : 2 })) {
+    const allKnownRounds = input.reviews.every(access =>
+        input.facts?.has(access.reviewId) || access.currentRoundOrdinal !== undefined,
+    );
+    for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: allKnownRounds ? 2 : 1 })) {
         const reviewIds = accesses.map(access => access.reviewId);
-        const currentRounds = input.facts === undefined ? undefined
-            : accesses.map(access => ({ reviewId: access.reviewId, roundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }));
-        const [metadataRows, requestRows, verdictRows, resolvedCounts] = await Promise.all([
-            input.facts === undefined
-                ? tx.reviewMetadata.findMany({ where: { artifactId: { in: reviewIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
-                : Promise.resolve(accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }))),
+        const knownRoundOf = (access: ReviewAccessCapability): number | undefined =>
+            input.facts?.get(access.reviewId)?.currentRoundOrdinal ?? access.currentRoundOrdinal;
+        const missingMetadataIds = accesses
+            .filter(access => knownRoundOf(access) === undefined)
+            .map(access => access.reviewId);
+        const currentRounds = missingMetadataIds.length === 0
+            ? accesses.map(access => ({ reviewId: access.reviewId, roundOrdinal: knownRoundOf(access)! }))
+            : undefined;
+        const knownMetadataRows = accesses.flatMap(access => {
+            const round = knownRoundOf(access);
+            return round === undefined ? [] : [{ artifactId: access.reviewId, currentRoundOrdinal: round }];
+        });
+        const [fetchedMetadataRows, requestRows, verdictRows, resolvedCounts] = await Promise.all([
+            missingMetadataIds.length > 0
+                ? tx.reviewMetadata.findMany({ where: { artifactId: { in: missingMetadataIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
+                : Promise.resolve([]),
             tx.reviewRequestedReviewer.findMany({
                 where: currentRounds === undefined
                     ? { reviewId: { in: reviewIds } }
@@ -82,7 +140,7 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
             counts === undefined && countsPromise !== undefined ? countsPromise : Promise.resolve(counts),
         ]);
         counts = resolvedCounts;
-        const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
+        const metadataById = new Map([...knownMetadataRows, ...fetchedMetadataRows].map(row => [row.artifactId, row]));
         const requestsById = groupByReview(requestRows);
         const verdictsById = groupByReview(verdictRows);
         const audiences = requestsById.size === 0
@@ -113,7 +171,7 @@ function projectHumanRows(input: Readonly<{
     const currentRequests = requestRows.filter(row => row.roundOrdinal === input.currentRoundOrdinal);
     const requests = currentRequests.map(row => projectRequest(row, input.audience));
     const verdicts = verdictRows.map(row => ({ accountId: row.accountId, roundOrdinal: row.roundOrdinal,
-        verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : StoredJsonContentEnvelopeSchema.parse(row.content),
+        verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : parseStoredContentEnvelope(row.content),
         submittedAt: row.submittedAt.getTime(), revision: row.revision }));
     const canRead = true;
     const canDecide = input.access.level !== 'view';
@@ -195,7 +253,9 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
 }>): Promise<ReviewHumanStateV1> {
     if (!hasResourceAccessLevelV1(input.access.level, 'edit')) throw Object.assign(new Error('review_access_forbidden'), { code: 'review_access_forbidden' });
     const [current, previous, verdictRows, counts] = await Promise.all([
-        tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } }),
+        input.access.currentRoundOrdinal !== undefined
+            ? Promise.resolve({ currentRoundOrdinal: input.access.currentRoundOrdinal })
+            : tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } }),
         tx.reviewRequestedReviewer.findMany({
             where: { reviewId: input.access.reviewId, roundOrdinal: input.request.roundOrdinal },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -267,7 +327,9 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
 }>): Promise<ReviewHumanStateV1> {
     if (input.access.reviewId !== input.request.reviewId) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
     const [metadata, requestRows, verdictRows, counts] = await Promise.all([
-        tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } }),
+        input.access.currentRoundOrdinal !== undefined
+            ? Promise.resolve({ currentRoundOrdinal: input.access.currentRoundOrdinal })
+            : tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } }),
         tx.reviewRequestedReviewer.findMany({
             where: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

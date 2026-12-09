@@ -95,6 +95,27 @@ export async function classifySubjectExternalToTeamsInTx(tx: Tx, input: Readonly
         ? !memberships.has(JSON.stringify([teamId, input.subject.accountId])) : input.subject.teamId !== teamId]));
 }
 
+/** Many new audiences are classified against all source Teams in one chunked set query. */
+export async function classifySubjectsExternalToTeamsInTx(tx: Tx, input: Readonly<{
+    primaryTeamIds: readonly string[]; subjects: readonly ShareSubject[];
+}>): Promise<ReadonlyMap<ShareSubject, ReadonlyMap<string, boolean>>> {
+    const uniqueTeamIds = [...new Set(input.primaryTeamIds)];
+    const memberships = await readInternalTeamMembershipsInTx(tx, {
+        teamIds: uniqueTeamIds,
+        accountIds: input.subjects.flatMap(subject => subject.kind === 'account' ? [subject.accountId] : []),
+    });
+    const results = new Map<ShareSubject, ReadonlyMap<string, boolean>>();
+    for (const subject of input.subjects) {
+        results.set(subject, new Map(uniqueTeamIds.map(teamId => [
+            teamId,
+            subject.kind === 'account'
+                ? !memberships.has(JSON.stringify([teamId, subject.accountId]))
+                : subject.teamId !== teamId,
+        ])));
+    }
+    return results;
+}
+
 async function readInternalTeamMembershipsInTx(tx: Tx, input: Readonly<{
     teamIds: readonly string[]; accountIds: readonly string[];
 }>): Promise<ReadonlySet<string>> {
