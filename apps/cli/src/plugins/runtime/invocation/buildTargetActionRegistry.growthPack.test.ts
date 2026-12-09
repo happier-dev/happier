@@ -218,7 +218,10 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
             storage: {
                 // Persistence is a fixture boundary. The real report queries the migrated SQLite database.
                 accountStorage: { bind: () => ({ collection: () => ({ get }) }) as PluginAccountStorageScope },
-                daemonDatabase: { bind: () => ({ database: async () => sqlite.db }) },
+                daemonDatabase: { bind: () => ({ database: async () => sqlite.db,
+                    databaseExists: async () => true,
+                    acquireDatabase: async () => ({ database: sqlite.db, close: async () => {} }),
+                }) },
             },
         });
         await fixture.refuseForeign();

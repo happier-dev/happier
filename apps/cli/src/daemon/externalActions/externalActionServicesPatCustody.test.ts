@@ -50,7 +50,7 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
       serverId: serverIdentityId,
       serverIdentityId,
       serverHttpBaseUrl,
-      credentials: null,
+      credentials: undefined,
     },
     {
       projectHomeId: serverIdentityId,
@@ -133,7 +133,6 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
       try {
         const result = await executeExternalAction({
           currentServerId: serverIdentityId,
-          resolveInstallationId: () => 'machine-installation-1',
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
           resolveEncryption: async () => ({ serverIdentityId, material }),
@@ -185,7 +184,6 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
       try {
         const result = await executeExternalAction({
           currentServerId: serverIdentityId,
-          resolveInstallationId: () => 'machine-installation-1',
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
           resolveEncryption: async () => ({ serverIdentityId, material }),

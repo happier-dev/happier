@@ -1062,14 +1062,14 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
       await adopt(sourcePath);
       const initial = reloadController.getState().activeRegistry;
       const binding = initial?.agentRuntimesByAgentId.get('acme.development.single-file/agent')?.sessionRunnerFactoryBinding;
-      if (!binding || !initial) throw new Error('Expected an activated single-file Agent binding');
+      if (!binding || !initial?.reserveManagedDependencyRetention) throw new Error('Expected an activated single-file Agent binding');
       const occurrence = reloadController.readCurrentPluginOccurrenceId?.('acme.development.single-file');
       const control = await initial.reserveManagedDependencyRetention(binding);
       control.release();
 
       await adopt(peerPath);
       const replacement = reloadController.getState().activeRegistry;
-      if (!replacement) throw new Error('Expected the peer registry to be adopted');
+      if (!replacement?.reserveManagedDependencyRetention) throw new Error('Expected the peer registry retention owner to be adopted');
       expect(replacement).not.toBe(initial);
       expect(reloadController.readCurrentPluginOccurrenceId?.('acme.development.single-file')).toBe(occurrence);
       const retained = await replacement.reserveManagedDependencyRetention(binding);
