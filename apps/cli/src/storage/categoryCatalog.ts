@@ -30,9 +30,15 @@ const categories: readonly StorageCategoryDefinition[] = [worktrees, caches, mod
     agentHomes, agentSessions, temporary, recordings, trash, ownData];
 export const STORAGE_CATEGORY_IDS = categories.map(category => category.id);
 
+let publicStorageItemSchema: ReturnType<typeof createPublicStorageItemSchema> | undefined;
+function createPublicStorageItemSchema() {
+    return z.object(StorageItemV1Schema.shape);
+}
+
 /** Private custody/fingerprint facts never become Machine RPC presentation fields. */
 export function publicStorageItem(item: StorageItemV1): StorageItemV1 {
-    return z.object(StorageItemV1Schema.shape).parse(item);
+    publicStorageItemSchema ??= createPublicStorageItemSchema();
+    return publicStorageItemSchema.parse(item);
 }
 
 /** Read intrinsic facts before the catalog folds owned descendants into a container. */

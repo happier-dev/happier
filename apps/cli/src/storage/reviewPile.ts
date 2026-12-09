@@ -54,18 +54,34 @@ export function pileFactsExpect(facts: PileExpectFacts, completedChildren: Reado
     // Keep's primary reason is a presentation choice from the complete loss set.
     // Reordering unchanged holders must not invalidate their reviewed identities.
     const reasons = (classification: PileClassification) => classification.loses?.length ? classification.loses : [classification.reason];
-    const completedReasons = new Set(reasons(reviewedFacts.ownClassification).filter(reason => {
-        const path = reason.detail?.path;
-        return typeof path === 'string' && completedPaths.some(completed => pilePathContains(completed, path));
-    }).map(reason => JSON.stringify(reason)));
+    const serializeReasonSet = (classification: PileClassification) => {
+        const result = new Set<string>();
+        for (const reason of reasons(classification)) result.add(JSON.stringify(reason));
+        return result;
+    };
+    const completedReasons = new Set<string>();
+    if (completedPaths.length > 0) {
+        for (const reason of reasons(reviewedFacts.ownClassification)) {
+            const path = reason.detail?.path;
+            if (typeof path === 'string' && completedPaths.some(completed => pilePathContains(completed, path))) {
+                completedReasons.add(JSON.stringify(reason));
+            }
+        }
+    }
     const verdict = (own: PileClassification, classified: PileClassification, expectedOwn = own) => {
-        const ownReasons = new Set(reasons(own).map(reason => JSON.stringify(reason)));
+        const ownReasons = serializeReasonSet(own);
         // Physical classification includes descendant holders too. Retire only the
         // exact contribution of children this apply successfully moved, retaining
         // the intrinsic verdict and every other current loss/holder fact.
-        const extraReasons = reasons(classified).map(reason => JSON.stringify(reason))
-            .filter(reason => !completedReasons.has(reason) && !ownReasons.has(reason));
-        return [expectedOwn.verdict, [...new Set(reasons(expectedOwn).map(reason => JSON.stringify(reason)))].sort(), [...new Set(extraReasons)].sort()];
+        const extraReasons = new Set<string>();
+        if (classified !== own) {
+            for (const reason of reasons(classified)) {
+                const serialized = JSON.stringify(reason);
+                if (!completedReasons.has(serialized) && !ownReasons.has(serialized)) extraReasons.add(serialized);
+            }
+        }
+        const expectedReasons = expectedOwn === own ? ownReasons : serializeReasonSet(expectedOwn);
+        return [expectedOwn.verdict, [...expectedReasons].sort(), [...extraReasons].sort()];
     };
     // Moving our owned children can turn the generic unknown-content fallback
     // into an empty container. Only that owner-derived change is expected; a
@@ -74,12 +90,14 @@ export function pileFactsExpect(facts: PileExpectFacts, completedChildren: Reado
         && reviewedFacts.ownVerdict.reason.code === 'not_rebuildable' && !reviewedFacts.ownVerdict.loses?.length
         && facts.ownVerdict.verdict === 'safe' && facts.item.evidence.includes('empty_folder_relisted')
         ? reviewedFacts.ownVerdict : facts.ownVerdict;
-    return createHash('sha256').update(JSON.stringify([
-        identity(facts.ref), facts.ownFingerprint ?? null, verdict(facts.ownVerdict, facts.ownClassification, ownVerdict),
-        facts.children.filter(child => !completedChildren.has(child.ref.itemId))
-            .map(child => [identity(child.ref), child.ownFingerprint ?? null, verdict(child.ownVerdict, child.item)])
-            .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
-    ])).digest('hex');
+    const childKeys: string[] = [];
+    for (const child of facts.children) {
+        if (completedChildren.has(child.ref.itemId)) continue;
+        childKeys.push(JSON.stringify([identity(child.ref), child.ownFingerprint ?? null, verdict(child.ownVerdict, child.item)]));
+    }
+    childKeys.sort((left, right) => left.localeCompare(right));
+    const payload = `[${JSON.stringify(identity(facts.ref))},${JSON.stringify(facts.ownFingerprint ?? null)},${JSON.stringify(verdict(facts.ownVerdict, facts.ownClassification, ownVerdict))},[${childKeys.join(',')}]]`;
+    return createHash('sha256').update(payload).digest('hex');
 }
 /** Shared review/apply fact boundary; callers never supply catalog or protection authority. */
 export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {

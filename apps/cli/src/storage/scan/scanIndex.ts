@@ -25,6 +25,31 @@ const completedFactsRow = z.object({ complete: z.number(), scanned: z.number(), 
 const pathRow = z.object({ path: z.string() });
 const referenceRow = z.object({ ref: z.number() });
 const positionedReferenceRow = z.object({ position: z.number(), ref: z.number() });
+const nameRow = z.object({ name: z.string() });
+const typeRow = z.object({ type: z.string() });
+const retainedTotalRow = z.object({ allocated: z.number(), items: z.number() });
+const startedFlagRow = z.object({ started: z.number() });
+const visibleRow = z.object({ visible: z.number() });
+const parentVisibleRow = z.object({ parent: z.nullable(z.string()), visible: z.number() });
+const parentPathRow = z.object({ parent: z.nullable(z.string()) });
+const countRow = z.object({ count: z.number() });
+const factRefRow = z.object({ path: z.number(), key: z.string() });
+const parentRefRow = z.object({ parent: z.nullable(z.number()) });
+const dirStartedRow = z.object({ id: z.string(), started: z.number() });
+const pageSizeRow = z.object({ page_size: z.number() });
+const priorCoverageRow = z.object({ scanned: z.number(), complete: z.number() });
+const nonNegativeIntSchema = z.number().check(z.int(), z.nonnegative());
+const deltaRow = z.object({ delta: z.number() });
+const coverageRow = z.object({ path: z.string(), scanned: z.number(), complete: z.number() });
+const thresholdRow = z.object({ threshold: z.nullable(z.number()) });
+const comparisonDeltaRow = z.object({ data: z.string(), delta: z.number() });
+const totalsRow = z.object({ growth: z.number(), reclaimed: z.number() });
+const priorDirRow = z.object({ id: z.string(), allocated: nonNegativeIntSchema });
+const priorChildRow = z.object({ id: z.string(), data: z.string(), unknown: z.nullable(z.number()), months3: z.nullable(z.number()), months6: z.nullable(z.number()), months12: z.nullable(z.number()), identityKey: z.nullable(z.string()) });
+const priorObservationRow = z.object({ path: z.string(), key: z.string(), allocated: nonNegativeIntSchema });
+const stringArraySchema = z.array(z.string());
+// Match Node.js fs stream default highWaterMark to amortize NDJSON write syscalls.
+const PRIOR_PROJECTION_WRITE_CHUNK_BYTES = 64 * 1024;
 type AllocationFact = NonNullable<Extract<NativeDiskScanRecord, { type: 'dir' }>['allocationFacts']>[number];
 const dataTables = scanDataTables;
 const schema = (namespace = '') => `
@@ -32,7 +57,8 @@ CREATE TABLE IF NOT EXISTS ${namespace}meta(key TEXT PRIMARY KEY,value TEXT NOT 
 CREATE TABLE IF NOT EXISTS ${namespace}dirs(id TEXT PRIMARY KEY,complete INTEGER NOT NULL,scanned INTEGER NOT NULL,threshold INTEGER NOT NULL,unknown INTEGER NOT NULL,months3 INTEGER NOT NULL,months6 INTEGER NOT NULL,months12 INTEGER NOT NULL,enumerated INTEGER NOT NULL,ownLogical INTEGER,started INTEGER NOT NULL DEFAULT 0,materialized INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS ${namespace}coverage(path TEXT PRIMARY KEY,scanned INTEGER NOT NULL,complete INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ${namespace}boundaries(path TEXT PRIMARY KEY,reason TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS ${namespace}frontier(path TEXT PRIMARY KEY);`;
+CREATE TABLE IF NOT EXISTS ${namespace}frontier(path TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ${namespace}skipped_paths(path TEXT PRIMARY KEY);`;
 const StoredDiskScanStateV1Schema = createStoredReadSchema(DiskScanStateV1Schema);
 const StoredDiskNodeV1Schema = createStoredReadSchema(DiskNodeV1Schema);
 const activeTransactions = new WeakSet<SqliteDatabaseSync>();
@@ -64,6 +90,8 @@ function prepareIngestStatements(db: SqliteDatabaseSync) {
         deleteFacts: db.prepare('DELETE FROM observations WHERE owner=?'),
         deleteDirectory: db.prepare('DELETE FROM dirs WHERE id=?'),
         deleteCoverage: db.prepare('DELETE FROM coverage WHERE path=?'),
+        insertSkipped: db.prepare('INSERT OR IGNORE INTO skipped_paths(path) VALUES(?)'),
+        listSkipped: db.prepare('SELECT path FROM skipped_paths ORDER BY rowid'),
     };
 }
 function ingestion(db: SqliteDatabaseSync) {
@@ -82,13 +110,13 @@ function metadata(db: SqliteDatabaseSync, key: string): string | undefined {
     const value = ingestion(db).metadata.get(key); return value ? valueRow.parse(value).value : undefined;
 }
 function hasPreviousAttachment(db: SqliteDatabaseSync): boolean {
-    return db.prepare('PRAGMA database_list').all().some(row => z.object({ name: z.string() }).parse(row).name === 'previous');
+    return db.prepare('PRAGMA database_list').all().some(row => nameRow.parse(row).name === 'previous');
 }
 function saveMetadata(db: SqliteDatabaseSync, key: string, value: string) { db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(key, value); }
 function retainedTargetProgress(db: SqliteDatabaseSync) {
     const row = db.prepare('SELECT allocated,items FROM nodes WHERE id=?').get(metadata(db, 'root'));
     if (!row) return undefined;
-    const total = z.object({ allocated: z.number(), items: z.number() }).parse(row);
+    const total = retainedTotalRow.parse(row);
     return { sizedBytes: total.allocated, items: total.items };
 }
 function readState(db: SqliteDatabaseSync): DiskScanStateV1 | null {
@@ -110,27 +138,38 @@ function readState(db: SqliteDatabaseSync): DiskScanStateV1 | null {
     return state;
 }
 function migrateEnumeration(db: SqliteDatabaseSync, table = 'dirs', namespace = '') {
-    const columns = db.prepare(`PRAGMA ${namespace}table_info(${table})`).all().map(value => z.object({ name: z.string() }).parse(value).name);
+    const columns = db.prepare(`PRAGMA ${namespace}table_info(${table})`).all().map(value => nameRow.parse(value).name);
     if (columns.length && !columns.includes('enumerated')) db.exec(`ALTER TABLE ${namespace}${table} ADD COLUMN enumerated INTEGER NOT NULL DEFAULT 0; UPDATE ${namespace}${table} SET enumerated=complete`);
     if (columns.length && !columns.includes('ownLogical')) db.exec(`ALTER TABLE ${namespace}${table} ADD COLUMN ownLogical INTEGER`);
     if (columns.length && !columns.includes('started')) db.exec(`ALTER TABLE ${namespace}${table} ADD COLUMN started INTEGER NOT NULL DEFAULT 0`);
     const nodes = table.replace('dirs', 'nodes');
-    const nodeColumns = db.prepare(`PRAGMA ${namespace}table_info(${nodes})`).all().map(value => z.object({ name: z.string() }).parse(value).name);
+    const nodeColumns = db.prepare(`PRAGMA ${namespace}table_info(${nodes})`).all().map(value => nameRow.parse(value).name);
     if (nodeColumns.length && !nodeColumns.includes('seen')) db.exec(`ALTER TABLE ${namespace}${nodes} ADD COLUMN seen INTEGER NOT NULL DEFAULT 0`);
     if (nodeColumns.length && !nodeColumns.includes('retained')) db.exec(`ALTER TABLE ${namespace}${nodes} ADD COLUMN retained INTEGER NOT NULL DEFAULT 0`);
     if (columns.length && !columns.includes('materialized')) db.exec(`ALTER TABLE ${namespace}${table} ADD COLUMN materialized INTEGER NOT NULL DEFAULT 0;
         UPDATE ${namespace}${table} SET materialized=enumerated`);
-    if (table === 'dirs' && !namespace) db.exec(`UPDATE nodes SET retained=1 WHERE id IN
-        (SELECT value FROM json_each(COALESCE((SELECT value FROM meta WHERE key='relistRetained'),'[]')));
-        DELETE FROM meta WHERE key IN ('relistRetained','relistIngested');`);
+    if (table === 'dirs' && !namespace) {
+        db.exec(`UPDATE nodes SET retained=1 WHERE id IN
+            (SELECT value FROM json_each(COALESCE((SELECT value FROM meta WHERE key='relistRetained'),'[]')));
+            DELETE FROM meta WHERE key IN ('relistRetained','relistIngested');`);
+        const legacySkippedRow = db.prepare("SELECT value FROM meta WHERE key='skippedPaths'").get();
+        if (legacySkippedRow !== undefined) {
+            const paths = stringArraySchema.parse(JSON.parse(valueRow.parse(legacySkippedRow).value) as unknown);
+            transaction(db, () => {
+                const insertSkipped = db.prepare('INSERT OR IGNORE INTO skipped_paths(path) VALUES(?)');
+                for (const path of paths) insertSkipped.run(path);
+                db.prepare("DELETE FROM meta WHERE key='skippedPaths'").run();
+            });
+        }
+    }
     const observations = table.replace('dirs', 'observations');
-    const observationColumns = db.prepare(`PRAGMA ${namespace}table_info(${observations})`).all().map(value => z.object({ name: z.string() }).parse(value).name);
+    const observationColumns = db.prepare(`PRAGMA ${namespace}table_info(${observations})`).all().map(value => nameRow.parse(value).name);
     if (observationColumns.length && !observationColumns.includes('mtime')) db.exec(`ALTER TABLE ${namespace}${observations} ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0`);
     if (observationColumns.length && !observationColumns.includes('ageIncluded')) db.exec(`ALTER TABLE ${namespace}${observations} ADD COLUMN ageIncluded INTEGER NOT NULL DEFAULT 0`);
 }
 function normalizeRelations(db: SqliteDatabaseSync, namespace = '', prefix = '') {
     const legacy = db.prepare(`SELECT type FROM ${namespace}sqlite_master WHERE name=?`).get(`${prefix}nodes`);
-    if (legacy && z.object({ type: z.string() }).parse(legacy).type === 'table') {
+    if (legacy && typeRow.parse(legacy).type === 'table') {
         migrateEnumeration(db, `${prefix}dirs`, namespace);
         transaction(db, () => {
             db.exec(`ALTER TABLE ${namespace}${prefix}nodes RENAME TO ${prefix}legacy_nodes;
@@ -240,13 +279,13 @@ function pruneUnseenEntries(db: SqliteDatabaseSync, parent: string) {
         UNION SELECT n.id FROM nodes n JOIN subtree p ON n.parent=p.id) SELECT id FROM subtree`).run(parent);
     removeSelectedNodes(db);
 }
-const runnableFrontier = "SELECT path FROM frontier WHERE path NOT IN (SELECT value FROM json_each(COALESCE((SELECT value FROM meta WHERE key='skippedPaths'),'[]')))";
+const runnableFrontier = 'SELECT f.path FROM frontier f LEFT JOIN skipped_paths s ON s.path=f.path WHERE s.path IS NULL';
 function hasStagedFrontier(db: SqliteDatabaseSync): boolean {
     return Boolean(db.prepare("SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='frontier_replacement'").get());
 }
 function ingestDirectory(db: SqliteDatabaseSync, record: Extract<NativeDiskScanRecord, { type: 'dir' | 'dir-start' }>, now: number) {
     const started = db.prepare('SELECT started FROM dirs WHERE id=?').get(record.id);
-    const initial = record.type === 'dir-start' || (!record.streamed && (!started || !z.object({ started: z.number() }).parse(started).started));
+    const initial = record.type === 'dir-start' || (!record.streamed && (!started || !startedFlagRow.parse(started).started));
     if (initial) startDirectory(db, record.id);
     if (!record.streamed) {
         // Legacy array records enter the same entry/fact owner. The real native
@@ -261,7 +300,7 @@ function ingestDirectory(db: SqliteDatabaseSync, record: Extract<NativeDiskScanR
         for (const child of record.files) {
             const visible = db.prepare('SELECT visible FROM nodes WHERE id=?').get(child.id);
             ingestEntry(db, { v: 1, type: 'dir-entry', parent: record.id, node: child,
-                visible: Boolean(visible && z.object({ visible: z.number() }).parse(visible).visible), retained: false,
+                visible: Boolean(visible && visibleRow.parse(visible).visible), retained: false,
                 replaceFacts: initial && !record.children.some(value => value.id === child.id) });
             saveObservations(db, child.id, child);
         }
@@ -270,11 +309,11 @@ function ingestDirectory(db: SqliteDatabaseSync, record: Extract<NativeDiskScanR
     }
     if (record.enumerated ?? record.complete) pruneUnseenEntries(db, record.id);
     const existing = db.prepare('SELECT parent,visible FROM nodes WHERE id=?').get(record.id);
-    const previous = existing ? z.object({ parent: z.nullable(z.string()), visible: z.number() }).parse(existing) : undefined;
+    const previous = existing ? parentVisibleRow.parse(existing) : undefined;
     const selectedRootParent = record.id === metadata(db, 'root') ? metadata(db, 'rootParent') : undefined;
     const self = nodeFromNative({ ...record, kind: 'folder' }, record.parent ?? previous?.parent ?? (selectedRootParent || undefined));
     const count = db.prepare("SELECT COUNT(*) AS count FROM nodes WHERE parent=? AND visible=1 AND kind NOT IN ('small-items','hidden-space','reserved')").get(record.id);
-    self.childCount = z.object({ count: z.number() }).parse(count).count + Number(record.folded.items > 0);
+    self.childCount = countRow.parse(count).count + Number(record.folded.items > 0);
     upsert(db, self, previous?.visible ?? 1);
     db.prepare("DELETE FROM nodes WHERE parent=? AND kind='small-items'").run(record.id);
     if (record.folded.items > 0) upsert(db, { ...self, nodeId: `small-items:${record.id}`, parentId: record.id,
@@ -333,12 +372,10 @@ async function prepareScanAdmission(db: SqliteDatabaseSync, input: ScanAdmission
         const removeDirectory = db.prepare('DELETE FROM dirs WHERE id=(SELECT path FROM paths WHERE ref=?)');
         const removeCoverage = db.prepare('DELETE FROM coverage WHERE path=(SELECT path FROM paths WHERE ref=?)');
         const removeFrontier = db.prepare('DELETE FROM frontier WHERE path=(SELECT path FROM paths WHERE ref=?)');
-        const factRow = z.object({ path: z.number(), key: z.string() });
-        const parentRow = z.object({ parent: z.nullable(z.number()) });
         for (const raw of db.prepare('SELECT ref FROM replacing').iterate()) {
             const { ref } = referenceRow.parse(raw); const previous = parent.get(ref);
-            const previousParent = previous ? parentRow.parse(previous).parent : null;
-            for (const rawFact of facts.iterate(ref)) { const fact = factRow.parse(rawFact); removeFact.run(ref, fact.path, fact.key); await yieldRow(); }
+            const previousParent = previous ? parentRefRow.parse(previous).parent : null;
+            for (const rawFact of facts.iterate(ref)) { const fact = factRefRow.parse(rawFact); removeFact.run(ref, fact.path, fact.key); await yieldRow(); }
             removeEntry.run(ref); removeDirectory.run(ref); removeCoverage.run(ref); removeFrontier.run(ref);
             clearDirty.run(ref, ref);
             if (previousParent !== null) clearDirty.run(previousParent, previousParent);
@@ -351,8 +388,7 @@ async function prepareScanAdmission(db: SqliteDatabaseSync, input: ScanAdmission
         for (const row of db.prepare(`SELECT path FROM ${table}`).iterate()) { remove.run(pathRow.parse(row).path); await yieldRow(); }
     }
     const reset = db.prepare('UPDATE dirs SET started=0 WHERE id=?');
-    const startedRow = z.object({ id: z.string(), started: z.number() });
-    for (const raw of db.prepare('SELECT * FROM dirs').iterate()) { const row = startedRow.parse(raw); if (row.started !== 0) reset.run(row.id); await yieldRow(); }
+    for (const raw of db.prepare('SELECT * FROM dirs').iterate()) { const row = dirStartedRow.parse(raw); if (row.started !== 0) reset.run(row.id); await yieldRow(); }
     // Deleted paths/free pages are reusable by the new scan. The existing
     // successful-completion boundary reclaims anything it does not reuse;
     // admission need not walk the retained tree again just to reclaim it.
@@ -530,7 +566,7 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
             // transaction owns rollback/crash recovery; no partial baseline or
             // half-deleted subtree is published to readers.
             const db = openProtectedSqliteDatabaseSync(file(input.volumeId));
-            const pageBytes = z.object({ page_size: z.number() }).parse(db.prepare('PRAGMA page_size').get()).page_size;
+            const pageBytes = pageSizeRow.parse(db.prepare('PRAGMA page_size').get()).page_size;
             // SQLite leaf pages have an 8-byte header; every table cell needs
             // a 2-byte pointer plus at least one byte each for payload length
             // and rowid (sqlite.org/fileformat.html#b_tree_pages). Use that
@@ -550,12 +586,11 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                 db.exec('BEGIN IMMEDIATE'); activeTransactions.add(db);
                 db.exec('DROP TABLE IF EXISTS frontier_replacement');
                 const priorRoot = db.prepare('SELECT parent FROM nodes WHERE id=?').get(input.root);
-                saveMetadata(db, 'rootParent', priorRoot ? z.object({ parent: z.nullable(z.string()) }).parse(priorRoot).parent ?? '' : '');
+                saveMetadata(db, 'rootParent', priorRoot ? parentPathRow.parse(priorRoot).parent ?? '' : '');
                 await prepareScanAdmission(db, input, yieldRow);
-                db.exec("DELETE FROM meta WHERE key IN ('relistIngested','relistRetained')");
+                db.exec("DELETE FROM meta WHERE key IN ('relistIngested','relistRetained','skippedPaths'); DELETE FROM skipped_paths;");
                 db.prepare('INSERT INTO frontier VALUES(?)').run(input.root);
                 saveMetadata(db, 'root', input.root); db.prepare("DELETE FROM meta WHERE key='drawableNodes'").run();
-                saveMetadata(db, 'skippedPaths', '[]');
                 progressBases.set(db, { sizedBytes: 0, items: 0 });
                 const usedBytes = 'volumeId' in input.target ? input.usedBytes : undefined;
                 if (usedBytes === undefined) db.prepare("DELETE FROM meta WHERE key='usedBytes'").run();
@@ -565,7 +600,7 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                 const baselineState = metadata(db, 'baselineState');
                 const priorCoverage = baselineState && scanStateMatchesTarget(baselineState, input.target)
                     && db.prepare('SELECT scanned,complete FROM baseline_coverage WHERE path=?').get(input.root);
-                const priorAt = priorCoverage ? z.object({ scanned: z.number(), complete: z.number() }).parse(priorCoverage) : undefined;
+                const priorAt = priorCoverage ? priorCoverageRow.parse(priorCoverage) : undefined;
                 const state: DiskScanStateV1 = { scanId: randomUUID(), target: input.target, status: 'running', startedAt: now(),
                     ...(priorAt?.complete ? { previousScanAt: priorAt.scanned } : {}),
                     progress: { sizedBytes: 0, ...(usedBytes === undefined ? {} : { usedBytes }), items: 0 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
@@ -636,11 +671,16 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                     if (summary.streamedFrontier) {
                         if (!hasStagedFrontier(db)) throw Object.assign(new Error('Native frontier stream not started'), { code: 'invalid_native_disk_output' });
                         db.exec('DELETE FROM frontier; INSERT INTO frontier SELECT path FROM frontier_replacement');
-                    } else if (summary.pendingFrontier) { db.exec('DELETE FROM frontier'); for (const path of summary.pendingFrontier) db.prepare('INSERT OR IGNORE INTO frontier VALUES(?)').run(path); }
-                    for (const boundary of [...summary.unreadable, ...summary.skipped]) db.prepare('INSERT OR REPLACE INTO boundaries VALUES(?,?)').run(boundary.path, boundary.reason);
+                    } else if (summary.pendingFrontier) {
+                        db.exec('DELETE FROM frontier');
+                        const insertFrontier = db.prepare('INSERT OR IGNORE INTO frontier VALUES(?)');
+                        for (const path of summary.pendingFrontier) insertFrontier.run(path);
+                    }
+                    const insertBoundary = db.prepare('INSERT OR REPLACE INTO boundaries VALUES(?,?)');
+                    for (const boundary of [...summary.unreadable, ...summary.skipped]) insertBoundary.run(boundary.path, boundary.reason);
                     if (excludedRoot) db.prepare('INSERT OR REPLACE INTO coverage VALUES(?,?,0)').run(excludedRoot.path, state.finishedAt);
-                    const skipped = z.array(z.string()).parse(JSON.parse(metadata(db, 'skippedPaths') ?? '[]') as unknown);
-                    saveMetadata(db, 'skippedPaths', JSON.stringify([...new Set([...skipped, ...summary.skipped.map(value => value.path)])]));
+                    const insertSkipped = ingestion(db).insertSkipped;
+                    for (const value of summary.skipped) insertSkipped.run(value.path);
                 });
             }
             db.exec('DROP TABLE IF EXISTS frontier_replacement');
@@ -680,7 +720,7 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
             const selection = selected(input.scanId); if (!selection) return { state: null, nodes: [], coverage: [] };
             const { db, state, volumeId } = selection; attachPrevious(volumeId, db);
             const view = input.view ?? { tab: 'folders', depth: 1 }; const pageSize = view.pageSize ?? STORAGE_CHART_MAX_DRAWABLE_NODES;
-            const offset = view.cursor ? z.number().check(z.int(), z.nonnegative()).parse(Number(Buffer.from(view.cursor, 'base64url').toString())) : 0;
+            const offset = view.cursor ? nonNegativeIntSchema.parse(Number(Buffer.from(view.cursor, 'base64url').toString())) : 0;
             const root = view.nodeId ?? metadata(db, 'root')!; const args: unknown[] = [];
             const table = view.tab === 'large' || view.tab === 'old' ? 'files' : 'nodes';
             let where = view.tab === 'folders' ? `id IN (WITH RECURSIVE drawn(id,depth) AS (SELECT id,1 FROM nodes WHERE parent=? AND visible=1 UNION ALL SELECT n.id,d.depth+1 FROM nodes n JOIN drawn d ON n.parent=d.id WHERE n.visible=1 AND d.depth<?) SELECT id FROM drawn)` : '1';
@@ -718,17 +758,19 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
             // compares its candidate scope; Insights alone requests removed rows.
             if (priorTable && sort.by !== 'since' && view.tab !== 'insights') prepareComparisons(db, priorTable,
                 { sql: 'SELECT value FROM json_each(?)', args: [JSON.stringify(raw.slice(0, pageSize).map(value => nodeRow.parse(value).id))] });
+            const deltaStatement = priorTable ? db.prepare("SELECT delta FROM comparison_rows WHERE id=? AND valid=1 AND change NOT IN ('appeared','disappeared')") : undefined;
             const nodes = raw.slice(0, pageSize).map(value => {
                 const row = nodeRow.parse(value); const node = StoredDiskNodeV1Schema.parse(JSON.parse(row.data) as unknown);
-                if (priorTable) {
-                    const delta = db.prepare("SELECT delta FROM comparison_rows WHERE id=? AND valid=1 AND change NOT IN ('appeared','disappeared')").get(row.id);
-                    if (delta) node.deltaSincePrevious = z.object({ delta: z.number() }).parse(delta).delta;
+                if (deltaStatement) {
+                    const delta = deltaStatement.get(row.id);
+                    if (delta) node.deltaSincePrevious = deltaRow.parse(delta).delta;
                 } return node;
             });
             const coverage: MachineStorageScanGetResultV1['coverage'] = [];
+            const coverageStatement = db.prepare('SELECT path,scanned,complete FROM coverage WHERE path=?');
             for (const path of new Set([root, ...nodes.map(node => node.kind === 'folder' ? node.nodeId : node.parentId ?? root)])) {
-                const value = db.prepare('SELECT path,scanned,complete FROM coverage WHERE path=?').get(path); if (!value) continue;
-                const row = z.object({ path: z.string(), scanned: z.number(), complete: z.number() }).parse(value); coverage.push({ path: row.path, scannedAt: row.scanned, complete: Boolean(row.complete) });
+                const value = coverageStatement.get(path); if (!value) continue;
+                const row = coverageRow.parse(value); coverage.push({ path: row.path, scannedAt: row.scanned, complete: Boolean(row.complete) });
             }
             const rootRow = db.prepare('SELECT id,parent,data FROM nodes WHERE id=?').get(root);
             const selectedRoot = rootRow ? StoredDiskNodeV1Schema.parse(JSON.parse(nodeRow.parse(rootRow).data) as unknown) : undefined;
@@ -736,7 +778,7 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                 ...(state.previousScanAt === undefined ? {} : { previousScanAt: state.previousScanAt }), ...(hasMore ? { nextCursor: Buffer.from(String(offset + pageSize)).toString('base64url') } : {}) };
             if (view.tab === 'find') {
                 const threshold = db.prepare('SELECT MAX(threshold) AS threshold FROM dirs').get();
-                result.findCoverageMinBytes = threshold ? z.object({ threshold: z.nullable(z.number()) }).parse(threshold).threshold ?? 0 : 0;
+                result.findCoverageMinBytes = threshold ? thresholdRow.parse(threshold).threshold ?? 0 : 0;
             }
             if (view.tab === 'insights') {
                 const distinct = db.prepare(`SELECT n.id,n.parent,n.data FROM nodes n WHERE n.kind='folder' AND n.id<>? AND n.id IN
@@ -749,17 +791,17 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                     const scope = 'WITH RECURSIVE scope(id) AS (SELECT ? UNION ALL SELECT n.id FROM comparison_rows n JOIN scope p ON n.parent=p.id) SELECT id FROM scope';
                     for (const change of ['grew', 'shrank', 'appeared', 'disappeared'] as const) {
                         for (const value of db.prepare(`SELECT data,delta FROM comparison_rows WHERE change=? AND valid=1 AND id<>? AND id IN (${scope}) ORDER BY ABS(delta) DESC,id LIMIT ?`).iterate(change, root, root, pageSize)) {
-                            const row = z.object({ data: z.string(), delta: z.number() }).parse(value);
+                            const row = comparisonDeltaRow.parse(value);
                             changes[change].push({ ...StoredDiskNodeV1Schema.parse(JSON.parse(row.data) as unknown), deltaSincePrevious: row.delta });
                         }
                     }
-                    notComparableFolders = z.object({ count: z.number() }).parse(db.prepare(`SELECT COUNT(*) AS count FROM comparison_rows WHERE kind='folder' AND valid=0 AND id<>? AND id IN (${scope})`).get(root, root)).count;
+                    notComparableFolders = countRow.parse(db.prepare(`SELECT COUNT(*) AS count FROM comparison_rows WHERE kind='folder' AND valid=0 AND id<>? AND id IN (${scope})`).get(root, root)).count;
                     const totals = db.prepare(`SELECT COALESCE(SUM(CASE WHEN delta>0 THEN delta ELSE 0 END),0) AS growth,
                         COALESCE(SUM(CASE WHEN delta<0 THEN -delta ELSE 0 END),0) AS reclaimed
                         FROM comparison_rows d WHERE valid=1 AND id<>? AND id IN (${scope}) AND NOT EXISTS (
                             WITH RECURSIVE parents(id) AS (SELECT d.parent UNION ALL SELECT p.parent FROM comparison_rows p JOIN parents a ON p.id=a.id WHERE p.parent IS NOT NULL)
                             SELECT 1 FROM parents a JOIN comparison_rows p ON p.id=a.id WHERE p.valid=1 AND p.id<>?)`).get(root, root, root);
-                    const amounts = z.object({ growth: z.number(), reclaimed: z.number() }).parse(totals); growthBytes = amounts.growth; reclaimedBytes = amounts.reclaimed;
+                    const amounts = totalsRow.parse(totals); growthBytes = amounts.growth; reclaimedBytes = amounts.reclaimed;
                 }
                 const dir = db.prepare('SELECT * FROM dirs WHERE id=?').get(root); const ages = dir ? dirRow.parse(dir) : { unknown: 0, months3: 0, months6: 0, months12: 0 };
                 result.insights = { largestDistinct: distinct, changes, growthBytes, reclaimedBytes, notComparableFolders,
@@ -789,13 +831,18 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
         frontier(volumeId: string): string[] { return dbFor(volumeId).prepare('SELECT path FROM frontier').all().map(value => pathRow.parse(value).path); },
         hasFrontierPath(volumeId: string, path: string): boolean { return Boolean(dbFor(volumeId).prepare('SELECT 1 FROM frontier WHERE path=?').get(path)); },
         hasRunnableFrontier(volumeId: string): boolean { return Boolean(dbFor(volumeId).prepare(`${runnableFrontier} LIMIT 1`).get()); },
-        skippedPaths(volumeId: string): string[] { return z.array(z.string()).parse(JSON.parse(metadata(dbFor(volumeId), 'skippedPaths') ?? '[]') as unknown); },
-        recordSkip(volumeId: string, path: string) { const db = dbFor(volumeId); const skipped = z.array(z.string()).parse(JSON.parse(metadata(db, 'skippedPaths') ?? '[]') as unknown);
-            saveMetadata(db, 'skippedPaths', JSON.stringify([...new Set([...skipped, path])])); },
+        skippedPaths(volumeId: string): string[] { return ingestion(dbFor(volumeId)).listSkipped.all().map(value => pathRow.parse(value).path); },
+        recordSkip(volumeId: string, path: string) { ingestion(dbFor(volumeId)).insertSkipped.run(path); },
+        recordSkips(volumeId: string, paths: readonly string[]) {
+            if (paths.length === 0) return;
+            const db = dbFor(volumeId);
+            const insertSkipped = ingestion(db).insertSkipped;
+            transaction(db, () => { for (const path of paths) insertSkipped.run(path); });
+        },
         root(volumeId: string) { return metadata(dbFor(volumeId), 'root') ?? ''; },
         async stats(volumeId: string): Promise<{ nodeRows: number; chartRows: number; entryRows: number; fileRows: number; directoryRows: number; observationRows: number; databaseBytes: number }> {
-            const db = dbFor(volumeId); const count = (table: string) => z.object({ count: z.number() }).parse(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).count;
-            const chartRows = z.object({ count: z.number() }).parse(db.prepare("SELECT COUNT(*) AS count FROM entries WHERE kind<>'file' OR visible=1").get()).count;
+            const db = dbFor(volumeId); const count = (table: string) => countRow.parse(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).count;
+            const chartRows = countRow.parse(db.prepare("SELECT COUNT(*) AS count FROM entries WHERE kind<>'file' OR visible=1").get()).count;
             return { nodeRows: count('nodes'), chartRows, entryRows: count('entries'), fileRows: count('files'), directoryRows: count('dirs'), observationRows: count('observations'), databaseBytes: (await stat(file(volumeId))).size };
         },
         async writePriorProjection(volumeId: string, options: Readonly<{ resume?: boolean; relistOnly?: boolean; throwIfCancelled?: () => void }> = {}): Promise<{ path: string; dispose(): Promise<void> } | undefined> {
@@ -810,21 +857,34 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                 handle = await open(path, 'wx', 0o600);
                 options.throwIfCancelled?.();
                 const writer = handle;
-                const write = async (record: object) => {
+                const pendingLines: string[] = [];
+                let pendingBytes = 0;
+                const flush = async () => {
+                    if (pendingLines.length === 0) return;
+                    const chunk = pendingLines.join('');
+                    pendingLines.length = 0;
+                    pendingBytes = 0;
                     options.throwIfCancelled?.();
-                    await writer.write(`${JSON.stringify(record)}\n`);
+                    await writer.write(chunk);
                     // Stop before advancing a retained-tree iterator or opening
                     // the next query when cancellation arrives during OS I/O.
                     options.throwIfCancelled?.();
                 };
+                const write = async (record: object) => {
+                    options.throwIfCancelled?.();
+                    const line = `${JSON.stringify(record)}\n`;
+                    pendingLines.push(line);
+                    pendingBytes += Buffer.byteLength(line);
+                    if (pendingBytes >= PRIOR_PROJECTION_WRITE_CHUNK_BYTES) await flush();
+                };
                 for (const value of db.prepare(priorDirectories).iterate(...(options.relistOnly ? [root, root] : [root]))) {
-                    const row = z.object({ id: z.string(), allocated: z.number().check(z.int(), z.nonnegative(), z.int()) }).parse(value);
+                    const row = priorDirRow.parse(value);
                     await write({ v: 1, type: 'prior-dir', id: row.id, allocatedBytes: row.allocated });
                 }
                 if (options.relistOnly || options.resume) for (const value of db.prepare(`SELECT n.id,n.data,d.unknown,d.months3,d.months6,d.months12,
                     (SELECT key FROM observations o WHERE o.owner=n.id AND o.path=n.id AND o.ageIncluded=0 ORDER BY key LIMIT 1) AS identityKey
                     FROM nodes n LEFT JOIN dirs d ON d.id=n.id WHERE n.id<>? AND ${options.relistOnly ? 'n.parent=?' : `d.complete=1 AND n.id IN (${scope('nodes')})`} AND n.kind IN ('folder','package')`).iterate(root, root)) {
-                    const row = z.object({ id: z.string(), data: z.string(), unknown: z.nullable(z.number()), months3: z.nullable(z.number()), months6: z.nullable(z.number()), months12: z.nullable(z.number()), identityKey: z.nullable(z.string()) }).parse(value);
+                    const row = priorChildRow.parse(value);
                     if (!row.identityKey) continue;
                     const node = StoredDiskNodeV1Schema.parse(JSON.parse(row.data) as unknown);
                     await write({ v: 1, type: 'prior-child', id: row.id, identityKey: row.identityKey,
@@ -833,12 +893,13 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                         ageGroupBytes: { unknown: row.unknown ?? 0, months3: row.months3 ?? 0, months6: row.months6 ?? 0, months12: row.months12 ?? 0 } });
                 }
                 if (options.resume) for (const value of db.prepare(`SELECT path,key,MAX(allocated) AS allocated FROM observations WHERE owner IN (${scope('nodes')}) GROUP BY path,key`).iterate(root)) {
-                    const row = z.object({ path: z.string(), key: z.string(), allocated: z.number().check(z.int(), z.nonnegative(), z.int()) }).parse(value);
+                    const row = priorObservationRow.parse(value);
                     await write({ v: 1, type: 'prior-observation', id: row.path, key: row.key, allocatedBytes: row.allocated });
                 }
                 if (options.resume) for (const value of db.prepare(runnableFrontier).iterate()) {
                     await write({ v: 1, type: 'prior-frontier', id: pathRow.parse(value).path });
                 }
+                await flush();
                 await handle.close(); handle = undefined;
             } catch (error) {
                 try { await handle?.close(); } finally { await removeHappierTempDirAsync(tempDirectory); }
