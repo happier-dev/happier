@@ -3,6 +3,7 @@ import type { AccountLimitsV1, AccountPlanQuotaV1 } from '@happier-dev/protocol'
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
 import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
+import { readBackupVaultGenerationStartInTx } from '@/app/backupVault/lifecycle';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { countRegisteredPersistentMachinesInTx, readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult,
     TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
@@ -73,7 +74,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
     if (teamLimits && !teamLimits.ok) return null;
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
-    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, wallet, vault, resets] = await Promise.all([
+    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, wallet, vault, vaultGenerationStart, resets] = await Promise.all([
         readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement),
         countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now),
@@ -84,6 +85,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         readSandboxWalletInTx(tx, input.accountId, now),
         tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
             select: { dayKey: true, vaultBytes: true, measuredMask: true } }),
+        readBackupVaultGenerationStartInTx(tx, input.accountId),
         tx.usageGrant.findMany({ where: { ownerKind: 'account', ownerId: input.accountId,
             accountId: input.accountId, status: 'unredeemed', expiresAt: { gt: now } },
             orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
@@ -98,7 +100,9 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions: voice.activeSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             sandboxAvailableMillicredits: Math.max(0, wallet.availableIncluded + wallet.availablePurchased),
-            ...(vault && (vault.measuredMask & measuredVaultBytes) !== 0
+            // Daily estimates have no generation. The retirement day can include the prior repository.
+            ...(vault && (!vaultGenerationStart || vault.dayKey > vaultGenerationStart.slice(0, 10))
+                && (vault.measuredMask & measuredVaultBytes) !== 0
                 && vault.vaultBytes <= BigInt(Number.MAX_SAFE_INTEGER)
                 && { backupVaultBytesEstimate: Number(vault.vaultBytes), backupVaultMeasuredDay: vault.dayKey }) },
         meters: [...meters, { metric: 'voice_seconds', used: voice.monthlyUsedSeconds,

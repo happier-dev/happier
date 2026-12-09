@@ -1607,6 +1607,8 @@ export const ja: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Happier アカウントに ${email} を使用しますか？`,
         addOnVaultBody: "暗号化されたオフサイトバックアップ",
+        vaultRenewalNotice: ({ date }: { date: string }) => `以前の Vault は ${date} に削除されました。更新すると空の新しい Vault が作成されます。`,
+        vaultRenewedNotice: "以前のバックアップは、30 日間の読み取り専用期間が終了した後に削除されました。この Vault は空の状態から始まります。",
         addOnCompanyPassTitle: "企業向けサポーターパス",
         addOnCompanyPassBody: "1 回払い。企業またはセルフホストのサーバー向け",
         addOnSponsorsTitle: "企業スポンサー",

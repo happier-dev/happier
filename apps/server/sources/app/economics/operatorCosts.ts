@@ -5,7 +5,8 @@ import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/ho
 import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { readArtifactBytesByAccountInTx } from '@/app/artifacts/artifactStorageService';
-import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from '@/app/backupVault/b2';
+import { openBackupVaultB2, readBackupVaultB2Config } from '@/app/backupVault/b2';
+import { readAttachedBackupVaultPrefixInTx, readAttachedBackupVaultPrefixesInTx } from '@/app/backupVault/lifecycle';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
@@ -145,17 +146,16 @@ async function materializeAccountCosts(
     const b2Config = storageFetch ? readBackupVaultB2Config(env) : null;
     let b2: Awaited<ReturnType<typeof openBackupVaultB2>> | null = null;
     let count = 0;
-    const [artifacts, vaultMarkers, existing] = await Promise.all([
+    const [artifacts, vaults, existing] = await Promise.all([
         storageFetch ? inReadSnapshot(tx => readArtifactBytesByAccountInTx(tx)) : new Map<string, number>(),
-        storageFetch ? db.simpleCache.findMany({ where: { key: { startsWith: 'backup-vault.b2-attached.v1:' } }, select: { key: true } }) : [],
+        storageFetch ? inReadSnapshot(readAttachedBackupVaultPrefixesInTx) : new Map<string, string>(),
         db.accountDailyCostRollup.findMany({ where: { dayKey }, select: {
             accountId: true, voiceCents: true, storageCents: true, totalCents: true, measuredMask: true,
             artifactBytes: true, vaultBytes: true,
         } }),
     ]);
-    const vaults = new Set(vaultMarkers.map(marker => marker.key.slice('backup-vault.b2-attached.v1:'.length)));
     const existingByAccount = new Map(existing.map(row => [row.accountId, row]));
-    const accountIds = new Set([...artifacts.keys(), ...vaults]);
+    const accountIds = new Set([...artifacts.keys(), ...vaults.keys()]);
     const voiceByAccount = new Map<string, number>();
     const voiceCounts = new Map<string, number>();
     const incompleteVoiceAccounts = new Set<string>();
@@ -207,9 +207,10 @@ async function materializeAccountCosts(
         const artifactBytes = artifacts.get(accountId) ?? 0;
         let vaultBytes = 0;
         let vaultMeasured = false;
-        if (vaults.has(accountId) && b2Config && storageFetch) {
+        const vaultPrefix = vaults.get(accountId);
+        if (vaultPrefix && b2Config && storageFetch) {
             b2 ??= await openBackupVaultB2(b2Config, storageFetch);
-            vaultBytes = await b2.usageBytes(backupVaultPrefix(accountId));
+            vaultBytes = (await b2.readStorage(vaultPrefix, false)).usageBytes;
             vaultMeasured = true;
         }
         if (!previous && !voiceByAccount.has(accountId) && artifactBytes === 0 && !vaults.has(accountId)) continue;
@@ -224,12 +225,23 @@ async function materializeAccountCosts(
         const totalCents = voiceCents + storageCents
             + (previous ? previous.totalCents - previous.voiceCents - previous.storageCents : 0);
         const voiceConversationCount = voiceCounts.get(accountId) ?? 0;
-        await db.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
+        const writeCost = (tx: Tx) => tx.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
             create: { accountId, dayKey, voiceCents, voiceConversationCount, storageCents, totalCents,
                 artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask },
             update: { voiceCents, voiceConversationCount, storageCents, totalCents, measuredMask,
                 ...(storageFetch ? { artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes) } : {}) },
         });
+        if (vaultMeasured) {
+            // A measurement that overlapped the retirement of its prefix belongs to the old Vault.
+            const written = await inTx(async tx => {
+                if (await readAttachedBackupVaultPrefixInTx(tx, accountId) !== vaultPrefix) return false;
+                await writeCost(tx);
+                return true;
+            }, { isolationLevel: 'Serializable' });
+            if (!written) continue;
+        } else {
+            await writeCost(db);
+        }
         count++;
     }
     return count;

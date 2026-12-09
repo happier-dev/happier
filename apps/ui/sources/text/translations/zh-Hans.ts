@@ -1623,6 +1623,8 @@ export const zhHans: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `要将 ${email} 用于你的 Happier 账户吗？`,
         addOnVaultBody: "加密的异地备份",
+        vaultRenewalNotice: ({ date }: { date: string }) => `您之前的 Vault 已于 ${date} 删除。续订会创建一个新的空 Vault。`,
+        vaultRenewedNotice: "之前的备份已在 30 天只读期结束后删除。这个 Vault 初始为空。",
         addOnCompanyPassTitle: "企业支持者通行证",
         addOnCompanyPassBody: "一次性付款，适用于公司或自托管服务器",
         addOnSponsorsTitle: "企业赞助",

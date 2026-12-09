@@ -447,6 +447,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
                     companyPass={companyPass}
                     backupVault={accountBilling ? offers?.backupVault : undefined}
+                    backupVaultReplacement={accountBilling ? data.backupVaultReplacement : undefined}
                     onBackupVault={(offerId) => {
                         setInlineError(null);
                         void actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, { surface: 'ui' }).then((result) => {

@@ -1637,6 +1637,8 @@ export const ru: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Использовать ${email} для вашего аккаунта Happier?`,
         addOnVaultBody: "Зашифрованные внешние резервные копии",
+        vaultRenewalNotice: ({ date }: { date: string }) => `Ваше прежнее хранилище Vault было удалено ${date}. При продлении создаётся новое пустое хранилище Vault.`,
+        vaultRenewedNotice: "Предыдущие резервные копии были удалены после 30 дней в режиме только для чтения. Это хранилище Vault изначально пусто.",
         addOnCompanyPassTitle: "Пропуск поддержки для компаний",
         addOnCompanyPassBody: "Разовый платёж, для компании или своего сервера",
         addOnSponsorsTitle: "Спонсорство компаний",

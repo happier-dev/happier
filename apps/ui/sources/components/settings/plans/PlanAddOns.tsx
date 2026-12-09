@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatMinorAmount, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { formatMinorAmount, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -23,6 +23,7 @@ type AddOnRow = Readonly<{
     detail?: string;
     onPress: (() => void) | null;
     external?: boolean;
+    wrapSubtitle?: boolean;
 }>;
 
 /**
@@ -38,10 +39,15 @@ export function PlanAddOns(props: Readonly<{
     onSupporter: (() => void) | null;
     companyPass: CompanyPassOffer | null;
     backupVault?: NonNullable<AccountPlanResponseV1['offers']>['backupVault'];
+    backupVaultReplacement?: AccountPlanResponseV1['backupVaultReplacement'];
     onBackupVault: (offerId: string) => void;
 }>) {
     const router = useRouter();
     const web = Platform.OS === 'web';
+    const replacement = props.backupVaultReplacement;
+    const vaultNotice = replacement?.renewed
+        ? t('planSurface.vaultRenewedNotice')
+        : replacement ? t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) }) : null;
     const rows: AddOnRow[] = [
         {
             id: 'supporter',
@@ -55,7 +61,11 @@ export function PlanAddOns(props: Readonly<{
         },
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
         ...(web ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => router.push(SETTINGS_ROUTES.voice) }] : []),
-        ...(web ? [{ id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'), subtitle: t('planSurface.addOnVaultBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) }] : []),
+        ...(web ? [{
+            id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
+            subtitle: vaultNotice ?? t('planSurface.addOnVaultBody'), wrapSubtitle: vaultNotice !== null,
+            onPress: () => router.push(SETTINGS_ROUTES.homeAdministration),
+        }] : []),
         ...(web ? props.backupVault?.map((offer): AddOnRow => ({
             id: offer.offerId,
             icon: 'archive',
@@ -104,6 +114,7 @@ function AddOnItem(props: Readonly<{ row: AddOnRow }>) {
             icon={<Icon name={row.icon} size={22} color={theme.colors.text.secondary} />}
             title={row.title}
             subtitle={row.subtitle}
+            subtitleLines={row.wrapSubtitle ? 0 : undefined}
             {...(row.detail ? { detail: row.detail } : {})}
             {...(row.onPress ? { onPress: row.onPress } : { showChevron: false })}
             {...(row.external ? { rightElement: <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} /> } : {})}

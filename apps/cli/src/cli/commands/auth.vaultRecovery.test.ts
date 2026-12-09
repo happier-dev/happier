@@ -14,7 +14,7 @@ vi.mock('@/terminal/prompts/promptInput', async original => ({
   ...await original<typeof import('@/terminal/prompts/promptInput')>(), promptSecretInput: prompt,
 }));
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('exports and imports a Vault recovery phrase only through an explicit local command', async () => {
   await withTempDir('happier-vault-recovery-command-', async home => {
@@ -34,7 +34,15 @@ it('exports and imports a Vault recovery phrase only through an explicit local c
       expect(await custody.readForRepository(accountId, async () => {
         throw new Error('Confirmed recovery should not need a repository probe');
       })).toMatch(/^[A-Za-z0-9_-]{43}$/);
-      prompt.mockResolvedValue(phrase);
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+        expect(String(url)).toBe('https://home.example.test/v1/account/backup-vault/credentials');
+        expect(JSON.parse(String(init?.body))).toEqual({ requestedBytes: 0, operation: 'recover' });
+        return Response.json({ endpoint: 'https://s3.us-east-005.backblazeb2.com',
+          region: 'us-east-005', bucket: 'vault-fixture', prefix: `accounts/${accountId}/vault`,
+          accessKeyId: 'recovery-id', secretAccessKey: 'secret', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          usageBytes: 0, storageBytes: 1000, repositoryPrefix: null });
+      }));
+      prompt.mockResolvedValueOnce(phrase);
       await handleAuthCommand(['vault-recovery', 'import']);
       expect(await custody.exportRecovery(accountId)).toBe(phrase);
     } finally { env.restore(); reloadConfiguration(); }

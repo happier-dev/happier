@@ -25893,6 +25893,8 @@ const enPlanSurface = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Use ${email} for your Happier account?`,
         addOnVaultBody: "Encrypted off-site backups",
+        vaultRenewalNotice: ({ date }: { date: string }) => `Your earlier Vault was deleted on ${date}. Renewing starts a new, empty Vault.`,
+        vaultRenewedNotice: "Your previous backups were deleted after the 30-day read-only period. This Vault starts empty.",
         addOnCompanyPassTitle: "Company Supporter Pass",
         addOnCompanyPassBody: "One-time, for a company or a self-hosted server",
         addOnSponsorsTitle: "Company sponsors",

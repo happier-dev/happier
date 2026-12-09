@@ -1,3 +1,4 @@
+import { readBackupVaultReplacementInTx } from '@/app/backupVault/lifecycle';
 import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happier-dev/protocol";
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
 
@@ -73,6 +74,8 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const config = table.ok ? table.config : null;
     const { billingReference, polar, revenueCat } = readBillingConfig(params.env);
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
+    const backupVaultReplacement = vault?.ok && vault.config
+        ? await readBackupVaultReplacementInTx(tx, params.accountId, vault.config) : undefined;
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
     const quota = params.includeQuota && params.bits.plans
@@ -115,6 +118,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         },
         supporterRing: account.supporterRing,
         contributor: contributor ? { number: contributor.number, since: contributor.createdAt.toISOString() } : null,
+        ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,

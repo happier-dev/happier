@@ -5,6 +5,8 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { writeVerifiedAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { db } from '@/storage/db';
+import { materializeDailyAccountCosts } from '@/app/economics/operatorCosts';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerBackupVaultRoutes } from './routes';
@@ -64,6 +66,8 @@ describe('Backup Vault B2 admission', () => {
             `backup-vault.lapse-purchase.v1:${accountId}`,
             `backup-vault.deleting.v1:${accountId}`,
         ] } } });
+        await db.simpleCache.deleteMany({ where: { key: `backup-vault.generation.v1:${accountId}` } });
+        await db.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.retired.v1:${accountId}:` } } });
         await db.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
         await db.accountPushToken.deleteMany({ where: { accountId } });
         await db.accountChange.deleteMany({ where: { accountId } });
@@ -725,25 +729,35 @@ describe('Backup Vault B2 admission', () => {
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
     });
 
-    it('does not publish a renewal while expired Vault deletion is underway', async () => {
+    it('keeps the existing repository if renewal wins before the first object deletion', async () => {
         await markBackupVaultAttached(accountId);
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
             productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
         }));
         let active = false;
-        let renewalPublishedDuringCleanup = false;
+        const prefix = `accounts/${accountId}/vault/`;
+        let deleted = false;
         const polar: PolarClient = { listSubscriptionsForRef: async () => active ? [{ id: 'renewed-vault', product_id: productId,
             status: 'active', recurring_interval: 'month', units: 1 }] : [], listOrdersForRef: async () => [] };
-        const fetchImpl = vi.fn<typeof fetch>(async input => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
             const path = new URL(String(input)).pathname;
             if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
                 apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
             if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [], nextApplicationKeyId: null });
             if (path.endsWith('/b2_list_file_versions')) {
-                active = true;
-                try { await reconcileBillingForRef(accountId, { env: process.env, polar }); renewalPublishedDuringCleanup = true; } catch { /* retry after cleanup */ }
-                return Response.json({ files: [], nextFileName: null, nextFileId: null });
+                if (!active) {
+                    active = true;
+                    await reconcileBillingForRef(accountId, { env: process.env, polar });
+                }
+                return Response.json({ files: deleted ? [] : [
+                    { fileName: `${prefix}config`, fileId: 'original', action: 'upload', contentLength: 1 },
+                ] });
             }
+            if (path.endsWith('/b2_delete_file_version')) { deleted = true; return Response.json({}); }
+            if (path.endsWith('/b2_create_key')) return Response.json({ applicationKeyId: 'scoped-id',
+                applicationKey: 'scoped-secret', namePrefix: body.namePrefix, bucketIds: ['bucket-1'],
+                capabilities: body.capabilities, expirationTimestamp: Date.now() + 3_600_000 });
             throw new Error(`unexpected B2 operation: ${path}`);
         });
         vi.stubGlobal('fetch', fetchImpl);
@@ -751,11 +765,16 @@ describe('Backup Vault B2 admission', () => {
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
         await deliverRecordedLapseNotices();
-        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
-        expect(renewalPublishedDuringCleanup).toBe(false);
-        expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).toBeNull();
-        await reconcileBillingForRef(accountId, { env: process.env, polar });
-        expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
+        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(0);
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 0, operation: 'recover' } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ prefix: prefix.slice(0, -1), usageBytes: 1, repositoryPrefix: '' });
+            expect(deleted).toBe(false);
+        } finally { await app.close(); }
     });
 
     it('retains cancellation cleanup custody for the next billing reconciliation when B2 fails', async () => {
@@ -862,8 +881,7 @@ describe('Backup Vault B2 admission', () => {
         let secondResult: boolean | null;
         try {
             secondResult = await eraseExpiredBackupVaultForAccount(accountId, process.env, new Date(), lapsedPolar);
-            await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
-                .rejects.toThrow('backup_vault_cleanup_in_progress');
+            await reconcileBillingForRef(accountId, { env: process.env, polar });
         } finally {
             releaseFirst();
             expect(await first).toBe(false);
@@ -871,6 +889,101 @@ describe('Backup Vault B2 admission', () => {
         expect(secondResult).toBeNull();
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
+    });
+
+    it('does not reopen the old repository while B2 is still settling an expired worker’s delete', async () => {
+        const prefix = `accounts/${accountId}/vault/`;
+        await markBackupVaultAttached(accountId);
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
+            value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
+        Object.assign(process.env, { POLAR_ACCESS_TOKEN: 'polar_oat_vault_test', POLAR_WEBHOOK_SECRET: 'whsec_test',
+            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+            HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: { inputPerMillionTokens: 2,
+                cachedInputPerMillionTokens: 0.5, outputPerMillionTokens: 8, sttPerMinute: 0.2,
+                ttsPerMillionCharacters: 10 }, storageUsdPerGiBMonth: 1 }),
+        });
+        const cleanupAt = new Date();
+        const deleteStarted = Promise.withResolvers<void>();
+        const finishDelete = Promise.withResolvers<void>();
+        const files = [
+            { fileName: `${prefix}data/pack`, fileId: 'pack-v1', action: 'upload', contentLength: 25 },
+            { fileName: `${prefix}config`, fileId: 'config-v1', action: 'upload', contentLength: 1 },
+        ];
+        let workerInterrupted = false;
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [] });
+            if (path.endsWith('/b2_list_file_versions')) {
+                if (init?.signal && workerInterrupted) return new Response('{}', { status: 503 });
+                return Response.json({ files: files.filter(file => file.fileName.startsWith(body.prefix)) });
+            }
+            if (path.endsWith('/b2_delete_file_version')) {
+                deleteStarted.resolve();
+                await finishDelete.promise;
+                const index = files.findIndex(file => file.fileId === body.fileId && file.fileName === body.fileName);
+                if (index >= 0) files.splice(index, 1);
+                if (workerInterrupted) return new Response('{}', { status: 503 });
+                return Response.json({ fileName: body.fileName, fileId: body.fileId });
+            }
+            if (path.endsWith('/b2_create_key')) return Response.json({ applicationKeyId: 'scoped-id',
+                applicationKey: 'scoped-secret', namePrefix: body.namePrefix, bucketIds: ['bucket-1'],
+                capabilities: body.capabilities, expirationTimestamp: Date.now() + 3_600_000 });
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchImpl);
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        registerAccountPlanRoute(app);
+        const plan = () => app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1', headers: { 'x-test-user-id': accountId } });
+        const dayKey = cleanupAt.toISOString().slice(0, 10);
+        await materializeDailyAccountCosts(process.env, dayKey, fetchImpl);
+        expect((await plan()).json().quota?.live.backupVaultBytesEstimate).toBe(26);
+        const cleanup = eraseExpiredBackupVaultForAccount(accountId, process.env, cleanupAt, {
+            listSubscriptionsForRef: async () => [],
+        });
+        const credential = () => app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+            headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 0, operation: 'recover' } });
+        try {
+            await Promise.race([deleteStarted.promise, cleanup.then(() => { throw new Error('B2 delete did not start'); })]);
+            const before = await plan();
+            expect(before.statusCode, before.body).toBe(200);
+            expect(before.json().backupVaultReplacement).toEqual({ previousDeletedAt: cleanupAt.toISOString(), renewed: false });
+            await db.globalLock.update({ where: { key: `backup-vault.deleting.v1:${accountId}` },
+                data: { expiresAt: new Date(Date.now() - 1) } });
+            const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'renewed-vault', product_id: productId,
+                status: 'active', recurring_interval: 'month', units: 1 }], listOrdersForRef: async () => [] };
+            await reconcileBillingForRef(accountId, { env: process.env, polar });
+            const paidPlan = (await plan()).json();
+            expect(paidPlan.backupVaultReplacement).toEqual({ previousDeletedAt: cleanupAt.toISOString(), renewed: true });
+            expect(paidPlan.quota?.live).toBeDefined();
+            expect(paidPlan.quota.live.backupVaultBytesEstimate).toBeUndefined();
+            const response = await credential();
+            expect(response.statusCode).toBe(200);
+            const renewed = response.json();
+            expect(renewed.prefix).not.toBe(prefix.slice(0, -1));
+            expect(renewed).toMatchObject({ usageBytes: 0, repositoryPrefix: null });
+            const newFile = { fileName: `${renewed.prefix}/config`, fileId: 'new-config', action: 'upload', contentLength: 7 };
+            files.push(newFile);
+            await materializeDailyAccountCosts(process.env, dayKey, fetchImpl);
+            expect(await db.accountDailyCostRollup.findUnique({ where: { accountId_dayKey: { accountId, dayKey } } }))
+                .toMatchObject({ vaultBytes: 7n });
+
+            workerInterrupted = true;
+            finishDelete.resolve();
+            expect(await cleanup).toBe(false);
+            workerInterrupted = false;
+            expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
+            expect(files).toEqual([newFile]);
+            expect((await credential()).json()).toMatchObject({ prefix: renewed.prefix, usageBytes: 7, repositoryPrefix: '' });
+        } finally {
+            finishDelete.resolve();
+            await cleanup;
+            await app.close();
+        }
     });
 
     it('does not strand a newly minted key when cancellation finishes during issuance', async () => {

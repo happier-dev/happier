@@ -1572,6 +1572,8 @@ export const fr: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Utiliser ${email} pour votre compte Happier ?`,
         addOnVaultBody: "Sauvegardes chiffrées hors site",
+        vaultRenewalNotice: ({ date }: { date: string }) => `Votre ancien coffre a été supprimé le ${date}. Le renouvellement crée un nouveau coffre vide.`,
+        vaultRenewedNotice: "Vos sauvegardes précédentes ont été supprimées après les 30 jours en lecture seule. Ce coffre est vide au départ.",
         addOnCompanyPassTitle: "Pass Supporter entreprise",
         addOnCompanyPassBody: "Paiement unique, pour une entreprise ou un serveur auto-hébergé",
         addOnSponsorsTitle: "Sponsors entreprise",

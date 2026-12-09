@@ -48,9 +48,9 @@ const KeysSchema = z.object({
     nextApplicationKeyId: z.optional(z.nullable(z.string())),
 });
 
-export function backupVaultPrefix(accountId: string): string {
+export function backupVaultPrefix(accountId: string, generation?: string): string {
     if (!isAccountIdForStorageKey(accountId)) throw new Error('invalid_backup_vault_account_id');
-    return `accounts/${accountId}/vault/`;
+    return `accounts/${accountId}/${generation ? `vault-${generation}` : 'vault'}/`;
 }
 
 /** B2 Native API v4 boundary; it never handles the restic repository password. */
@@ -82,7 +82,7 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
             bucketId: config.bucketId, prefix,
             ...(startFileName ? { startFileName, startFileId } : {}),
         }));
-    const revokeScopedKeys = async (prefix: string, writeOnly = false): Promise<void> => {
+    const listScopedKeyIds = async (prefix: string, writeOnly = false): Promise<string[]> => {
         const expectedKeyName = `happier-vault-${prefix.split('/')[1]}-`;
         let nextKeyId: string | null = null;
         const keyIds: string[] = [];
@@ -98,10 +98,15 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
             }
             nextKeyId = page.nextApplicationKeyId ?? null;
         } while (nextKeyId !== null);
+        return keyIds;
+    };
+    const revokeKeys = async (keyIds: readonly string[]): Promise<void> => {
         for (const applicationKeyId of keyIds) await call('b2_delete_key', { applicationKeyId });
     };
     return {
-        revokeScopedKeys,
+        async revokeScopedKeys(prefix: string, writeOnly = false) {
+            await revokeKeys(await listScopedKeyIds(prefix, writeOnly));
+        },
         async revokeKey(applicationKeyId: string): Promise<void> {
             await call('b2_delete_key', { applicationKeyId });
         },
@@ -156,15 +161,23 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
             return { accessKeyId: key.applicationKeyId, secretAccessKey: key.applicationKey,
                 expiresAt: new Date(key.expirationTimestamp).toISOString() };
         },
-        async erasePrefix(prefix: string): Promise<void> {
-            await revokeScopedKeys(prefix);
+        async erasePrefix(prefix: string, admission?: Readonly<{
+            beforeRevoke: () => Promise<boolean>;
+            beforeDelete: () => Promise<boolean>;
+        }>): Promise<boolean> {
+            const keys = await listScopedKeyIds(prefix);
+            if (keys.length && admission && !await admission.beforeRevoke()) return false;
+            await revokeKeys(keys);
             // Restart from the beginning after each page of removals. A cursor over
             // deleted versions could skip another version of the same restic object.
+            let firstPage = true;
             for (;;) {
                 const page = await listVersions(prefix, null, null);
-                if (page.files.length === 0) return;
+                if (page.files.length === 0) return true;
                 for (const file of page.files) {
                     if (!file.fileName.startsWith(prefix)) throw new Error('backup_vault_b2_prefix_mismatch');
+                    if (firstPage && admission && !await admission.beforeDelete()) return false;
+                    firstPage = false;
                     await call('b2_delete_file_version', { fileName: file.fileName, fileId: file.fileId });
                 }
             }

@@ -24,10 +24,12 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
     return;
   }
   const phrase = await promptSecretInput('Vault recovery phrase: ', { signal });
-  await custody.importRecovery(accountId, phrase.trim(), async password => {
+  const repository = await custody.importRecovery(accountId, phrase.trim(), async password => {
     const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
     return await verifyVaultRecoveryRepository({ accountId, token: credentials.token,
       serverHttpBaseUrl: configuration.serverUrl, password, signal: signal ?? new AbortController().signal });
   });
-  console.log('Vault recovery phrase stored on this Machine.');
+  console.log(repository === 'empty'
+    ? 'Vault recovery phrase stored for a new, empty Vault.'
+    : 'Vault recovery phrase stored on this Machine.');
 }

@@ -1,12 +1,12 @@
 import type { Fastify } from '@/app/api/types';
 import { z } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
-import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
-import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecycle';
+import { openBackupVaultB2, readBackupVaultB2Config } from './b2';
+import { isBackupVaultInReadGraceInTx, markBackupVaultAttachedInTx, readBackupVaultPrefixInTx } from './lifecycle';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 
@@ -37,37 +37,30 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
             return reply.code(503).send({ error: 'vault_unavailable' });
         }
         const vaultConfig = tierConfig.config;
-        const readEntitlement = () => inReadSnapshot(async tx => {
+        const readEntitlement = async (tx: Tx) => {
             const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
             if (account?.status !== 'active') return null;
-            if (!vaultConfig) return { storageBytes: null, readOnly: false };
+            if (!vaultConfig) return { storageBytes: null, readOnly: false, prefix: await readBackupVaultPrefixInTx(tx, request.userId) };
             const active = await readAccountBackupVaultInTx(tx, request.userId, vaultConfig);
-            if (active) return { storageBytes: active.storageBytes, readOnly: false };
+            if (active) return { storageBytes: active.storageBytes, readOnly: false, prefix: await readBackupVaultPrefixInTx(tx, request.userId) };
             return await isBackupVaultInReadGraceInTx(tx, request.userId, new Date())
-                ? { storageBytes: null, readOnly: true } : null;
-        });
-        const entitlement = await readEntitlement();
-        if (!entitlement || (entitlement.readOnly && scope === 'write')) {
-            return reply.code(403).send({ error: 'vault_entitlement_required' });
-        }
+                ? { storageBytes: null, readOnly: true, prefix: await readBackupVaultPrefixInTx(tx, request.userId) } : null;
+        };
         if (request.body.termsAcceptance && requiresHappierCloudTerms(deps.env)
             && !isPresentUserAuthTokenKind(request.authTokenKind)) {
             return requirePresentUser(request, reply);
         }
         try {
-            await inTx(tx => acceptHostedTermsOptInInTx(tx, {
-                accountId: request.userId, context: 'backup_vault',
-                acceptance: request.body.termsAcceptance, env: deps.env,
-            }));
-        } catch (error) {
-            if (error instanceof HostedTermsOptInRequiredError) {
-                return reply.code(403).send({ error: 'terms_acceptance_required' });
-            }
-            throw error;
-        }
-        const prefix = backupVaultPrefix(request.userId);
-        try {
-            await markBackupVaultAttached(request.userId);
+            const entitlement = await inTx(async tx => {
+                const entitled = await readEntitlement(tx);
+                if (!entitled || (entitled.readOnly && scope === 'write')) return null;
+                await acceptHostedTermsOptInInTx(tx, { accountId: request.userId, context: 'backup_vault',
+                    acceptance: request.body.termsAcceptance, env: deps.env });
+                await markBackupVaultAttachedInTx(tx, request.userId);
+                return entitled;
+            });
+            if (!entitlement) return reply.code(403).send({ error: 'vault_entitlement_required' });
+            const { prefix } = entitlement;
             const b2 = await openBackupVaultB2(b2Config, deps.fetchImpl);
             const { usageBytes, repositoryPrefix } = await b2.readStorage(prefix, operation === 'recover');
             if (requestsBackup && entitlement.storageBytes !== null && usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
@@ -76,8 +69,8 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
             const key = await b2.createScopedKey(prefix, scope);
             // Cancellation can finish while B2 is minting the key. Close that
             // boundary before handing the credential to the requester.
-            const stillEntitled = await readEntitlement();
-            if (!stillEntitled || (stillEntitled.readOnly && scope === 'write')) {
+            const stillEntitled = await inReadSnapshot(readEntitlement);
+            if (!stillEntitled || stillEntitled.prefix !== prefix || (stillEntitled.readOnly && scope === 'write')) {
                 await b2.revokeKey(key.accessKeyId);
                 return reply.code(403).send({ error: 'vault_entitlement_required' });
             }
@@ -85,6 +78,9 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
                 prefix: prefix.slice(0, -1), usageBytes, storageBytes: entitlement.storageBytes, ...key,
                 ...(operation === 'recover' ? { repositoryPrefix } : {}) });
         } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return reply.code(403).send({ error: 'terms_acceptance_required' });
+            }
             request.log.error({ err: error }, 'Backup Vault B2 admission failed');
             return reply.code(503).send({ error: 'vault_unavailable' });
         }

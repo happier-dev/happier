@@ -417,6 +417,11 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   discordAvailable: z.optional(z.boolean()),
   /** Configuration of each Wallet issuer on this server. */
   walletAvailable: z.optional(z.object({ apple: z.boolean(), google: z.boolean() })),
+  /** A previous repository was retired at the start of irreversible Vault deletion. */
+  backupVaultReplacement: z.optional(z.object({
+    previousDeletedAt: z.iso.datetime(),
+    renewed: z.boolean(),
+  })),
   /** Absent parts follow the `plans` and `supporter` bits. */
   offers: z.optional(z.object({
     /** The base tier (no plan), so a plan ladder can show it to people on a plan. Null with `plans` off. */

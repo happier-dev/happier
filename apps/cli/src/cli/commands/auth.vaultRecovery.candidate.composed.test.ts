@@ -37,7 +37,8 @@ it('imports the phrase that opens the existing Vault after an export was cancele
       await writeCredentialsTokenOnly({ token });
       const custody = createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
         keyFile: configuration.deviceLocalSecretKeyFile });
-      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      let empty = false;
       prompt.mockRejectedValueOnce(new Error('export cancelled'));
       await expect(handleVaultRecoveryCommand(['export'])).rejects.toThrow('export cancelled');
       const abandoned = await custody.read(accountId);
@@ -47,7 +48,7 @@ it('imports the phrase that opens the existing Vault after an export was cancele
         return Response.json({ endpoint: 'https://s3.us-east-005.backblazeb2.com',
           region: 'us-east-005', bucket: 'vault-fixture', prefix: `accounts/${accountId}/vault`,
           accessKeyId: 'recovery-id', secretAccessKey: 'secret', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-          usageBytes: 300, storageBytes: 1000, repositoryPrefix: 'env-recovered' });
+          usageBytes: empty ? 0 : 300, storageBytes: 1000, repositoryPrefix: empty ? null : 'env-recovered' });
       }));
 
       prompt.mockResolvedValueOnce(`happier-vault-v1:${abandoned}`);
@@ -56,6 +57,11 @@ it('imports the phrase that opens the existing Vault after an export was cancele
       prompt.mockResolvedValueOnce(`happier-vault-v1:${realPassword}`);
       await handleVaultRecoveryCommand(['import']);
       expect(await custody.read(accountId)).toBe(realPassword);
+
+      empty = true;
+      prompt.mockResolvedValueOnce(`happier-vault-v1:${realPassword}`);
+      await handleVaultRecoveryCommand(['import']);
+      expect(output.mock.lastCall?.[0]).toContain('new, empty Vault');
     } finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); env.restore(); reloadConfiguration(); }
   });
 }, 30_000);

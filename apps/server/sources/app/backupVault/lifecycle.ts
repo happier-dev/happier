@@ -1,15 +1,62 @@
-import { acquireGlobalLock, isGlobalLockHeldInTx, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod/mini';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
 import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
 import { isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProductFacts';
-import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { markAccountChangedForPlanInTx } from '@/app/plans/accountPlanState';
+import { hasVerifiedBackupVaultInTx, readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
+import { readBackupVaultConfig, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { deliverDueBackupVaultLapseNotices, readBackupVaultNoticesEraseFloorInTx } from './lapseNotices';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase, type BackupVaultLapsePurchase } from './lapsePurchase';
 import { BACKUP_VAULT_GRACE_MS, backupVaultLapseKey as lapseKey, backupVaultLapseKeyPrefix } from './lapseWindow';
 
-const markerKey = (accountId: string) => `backup-vault.b2-attached.v1:${accountId}`;
+const markerPrefix = 'backup-vault.b2-attached.v1:';
+const markerKey = (accountId: string) => `${markerPrefix}${accountId}`;
+const generationKey = (accountId: string) => `backup-vault.generation.v1:${accountId}`;
+const retiredPrefix = 'backup-vault.retired.v1:';
+const retiredAccountPrefix = (accountId: string) => `${retiredPrefix}${accountId}:`;
+const GenerationSchema = z.object({ id: z.uuid(), retiredAt: z.iso.datetime() });
+
+async function readGenerationInTx(tx: Tx, accountId: string) {
+    const row = await tx.simpleCache.findUnique({ where: { key: generationKey(accountId) }, select: { value: true } });
+    return row ? GenerationSchema.parse(JSON.parse(row.value)) : null;
+}
+
+export async function readBackupVaultPrefixInTx(tx: Tx, accountId: string): Promise<string> {
+    return backupVaultPrefix(accountId, (await readGenerationInTx(tx, accountId))?.id);
+}
+
+export async function readBackupVaultGenerationStartInTx(tx: Tx, accountId: string): Promise<string | null> {
+    return (await readGenerationInTx(tx, accountId))?.retiredAt ?? null;
+}
+
+export async function readBackupVaultReplacementInTx(tx: Tx, accountId: string, config: BackupVaultConfig) {
+    const generation = await readGenerationInTx(tx, accountId);
+    if (!generation) return undefined;
+    const renewed = await readAccountBackupVaultInTx(tx, accountId, config) !== null;
+    if (!renewed && await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { key: true } })) return undefined;
+    return { previousDeletedAt: generation.retiredAt, renewed };
+}
+
+function attachedVaultPrefix(accountId: string, value: string): string {
+    return backupVaultPrefix(accountId, value === '1' ? undefined : z.uuid().parse(value));
+}
+
+export async function readAttachedBackupVaultPrefixInTx(tx: Tx, accountId: string): Promise<string | null> {
+    const marker = await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { value: true } });
+    return marker ? attachedVaultPrefix(accountId, marker.value) : null;
+}
+
+export async function readAttachedBackupVaultPrefixesInTx(tx: Tx): Promise<Map<string, string>> {
+    const markers = await tx.simpleCache.findMany({ where: { key: { startsWith: markerPrefix } }, select: { key: true, value: true } });
+    return new Map(markers.map(({ key, value }) => {
+        const accountId = key.slice(markerPrefix.length);
+        return [accountId, attachedVaultPrefix(accountId, value)];
+    }));
+}
 const deletingKey = (accountId: string) => `backup-vault.deleting.v1:${accountId}`;
 
 type BackupVaultLapse = Readonly<{
@@ -54,7 +101,6 @@ export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: 
 }
 
 export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Promise<void> {
-    if (await isGlobalLockHeldInTx(tx, deletingKey(accountId))) throw new Error('backup_vault_cleanup_in_progress');
     await clearLapseRecordsInTx(tx, accountId);
 }
 
@@ -81,60 +127,77 @@ export async function readExpiredBackupVaultLapseInTx(tx: Tx, accountId: string,
 }
 
 /** Durable cleanup custody before an external key can be minted. */
-export async function markBackupVaultAttached(accountId: string): Promise<void> {
-    await inTx(async tx => {
-        const key = markerKey(accountId);
-        await tx.simpleCache.upsert({ where: { key }, create: { key, value: '1' }, update: { value: '1' } });
-    });
+export async function markBackupVaultAttachedInTx(tx: Tx, accountId: string): Promise<void> {
+    const key = markerKey(accountId);
+    const value = (await readGenerationInTx(tx, accountId))?.id ?? '1';
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
 }
 
-/** Idempotent cancellation/erasure cleanup. A failed B2 call retains custody for the next retry. */
+export async function markBackupVaultAttached(accountId: string): Promise<void> {
+    await inTx(tx => markBackupVaultAttachedInTx(tx, accountId));
+}
+
+/** Idempotent Account erasure covers the current and all previously retired prefixes. */
 export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
     fetchImpl: typeof fetch = fetch): Promise<boolean> {
-    return eraseAttachedBackupVault(accountId, env, fetchImpl, tx => clearLapseRecordsInTx(tx, accountId));
-}
-
-async function eraseAttachedBackupVault(accountId: string, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch,
-    finalize: (tx: Tx) => Promise<void>, signal?: AbortSignal): Promise<boolean> {
-    const key = markerKey(accountId);
-    const attached = await inReadSnapshot(tx => tx.simpleCache.findUnique({ where: { key }, select: { key: true } }),
-        { singleStatementRead: true });
     try {
-        if (attached) {
+        const { current, retired } = await inReadSnapshot(async tx => {
+            return { current: await readAttachedBackupVaultPrefixInTx(tx, accountId),
+                retired: await readRetiredBackupVaultsInTx(tx, accountId) };
+        });
+        if (current || retired.length) {
             const config = readBackupVaultB2Config(env);
             if (!config) return false;
-            const b2 = await openBackupVaultB2(config, fetchImpl, signal);
-            await b2.erasePrefix(backupVaultPrefix(accountId));
+            const b2 = await openBackupVaultB2(config, fetchImpl);
+            if (current) await b2.erasePrefix(current);
+            for (const { value } of retired) await b2.erasePrefix(value);
         }
         await inTx(async tx => {
-            signal?.throwIfAborted();
-            await finalize(tx);
-            if (attached) await tx.simpleCache.deleteMany({ where: { key } });
-        }, { isolationLevel: 'Serializable', signal });
+            await clearLapseRecordsInTx(tx, accountId);
+            await tx.simpleCache.deleteMany({ where: { key: { in: [markerKey(accountId), generationKey(accountId), ...retired.map(row => row.key)] } } });
+        }, { isolationLevel: 'Serializable' });
         return true;
     } catch { return false; }
 }
 
-/** Claim destructive cleanup before contacting B2; a renewal must wait until it finishes. */
+function readRetiredBackupVaultsInTx(tx: Tx, accountId: string) {
+    return tx.simpleCache.findMany({ where: { key: { startsWith: retiredAccountPrefix(accountId) } }, select: { key: true, value: true } });
+}
+
+/** Serialize destructive work for the Account, including continuations on retired prefixes. */
 export async function eraseExpiredBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
     now = new Date(), polar?: Pick<PolarClient, 'listSubscriptionsForRef'>): Promise<boolean | null> {
     const claimed = await inTx(async tx => {
-        const [lapse, active, purchase] = await Promise.all([
-            tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } }),
-            tx.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` }, select: { key: true } }),
-            tx.simpleCache.findUnique({ where: { key: lapsePurchaseKey(accountId) }, select: { value: true } }),
-        ]);
-        if (!lapse || active) return null;
-        const lapsedAt = new Date(lapse.value).getTime();
-        if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + BACKUP_VAULT_GRACE_MS) return null;
-        const noticeFloor = await readBackupVaultNoticesEraseFloorInTx(tx, accountId, lapse.value);
+        const retired = await readRetiredBackupVaultsInTx(tx, accountId);
+        if (retired.length > 0) {
+            const lease = await acquireGlobalLock({ key: deletingKey(accountId), ttlMs: MIN_GLOBAL_LOCK_TTL_MS }, tx);
+            return lease ? { lease, retired } : null;
+        }
+        const lapse = await readExpiredBackupVaultLapseInTx(tx, accountId, now);
+        if (!lapse || await hasVerifiedBackupVaultInTx(tx, accountId)) return null;
+        const noticeFloor = await readBackupVaultNoticesEraseFloorInTx(tx, accountId, lapse);
         if (noticeFloor === null || now.getTime() < noticeFloor) return null;
+        const purchase = await tx.simpleCache.findUnique({ where: { key: lapsePurchaseKey(accountId) }, select: { value: true } });
+        const current = await readAttachedBackupVaultPrefixInTx(tx, accountId);
         const lease = await acquireGlobalLock({ key: deletingKey(accountId), ttlMs: MIN_GLOBAL_LOCK_TTL_MS }, tx);
-        return lease ? { lease, purchase: parseBackupVaultLapsePurchase(purchase?.value) } : null;
+        return lease ? { lease, lapse, current, purchase: parseBackupVaultLapsePurchase(purchase?.value) } : null;
     }, { isolationLevel: 'Serializable' });
     if (!claimed) return null;
     const maintenance = startGlobalLockLeaseMaintenance(claimed.lease);
     try {
+        const config = readBackupVaultB2Config(env);
+        if (!config) return false;
+        if (claimed.retired) {
+            const b2 = await openBackupVaultB2(config, fetch, maintenance.signal);
+            for (const { key, value } of claimed.retired) {
+                await b2.erasePrefix(value);
+                await inTx(async tx => {
+                    if (!await claimed.lease.isHeldInTx(tx)) throw new Error('backup_vault_cleanup_lease_lost');
+                    await tx.simpleCache.deleteMany({ where: { key } });
+                }, { signal: maintenance.signal });
+            }
+            return true;
+        }
         const catalog = readBackupVaultConfig(env);
         const polarConfig = readPolarConfig(env);
         const provider = polar ?? (polarConfig ? createPolarClient(polarConfig) : null);
@@ -147,10 +210,51 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
             warn({ module: 'backup-vault', reason: 'polar_cleanup_proof_unavailable' }, 'Vault cleanup deferred');
             return false;
         }
-        return await eraseAttachedBackupVault(accountId, env, fetch, async tx => {
+        const { current } = claimed;
+        const stillEligible = async (tx: Tx) => {
             if (!await claimed.lease.isHeldInTx(tx)) throw new Error('backup_vault_cleanup_lease_lost');
-            await clearLapseRecordsInTx(tx, accountId);
-        }, maintenance.signal);
+            return await readExpiredBackupVaultLapseInTx(tx, accountId, now) === claimed.lapse
+                && !await hasVerifiedBackupVaultInTx(tx, accountId);
+        };
+        let retiredKey: string | null = null;
+        if (current) {
+            const b2 = await openBackupVaultB2(config, fetch, maintenance.signal);
+            const erased = await b2.erasePrefix(current, {
+                beforeRevoke: () => inReadSnapshot(stillEligible),
+                async beforeDelete() {
+                    retiredKey = await inTx(async tx => {
+                        if (!await stillEligible(tx)) return null;
+                        // Commit the handoff before the first object deletion. The B2
+                        // request can outlive our lease, so this prefix can never be reused.
+                        const id = randomUUID();
+                        const key = `${retiredAccountPrefix(accountId)}${id}`;
+                        const activeKey = generationKey(accountId);
+                        const value = JSON.stringify({ id, retiredAt: now.toISOString() });
+                        await tx.simpleCache.create({ data: { key, value: current } });
+                        await tx.simpleCache.upsert({ where: { key: activeKey }, create: { key: activeKey, value }, update: { value } });
+                        await tx.simpleCache.deleteMany({ where: { key: markerKey(accountId) } });
+                        await clearLapseRecordsInTx(tx, accountId);
+                        await markAccountChangedForPlanInTx(tx, accountId);
+                        return key;
+                    }, { isolationLevel: 'Serializable', signal: maintenance.signal });
+                    return retiredKey !== null;
+                },
+            });
+            if (!erased) return null;
+        }
+        return await inTx(async tx => {
+            if (!await claimed.lease.isHeldInTx(tx)) throw new Error('backup_vault_cleanup_lease_lost');
+            if (retiredKey) {
+                await tx.simpleCache.deleteMany({ where: { key: retiredKey } });
+            } else {
+                if (!await stillEligible(tx)) return null;
+                await clearLapseRecordsInTx(tx, accountId);
+                await tx.simpleCache.deleteMany({ where: { key: markerKey(accountId) } });
+            }
+            return true;
+        }, { isolationLevel: 'Serializable', signal: maintenance.signal });
+    } catch {
+        return false;
     } finally {
         maintenance.abort();
         await claimed.lease.release().catch(() => {
@@ -165,8 +269,9 @@ export async function revokeBackupVaultKeysForAccount(accountId: string, env: No
     const config = readBackupVaultB2Config(env);
     if (!config) return false;
     try {
+        const prefix = await inReadSnapshot(tx => readBackupVaultPrefixInTx(tx, accountId));
         const b2 = await openBackupVaultB2(config, fetchImpl);
-        await b2.revokeScopedKeys(backupVaultPrefix(accountId), true);
+        await b2.revokeScopedKeys(prefix, true);
         return true;
     } catch { return false; }
 }
@@ -175,17 +280,20 @@ export async function revokeBackupVaultKeysForAccount(accountId: string, env: No
 export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new Date(),
     polar?: Pick<PolarClient, 'listSubscriptionsForRef' | 'listOrdersForRef'>): Promise<number> {
     if (!readBackupVaultB2Config(env)) return 0;
-    const lapses = await inReadSnapshot(tx => tx.simpleCache.findMany({
-        where: { key: { startsWith: backupVaultLapseKeyPrefix }, value: { lte: now.toISOString() } },
-        select: { key: true, value: true },
+    const { lapses, retired } = await inReadSnapshot(async tx => ({
+        lapses: await tx.simpleCache.findMany({
+            where: { key: { startsWith: backupVaultLapseKeyPrefix }, value: { lte: now.toISOString() } },
+            select: { key: true, value: true },
+        }),
+        retired: await tx.simpleCache.findMany({ where: { key: { startsWith: retiredPrefix } }, select: { key: true } }),
     }));
     const dueNotices: { accountId: string; lapsedAt: string }[] = [];
-    const expired: string[] = [];
+    const expired = new Set(retired.map(({ key }) => key.slice(retiredPrefix.length, key.lastIndexOf(':'))));
     for (const lapse of lapses) {
         const accountId = lapse.key.slice(backupVaultLapseKeyPrefix.length);
         const lapsedAt = new Date(lapse.value).getTime();
         if (!Number.isFinite(lapsedAt)) continue;
-        if (now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS) expired.push(accountId);
+        if (now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS) expired.add(accountId);
         dueNotices.push({ accountId, lapsedAt: lapse.value });
     }
     try {

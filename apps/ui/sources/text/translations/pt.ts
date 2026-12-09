@@ -1658,6 +1658,8 @@ export const pt: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Quer usar ${email} para sua conta do Happier?`,
         addOnVaultBody: "Backups criptografados fora do local",
+        vaultRenewalNotice: ({ date }: { date: string }) => `Seu Vault anterior foi excluído em ${date}. A renovação cria um Vault novo e vazio.`,
+        vaultRenewedNotice: "Seus backups anteriores foram excluídos após os 30 dias de somente leitura. Este Vault começa vazio.",
         addOnCompanyPassTitle: "Passe de apoiador para empresas",
         addOnCompanyPassBody: "Pagamento único, para uma empresa ou um servidor auto-hospedado",
         addOnSponsorsTitle: "Patrocínio de empresas",

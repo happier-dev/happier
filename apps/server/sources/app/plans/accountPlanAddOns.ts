@@ -95,6 +95,10 @@ const backupVaultCacheNamespace = 'billing.polar-backup-vault.v';
 const backupVaultCachePrefix = `${backupVaultCacheNamespace}1:`;
 const backupVaultCacheKey = (accountId: string) => `${backupVaultCachePrefix}${accountId}`;
 
+export async function hasVerifiedBackupVaultInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return await tx.simpleCache.findUnique({ where: { key: backupVaultCacheKey(accountId) }, select: { key: true } }) !== null;
+}
+
 /** Only positive, previously verified Vault readbacks have a key in this range. */
 export async function* readKnownBackupVaultAccountIds(db: Pick<Tx, 'account' | 'simpleCache'>, pageSize: number): AsyncGenerator<string> {
     let afterKey: string | undefined;

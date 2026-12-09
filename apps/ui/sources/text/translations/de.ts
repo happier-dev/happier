@@ -1402,6 +1402,8 @@ export const de: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `${email} für dein Happier-Konto verwenden?`,
         addOnVaultBody: "Verschlüsselte externe Backups",
+        vaultRenewalNotice: ({ date }: { date: string }) => `Dein vorheriger Vault wurde am ${date} gelöscht. Mit der Verlängerung beginnt ein neuer, leerer Vault.`,
+        vaultRenewedNotice: "Deine vorherigen Backups wurden nach 30 Tagen im Nur-Lese-Modus gelöscht. Dieser Vault ist anfangs leer.",
         addOnCompanyPassTitle: "Supporter-Pass für Firmen",
         addOnCompanyPassBody: "Einmalig, für eine Firma oder einen selbst gehosteten Server",
         addOnSponsorsTitle: "Firmensponsoring",

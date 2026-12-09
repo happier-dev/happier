@@ -81,33 +81,32 @@ export function createVaultRepositoryPasswordCustody(input: Readonly<{ homeDir: 
         contents: JSON.stringify({ ...current.stored, recoveryConfirmed: true }) });
     },
     async importRecovery(accountId: string, recovery: string,
-      verifyRepository: (password: string) => Promise<'verified' | 'incorrect' | 'empty'>): Promise<void> {
+      verifyRepository: (password: string) => Promise<'verified' | 'incorrect' | 'empty'>): Promise<'verified' | 'empty'> {
       const path = accountPath(input.homeDir, accountId);
       if (!recovery.startsWith(RECOVERY_PREFIX)) throw new Error('backup_vault_recovery_invalid');
       const password = parsePassword(recovery.slice(RECOVERY_PREFIX.length));
       const current = await readExisting(accountId);
       const matches = current !== null && constantTimeEqualUtf8(current.password, password);
-      if (current?.stored.recoveryConfirmed) {
-        if (!matches) throw new Error('backup_vault_recovery_conflict');
-        return;
-      }
+      if (current?.stored.recoveryConfirmed && !matches) throw new Error('backup_vault_recovery_conflict');
 
       const verified = await verifyRepository(password);
       if (verified === 'incorrect') throw new Error('backup_vault_recovery_invalid');
+      if (current?.stored.recoveryConfirmed) return verified;
       if (verified === 'empty' && current && !matches) throw new Error('backup_vault_recovery_conflict');
       const ciphertext = (await storage()).sealJson({ purpose: PURPOSE, value: password });
       const contents = JSON.stringify({ v: 1, accountId, ciphertext, recoveryConfirmed: true });
       if (current) {
         const latest = await readExisting(accountId);
         if (!latest || latest.stored.ciphertext !== current.stored.ciphertext || latest.stored.recoveryConfirmed) {
-          if (latest?.stored.recoveryConfirmed && constantTimeEqualUtf8(latest.password, password)) return;
+          if (latest?.stored.recoveryConfirmed && constantTimeEqualUtf8(latest.password, password)) return verified;
           throw new Error('backup_vault_recovery_conflict');
         }
         await replacePrivateBearerFile({ path, contents });
-        return;
+        return verified;
       }
       const published = await publishPrivateBearerFileIfAbsent({ path, contents });
       if (!published && (await readExisting(accountId))?.password !== password) throw new Error('backup_vault_recovery_conflict');
+      return verified;
     },
   };
 }

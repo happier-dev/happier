@@ -141,6 +141,7 @@ describe('PlanSupporterScreen', () => {
     it('opens the selected Backup Vault offer from the account catalog in the browser', async () => {
         const checkoutProducts: unknown[] = [];
         const cloud = freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]);
+        const previousDeletedAt = '2026-03-15T12:00:00.000Z';
         const backupVault = [{ offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd' }];
         const accountId = 'vault-account';
         const homes = createHomeGovernanceHarness();
@@ -151,7 +152,8 @@ describe('PlanSupporterScreen', () => {
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
         homes.answer(serverId, '/v1/account/plan', { body: {
-            ...cloud, offers: { ...cloud.offers, baseLimits: limits(60, 7, 50), billingReference: 'account', backupVault },
+            ...cloud, backupVaultReplacement: { previousDeletedAt, renewed: false },
+            offers: { ...cloud.offers, baseLimits: limits(60, 7, 50), billingReference: 'account', backupVault },
         } });
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
             checkoutProducts.push(input);
@@ -161,6 +163,7 @@ describe('PlanSupporterScreen', () => {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
             const rowId = 'plan-add-on-backup_vault:vault_500gb';
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
+            expect(texts(screen.root)).toContain(`Your earlier Vault was deleted on ${formatPlanDate(Date.parse(previousDeletedAt))}. Renewing starts a new, empty Vault.`);
             openBrowser.mockClear();
             await screen.pressByTestIdAsync(rowId);
             await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/vault'));

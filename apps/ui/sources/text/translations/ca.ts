@@ -1590,6 +1590,8 @@ export const ca: TranslationStructure = {
         addOnVaultTitle: "Backup Vault",
         vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Vols fer servir ${email} per al teu compte de Happier?`,
         addOnVaultBody: "Còpies de seguretat xifrades fora de lloc",
+        vaultRenewalNotice: ({ date }: { date: string }) => `El teu Vault anterior es va suprimir el ${date}. En renovar, es crea un Vault nou i buit.`,
+        vaultRenewedNotice: "Les còpies de seguretat anteriors es van suprimir després dels 30 dies de només lectura. Aquest Vault comença buit.",
         addOnCompanyPassTitle: "Passi de suport d’empresa",
         addOnCompanyPassBody: "Pagament únic, per a una empresa o un servidor autoallotjat",
         addOnSponsorsTitle: "Patrocini d’empreses",
