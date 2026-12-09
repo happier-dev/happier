@@ -164,27 +164,31 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             nativePlacements = await input.readNativeDataPlacements({ selections: policy.data, existingTemplate: template.content.template });
         } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')
-                return { kind: 'refused', reason: error.code };
+                return error.code === 'deployment_unavailable'
+                    ? deploymentUnavailableDiagnostic({ kind: 'refused' as const, reason: error.code }, 'deployment.preview.workflow.native_data_placement', 'native_failure', error)
+                    : { kind: 'refused', reason: error.code };
             throw error;
         }
     }
     const companionId = 'preview-data-create';
     const companionRequired = nativePlacements.some(row => row.placement === 'companion');
     if (companionRequired) blocks.push({ id: companionId, kind: 'action', actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
-        input: { ...createInput, ...fields({ requestKey: `${requestKey}-data`, name: `pr-${input.event.number}-data`, purpose: 'standard' }),
+        input: { ...createInput, ...fields({ requestKey: `${requestKey}-data`, name: `pr-${effectiveEvent.number}-data`, purpose: 'standard' }),
             previewCompanionOfEnvironmentId: result(createId, 'environmentId') } });
-    const preview: JsonValue = { name: `pr-${input.event.number}`, repository: input.event.baseRepository, pullRequestId: input.event.id,
-        headRef: input.event.headRef, headSha: input.event.headSha,
-        correlation: { repository: input.event.baseRepository, pullRequestId: input.event.id } };
-    let managedIndex = 0;
+    const preview: JsonValue = { name: `pr-${effectiveEvent.number}`, repository: effectiveEvent.baseRepository, pullRequestId: effectiveEvent.id,
+        headRef: effectiveEvent.headRef, headSha: effectiveEvent.headSha,
+        correlation: { repository: effectiveEvent.baseRepository, pullRequestId: effectiveEvent.id } };
     const managed = [...policy.data.entries()].flatMap(([index, selection]) =>
         selection.kind === 'managed' ? [{ index, selection }] : []);
-    const dataReads = await Promise.allSettled(managed.map(async ({ selection }) => {
+    // Provider-native branches are observed/bound by P45; P44 invokes neither create nor delete.
+    const happierManaged = managed.flatMap((entry, managedIndex) =>
+        entry.selection.ownership === 'happierManaged' ? [{ ...entry, managedIndex }] : []);
+    const dataReads = await Promise.allSettled(happierManaged.map(async ({ selection }) => {
         const linked = await input.readTargetLink({ ...input.templateRef, targetLinkId: selection.dataTargetLinkId });
         const target = await input.readTargetDeclaration(linked.header.source);
         return { linked, target };
     }));
-    for (const [position, { index, selection }] of managed.entries()) {
+    for (const [position, { index, selection, managedIndex }] of happierManaged.entries()) {
         const read = dataReads[position]!;
         if (read.status === 'rejected') throw read.reason;
         const { linked, target } = read.value;
@@ -211,7 +215,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         const branchId = `preview-data-${index}`;
         const linkId = `preview-data-link-${index}`;
         const targetLink = result(createId, 'previewDataTargets', managedIndex, 'targetLinkId');
-        const targetLinkRevision = result(createId, 'previewDataTargets', managedIndex++, 'targetLinkRevision');
+        const targetLinkRevision = result(createId, 'previewDataTargets', managedIndex, 'targetLinkRevision');
         const { displayName: _displayName, ...parentBranchRef } = selection.parentBranchRef;
         blocks.push({ id: branchId, kind: 'action', actionId: branch.create.actionId, input: {
             ...operands, ...fields({ v: 1, serverId: input.templateRef.serverId,
@@ -231,6 +235,26 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
                 ...(linked.provider.preparedNative ? { preparedNative: literal(linked.provider.preparedNative) } : {}) } },
         } });
         revision = result(linkId, 'revision');
+        const saveConnection = target.dataV1?.connectionSecret?.save;
+        if (saveConnection) {
+            const saveId = `preview-data-save-${index}`;
+            const bindId = `preview-data-bind-${index}`;
+            blocks.push({ id: saveId, kind: 'action', actionId: saveConnection.actionId, input: {
+                ...fields({ v: 1, serverId: input.templateRef.serverId, credentialRef: principal.target.account,
+                    id: 'database', purpose: 'data.connection', audience: { accountGrants: [principal.accountId] } }),
+                providerIdentity: result(branchId, 'providerIdentity'), providerEnvironment: result(branchId, 'providerEnvironment'),
+                environmentId: result(createId, 'environmentId'), expectedRevision: revision,
+                targetLinkId: result(linkId, 'targetLinkId'), expectedTargetLinkRevision: result(linkId, 'targetLinkRevision'),
+            } });
+            blocks.push({ id: bindId, kind: 'action', actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, input: {
+                serverId: literal(input.templateRef.serverId),
+                environmentId: result(createId, 'environmentId'),
+                expectedRevision: revision,
+                set: result(saveId, 'bindings'),
+                remove: literal([]),
+            } });
+            revision = result(bindId, 'revision');
+        }
     }
     const copied: string[] = [];
     const provisioned: string[] = [];

@@ -95,13 +95,14 @@ function fixture(manifest: typeof neon | typeof supabase) {
     const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Staging', bindings: [], retainPreviousDeployments: 1,
         definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [], primaryService: 'app' } },
         previewTemplate: { v: 1, enabled: true, forkPreviews: 'off', repository, runtimeTargetLinkId: environment.runtimeTargetLinkId,
-            domain: null, bindingBlueprints: [], data: [{ kind: 'managed', ownership: manifest.id === neon.id ? 'happierManaged' : 'providerNative', dataTargetLinkId: header.id,
+            domain: null, bindingBlueprints: [], data: [{ kind: 'managed', ownership: 'happierManaged', dataTargetLinkId: header.id,
                 parentBranchRef: { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' } }] } });
     const saved = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/workspace/widgets' }, executionTarget: { kind: 'session' },
         deploymentPreview: { serverId: environment.serverId, environmentId: environment.id } });
     const detail = { environment, content, targetLinks: [header] };
     let reads = 0;
-    return { detail, provider, parsed, registry, input: { templateRef: saved.deploymentPreview!, event, occurrenceKey: 'delivery-1',
+    return { detail, provider, parsed, registry, input: { templateRef: saved.deploymentPreview!, event, occurrenceKey: 'delivery-1', sourceEnrollment,
+        readCurrentPullRequest: async ({ event }: { event: PreviewLifecycleEventForHost }) => event,
         readEnvironment: async () => { reads++; return detail; }, readTargetLink: async () => ({ header, provider }),
         readTargetDeclaration: async (source: Parameters<typeof readDeploymentTargetV1>[0]) => readDeploymentTargetV1(source, registry.deploymentTargets) },
         reads: () => reads };
@@ -392,9 +393,52 @@ describe('saved deployment preview Workflow composition', () => {
         const link = DeploymentTargetLinkActionInputV1Schema.parse(await bindings(actions[2]!.input, { 'preview-create': child,
             'preview-data-0': { providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment } }));
         expect(link).toMatchObject({ environmentId: 'child', replacesLinkId: 'child-database', provider: createdProvider });
+        const saveAction = actions.find(block => block.id === 'preview-data-save-0');
+        expect(saveAction?.actionId).toBe(`${manifest.id}/actions/connections-save`);
+        const savedConnection = await bindings(saveAction!.input, {
+            'preview-create': child,
+            'preview-data-0': { providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment },
+            'preview-data-link-0': { environmentId: 'child', revision: 3, targetLinkId: 'child-database', targetLinkRevision: 2 },
+        });
+        expect(savedConnection).toMatchObject({
+            environmentId: 'child', expectedRevision: 3, targetLinkId: 'child-database', expectedTargetLinkRevision: 2,
+            id: 'database', purpose: 'data.connection',
+            providerIdentity: createdProvider.providerIdentity, providerEnvironment: createdProvider.providerEnvironment,
+        });
+        const bindAction = actions.find(block => block.id === 'preview-data-bind-0');
+        expect(bindAction?.actionId).toBe('deployments.bindings.set');
+        const expectedBindings = [
+            { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', source: { kind: 'secret', ref: 'secret:pooled', resourceRevision: 4 } },
+            { purpose: 'variable', phase: 'runtime', name: 'DIRECT_URL', source: { kind: 'secret', ref: 'secret:direct', resourceRevision: 5 } },
+        ];
+        const bound = await bindings(bindAction!.input, {
+            'preview-create': child,
+            'preview-data-link-0': { environmentId: 'child', revision: 3, targetLinkId: 'child-database', targetLinkRevision: 2 },
+            'preview-data-save-0': { bindings: expectedBindings },
+        });
+        expect(bound).toMatchObject({
+            environmentId: 'child', expectedRevision: 3, remove: [],
+            set: expectedBindings,
+        });
+        expect(actions.findIndex(block => block.id === 'preview-data-bind-0'))
+            .toBeLessThan(actions.findIndex(block => block.id === 'preview-deploy'));
         current.detail.content.previewTemplate!.data = [];
         const noData = await resolvePreviewWorkflowForHost(current.input);
         expect(noData.kind === 'available' && noData.definition.blocks.some(block => block.kind === 'action' && block.actionId === actions[1]!.actionId)).toBe(false);
+    });
+
+    it.each([neon, supabase])('skips branches.create, connectionSecret.save and bindings.set when $id ownership is providerNative', async manifest => {
+        const current = fixture(manifest);
+        current.detail.content.previewTemplate!.data = [{
+            kind: 'managed', ownership: 'providerNative', dataTargetLinkId: 'template-database',
+            parentBranchRef: { providerProjectId: 'project-1', branchId: 'saved-parent-branch-uuid' },
+        }];
+        current.input.readTargetLink = async () => { throw new Error('providerNative must not invoke branch creation reads'); };
+        const workflow = await resolvePreviewWorkflowForHost(current.input);
+        expect(workflow.kind).toBe('available');
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        const actions = workflow.definition.blocks.filter((block): block is WorkflowActionLeafV1 => block.kind === 'action');
+        expect(actions.map(block => block.actionId)).toEqual(['deployments.environments.create', 'deployments.deploy']);
     });
 
     it('overlaps the managed data artifact reads while retaining workflow dependency order', async () => {
