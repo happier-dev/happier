@@ -25,6 +25,16 @@ async function setup() {
 }
 
 describe('registered Grok native history', () => {
+  it('matches metadata within a field without stitching together a title and path', async () => {
+    const f = await setup();
+    for (const searchTerm of ['NATIVE CONVERSATION', 'LONG-CWD', f.id]) {
+      await expect(f.reader.listCandidates({ ...f.request, searchTarget: 'metadata', searchTerm }))
+        .resolves.toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: f.id }] } });
+    }
+    await expect(f.reader.listCandidates({ ...f.request, searchTarget: 'metadata', searchTerm: 'conversation\n/workspace' }))
+      .resolves.toMatchObject({ ok: true, value: { candidates: [] } });
+  });
+
   it('continues a released v1 cursor without replaying its captured prefix', async () => {
     const f = await setup();
     const info = await stat(f.historyPath, { bigint: true });

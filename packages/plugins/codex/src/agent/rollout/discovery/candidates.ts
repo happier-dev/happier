@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { lstat, readdir, stat } from 'node:fs/promises';
@@ -1000,10 +1001,10 @@ export function filterCodexRolloutCandidatesBySearchTerm<T extends SearchableRol
   if (!searchTerm) {
     return [...params.candidates];
   }
-  return params.candidates.filter((candidate) => {
-    const cwd = readCandidateCwd(candidate);
-    const title = typeof candidate.title === 'string' ? candidate.title : '';
-    const haystack = `${candidate.remoteSessionId}${title ? ` ${title}` : ''}${cwd ? ` ${cwd}` : ''}`.toLowerCase();
-    return haystack.includes(searchTerm);
-  });
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
+  return params.candidates.filter((candidate) => matchesMetadata(
+    candidate.remoteSessionId,
+    typeof candidate.title === 'string' ? candidate.title : undefined,
+    readCandidateCwd(candidate),
+  ));
 }

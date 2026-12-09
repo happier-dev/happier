@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { createHash } from 'node:crypto';
 
 import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
@@ -109,7 +110,7 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
         const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
         try {
           const entries = inventory.entries;
-          const lowerQuery = query.toLowerCase();
+          const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
           await control.prepare(async () => {
             if (cursor.index >= entries.length || candidates.length >= request.maxItems) return true;
             if (target === 'content' && query) {
@@ -135,7 +136,7 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
               const entry = batch[i]!;
               const header = headers[i]!;
               if (!header.supported) cursor.partial = true;
-              else if (!query || entry.remoteSessionId.toLowerCase().includes(lowerQuery)) {
+              else if (matchesMetadata(entry.remoteSessionId)) {
                 candidates.push({ remoteSessionId: entry.remoteSessionId, title: entry.remoteSessionId,
                   updatedAtMs: Math.max(0, Math.trunc(entry.mtimeMs)), createdAtMs: Math.max(0, Math.trunc(entry.birthtimeMs)),
                   ...(header.cwd ? { cwd: header.cwd } : {}),

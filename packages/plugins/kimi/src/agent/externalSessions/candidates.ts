@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest,
   AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
@@ -32,6 +33,7 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
     ...(partial || unsupported > 0 ? { searchIncomplete: true } : {}),
     ...(content ? { contentCoverage: more || partial || unsupported > 0 && readable > 0 ? 'partial' : unsupported ? 'unsupported' : 'complete' } : {}) });
   const fits = (more: boolean) => Buffer.byteLength(JSON.stringify({ ok: true, value: result(more) })) <= request.maxSerializedBytes;
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
   while (index < inventory.sessions.length) {
     request.signal.throwIfAborted();
     const session = inventory.sessions[index]!;
@@ -67,7 +69,7 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
         else partial = true;
         candidate = null;
       }
-    } else if (query && !`${session.id}\n${session.title ?? ''}\n${session.cwd ?? ''}`.toLowerCase().includes(query.toLowerCase())) candidate = null;
+    } else if (!matchesMetadata(session.id, session.title, session.cwd)) candidate = null;
     if (candidate) {
       candidates.push(candidate);
       const savedAfter = after;

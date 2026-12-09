@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -460,6 +461,7 @@ export async function listClaudeExternalSessionCandidates(
     typeof params.searchTerm === 'string' ? params.searchTerm.trim() : '';
   const search = normalizeCandidateSearchContext(params);
   const searchTerm = search.searchTerm;
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
   const browse = search.searchTarget === 'metadata' && !searchTerm && !params.logFacts;
   const contentFileSystem =
     search.searchTarget === 'content'
@@ -718,7 +720,7 @@ export async function listClaudeExternalSessionCandidates(
       ? (!params.logFacts && params.includeTitles !== false ? traversed.entries : [])
       : search.searchMode === 'fast'
         ? traversed.entries.filter((session) =>
-            `${session.remoteSessionId} ${session.projectId}`.toLowerCase().includes(searchTerm),
+            matchesMetadata(session.remoteSessionId, session.projectId),
           )
         : traversed.entries;
   const prehydratedCandidates = sessionsToHydrate.length > 1
@@ -892,9 +894,7 @@ export async function listClaudeExternalSessionCandidates(
         needsSelectedRowTitle = params.includeTitles !== false;
       }
     } else if (search.searchMode === 'fast') {
-      const haystack =
-        `${session.remoteSessionId} ${session.projectId}`.toLowerCase();
-      if (!haystack.includes(searchTerm)) continue;
+      if (!matchesMetadata(session.remoteSessionId, session.projectId)) continue;
       candidate = buildMetadataCandidate({ session, env: params.env });
       needsSelectedRowTitle = true;
     } else {
@@ -915,9 +915,7 @@ export async function listClaudeExternalSessionCandidates(
           typeof details?.projectId === 'string' ? details.projectId : '';
         const title =
           typeof candidate.title === 'string' ? candidate.title : '';
-        const haystack =
-          `${candidate.remoteSessionId} ${projectId} ${title}`.toLowerCase();
-        if (!haystack.includes(searchTerm)) continue;
+        if (!matchesMetadata(candidate.remoteSessionId, projectId, title)) continue;
       }
     }
 

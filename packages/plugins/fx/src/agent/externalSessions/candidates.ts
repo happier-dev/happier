@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -46,7 +47,7 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
   let candidateBytes = 0;
 
   if (target !== 'content') {
-    const lowerQuery = query.toLowerCase();
+    const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
     for (let batchStart = 0; batchStart < ids.length; batchStart += FX_IO_CONCURRENCY) {
       request.signal.throwIfAborted();
       const batch = ids.slice(batchStart, batchStart + FX_IO_CONCURRENCY);
@@ -67,7 +68,7 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
         } else {
           const metadata: FxSessionMetadata = entry.metadata;
           if (!metadata.child || request.includeThreads) {
-            if (!query || `${metadata.title ?? ''}\n${metadata.cwd}\n${id}`.toLowerCase().includes(lowerQuery)) {
+            if (matchesMetadata(metadata.title, metadata.cwd, id)) {
               const candidate: AgentExternalSessionCandidate = { remoteSessionId: id,
                 ...(metadata.title ? { title: metadata.title } : {}), cwd: metadata.cwd,
                 createdAtMs: metadata.createdAtMs, updatedAtMs: metadata.updatedAtMs,

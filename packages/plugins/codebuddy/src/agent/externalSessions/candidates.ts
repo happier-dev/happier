@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, prefilterExternalSessionContentPaths, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -59,7 +60,7 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
   const remaining = files.filter(file => file > after);
 
   if (target !== 'content') {
-    const lowerQuery = query.toLowerCase();
+    const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
     for (let batchStart = 0; batchStart < remaining.length; batchStart += METADATA_BATCH_SIZE) {
       request.signal.throwIfAborted();
       try { control.checkWork(); } catch (error) {
@@ -84,7 +85,7 @@ export async function listCodeBuddyCandidates(request: AgentExternalSessionsList
           ...(meta.title ? { title: meta.title } : {}),
           ...(meta.cwd ? { cwd: meta.cwd } : {}),
         };
-        if (query && !`${candidate.title ?? ''} ${candidate.remoteSessionId}`.toLowerCase().includes(lowerQuery)) {
+        if (!matchesMetadata(candidate.title, candidate.remoteSessionId)) {
           after = file;
           continue;
         }

@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionCandidate, AgentExternalSessionsContribution, AgentExternalSessionsFailureCode,
   AgentExternalSessionsInvocation, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage,
@@ -76,6 +77,7 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
         // SQLite can discard a torn WAL tail. An empty copied WAL store is
         // not authoritative complete-empty evidence.
         let partial = walPresent && sessions.length === 0;
+        const matchesMetadata = createExternalSessionCandidateMetadataMatcher(request.searchTerm ?? '');
         try {
           await control.prepare(async () => {
             if (position >= sessions.length) return true;
@@ -101,7 +103,7 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
                 if (!(error instanceof DevinSourceError)) throw error;
                 partial = true; candidate = null;
               }
-            } else if (request.searchTerm && ![session.id, session.title ?? '', session.cwd].join('\n').toLowerCase().includes(request.searchTerm.toLowerCase())) candidate = null;
+            } else if (!matchesMetadata(session.id, session.title, session.cwd)) candidate = null;
             if (candidate) {
               const cursor = position + 1 < sessions.length ? encode({ v: 1, binding, after: session.id }) : null;
               if (!isAgentExternalSessionsResultWithinByteBudget(ok({ candidates: [...candidates, candidate], nextCursor: cursor, contentCoverage: 'partial' }), request.maxSerializedBytes)) {

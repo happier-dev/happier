@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -366,7 +367,7 @@ async function inspectCandidateFile(params: Readonly<{
   sessionRoot: string;
   agentDir: string;
   env: NodeJS.ProcessEnv;
-  searchTerm: string;
+  matchesMetadata?: ReturnType<typeof createExternalSessionCandidateMetadataMatcher>;
 }>): Promise<OhMyPiExternalSessionCandidate | null> {
   const beforeMetadata = await lstat(params.filePath);
   if (!beforeMetadata.isFile() || beforeMetadata.isSymbolicLink()) return null;
@@ -388,13 +389,9 @@ async function inspectCandidateFile(params: Readonly<{
   const title = persistedTitle === null
     ? formatOhMyPiCandidateTitle(scanned.firstUserMessage)
     : normalizeOhMyPiCandidateTitle(persistedTitle);
-  const haystack = [
-    scanned.sessionId,
-    persistedTitle ?? title ?? '',
-    scanned.cwd ?? '',
-    basename(params.sessionRoot),
-  ].join(' ').toLowerCase();
-  if (params.searchTerm && !haystack.includes(params.searchTerm)) return null;
+  if (params.matchesMetadata && !params.matchesMetadata(
+    scanned.sessionId, persistedTitle ?? title, scanned.cwd, basename(params.sessionRoot),
+  )) return null;
   return {
       remoteSessionId: scanned.sessionId,
       ...(title ? { title } : {}),
@@ -496,7 +493,6 @@ async function listOhMyPiSessionCandidatesByActivity(params: Readonly<{
           sessionRoot: row.sessionRoot,
           agentDir: params.agentDir,
           env: params.env,
-          searchTerm: '',
         }).catch((error: unknown) => {
           if (error instanceof OhMyPiCandidateSourceChangedError) throw error;
           return null;
@@ -577,6 +573,7 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
       ...(params.resultBudget ? { resultBudget: params.resultBudget } : {}),
     });
   }
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
   const decoded = params.cursor ? decodeSearchCursor(params.cursor) : null;
   if (params.cursor && !decoded) {
     throw new OhMyPiCandidateInvalidCursorError('Invalid Oh My Pi candidate cursor.');
@@ -693,7 +690,7 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
                 sessionRoot: rootPath,
                 agentDir,
                 env,
-                searchTerm,
+                matchesMetadata,
               }).catch((error: unknown) => {
                 if (error instanceof OhMyPiCandidateSourceChangedError) throw error;
                 return null;
@@ -770,7 +767,6 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
               sessionRoot: rootPath,
               agentDir,
               env,
-              searchTerm: '',
             }).catch((error: unknown) => {
               if (error instanceof OhMyPiCandidateSourceChangedError) throw error;
               return null;

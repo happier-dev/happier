@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
@@ -264,7 +265,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       let hasMore = false;
       const files = inventory.files.filter(file => file > cursor.after);
       const isContentSearch = target === 'content' && query.length > 0;
-      const lowerQuery = query.toLowerCase();
+      const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
 
       if (isContentSearch && !request.ripgrep) {
         throw new Error('File content search requires host ripgrep.');
@@ -296,7 +297,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
               continue;
             }
             const row = candidateFromHeader(entry.header, file);
-            if (!lowerQuery || `${row.title ?? ''}\n${row.cwd ?? ''}\n${row.remoteSessionId}`.toLowerCase().includes(lowerQuery)) {
+            if (matchesMetadata(row.title, row.cwd, row.remoteSessionId)) {
               candidates.push(row);
             }
             cursor.pending = undefined; cursor.after = path; cursor.supported += 1; cursor.partial ||= entry.header.headerPartial;

@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
@@ -236,7 +237,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         }
       }
 
-      const loweredTerm = (request.searchTerm ?? '').toLowerCase();
+      const matchesMetadata = createExternalSessionCandidateMetadataMatcher(request.searchTerm ?? '');
       let batchStart = position;
       let batchEntries: PrefetchedCandidateEntry[] = [];
 
@@ -306,7 +307,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
                   partial ||= result.partial;
                   matched = result.match ? { ...candidate, match: result.match } : null;
                 }
-              } else if (request.searchTerm && !`${candidate.title ?? ''}\n${candidate.cwd ?? ''}\n${id}`.toLowerCase().includes(loweredTerm)) matched = null;
+              } else if (!matchesMetadata(candidate.title, candidate.cwd, id)) matched = null;
               if (matched) {
                 const candidateBytes = Buffer.byteLength(JSON.stringify(matched));
                 const addedBytes = (candidates.length > 0 ? 1 : 0) + candidateBytes;

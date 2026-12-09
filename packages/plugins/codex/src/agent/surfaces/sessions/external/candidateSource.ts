@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   deriveExternalSessionActivity,
   pageExternalSessionCandidatesByActivity,
@@ -374,6 +375,7 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
     return Object.freeze({ active: null, archived: null, incomplete: true });
   }
 
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
   const applySourceAndSearch = (
     page: CodexAppServerCandidatePage | null,
   ): CodexAppServerCandidatePage | null => page && Object.freeze({
@@ -382,12 +384,9 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
       ...candidate,
       details: { ...(candidate.details ?? {}), source: homeEntry.source },
     })).filter((candidate) => {
-      if (!searchTerm) return true;
       const details = candidate.details as Record<string, unknown> | undefined;
       const cwd = typeof details?.cwd === 'string' ? details.cwd : undefined;
-      const title = candidate.title;
-      const haystack = `${candidate.remoteSessionId}${title ? ` ${title}` : ''}${cwd ? ` ${cwd}` : ''}`.toLowerCase();
-      return haystack.includes(searchTerm);
+      return matchesMetadata(candidate.remoteSessionId, candidate.title, cwd);
     }),
   });
   return Object.freeze({

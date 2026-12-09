@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
 import {
@@ -202,7 +203,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
     }
   }
 
-  const loweredQuery = query.toLowerCase();
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
   const deadline = request.scanDeadlineAtMs ?? request.deadlineAtMs;
   let batchStart = 0;
   let batchSummaries: PrefetchedSummary[] = [];
@@ -266,7 +267,7 @@ export async function listGrokCandidates(root: string, request: AgentExternalSes
           partial ||= found.partial;
           if (found.match) addedCandidate = { ...candidate, match: found.match, ...(!found.partial ? { messageCount: content.count } : {}) };
         }
-      } else if (!query || `${summary.title ?? ''}\n${summary.cwd}\n${session.id}`.toLowerCase().includes(loweredQuery)) {
+      } else if (matchesMetadata(summary.title, summary.cwd, session.id)) {
         addedCandidate = candidate;
       }
     } catch (error) {

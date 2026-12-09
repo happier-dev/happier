@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { isUtf8 } from 'node:buffer';
@@ -825,7 +826,7 @@ async function readExactRange(
 async function inspectPiCandidateFile(params: Readonly<{
   filePath: string;
   fullScanLineLimit?: number;
-  searchTerm: string;
+  matchesMetadata?: ReturnType<typeof createExternalSessionCandidateMetadataMatcher>;
   /** Activity already read by the Browse ordering pass; skips a second tail read. */
   updatedAtMs?: number;
 }>): Promise<AgentExternalSessionCandidate | null> {
@@ -976,8 +977,7 @@ async function inspectPiCandidateFile(params: Readonly<{
 
     const persistedTitle = headTitle ?? tailTitle ?? headerTitle;
     const title = persistedTitle ?? formatPiCandidateTitle(firstUserMessage);
-    const haystack = `${sessionId} ${title ?? ''} ${cwd ?? ''}`.toLowerCase();
-    if (params.searchTerm && !haystack.includes(params.searchTerm)) return null;
+    if (params.matchesMetadata && !params.matchesMetadata(sessionId, title, cwd)) return null;
     return {
       remoteSessionId: sessionId,
       ...(title ? { title } : {}),
@@ -1130,7 +1130,6 @@ async function listPiCandidatesByActivity(params: Readonly<{
       readRows: async (rows) => await mapWithConcurrency(rows, PI_IO_CONCURRENCY, async (row) => await inspectPiCandidateFile({
         filePath: row.filePath,
         fullScanLineLimit: request.maxItems,
-        searchTerm: '',
         updatedAtMs: row.updatedAtMs,
       })),
       fitsAppend: (candidates, proposed, next) => {
@@ -1382,7 +1381,6 @@ async function resolvePiUnqualifiedSessionFile(params: Readonly<{
       const inspected = await Promise.all(batch.map(async (filePath) => await inspectPiCandidateFile({
         filePath,
         fullScanLineLimit: 1,
-        searchTerm: '',
       })));
       for (const candidate of inspected) {
         if (
@@ -1499,6 +1497,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       const searchTarget = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
       const contentSearch = searchTarget === 'content';
       const searchTerm = contentSearch ? request.searchTerm ?? '' : readOptionalString(request.searchTerm)?.toLowerCase() ?? '';
+      const matchesMetadata = createExternalSessionCandidateMetadataMatcher(searchTerm);
       const control = contentSearch ? createExternalSessionContentSearchControl({
         signal: request.signal,
         deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs,
@@ -1580,14 +1579,14 @@ export function createPiExternalSessionsContribution(params: Readonly<{
                 const facts = await readPiLogFacts(item.filePath);
                 return facts
                   && (request.updatedAfterMs === undefined || facts.mtimeMs >= request.updatedAfterMs)
-                  && (!searchTerm || facts.remoteSessionId.toLowerCase().includes(searchTerm))
+                  && matchesMetadata(facts.remoteSessionId)
                   ? projectPiLogCandidate(item.filePath, facts)
                   : null;
               }
               return await inspectPiCandidateFile({
                 filePath: item.filePath,
                 fullScanLineLimit: request.maxItems,
-                searchTerm,
+                matchesMetadata,
               });
             }));
             let overflowed = false;
@@ -1634,7 +1633,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             candidate = await inspectPiCandidateFile({
               filePath,
               fullScanLineLimit: request.maxItems,
-              searchTerm: '',
             });
             if (candidate && control) {
               const remoteSessionId = candidate.remoteSessionId;
@@ -1776,7 +1774,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
           if (!metadata?.isFile()) return candidate;
           const inspected = await inspectPiCandidateFile({
             filePath,
-            searchTerm: '',
             updatedAtMs: candidate.updatedAtMs,
           }).catch((error: unknown) => {
             if (isMissingFile(error)) return null;

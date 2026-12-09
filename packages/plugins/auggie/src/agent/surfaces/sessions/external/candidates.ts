@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
@@ -44,7 +45,7 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
   let nextCursor: string | null = null;
 
   const remainingIds = allIds.filter(id => scan.pending ? id >= scan.pending.id : id > scan.after);
-  const lowerQuery = base.query.toLowerCase();
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(base.query);
   const isContent = base.target === 'content';
 
   // Running byte-budget accumulator: O(1) per candidate instead of O(C^2) JSON.stringify
@@ -128,7 +129,7 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
       } else {
         // Lightweight metadata-only pass (0 ACP item allocations, 0 text joins)
         const meta = extractAuggieMetadata(session, request.signal);
-        if (lowerQuery && !`${session.title ?? ''}\n${meta.cwd ?? ''}\n${id}`.toLowerCase().includes(lowerQuery)) {
+        if (!matchesMetadata(session.title, meta.cwd, id)) {
           scan.after = id; delete scan.pending; continue;
         }
         candidate = {

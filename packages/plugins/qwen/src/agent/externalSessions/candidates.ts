@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionCandidate, AgentExternalSessionTranscriptItem, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { isAgentExternalSessionsResultWithinByteBudget, projectExternalSessionCandidateTitle, readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -87,7 +88,7 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
   };
 
   if (base.target !== 'content') {
-    const lowerQuery = base.query.toLowerCase();
+    const matchesMetadata = createExternalSessionCandidateMetadataMatcher(base.query);
     for (let batchStart = 0; batchStart < remaining.length; batchStart += QWEN_IO_CONCURRENCY) {
       request.signal.throwIfAborted();
       const batch = remaining.slice(batchStart, batchStart + QWEN_IO_CONCURRENCY);
@@ -110,7 +111,7 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
         if (transcript.parentSessionId && !base.threads) { scan.after = file.relativePath; continue; }
         const firstUser = transcript.items.find(item => item.raw.role === 'user');
         const title = transcript.title ?? (firstUser ? promptTitle(visibleText(firstUser) ?? '') || undefined : undefined);
-        if (base.query && !`${title ?? ''}\n${transcript.cwd ?? ''}\n${file.sessionId}`.toLowerCase().includes(lowerQuery)) {
+        if (!matchesMetadata(title, transcript.cwd, file.sessionId)) {
           scan.after = file.relativePath; continue;
         }
         const candidate: AgentExternalSessionCandidate = { remoteSessionId: file.sessionId, updatedAtMs: file.updatedAtMs, createdAtMs: transcript.createdAtMs,

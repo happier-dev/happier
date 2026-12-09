@@ -1,3 +1,4 @@
+import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
@@ -134,7 +135,7 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
     }
   }
 
-  const loweredQuery = query.toLowerCase();
+  const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
   let batchStart = 0;
   let prefetchedSessions: KiloSession[] = [];
 
@@ -198,7 +199,7 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
         if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
         partial = true; nextCursor = encode(scan); break;
       }
-    } else if (query && !`${session.title ?? ''}\n${session.cwd ?? ''}\n${session.id}`.toLowerCase().includes(loweredQuery)) {
+    } else if (!matchesMetadata(session.title, session.cwd, session.id)) {
       scan.after = key; continue;
     }
     const candidateBytes = Buffer.byteLength(JSON.stringify(candidate));
