@@ -153,6 +153,7 @@ function runtime(nowMs: number) {
 
 function setup(resolveDurableCurrentLink: ReturnType<typeof vi.fn>) {
     const nowMs = Date.now();
+    const activeRuntime = runtime(nowMs);
     const acquireObserver = vi.fn();
     const requestTranscriptRefresh = vi.fn();
     const reconciler = createExternalSessionObservationReconciler({
@@ -171,7 +172,7 @@ function setup(resolveDurableCurrentLink: ReturnType<typeof vi.fn>) {
         isFeatureEnabled: () => true,
         readAccountScopeKey: () => 'account-scope-1',
         resolveDurableCurrentLink,
-        acquireRuntime: async () => runtime(nowMs),
+        acquireRuntime: async () => activeRuntime,
     });
     const principal = ingress.createPrincipal({
         installationIdentity: 'installation-1',
@@ -192,6 +193,7 @@ function setup(resolveDurableCurrentLink: ReturnType<typeof vi.fn>) {
         acquireObserver,
         requestTranscriptRefresh,
         nowMs,
+        mapHookEvent: vi.mocked(activeRuntime.hooks.mapHookEvent),
     };
 }
 
@@ -258,5 +260,50 @@ describe('qualified External Session hook daemon ingress', () => {
         expect(owner.requestTranscriptRefresh).not.toHaveBeenCalled();
 
         await owner.projection.dispose();
+    });
+
+    it('publishes each qualified completed reply while the Session has no viewer demand', async () => {
+        const owner = setup(vi.fn<ResolveDurableCurrentLink>(async () => durableLink()));
+        try {
+            for (const [index, assistantPreviewText] of ['First reply', 'Second reply'].entries()) {
+                const boundaryId = `turn-${index}`;
+                const observedAtMs = owner.nowMs + index;
+                owner.mapHookEvent.mockResolvedValueOnce({
+                    ok: true,
+                    value: {
+                        kind: 'mapped',
+                        sourceInput: source,
+                        remoteSessionId: 'native-session-1',
+                        linkData: { scope: 'workspace-1' },
+                        facts: [{
+                            kind: 'completed_boundary',
+                            evidenceClass: 'qualified_hook',
+                            boundaryId,
+                            observedAtMs,
+                        }],
+                        completedReply: { boundaryId, assistantPreviewText },
+                    },
+                });
+                await expect(owner.ingress.handleAuthenticatedEvent({
+                    token: owner.principal.token,
+                    eventId: 'session-stop',
+                    observedAtMs,
+                    forwardingStartedAtMs: owner.nowMs,
+                    nativePayload: { session_id: 'native-session-1' },
+                    signal: new AbortController().signal,
+                })).resolves.toEqual({ state: 'admitted', facts: 1 });
+                await owner.projection.flush();
+                expect(owner.publishField).toHaveBeenNthCalledWith(index + 1, {
+                    sessionId: 'session-1',
+                    fieldId: 'runtime.externalAgent',
+                    value: expect.objectContaining({ boundary: { id: boundaryId, observedAtMs } }),
+                    completedReply: { boundaryId, assistantPreviewText },
+                });
+            }
+            expect(owner.acquireObserver).not.toHaveBeenCalled();
+            expect(owner.requestTranscriptRefresh).not.toHaveBeenCalled();
+        } finally {
+            await owner.projection.dispose();
+        }
     });
 });

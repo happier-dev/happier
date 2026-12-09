@@ -825,6 +825,13 @@ six-method contribution, and admits only a current qualified result. Hook
 facts are observations: they do not authorize Agent control, transcript
 uploads, follow, takeover, sharing, or configuration changes.
 
+In unreleased 0.3, a mapper can also return
+`completedReply: { boundaryId, assistantPreviewText }` when the native event
+provides a reply for a completed boundary in that same result. The host
+keeps the reply in memory and sends it through the same ready-notification
+privacy and channel settings as a hosted Session. The observation record
+stores the boundary ID without the reply.
+
 ## Optional takeover launch facet
 
 An Agent with the six-method contribution may register one takeover launch

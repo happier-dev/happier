@@ -2,7 +2,7 @@ import type {
     OccurrenceBoundExternalSessionObservation,
 } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
 import { ExternalAgentObservationResourceDescriptorV1Schema } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
-import type { ExternalAgentObservationResourceDescriptorV1, ExternalAgentObservationSnapshotV1 } from '@happier-dev/protocol';
+import type { ExternalAgentObservationResourceDescriptorV1 } from '@happier-dev/protocol';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ConnectedServiceMaterializedStateObservationBinding } from '@/daemon/connectedServices/materialization/materializer';
@@ -23,6 +23,7 @@ import {
 } from './createExternalSessionObservationReconciler';
 import {
     createExternalAgentObservationFieldPublisher,
+    type PublishExternalAgentObservationFieldInput,
 } from './publishExternalAgentObservationField';
 
 type ObservationContributionLease = Readonly<{
@@ -39,11 +40,7 @@ type CreateExternalSessionObservationDaemonProjectionParams = Readonly<{
     acquireObservationContribution?: (
         resource: ExternalSessionObservationResourceIdentity,
     ) => Promise<ObservationContributionLease | null>;
-    publishField?: (input: Readonly<{
-        sessionId: string;
-        fieldId: 'runtime.externalAgent';
-        value: ExternalAgentObservationSnapshotV1;
-    }>) => Promise<void>;
+    publishField?: (input: PublishExternalAgentObservationFieldInput) => Promise<void>;
     now?: () => number;
     setTimer?: typeof setTimeout;
     clearTimer?: typeof clearTimeout;

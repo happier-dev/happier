@@ -8,6 +8,7 @@ import type {
     ExternalAgentObservationTargetV1,
 } from '@happier-dev/protocol';
 import { attachExternalAgentObservationTargetV1 } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
+import type { AgentExternalSessionHookCompletedReply } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { deepEqual } from '@/utils/deterministicJson';
 import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
@@ -21,6 +22,7 @@ import {
 import type {
     ExternalSessionObservationLinkInput,
 } from './resolveExternalSessionObservationLinkInput';
+import type { PublishExternalAgentObservationFieldInput } from './publishExternalAgentObservationField';
 
 type ExternalSessionObservationReconciler = ReturnType<
     typeof createExternalSessionObservationReconciler
@@ -43,6 +45,7 @@ type PublicationItem = Readonly<{
     record: ProjectionRecord;
     snapshot: ExternalAgentObservationSnapshotV1;
     allowAfterRecordRemoval: boolean;
+    completedReply?: AgentExternalSessionHookCompletedReply;
 }>;
 
 type SessionPublicationState = {
@@ -56,11 +59,7 @@ type SessionPublicationState = {
 
 type ExternalSessionObservationProjectionParams = Readonly<{
     reconciler: ExternalSessionObservationReconciler;
-    publishField(input: Readonly<{
-        sessionId: string;
-        fieldId: 'runtime.externalAgent';
-        value: ExternalAgentObservationSnapshotV1;
-    }>): Promise<void>;
+    publishField(input: PublishExternalAgentObservationFieldInput): Promise<void>;
     now?: () => number;
     setTimer?: typeof setTimeout;
     clearTimer?: typeof clearTimeout;
@@ -302,6 +301,7 @@ export function createExternalSessionObservationProjection(
                     sessionId,
                     fieldId: 'runtime.externalAgent',
                     value: item.snapshot,
+                    ...(item.completedReply ? { completedReply: item.completedReply } : {}),
                 });
                 state.deliveredSnapshot = item.snapshot;
                 if (state.desiredItem === item) {
@@ -359,19 +359,28 @@ export function createExternalSessionObservationProjection(
     const trackPublication = (
         record: ProjectionRecord,
         snapshot: ExternalAgentObservationSnapshotV1,
-        options?: Readonly<{ allowAfterRecordRemoval?: boolean }>,
+        options?: Readonly<{
+            allowAfterRecordRemoval?: boolean;
+            completedReply?: AgentExternalSessionHookCompletedReply;
+        }>,
     ): void => {
         if (!isCurrentRecord(record) && options?.allowAfterRecordRemoval !== true) {
             return;
         }
         record.publicationActive = true;
         const state = getPublicationState(record.sessionId);
+        const reply = options?.completedReply
+            ?? (state.desiredItem?.record === record ? state.desiredItem.completedReply : undefined);
+        const completedReply = reply && reply.boundaryId === snapshot.boundary?.id
+            ? { completedReply: reply }
+            : {};
         if (deepEqual(state.desiredItem?.snapshot, snapshot)) {
             if (options?.allowAfterRecordRemoval !== true) {
                 state.desiredItem = {
                     record,
                     snapshot,
                     allowAfterRecordRemoval: false,
+                    ...completedReply,
                 };
             }
             if (
@@ -395,6 +404,7 @@ export function createExternalSessionObservationProjection(
             record,
             snapshot,
             allowAfterRecordRemoval: options?.allowAfterRecordRemoval === true,
+            ...completedReply,
         };
         state.retryAttempt = 0;
         state.retryAtMs = null;
@@ -582,6 +592,7 @@ export function createExternalSessionObservationProjection(
     const acceptFacts = (
         record: ProjectionRecord,
         facts: readonly ExternalAgentObservationLeafFactV1[],
+        hook?: Readonly<{ completedReply?: AgentExternalSessionHookCompletedReply }>,
     ): void => {
         if (!isCurrentRecord(record) || facts.length === 0) return;
         const evidence = attachExternalAgentObservationTargetV1(
@@ -595,8 +606,8 @@ export function createExternalSessionObservationProjection(
             evidence,
             nowMs: now(),
         });
-        if (hasObservationDemand(record.demand)) {
-            trackPublication(record, record.reduction.snapshot);
+        if (hook || hasObservationDemand(record.demand)) {
+            trackPublication(record, record.reduction.snapshot, hook);
         }
         scheduleExpiry({
             previousExpiryAtMs,
@@ -888,6 +899,7 @@ export function createExternalSessionObservationProjection(
         async admitQualifiedFactsForCurrentLink(input: Readonly<{
             resolved: ExternalSessionObservationLinkInput;
             facts: readonly ExternalAgentObservationLeafFactV1[];
+            completedReply?: AgentExternalSessionHookCompletedReply;
             shouldCommit?: () => boolean;
         }>): Promise<boolean> {
             const sessionId = input.resolved.link.sessionId;
@@ -927,16 +939,8 @@ export function createExternalSessionObservationProjection(
                     updateProjectionRecordLink(record, input.resolved.link);
                 }
 
-                acceptFacts(record, input.facts);
-                if (
-                    record.reduction
-                    && isCurrentRecord(record)
-                    && (!input.shouldCommit || input.shouldCommit())
-                ) {
-                    trackPublication(record, record.reduction.snapshot);
-                    return true;
-                }
-                return false;
+                acceptFacts(record, input.facts, input);
+                return true;
             });
         },
 
@@ -944,6 +948,7 @@ export function createExternalSessionObservationProjection(
             sessionId: string;
             target: ExternalAgentObservationTargetV1;
             facts: readonly ExternalAgentObservationLeafFactV1[];
+            completedReply?: AgentExternalSessionHookCompletedReply;
             shouldCommit?: () => boolean;
         }>): Promise<boolean> {
             return await runSerialized(input.sessionId, async () => {
@@ -957,7 +962,7 @@ export function createExternalSessionObservationProjection(
                 ) {
                     return false;
                 }
-                acceptFacts(record, input.facts);
+                acceptFacts(record, input.facts, input);
                 return true;
             });
         },

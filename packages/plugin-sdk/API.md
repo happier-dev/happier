@@ -3947,6 +3947,7 @@
 | `./sessions/external` | `AgentExternalSessionCandidateIndexLookup` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionCandidateIndexState` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionCandidateThread` | type | daemon |
+| `./sessions/external` | `AgentExternalSessionHookCompletedReply` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionHookCustodiedEntryProjection` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionHookInstallationVariant` | type | daemon |
 | `./sessions/external` | `AgentExternalSessionHookMapEventRequest` | type | daemon |

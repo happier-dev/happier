@@ -469,6 +469,7 @@ function mapHookEvent(
   }
   const turnId = readNonEmptyString(request.nativePayload, 'turn_id');
   if (!turnId) return ignored();
+  const assistantPreviewText = request.nativePayload.last_assistant_message;
 
   return {
     ok: true,
@@ -476,6 +477,9 @@ function mapHookEvent(
       kind: 'mapped',
       sourceInput: { kind: 'codexHome', home: 'user' },
       remoteSessionId,
+      ...(typeof assistantPreviewText === 'string'
+        ? { completedReply: { boundaryId: turnId, assistantPreviewText } }
+        : {}),
       facts: [
         {
           kind: 'turn_phase',

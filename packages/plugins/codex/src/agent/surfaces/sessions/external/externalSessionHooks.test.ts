@@ -747,7 +747,7 @@ describe('Codex External Session hooks contribution', () => {
     expect(JSON.stringify(contribution.installationVariants)).not.toContain('notify');
   });
 
-  it('maps SessionStart identity-only and clean Stop to qualified T/B facts', async () => {
+  it('maps SessionStart identity-only and keeps the Stop reply separate from durable facts', async () => {
     const contribution = createCodexExternalSessionHooksContribution({
       env: { CODEX_HOME: '/tmp/codex-hooks' },
     });
@@ -784,6 +784,7 @@ describe('Codex External Session hooks contribution', () => {
         kind: 'mapped',
         sourceInput: { kind: 'codexHome', home: 'user' },
         remoteSessionId: 'codex-thread-a',
+        completedReply: { boundaryId: 'codex-turn-17', assistantPreviewText: 'private content' },
         facts: [
           {
             kind: 'turn_phase',

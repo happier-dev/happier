@@ -6,6 +6,7 @@ import {
     validateAgentExternalSessionHookMapEventRequest,
     validateAgentExternalSessionHookMapEventResult,
     type AgentExternalSessionLinkData,
+    type AgentExternalSessionHookCompletedReply,
     type AgentExternalSessionHookMapEventValue,
     type AgentExternalSessionHooksContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -115,6 +116,7 @@ type QualifiedExternalSessionHookIngressParams = Readonly<{
         identity: ResolvedMappedIdentity;
         target: ExternalAgentObservationTargetV1;
         facts: readonly ExternalAgentObservationLeafFactV1[];
+        completedReply?: AgentExternalSessionHookCompletedReply;
         signal: AbortSignal;
         deadlineAtMs: number;
         shouldCommit?: () => boolean;
@@ -677,6 +679,7 @@ export function createQualifiedExternalSessionHookIngress(
                                 identity,
                                 target,
                                 facts: mapped.facts,
+                                ...(mapped.completedReply ? { completedReply: mapped.completedReply } : {}),
                                 signal: composed.signal,
                                 deadlineAtMs: totalDeadlineAtMs,
                                 shouldCommit: () => (

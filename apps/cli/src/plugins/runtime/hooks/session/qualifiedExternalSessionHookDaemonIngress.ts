@@ -4,6 +4,7 @@ import type {
     ExternalSessionsAgentId,
 } from '@happier-dev/protocol';
 import type {
+    AgentExternalSessionHookCompletedReply,
     AgentExternalSessionLinkData,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
@@ -61,11 +62,13 @@ type Projection = Readonly<{
         sessionId: string;
         target: ExternalAgentObservationTargetV1;
         facts: readonly ExternalAgentObservationLeafFactV1[];
+        completedReply?: AgentExternalSessionHookCompletedReply;
         shouldCommit?: () => boolean;
     }>): Promise<boolean>;
     admitQualifiedFactsForCurrentLink(input: Readonly<{
         resolved: ExternalSessionObservationLinkInput;
         facts: readonly ExternalAgentObservationLeafFactV1[];
+        completedReply?: AgentExternalSessionHookCompletedReply;
         shouldCommit?: () => boolean;
     }>): Promise<boolean>;
 }>;
@@ -349,6 +352,7 @@ export function createQualifiedExternalSessionHookDaemonIngress(input: Readonly<
                 ? await input.projection.admitQualifiedFactsForCurrentLink({
                     resolved: durable,
                     facts: request.facts,
+                    ...(request.completedReply ? { completedReply: request.completedReply } : {}),
                     ...(request.shouldCommit
                         ? { shouldCommit: request.shouldCommit }
                         : {}),

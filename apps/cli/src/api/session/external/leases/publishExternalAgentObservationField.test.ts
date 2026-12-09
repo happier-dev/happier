@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { Expo } from 'expo-server-sdk';
 import {
     buildLinkedExternalSessionMetadataV1,
     accountSettingsParse,
@@ -12,6 +13,8 @@ import {
 import {
     createExternalAgentObservationFieldPublisher,
 } from './publishExternalAgentObservationField';
+import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
+import type { StoredCredentials } from '@/persistence';
 import { createSessionNotificationContextFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -141,18 +144,36 @@ describe('publishExternalAgentObservationField', () => {
         resetActiveAccountSettingsSnapshotForTests();
     });
 
-    it.each(['status_only', 'title_only', 'include_preview'] as const)(
-      'uses current Follow facts and %s privacy for the real external-ready webhook path', async (previewBehavior) => {
+    it.each([
+        ['plain', 'include_preview', true, true],
+        ['e2ee', 'include_preview', true, true],
+        ['e2ee', 'include_preview', false, true],
+        ['plain', 'include_preview', true, false],
+        ['plain', 'title_only', true, true],
+        ['e2ee', 'status_only', true, true],
+    ] as const)(
+      'uses hosted ready delivery for %s Accounts with %s privacy, channel preview %s and Account preview %s',
+      async (accountMode, previewBehavior, readyIncludeMessageText, accountIncludesReply) => {
         const sessionId = 'c123456789012345678901234';
+        const hostedSessionId = 'c123456789012345678901235';
+        const reply = 'The review is complete.';
         let suppressed = true;
         const { preservedMetadata: _preserved, ...metadata } = linkedMetadata();
+        const key = new Uint8Array(32).fill(7);
+        const credentials: StoredCredentials = {
+            token: externalToken,
+            encryption: accountMode === 'e2ee' ? { type: 'legacy', secret: key } : null,
+        };
         const fields = buildSessionMetadataEnvelopeFields({
-            credentials: { token: externalToken, encryption: null },
-            accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null,
+            credentials,
+            accountEncryptionMode: accountMode,
+            ...(accountMode === 'plain' ? { storedContentMode: 'plain' as const }
+                : { storedContentMode: 'e2ee' as const, encryptionKey: key, encryptionVariant: 'legacy' as const }),
+            metadata, agentState: null,
         });
         const rawSession = {
             ...createSessionNotificationContextFixture(sessionId),
-            encryptionMode: 'plain' as const,
+            encryptionMode: accountMode,
             share: null,
             metadataLayoutVersion: fields.metadataLayoutVersion,
             metadata: fields.sharedMetadata.ciphertext,
@@ -160,12 +181,16 @@ describe('publishExternalAgentObservationField', () => {
         };
         vi.spyOn(axios, 'get').mockImplementation(async (url) => {
             if (String(url).endsWith('/v1/account/encryption/currentness')) {
-                return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: accountMode }) };
             }
             // The sending Account's delivery mutes are read from Home before any channel is selected.
             if (String(url).endsWith('/v2/account/session-delivery-mutes')) return { status: 200, data: { scopes: [] } };
+            if (new URL(String(url)).pathname === '/v1/push-tokens') {
+                return { status: 200, data: { tokens: [{ token: 'ExpoPushToken[external-ready-fixture]' }] } };
+            }
             const viewer = rawSession.viewer!;
-            return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: { ...rawSession, viewer: {
+            const requestedId = String(url).includes(hostedSessionId) ? hostedSessionId : sessionId;
+            return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: { ...rawSession, id: requestedId, viewer: {
                 ...viewer, follow: { ...viewer.follow,
                 // Ready delivery follows the Account Follow policy: no events while muted, everything once enabled.
                 policy: suppressed ? { preset: 'custom' as const, events: {} } : { preset: 'everything' as const } },
@@ -183,6 +208,9 @@ describe('publishExternalAgentObservationField', () => {
             } };
         });
         const requests: pinnedHttp.PinnedHttpStreamRequest[] = [];
+        const expoSend = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
+            .mockResolvedValue([{ status: 'ok', id: 'ready-receipt' }]);
+        vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockResolvedValue({});
         vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async (request) => {
             requests.push(request);
             return { status: 202, headers: {}, contentLength: 0, read: async () => null, cancel: () => {} };
@@ -192,28 +220,67 @@ describe('publishExternalAgentObservationField', () => {
             scopeKey: runWithServerHttpBaseUrl('https://external-home.example.test', () => resolveAccountSettingsScopeKeyForToken(externalToken)),
             settings: accountSettingsParse({
                 attentionDeliveryPolicyV1: { v: 1, privacy: { defaultPreviewBehavior: previewBehavior } },
+                notificationsSettingsV1: { readyIncludeMessageText: accountIncludesReply },
             }), notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
                 v: 1, id: 'external-ready', kind: 'webhook', enabled: true,
-                url: 'https://93.184.216.34/happier', topics: { ready: true }, signingSecretRef: null,
+                url: 'https://93.184.216.34/happier', topics: { ready: true }, signingSecretRef: null, readyIncludeMessageText,
+            }), NotificationChannelRecordV1Schema.parse({
+                v: 1, id: 'external-ready-push', kind: 'expo_push', enabled: true,
+                topics: { ready: true }, readyIncludeMessageText,
             })] },
         });
         const publish = createExternalAgentObservationFieldPublisher({
             shouldSendReadyNotification: () => true,
-            readCredentials: async () => ({ token: externalToken, encryption: null }),
+            readCredentials: async () => credentials,
         });
-        const send = (id: string, observedAtMs = suppressed ? 2_000 : 3_000) => runWithServerHttpBaseUrl('https://external-home.example.test', () => publish({
-            sessionId, fieldId: 'runtime.externalAgent', value: snapshot({ id, observedAtMs }),
-        }));
+        const send = (id: string, observedAtMs = suppressed ? 2_000 : 3_000, replyBoundaryId = id) => {
+            const publication = {
+                sessionId, fieldId: 'runtime.externalAgent' as const, value: snapshot({ id, observedAtMs }),
+                completedReply: { boundaryId: replyBoundaryId, assistantPreviewText: reply },
+            };
+            return runWithServerHttpBaseUrl('https://external-home.example.test', () => publish(publication));
+        };
         await send('boundary-muted');
         expect(requests).toHaveLength(0);
+        expect(expoSend).not.toHaveBeenCalled();
         suppressed = false;
+        const rawHostedSession = {
+            ...createSessionNotificationContextFixture(hostedSessionId), encryptionMode: accountMode,
+        };
+        const hostedReady = createReadyNotificationDispatcher({
+            session: { sessionId: hostedSessionId, getMetadataSnapshot: () => metadata,
+                enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }) },
+            pushSender: {
+                readAccountSessionDeliveryMutedScopes: async () => [],
+                fetchSessionNotificationContext: async () => ({ ...rawHostedSession,
+                    viewer: { ...rawHostedSession.viewer!, follow: { follows: true, notificationLevel: 'all_messages', policy: { preset: 'everything' } } } }),
+            },
+            waitingForCommandLabel: 'External review',
+            logPrefix: '[ready-parity-fixture]',
+            includeAssistantPreviewText: accountIncludesReply,
+        });
+        await hostedReady({ assistantPreviewText: reply });
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        const hostedPayload = JSON.parse(Buffer.from(requests[0]!.body!).toString('utf8'));
+        expect(hostedPayload.content.body.includes(reply))
+            .toBe(previewBehavior === 'include_preview' && readyIncludeMessageText && accountIncludesReply);
         await send('boundary-enabled');
-        expect(requests).toHaveLength(1);
-        const payload = JSON.parse(Buffer.from(requests[0]!.body!).toString('utf8'));
+        expect(requests).toHaveLength(2);
+        const payload = JSON.parse(Buffer.from(requests[1]!.body!).toString('utf8'));
+        expect(payload.content).toEqual(hostedPayload.content);
+        expect(expoSend).toHaveBeenCalledTimes(1);
+        expect(expoSend.mock.calls[0]?.[0][0]).toMatchObject({
+            body: hostedPayload.content.body,
+            data: { sessionId },
+        });
         expect(JSON.stringify(payload).includes('External review')).toBe(previewBehavior !== 'status_only');
         if (previewBehavior === 'status_only') {
             expect(payload.content).toEqual({ title: 'Session', body: 'Session is waiting for your command' });
         }
+        await send('boundary-next', 4_000, 'boundary-enabled');
+        expect(expoSend).toHaveBeenCalledTimes(2);
+        expect(expoSend.mock.calls[1]?.[0][0]?.body).not.toContain(reply);
+        expect(rawSession.metadata).not.toContain(reply);
         expect(axios.get).toHaveBeenCalledWith(
             `https://external-home.example.test/v2/sessions/${sessionId}?accessProjectionVersion=1`,
             expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${externalToken}`,
@@ -223,8 +290,9 @@ describe('publishExternalAgentObservationField', () => {
         if (!incumbent) throw new Error('Notification Account fixture retired');
         setActiveAccountSettingsSnapshot({ ...incumbent,
             scopeKey: runWithServerHttpBaseUrl('https://external-home.example.test', () => resolveAccountSettingsScopeKeyForToken('different-account-token')) });
-        await send('boundary-foreign-account', 4_000);
-        expect(requests).toHaveLength(1);
+        await send('boundary-foreign-account', 5_000);
+        expect(requests).toHaveLength(3);
+        expect(expoSend).toHaveBeenCalledTimes(2);
     });
 
     it('uses the canonical boundary advancement to suppress replay after restart', async () => {

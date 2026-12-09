@@ -111,6 +111,12 @@ export type AgentExternalSessionHookMapEventRequest =
         nativePayload: JsonValue;
     }>;
 
+/** Transient notification content for the named completed boundary. */
+export type AgentExternalSessionHookCompletedReply = Readonly<{
+    boundaryId: string;
+    assistantPreviewText: string;
+}>;
+
 export type AgentExternalSessionHookMapEventValue =
     | Readonly<{ kind: 'ignored' }>
     | Readonly<{
@@ -120,6 +126,7 @@ export type AgentExternalSessionHookMapEventValue =
         linkData?: AgentExternalSessionLinkData;
         createdAtMs?: number;
         facts: Readonly<AgentExternalSessionObservationLinkEvidenceBatchV1['items'][number]['facts']>;
+        completedReply?: AgentExternalSessionHookCompletedReply;
     }>;
 
 export type AgentExternalSessionHookMapEventResult =
@@ -898,6 +905,7 @@ export function validateAgentExternalSessionHookMapEventResult(
                     'linkData',
                     'createdAtMs',
                     'facts',
+                    'completedReply',
                 ],
                 ['kind'],
                 'mapHookEvent value',
@@ -920,6 +928,22 @@ export function validateAgentExternalSessionHookMapEventResult(
                 AGENT_EXTERNAL_SESSION_HOOK_LIMITS.maxMappedFacts,
                 'mapHookEvent facts',
             ).map(snapshotFact);
+            let completedReply: AgentExternalSessionHookCompletedReply | undefined;
+            if (record.completedReply !== undefined) {
+                const reply = readRecord(
+                    record.completedReply,
+                    ['boundaryId', 'assistantPreviewText'],
+                    ['boundaryId', 'assistantPreviewText'],
+                    'mapHookEvent completedReply',
+                );
+                const { boundaryId, assistantPreviewText } = reply;
+                if (typeof boundaryId !== 'string'
+                    || typeof assistantPreviewText !== 'string'
+                    || !facts.some((fact) => fact.kind === 'completed_boundary' && fact.boundaryId === boundaryId)) {
+                    return invalid('mapHookEvent completedReply', 'must identify a mapped completed boundary and contain text');
+                }
+                completedReply = Object.freeze({ boundaryId, assistantPreviewText });
+            }
             const remoteSessionId = readNonBlankOpaqueIdentifier(record.remoteSessionId);
             if (remoteSessionId === null
                 || remoteSessionId.length
@@ -941,6 +965,7 @@ export function validateAgentExternalSessionHookMapEventResult(
                     ? {}
                     : { createdAtMs: safeInteger(record.createdAtMs, 'createdAtMs') }),
                 facts: Object.freeze(facts),
+                ...(completedReply ? { completedReply } : {}),
             });
         },
     );

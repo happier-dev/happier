@@ -18,6 +18,7 @@ export type { AgentExternalSessionCandidateThread } from '../../externalSessions
 export type { AgentExternalSessionCandidateIndexLookup } from '../../externalSessions.js';
 export type { AgentExternalSessionCandidateIndexState } from '../../externalSessions.js';
 export type { AgentExternalSessionHookCustodiedEntryProjection } from '../../externalSessionHooks.js';
+export type { AgentExternalSessionHookCompletedReply } from '../../externalSessionHooks.js';
 export type { AgentExternalSessionHookInstallationVariant } from '../../externalSessionHooks.js';
 export type { AgentExternalSessionHookMapEventRequest } from '../../externalSessionHooks.js';
 export type { AgentExternalSessionHookMapEventResult } from '../../externalSessionHooks.js';

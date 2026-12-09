@@ -5,9 +5,13 @@ import {
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { reserveExternalSessionCompletedBoundaryV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
 import type { ExternalAgentObservationSnapshotV1, SessionMetadata } from '@happier-dev/protocol';
+import type { AgentExternalSessionHookCompletedReply } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { getSessionNotificationTitle } from '@/agent/runtime/notifications/sessionNotificationContext';
+import { resolveReadyNotificationAssistantText } from '@/agent/runtime/notifications/resolveReadyNotificationAssistantText';
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
+import { PushNotificationClient } from '@/api/pushNotifications';
+import { configuration } from '@/configuration';
 import { readAccountSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -21,16 +25,18 @@ import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBas
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
-type PublishExternalAgentObservationFieldInput = Readonly<{
+export type PublishExternalAgentObservationFieldInput = Readonly<{
     sessionId: string;
     fieldId: 'runtime.externalAgent';
     value: ExternalAgentObservationSnapshotV1;
+    completedReply?: AgentExternalSessionHookCompletedReply;
 }>;
 
 type ReadyNotificationInput = Readonly<{
     sessionId: string;
     sessionTitle: string | null;
     boundaryId: string;
+    assistantPreviewText?: string;
 }>;
 
 type ExternalAgentObservationFieldPublisherParams = Readonly<{
@@ -85,9 +91,13 @@ async function dispatchExternalSessionReadyNotification(
     if (!settings || settings.source === 'none' || settings.scopeKey !== scopeKey) {
         return;
     }
+    const push = new PushNotificationClient(
+        home.token, { encryption: home.encryption }, home.serverUrl, undefined, configuration.serverUrl,
+    );
     await dispatchActivityNotificationAsync({
         settings: settings.settings,
         settingsSecretsReadKeys: settings.settingsSecretsReadKeys,
+        expoPushSender: push,
         readAccountSessionDeliveryMutedScopes: () => readAccountSessionDeliveryMutedScopes({
             token: home.token, serverHttpBaseUrl: home.serverUrl, accountId: readAccountIdFromToken(home.token) ?? '',
         }),
@@ -100,6 +110,10 @@ async function dispatchExternalSessionReadyNotification(
             sessionId: input.sessionId,
             sessionTitle: input.sessionTitle,
             waitingForCommandLabel: input.sessionTitle ?? input.sessionId,
+            assistantPreviewText: resolveReadyNotificationAssistantText({
+                includeAssistantPreviewText: settings.settings.notificationsSettingsV1?.readyIncludeMessageText !== false,
+                explicitAssistantText: input.assistantPreviewText,
+            }),
         },
     });
 }
@@ -217,6 +231,9 @@ export function createExternalAgentObservationFieldPublisher(
             sessionId: input.sessionId,
             sessionTitle,
             boundaryId,
+            ...(input.completedReply?.boundaryId === boundaryId
+                ? { assistantPreviewText: input.completedReply.assistantPreviewText }
+                : {}),
         }).catch(() => undefined);
     };
 }
