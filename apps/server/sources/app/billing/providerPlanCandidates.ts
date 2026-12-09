@@ -58,7 +58,7 @@ async function readDueAccountBillingPage(afterId: string | undefined, nowMs: num
             OR: [{ plan: { not: null } }, { planGrants: { some: {} } }],
         },
         orderBy: { id: "asc" },
-        select: { id: true },
+        select: { id: true, planSource: true, planEndsAt: true },
         take: BILLING_RECONCILE_PAGE_SIZE,
     });
     if (accounts.length === 0) return { accountIds: [], nextAfterId: undefined };
@@ -67,9 +67,13 @@ async function readDueAccountBillingPage(afterId: string | undefined, nowMs: num
         select: { key: true, value: true },
     });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
-    const accountIds = accounts.filter(({ id }) => {
+    const accountIds = accounts.filter(({ id, planSource, planEndsAt }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
-        return !snapshot?.verified || snapshot.candidates.some(candidate => candidate.endsAtMs !== null && candidate.endsAtMs <= nowMs);
+        if (!snapshot?.verified) return true;
+        // An expired manual overlay can hide a still-current provider plan.
+        if (planSource === "manual" && planEndsAt !== null && planEndsAt.getTime() <= nowMs
+            && snapshot.candidates.length > 0) return true;
+        return snapshot.candidates.some(candidate => candidate.endsAtMs !== null && candidate.endsAtMs <= nowMs);
     }).map(({ id }) => id);
     return {
         accountIds,

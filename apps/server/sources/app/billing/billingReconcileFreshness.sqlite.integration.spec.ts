@@ -10,6 +10,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 
 import type { PolarClient } from "./polarClient";
+import { readDueAccountBillingIds } from "./providerPlanCandidates";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 
 const DAY_MS = 86_400_000;
@@ -42,8 +43,9 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
             listOrdersForRef: async () => [],
         };
         await reconcileBillingForRef(account.id, { env, polar, now: () => now });
-        const grant = await db.planGrant.create({ data: {
-            accountId: account.id, planId: "pro", source: "home_admin", startsAt: now,
+        const endsAt = new Date(now.getTime() + DAY_MS);
+        await db.planGrant.create({ data: {
+            accountId: account.id, planId: "pro", source: "home_admin", startsAt: now, endsAt,
         } });
         let providerCalls = 0;
         const forbiddenPolar: PolarClient = {
@@ -56,11 +58,18 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
             .toEqual({ plan: "pro", planSource: "manual" });
 
-        await db.planGrant.update({ where: { id: grant.id }, data: { endsAt: new Date(now.getTime() - 1) } });
-        await reconcileBillingForRef(account.id, localDeps);
+        const due = async (at: Date) => {
+            const ids: string[] = [];
+            for await (const id of readDueAccountBillingIds(at, true)) ids.push(id);
+            return ids;
+        };
+        expect(await due(now)).not.toContain(account.id);
+        expect(await due(endsAt)).toContain(account.id);
+        await reconcileBillingForRef(account.id, { ...localDeps, now: () => endsAt });
         expect(providerCalls).toBe(0);
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true, planSource: true } }))
             .toEqual({ plan: "lite", planSource: "polar" });
+        expect(await due(endsAt)).not.toContain(account.id);
 
         const candidateKey = `billing.provider-plan-candidates.v1:${account.id}`;
         expect(await db.simpleCache.findUnique({ where: { key: candidateKey } })).not.toBeNull();
