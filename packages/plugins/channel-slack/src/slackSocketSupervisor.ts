@@ -21,6 +21,7 @@ type Snapshot = ConversationProviderConnectionReconciliationSnapshotV1;
 type Fact = ConversationTransportFactReportInputV1['fact'];
 type WorkerEntry = {
   snapshot: Snapshot;
+  fingerprint: string;
   controller: AbortController;
   worker: SlackSocketWorker | null;
   completion: Promise<void>;
@@ -28,27 +29,30 @@ type WorkerEntry = {
   replacement: Snapshot | null;
 };
 
-function sameJson(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
-      && left.every((value, index) => sameJson(value, right[index]));
+function sameFact(left: Fact, right: Fact): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === 'providerReadiness') {
+    if (right.kind !== 'providerReadiness' || left.status !== right.status) return false;
+    if (left.status === 'ready') return true;
+    return right.status === 'attention'
+      && left.code === right.code
+      && left.diagnostic === right.diagnostic;
   }
-  const first = Object.entries(left);
-  const second = Object.entries(right);
-  return first.length === second.length && first.every(([key, value]) => Object.hasOwn(right, key)
-    && sameJson(value, Reflect.get(right, key)));
+  return right.kind === left.kind && left.reason === right.reason;
 }
 
-function factKey(snapshot: Snapshot): string { return JSON.stringify([snapshot.connectionId, snapshot.authorityEpoch]); }
-function eligible(snapshot: Snapshot): boolean {
+function factKey(snapshot: Snapshot): string { return `${snapshot.connectionId}\0${snapshot.authorityEpoch}`; }
+function eligible(
+  snapshot: Snapshot,
+  configuration: ReturnType<typeof readSlackConnectionConfiguration> = readSlackConnectionConfiguration(snapshot),
+): boolean {
   if (!snapshot.enabled || snapshot.deletionState !== 'none') return false;
-  const configuration = readSlackConnectionConfiguration(snapshot);
   return 'kind' in configuration || configuration.transport !== 'durablePush';
 }
-function connectionFingerprint(snapshot: Snapshot): string {
-  const configuration = readSlackConnectionConfiguration(snapshot);
+function connectionFingerprint(
+  snapshot: Snapshot,
+  configuration: ReturnType<typeof readSlackConnectionConfiguration> = readSlackConnectionConfiguration(snapshot),
+): string {
   return JSON.stringify({ connectionId: snapshot.connectionId, providerConnectionKey: snapshot.providerConnectionKey,
     providerConfigVersion: snapshot.providerConfigVersion, credentialRef: snapshot.credentialRef,
     enabled: snapshot.enabled, deletionState: snapshot.deletionState,
@@ -58,8 +62,12 @@ function connectionFingerprint(snapshot: Snapshot): string {
 }
 
 /** Socket health stays with this supervisor; the SDK projects current Workflow sources. */
-async function projectSourceConnectionStatus(snapshot: Snapshot, status: PluginEventSourceConnectionStatusV1, context: PluginInvocationContext): Promise<void> {
-  const configuration = readSlackConnectionConfiguration(snapshot);
+async function projectSourceConnectionStatus(
+  snapshot: Snapshot,
+  status: PluginEventSourceConnectionStatusV1,
+  context: PluginInvocationContext,
+  configuration: ReturnType<typeof readSlackConnectionConfiguration> = readSlackConnectionConfiguration(snapshot),
+): Promise<void> {
   if ('kind' in configuration) return;
   await projectPluginEventSourceConnectionStatusV1({
     eventRef: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_AUTOMATION_MESSAGE_EVENT_ID },
@@ -72,7 +80,7 @@ async function projectSourceConnectionStatus(snapshot: Snapshot, status: PluginE
 /** Process-local socket custody only. Core Actions remain the Account authority. */
 export function createSlackSocketSupervisor() {
   const workers = new Map<string, WorkerEntry>();
-  const pendingFacts = new Map<string, Fact[]>();
+  const pendingFacts = new Map<string, Readonly<{ connectionId: string; facts: Fact[] }>>();
   const retryAt = new Map<string, number>();
   let wake: (connectionId?: string) => void = () => {};
   let running: Promise<void> | null = null;
@@ -101,8 +109,11 @@ export function createSlackSocketSupervisor() {
 
   const addFact = (snapshot: Snapshot, fact: Fact): void => {
     const key = factKey(snapshot);
-    const facts = pendingFacts.get(key) ?? [];
-    if (!facts.some(value => sameJson(value, fact))) pendingFacts.set(key, [...facts, fact]);
+    const existing = pendingFacts.get(key);
+    const facts = existing?.facts ?? [];
+    if (!facts.some(value => sameFact(value, fact))) {
+      pendingFacts.set(key, { connectionId: snapshot.connectionId, facts: [...facts, fact] });
+    }
     wake();
   };
   const stopEntry = (entry: WorkerEntry, intent: NonNullable<WorkerEntry['stopIntent']>): void => {
@@ -147,10 +158,10 @@ export function createSlackSocketSupervisor() {
       throw new Error('Slack socket worker attempts require the current background supervisor.');
     }
     const entry = workers.get(snapshot.connectionId);
-    if (!entry || connectionFingerprint(entry.snapshot) !== connectionFingerprint(snapshot) || entry.controller.signal.aborted || context.signal.aborted) return;
+    const configuration = readSlackConnectionConfiguration(snapshot);
+    if (!entry || entry.fingerprint !== connectionFingerprint(snapshot, configuration) || entry.controller.signal.aborted || context.signal.aborted) return;
     let result: SlackSocketWorkerResult = { kind: 'stopped' };
     try {
-      const configuration = readSlackConnectionConfiguration(snapshot);
       if ('kind' in configuration) { result = { kind: 'notReady', failure: configuration }; return; }
       if (!snapshot.credentialRef) { result = { kind: 'notReady', failure: { kind: 'notReady', reason: 'credentialInvalid' } }; return; }
       const credentials = await materializeExactSlackCredentials(context, snapshot.credentialRef, true);
@@ -187,30 +198,51 @@ export function createSlackSocketSupervisor() {
       recordResult(entry, result);
       if (result.kind === 'notReady' && workers.get(snapshot.connectionId) === entry
         && !entry.controller.signal.aborted && !context.signal.aborted) {
-        await projectSourceConnectionStatus(snapshot, 'reconnecting', context);
+        await projectSourceConnectionStatus(snapshot, 'reconnecting', context, configuration);
       }
     }
   };
 
-  const publishFacts = async (snapshot: Snapshot, context: BackgroundServiceContext): Promise<boolean> => {
+  const publishFacts = async (
+    snapshot: Snapshot,
+    context: BackgroundServiceContext,
+    configuration: ReturnType<typeof readSlackConnectionConfiguration> = readSlackConnectionConfiguration(snapshot),
+  ): Promise<boolean> => {
     if (updateRequired || context.signal.aborted) return false;
     const key = factKey(snapshot);
-    const facts = pendingFacts.get(key);
+    const pendingEntry = pendingFacts.get(key);
+    const facts = pendingEntry?.facts;
     if (!facts?.length) return true;
+    const reported = new Set<Fact>();
+    const statusesToProject: PluginEventSourceConnectionStatusV1[] = [];
+    const retainUnreported = (): void => {
+      if (reported.size === 0) return;
+      const latest = pendingFacts.get(key);
+      if (!latest) return;
+      const remaining = latest.facts.filter(fact => !reported.has(fact));
+      if (remaining.length) pendingFacts.set(key, { connectionId: latest.connectionId, facts: remaining });
+      else pendingFacts.delete(key);
+    };
     for (const fact of facts) {
-      if (updateRequired || context.signal.aborted) return false;
+      if (updateRequired || context.signal.aborted) { retainUnreported(); return false; }
       try {
         const result = ConversationTransportFactReportResultV1Schema.parse(await context.services.actions.execute({
           pluginId: 'happier.channels', localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport,
         }, { connectionId: snapshot.connectionId, authorityEpoch: snapshot.authorityEpoch, fact }, { signal: context.signal }));
         if (result.kind === 'staleAuthority') { pendingFacts.delete(key); return false; }
-        if (fact.kind === 'historyGap') await projectSourceConnectionStatus(snapshot, 'historyGap', context);
-        else if (fact.kind === 'providerReadiness' && fact.status === 'ready') await projectSourceConnectionStatus(snapshot, 'ready', context);
-      } catch (error) { if (!stopOnCollectionUpdateRequired(error, context)) retryReconciliation(); return false; }
+        reported.add(fact);
+        if (fact.kind === 'historyGap' && !statusesToProject.includes('historyGap')) statusesToProject.push('historyGap');
+        else if (fact.kind === 'providerReadiness' && fact.status === 'ready' && !statusesToProject.includes('ready')) statusesToProject.push('ready');
+      } catch (error) { retainUnreported(); if (!stopOnCollectionUpdateRequired(error, context)) retryReconciliation(); return false; }
+    }
+    for (const status of statusesToProject) {
+      if (updateRequired || context.signal.aborted) { retainUnreported(); return false; }
+      try {
+        await projectSourceConnectionStatus(snapshot, status, context, configuration);
+      } catch (error) { retainUnreported(); if (!stopOnCollectionUpdateRequired(error, context)) retryReconciliation(); return false; }
     }
     // Preserve any newer fact queued while publication was in flight.
-    const remaining = (pendingFacts.get(key) ?? []).filter(fact => !facts.includes(fact));
-    if (remaining.length) pendingFacts.set(key, remaining); else pendingFacts.delete(key);
+    retainUnreported();
     return true;
   };
 
@@ -229,13 +261,20 @@ export function createSlackSocketSupervisor() {
     }
     const current = new Set<string>();
     const retainedFactKeys = new Set<string>();
+    const readyForFacts: Array<Readonly<{
+      snapshot: Snapshot;
+      configuration: ReturnType<typeof readSlackConnectionConfiguration>;
+      fingerprint: string;
+    }>> = [];
     // The caller-scoped list is the authoritative census. Each snapshot already
     // includes current authority and demand; the next push reconciles changes.
     for (const snapshot of Object.values(listed)) {
       current.add(snapshot.connectionId);
       retainedFactKeys.add(factKey(snapshot));
+      const configuration = readSlackConnectionConfiguration(snapshot);
+      const fingerprint = connectionFingerprint(snapshot, configuration);
       const entry = workers.get(snapshot.connectionId);
-      if (entry && connectionFingerprint(entry.snapshot) !== connectionFingerprint(snapshot)) {
+      if (entry && entry.fingerprint !== fingerprint) {
         entry.replacement = snapshot;
         stopEntry(entry, 'reconcile');
         // Only this connection waits for its predecessor. Other connections
@@ -243,8 +282,15 @@ export function createSlackSocketSupervisor() {
         continue;
       }
       if (entry) entry.snapshot = snapshot;
-      const factsReady = await publishFacts(snapshot, context);
-      if (!eligible(snapshot) || !factsReady) {
+      readyForFacts.push({ snapshot, configuration, fingerprint });
+    }
+    const factResults = await Promise.all(readyForFacts.map(({ snapshot, configuration }) => (
+      publishFacts(snapshot, context, configuration)
+    )));
+    for (let index = 0; index < readyForFacts.length; index += 1) {
+      const { snapshot, configuration, fingerprint } = readyForFacts[index]!;
+      const factsReady = factResults[index]!;
+      if (!eligible(snapshot, configuration) || !factsReady) {
         const active = workers.get(snapshot.connectionId);
         if (active) stopEntry(active, 'reconcile');
         continue;
@@ -252,7 +298,7 @@ export function createSlackSocketSupervisor() {
       if (workers.has(snapshot.connectionId) || (retryAt.get(snapshot.connectionId) ?? 0) > Date.now()) continue;
       retryAt.delete(snapshot.connectionId);
       const controller = new AbortController();
-      const next: WorkerEntry = { snapshot, controller, worker: null, completion: Promise.resolve(), stopIntent: null, replacement: null };
+      const next: WorkerEntry = { snapshot, fingerprint, controller, worker: null, completion: Promise.resolve(), stopIntent: null, replacement: null };
       workers.set(snapshot.connectionId, next);
       next.completion = (async () => {
         try {
@@ -269,10 +315,9 @@ export function createSlackSocketSupervisor() {
     for (const [id, entry] of workers) {
       if ((connectionId === undefined || connectionId === id) && !current.has(id)) stopEntry(entry, 'reconcile');
     }
-    for (const key of pendingFacts.keys()) {
+    for (const [key, record] of pendingFacts) {
       if (retainedFactKeys.has(key)) continue;
-      const [id]: readonly [string, number] = JSON.parse(key);
-      if (connectionId === undefined || connectionId === id) pendingFacts.delete(key);
+      if (connectionId === undefined || connectionId === record.connectionId) pendingFacts.delete(key);
     }
     for (const id of retryAt.keys()) {
       if ((connectionId === undefined || connectionId === id) && !current.has(id)) retryAt.delete(id);

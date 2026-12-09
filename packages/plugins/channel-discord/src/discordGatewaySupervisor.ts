@@ -143,15 +143,18 @@ function isEligibleSocketConnection(snapshot: ConversationProviderConnectionReco
 }
 
 function connectionFactKey(snapshot: ConversationProviderConnectionReconciliationSnapshotV1): string {
-  return JSON.stringify([snapshot.connectionId, snapshot.authorityEpoch]);
+  return `${snapshot.connectionId}\0${snapshot.authorityEpoch}`;
 }
 
-function connectionFingerprint(snapshot: ConversationProviderConnectionReconciliationSnapshotV1): string {
+function connectionFingerprint(
+  snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+  providerConfig: ReturnType<typeof readDiscordConnectionConfiguration> = readDiscordConnectionConfiguration(snapshot),
+): string {
   return JSON.stringify({
     connectionId: snapshot.connectionId,
     providerConnectionKey: snapshot.providerConnectionKey,
     providerConfigVersion: snapshot.providerConfigVersion,
-    providerConfig: readDiscordConnectionConfiguration(snapshot),
+    providerConfig,
     credentialRef: snapshot.credentialRef,
     enabled: snapshot.enabled,
     deletionState: snapshot.deletionState,
@@ -237,8 +240,8 @@ async function projectDiscordAutomationSourceConnectionStatus(
   snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
   status: PluginEventSourceConnectionStatusV1,
   context: PluginInvocationContext,
+  configuration: ReturnType<typeof readDiscordConnectionConfiguration> = readDiscordConnectionConfiguration(snapshot),
 ): Promise<void> {
-  const configuration = readDiscordConnectionConfiguration(snapshot);
   if ('kind' in configuration) return;
   await projectPluginEventSourceConnectionStatusV1({
     eventRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_AUTOMATION_MESSAGE_EVENT_ID },
@@ -276,15 +279,15 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   // candidates pass to Channels through observation ingress; this loop never
   // scans or admits Automation sources directly.
   const workers = new Map<string, WorkerEntry>();
-  const pendingFacts = new Map<string, PendingTransportFact[]>();
+  const pendingFacts = new Map<string, Readonly<{ connectionId: string; facts: PendingTransportFact[] }>>();
   // A connection fingerprint is built from the core reconciliation snapshot,
   // which identifies the selected Connected Account but carries no revision of
   // the credential material inside it. Repairing a wrong bot token therefore
   // produces a byte-identical fingerprint, so the terminal reason is retained
   // and the host's credential resync — not the fingerprint — retires the one
   // reason that repair can fix.
-  const terminalReasonByFingerprint = new Map<string, DiscordGatewayTerminalReason>();
-  const blockedUntilByFingerprint = new Map<string, number>();
+  const terminalReasonByFingerprint = new Map<string, Readonly<{ connectionId: string; reason: DiscordGatewayTerminalReason }>>();
+  const blockedUntilByFingerprint = new Map<string, Readonly<{ connectionId: string; until: number }>>();
   let supervisorAbort: AbortController | null = null;
   let runPromise: Promise<void> | null = null;
   let disposed = false;
@@ -311,9 +314,10 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
 
   const addFact = (snapshot: ConversationProviderConnectionReconciliationSnapshotV1, fact: PendingTransportFact): void => {
     const key = connectionFactKey(snapshot);
-    const facts = pendingFacts.get(key) ?? [];
+    const existing = pendingFacts.get(key);
+    const facts = existing?.facts ?? [];
     if (!facts.some((candidate) => sameFact(candidate, fact))) {
-      pendingFacts.set(key, [...facts, fact]);
+      pendingFacts.set(key, { connectionId: snapshot.connectionId, facts: [...facts, fact] });
       invalidateSupervisor();
     }
   };
@@ -368,16 +372,23 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     // Queue truthful current attention before retaining the no-retry memo. The
     // next reconciliation publishes the fact through core's existing owner,
     // then the unchanged fingerprint remains terminal.
-    if (result.kind === 'terminal') terminalReasonByFingerprint.set(entry.fingerprint, result.reason);
-    if (result.kind === 'blocked') blockedUntilByFingerprint.set(entry.fingerprint, result.retryAtMs);
+    if (result.kind === 'terminal') {
+      terminalReasonByFingerprint.set(entry.fingerprint, { connectionId: entry.snapshot.connectionId, reason: result.reason });
+    }
+    if (result.kind === 'blocked') {
+      blockedUntilByFingerprint.set(entry.fingerprint, { connectionId: entry.snapshot.connectionId, until: result.retryAtMs });
+    }
     if (result.kind === 'notReady') {
-      blockedUntilByFingerprint.set(entry.fingerprint, clock.now() + reconciliationIntervalMs);
+      blockedUntilByFingerprint.set(entry.fingerprint, {
+        connectionId: entry.snapshot.connectionId,
+        until: clock.now() + reconciliationIntervalMs,
+      });
     }
     if (result.kind === 'messageContentIntentRecoveryRequired' && result.source === 'gateway4014') {
-      blockedUntilByFingerprint.set(
-        entry.fingerprint,
-        clock.now() + MESSAGE_CONTENT_RECHECK_DELAY_MS,
-      );
+      blockedUntilByFingerprint.set(entry.fingerprint, {
+        connectionId: entry.snapshot.connectionId,
+        until: clock.now() + MESSAGE_CONTENT_RECHECK_DELAY_MS,
+      });
     }
   };
 
@@ -397,9 +408,10 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       throw new Error('Discord Gateway worker attempts may only be started by the Gateway supervisor.');
     }
     const entry = workers.get(snapshot.connectionId);
+    const configuration = readDiscordConnectionConfiguration(snapshot);
     if (
       !entry
-      || entry.fingerprint !== connectionFingerprint(snapshot)
+      || entry.fingerprint !== connectionFingerprint(snapshot, configuration)
       || entry.controller.signal.aborted
       || context.signal.aborted
     ) return;
@@ -410,7 +422,6 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       requiresFullSharedMessageContent: runtime.requiresFullSharedMessageContent,
     });
     try {
-      const configuration = readDiscordConnectionConfiguration(snapshot);
       if ('kind' in configuration) {
         result = { kind: 'notReady', failure: configuration };
         return;
@@ -530,8 +541,12 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     }
   };
 
-  const startWorker = (snapshot: ConversationProviderConnectionReconciliationSnapshotV1, _runtime: DiscordGatewayRuntimeFacts, context: BackgroundServiceContext): void => {
-    const fingerprint = connectionFingerprint(snapshot);
+  const startWorker = (
+    snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+    _runtime: DiscordGatewayRuntimeFacts,
+    context: BackgroundServiceContext,
+    fingerprint: string = connectionFingerprint(snapshot),
+  ): void => {
     const controller = new AbortController();
     const entry: WorkerEntry = {
       snapshot,
@@ -583,7 +598,10 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         if (!entry.controller.signal.aborted && entry.stopIntent === null
           && !terminalReasonByFingerprint.has(fingerprint)
           && !blockedUntilByFingerprint.has(fingerprint)) {
-          blockedUntilByFingerprint.set(fingerprint, clock.now() + reconciliationIntervalMs);
+          blockedUntilByFingerprint.set(fingerprint, {
+            connectionId: snapshot.connectionId,
+            until: clock.now() + reconciliationIntervalMs,
+          });
         }
         invalidateSupervisor();
       }
@@ -603,13 +621,31 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     return false;
   };
 
-  const reportPendingFacts = async (snapshot: ConversationProviderConnectionReconciliationSnapshotV1, context: BackgroundServiceContext): Promise<boolean> => {
+  const reportPendingFacts = async (
+    snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+    context: BackgroundServiceContext,
+    parsedConfig: ReturnType<typeof readDiscordConnectionConfiguration> = readDiscordConnectionConfiguration(snapshot),
+  ): Promise<boolean> => {
     if (updateRequired || context.signal.aborted) return skipWorker(snapshot, context, updateRequired ? 'collectionUpdateRequired' : 'invocationAborted');
     const key = connectionFactKey(snapshot);
-    const facts = pendingFacts.get(key);
+    const pendingEntry = pendingFacts.get(key);
+    const facts = pendingEntry?.facts;
     if (!facts || facts.length === 0) return true;
+    const reported = new Set<PendingTransportFact>();
+    let hasHistoryGap = false;
+    const retainUnreported = (): void => {
+      if (reported.size === 0) return;
+      const latest = pendingFacts.get(key);
+      if (!latest) return;
+      const remaining = latest.facts.filter((candidate) => !reported.has(candidate));
+      if (remaining.length === 0) pendingFacts.delete(key);
+      else pendingFacts.set(key, { connectionId: latest.connectionId, facts: remaining });
+    };
     for (const fact of facts) {
-      if (updateRequired || context.signal.aborted) return skipWorker(snapshot, context, updateRequired ? 'collectionUpdateRequired' : 'invocationAborted');
+      if (updateRequired || context.signal.aborted) {
+        retainUnreported();
+        return skipWorker(snapshot, context, updateRequired ? 'collectionUpdateRequired' : 'invocationAborted');
+      }
       let result: unknown;
       try {
         result = await context.services.actions.execute(
@@ -621,6 +657,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
           { signal: context.signal },
         );
       } catch (error) {
+        retainUnreported();
         if (!stopOnCollectionUpdateRequired(error, context)) retryReconciliation();
         return skipWorker(snapshot, context, 'transportFactReportFailed', {
           factKind: fact.kind, errorCode: isPluginError(error) ? error.code : 'unknown',
@@ -628,6 +665,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       }
       const parsed = ConversationTransportFactReportResultV1Schema.safeParse(result);
       if (!parsed.success) {
+        retainUnreported();
         retryReconciliation();
         return skipWorker(snapshot, context, 'transportFactReportInvalidResult', { factKind: fact.kind });
       }
@@ -635,15 +673,13 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         pendingFacts.delete(key);
         return skipWorker(snapshot, context, 'transportFactStaleAuthority', { factKind: fact.kind });
       }
-      if (fact.kind === 'historyGap') {
-        await projectDiscordAutomationSourceConnectionStatus(
-          snapshot,
-          'historyGap',
-          context,
-        );
-      }
+      reported.add(fact);
+      if (fact.kind === 'historyGap') hasHistoryGap = true;
     }
-    pendingFacts.delete(key);
+    if (hasHistoryGap && !updateRequired && !context.signal.aborted) {
+      await projectDiscordAutomationSourceConnectionStatus(snapshot, 'historyGap', context, parsedConfig);
+    }
+    retainUnreported();
     return true;
   };
 
@@ -682,39 +718,55 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     // The caller-scoped list is the authoritative census. Each snapshot already
     // includes current authority and demand; the next push reconciles changes.
     const snapshots = Object.values(parsed.data);
+    const prepared = snapshots.map((snapshot) => {
+      const config = readDiscordConnectionConfiguration(snapshot);
+      const fingerprint = connectionFingerprint(snapshot, config);
+      return { snapshot, config, fingerprint };
+    });
     const currentIds = new Set<string>();
-    for (const snapshot of snapshots) {
+    for (const { snapshot } of prepared) {
       context.services.logger.info('[Discord Gateway] Current connection', {
         phase: 'connectionSnapshot', connectionId: snapshot.connectionId,
         enabled: snapshot.enabled, deletionState: snapshot.deletionState,
         requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent,
       });
     }
-    const retainedFingerprints = new Set(snapshots.map(connectionFingerprint));
+    const retainedFingerprints = new Set(prepared.map((item) => item.fingerprint));
     for (const entry of workers.values()) retainedFingerprints.add(entry.fingerprint);
-    const includesFingerprint = (fingerprint: string) => connectionId === undefined
-      || (JSON.parse(fingerprint) as { connectionId: string }).connectionId === connectionId;
-    for (const fingerprint of terminalReasonByFingerprint.keys()) {
-      if (!retainedFingerprints.has(fingerprint) && includesFingerprint(fingerprint)) terminalReasonByFingerprint.delete(fingerprint);
+    for (const [fingerprint, record] of terminalReasonByFingerprint) {
+      if (!retainedFingerprints.has(fingerprint) && (connectionId === undefined || record.connectionId === connectionId)) {
+        terminalReasonByFingerprint.delete(fingerprint);
+      }
     }
-    for (const fingerprint of blockedUntilByFingerprint.keys()) {
-      if (!retainedFingerprints.has(fingerprint) && includesFingerprint(fingerprint)) blockedUntilByFingerprint.delete(fingerprint);
+    for (const [fingerprint, record] of blockedUntilByFingerprint) {
+      if (!retainedFingerprints.has(fingerprint) && (connectionId === undefined || record.connectionId === connectionId)) {
+        blockedUntilByFingerprint.delete(fingerprint);
+      }
     }
-    const retainedFactKeys = new Set(snapshots.map(connectionFactKey));
+    const retainedFactKeys = new Set(prepared.map((item) => connectionFactKey(item.snapshot)));
     for (const entry of workers.values()) retainedFactKeys.add(connectionFactKey(entry.snapshot));
     // A queued fact is only ever published against a reconciled connection and
     // authority epoch. Once that pair leaves reconciliation nothing can select
     // it again, so retaining the payload for the rest of the daemon generation
     // only accumulates unreachable evidence under connection churn.
-    for (const factKey of pendingFacts.keys()) {
+    for (const [factKey, record] of pendingFacts) {
       if (retainedFactKeys.has(factKey)) continue;
-      const [id]: readonly [string, number] = JSON.parse(factKey);
-      if (connectionId === undefined || connectionId === id) pendingFacts.delete(factKey);
+      if (connectionId === undefined || connectionId === record.connectionId) pendingFacts.delete(factKey);
     }
 
-    for (const snapshot of snapshots) {
+    const readyForFacts: Array<Readonly<{
+      snapshot: ConversationProviderConnectionReconciliationSnapshotV1;
+      config: ReturnType<typeof readDiscordConnectionConfiguration>;
+      fingerprint: string;
+      comparison: Readonly<{
+        connectionId: string;
+        fingerprintMatches: boolean | null;
+        oldRequiresFullSharedMessageContent: boolean | null;
+        requiresFullSharedMessageContent: boolean;
+      }>;
+    }>> = [];
+    for (const { snapshot, config, fingerprint } of prepared) {
       currentIds.add(snapshot.connectionId);
-      const fingerprint = connectionFingerprint(snapshot);
       const existing = workers.get(snapshot.connectionId);
       const comparison = {
         connectionId: snapshot.connectionId,
@@ -742,23 +794,30 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         skipWorker(snapshot, context, 'connectionIneligible', { enabled: snapshot.enabled, deletionState: snapshot.deletionState });
         continue;
       }
-      if (!await reportPendingFacts(snapshot, context)) {
-        continue;
-      }
+      readyForFacts.push({ snapshot, config, fingerprint, comparison });
+    }
+
+    const factOutcomes = await Promise.all(readyForFacts.map(({ snapshot, config }) => (
+      reportPendingFacts(snapshot, context, config)
+    )));
+
+    for (let index = 0; index < readyForFacts.length; index += 1) {
+      if (!factOutcomes[index]) continue;
+      const { snapshot, fingerprint, comparison } = readyForFacts[index]!;
       if (workers.get(snapshot.connectionId)?.fingerprint === fingerprint) {
         context.services.logger.info('[Discord Gateway] Worker reconciliation decision', {
           phase: 'workerDecision', ...comparison, decision: 'keep',
         });
         continue;
       }
-      const terminalReason = terminalReasonByFingerprint.get(fingerprint);
-      if (terminalReason !== undefined) {
-        skipWorker(snapshot, context, 'terminalFailure', { terminalReason });
+      const terminalRecord = terminalReasonByFingerprint.get(fingerprint);
+      if (terminalRecord !== undefined) {
+        skipWorker(snapshot, context, 'terminalFailure', { terminalReason: terminalRecord.reason });
         continue;
       }
-      const blockedUntil = blockedUntilByFingerprint.get(fingerprint);
-      if (blockedUntil !== undefined && clock.now() < blockedUntil) {
-        skipWorker(snapshot, context, 'providerRetryDeadline', { retryAtMs: blockedUntil });
+      const blockedRecord = blockedUntilByFingerprint.get(fingerprint);
+      if (blockedRecord !== undefined && clock.now() < blockedRecord.until) {
+        skipWorker(snapshot, context, 'providerRetryDeadline', { retryAtMs: blockedRecord.until });
         continue;
       }
       blockedUntilByFingerprint.delete(fingerprint);
@@ -766,7 +825,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       context.services.logger.info('[Discord Gateway] Worker reconciliation decision', {
         phase: 'workerDecision', ...comparison, decision: 'start',
       });
-      startWorker(snapshot, runtime, context);
+      startWorker(snapshot, runtime, context, fingerprint);
     }
 
     for (const [id, entry] of workers) {
@@ -806,8 +865,8 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       DISCORD_BOT_CREDENTIAL_PURPOSE,
       event => {
         if (!event.authorityChanged) return;
-        for (const [fingerprint, reason] of terminalReasonByFingerprint) {
-          if (reason === 'authenticationFailed') terminalReasonByFingerprint.delete(fingerprint);
+        for (const [fingerprint, record] of terminalReasonByFingerprint) {
+          if (record.reason === 'authenticationFailed') terminalReasonByFingerprint.delete(fingerprint);
         }
         wake();
       },
@@ -822,7 +881,11 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
           for (const connectionId of selected) await reconcile(current, connectionId);
           if (controller.signal.aborted) break;
           if (invalidated()) continue;
-          const deadlines = [...blockedUntilByFingerprint.values()].filter(at => at > clock.now());
+          const nowMs = clock.now();
+          const deadlines: number[] = [];
+          for (const record of blockedUntilByFingerprint.values()) {
+            if (record.until > nowMs) deadlines.push(record.until);
+          }
           if (recoveryAt !== undefined) deadlines.push(recoveryAt);
           const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
           const waitController = new AbortController();

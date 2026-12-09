@@ -58,6 +58,98 @@ export function areConversationConnectionTransportOriginsEqual(left: Conversatio
   return left.serverIdentityId === right.serverIdentityId && left.machineId === right.machineId;
 }
 
+const routingSchemaProperties = PluginMachineExecutionRoutingV1JsonSchema.properties!;
+const CANONICAL_SERVER_IDENTITY_ID_RE = new RegExp(routingSchemaProperties.serverIdentityId!.pattern!);
+const CANONICAL_MACHINE_ID_MIN = routingSchemaProperties.machineId!.minLength ?? 1;
+const CANONICAL_MACHINE_ID_MAX = routingSchemaProperties.machineId!.maxLength ?? 256;
+const CANONICAL_MACHINE_ID_RE = new RegExp(routingSchemaProperties.machineId!.pattern!);
+const CANONICAL_PLUGIN_ID_MIN = routingSchemaProperties.pluginId!.minLength ?? 3;
+const CANONICAL_PLUGIN_ID_MAX = routingSchemaProperties.pluginId!.maxLength ?? 256;
+const CANONICAL_PLUGIN_ID_RE = new RegExp(routingSchemaProperties.pluginId!.pattern!);
+const CANONICAL_SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+const CANONICAL_MANAGED_INSTALL_SOURCES = new Set(['npm', 'archive', 'localPath', 'git']);
+
+function isPlainRecordWithKeyCount(value: unknown, expectedKeys: number): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === expectedKeys;
+}
+
+function isCanonicalTrimmedIdentity(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value;
+}
+
+function isCanonicalMachineOrMaterializationId(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length >= CANONICAL_MACHINE_ID_MIN
+    && value.length <= CANONICAL_MACHINE_ID_MAX
+    && CANONICAL_MACHINE_ID_RE.test(value);
+}
+
+function isCanonicalPluginId(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length >= CANONICAL_PLUGIN_ID_MIN
+    && value.length <= CANONICAL_PLUGIN_ID_MAX
+    && CANONICAL_PLUGIN_ID_RE.test(value);
+}
+
+function isUntrimmedString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== value;
+}
+
+function isCanonicalBundledPackagedRuntime(value: unknown): boolean {
+  if (!isPlainRecordWithKeyCount(value, 2)) return false;
+  if (value.kind === 'cli_version_root') return isCanonicalTrimmedIdentity(value.versionRootId);
+  if (value.kind === 'pinned_runner_snapshot') return isCanonicalTrimmedIdentity(value.snapshotId);
+  if (value.kind === 'source_declaration') return isCanonicalTrimmedIdentity(value.packageName);
+  return false;
+}
+
+function isCanonicalSourceCustody(value: unknown): 'valid' | 'invalid' | 'fallback' {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'invalid';
+  const record = value as Readonly<Record<string, unknown>>;
+  if (record.kind === 'development') {
+    if (!isPlainRecordWithKeyCount(record, 2)) return 'invalid';
+    if (isCanonicalTrimmedIdentity(record.registeredRootId)) return 'valid';
+    return isUntrimmedString(record.registeredRootId) ? 'fallback' : 'invalid';
+  }
+  if (record.kind === 'managed') {
+    if (!isPlainRecordWithKeyCount(record, 3)) return 'invalid';
+    if (isCanonicalTrimmedIdentity(record.immutableGenerationId)
+      && typeof record.installSource === 'string'
+      && CANONICAL_MANAGED_INSTALL_SOURCES.has(record.installSource)) return 'valid';
+    return isUntrimmedString(record.immutableGenerationId) ? 'fallback' : 'invalid';
+  }
+  if (record.kind === 'bundled_first_party') {
+    if (!isPlainRecordWithKeyCount(record, 2)) return 'invalid';
+    if (isCanonicalBundledPackagedRuntime(record.packagedRuntime)) return 'valid';
+    return isPlainRecordWithKeyCount(record.packagedRuntime, 2) ? 'fallback' : 'invalid';
+  }
+  if (record.kind === 'account_release') {
+    if (!isPlainRecordWithKeyCount(record, 4)) return 'invalid';
+    if (isCanonicalPluginId(record.pluginId)
+      && isCanonicalTrimmedIdentity(record.version)
+      && typeof record.archiveDigestSha256 === 'string'
+      && CANONICAL_SHA256_DIGEST_RE.test(record.archiveDigestSha256)) return 'valid';
+    return isUntrimmedString(record.pluginId) || isUntrimmedString(record.version) || isUntrimmedString(record.archiveDigestSha256)
+      ? 'fallback' : 'invalid';
+  }
+  return typeof record.kind === 'string' ? 'fallback' : 'invalid';
+}
+
+function sameValidatedPlainValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) || Array.isArray(right)) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  const leftRecord = left as Readonly<Record<string, unknown>>;
+  const rightRecord = right as Readonly<Record<string, unknown>>;
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(rightRecord, key) || !sameValidatedPlainValue(leftRecord[key], rightRecord[key])) return false;
+  }
+  return true;
+}
+
 /**
  * Read only a complete host-stamped origin whose identity agrees with the
  * immediate caller. The candidate uses the stamp's own Home/Machine evidence,
@@ -67,16 +159,85 @@ export function getSelfStampedPluginCallerExecutionOrigin(
   caller: PluginInvocationCaller | undefined,
 ): PluginMachineExecutionOriginV1 | undefined {
   if (caller?.kind !== 'plugin') return undefined;
-  const origin = PluginMachineExecutionOriginV1Schema.safeParse(caller.executionOrigin);
+  const rawOrigin: unknown = caller.executionOrigin;
+  if (!isPlainRecordWithKeyCount(rawOrigin, 2)) return undefined;
+
+  const serverIdentityId = rawOrigin.serverIdentityId;
+  const hasCanonicalServerId = typeof serverIdentityId === 'string' && CANONICAL_SERVER_IDENTITY_ID_RE.test(serverIdentityId);
+  if (!hasCanonicalServerId && !isUntrimmedString(serverIdentityId)) return undefined;
+
+  if (Object.hasOwn(rawOrigin, 'sourceRef') && !Object.hasOwn(rawOrigin, 'materializationRef')) {
+    const sourceRef = rawOrigin.sourceRef;
+    if (!isPlainRecordWithKeyCount(sourceRef, 3)) return undefined;
+    const custodyStatus = isCanonicalSourceCustody(sourceRef.sourceCustody);
+    if (custodyStatus === 'invalid') return undefined;
+    if (
+      hasCanonicalServerId
+      && custodyStatus === 'valid'
+      && isCanonicalMachineOrMaterializationId(sourceRef.machineId)
+      && isCanonicalPluginId(sourceRef.pluginId)
+    ) {
+      return sourceRef.pluginId === caller.pluginId
+        && sameValidatedPlainValue(sourceRef.sourceCustody, caller.sourceCustody)
+        ? rawOrigin as unknown as PluginMachineExecutionOriginV1
+        : undefined;
+    }
+    if (
+      custodyStatus === 'valid'
+      && hasCanonicalServerId
+      && !isUntrimmedString(sourceRef.machineId)
+      && !isUntrimmedString(sourceRef.pluginId)
+    ) {
+      return undefined;
+    }
+  } else if (Object.hasOwn(rawOrigin, 'materializationRef') && !Object.hasOwn(rawOrigin, 'sourceRef')) {
+    const materializationRef = rawOrigin.materializationRef;
+    if (!isPlainRecordWithKeyCount(materializationRef, 3)) return undefined;
+    if (
+      hasCanonicalServerId
+      && isCanonicalMachineOrMaterializationId(materializationRef.machineId)
+      && isCanonicalMachineOrMaterializationId(materializationRef.materializationId)
+      && isCanonicalPluginId(materializationRef.pluginId)
+    ) {
+      const mat = caller.materialization;
+      return materializationRef.pluginId === caller.pluginId
+        && isPlainRecordWithKeyCount(mat, 3)
+        && mat.machineId === materializationRef.machineId
+        && mat.materializationId === materializationRef.materializationId
+        && mat.pluginId === materializationRef.pluginId
+        ? rawOrigin as unknown as PluginMachineExecutionOriginV1
+        : undefined;
+    }
+    if (
+      hasCanonicalServerId
+      && !isUntrimmedString(materializationRef.machineId)
+      && !isUntrimmedString(materializationRef.materializationId)
+      && !isUntrimmedString(materializationRef.pluginId)
+    ) {
+      return undefined;
+    }
+  } else {
+    return undefined;
+  }
+
+  // Fallback for whitespace-padded or future schema variants: delegate to the
+  // canonical Zod schema and validate caller agreement without duplicating logic.
+  const origin = PluginMachineExecutionOriginV1Schema.safeParse(rawOrigin);
   if (!origin.success) return undefined;
   const ref = getPluginMachineExecutionOriginRef(origin.data);
+  if (ref.pluginId !== caller.pluginId) return undefined;
+  if ('sourceRef' in origin.data && sameValidatedPlainValue(origin.data.sourceRef.sourceCustody, caller.sourceCustody)) {
+    return origin.data;
+  }
+  if ('materializationRef' in origin.data && sameValidatedPlainValue(origin.data.materializationRef, caller.materialization)) {
+    return origin.data;
+  }
   const candidate = PluginMachineExecutionOriginV1Schema.safeParse('sourceRef' in origin.data
     ? { serverIdentityId: origin.data.serverIdentityId, sourceRef: {
       machineId: ref.machineId, pluginId: caller.pluginId, sourceCustody: caller.sourceCustody,
     } }
     : { serverIdentityId: origin.data.serverIdentityId, materializationRef: caller.materialization });
-  return ref.pluginId === caller.pluginId && candidate.success
-    && arePluginMachineExecutionOriginsEqual(origin.data, candidate.data)
+  return candidate.success && arePluginMachineExecutionOriginsEqual(origin.data, candidate.data)
     ? origin.data
     : undefined;
 }

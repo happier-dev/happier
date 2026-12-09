@@ -148,8 +148,8 @@ describe('Conversation provider reconciliation', () => {
         .resolves.toMatchObject({ [connectionId]: { requiresFullSharedMessageContent: true } });
     }
     expect({ exactReadCost, reconciliationCost: { pages, rows } }).toEqual({
-      exactReadCost: { pages: 1, rows: 11 },
-      reconciliationCost: { pages: 53, rows: 1_100 },
+      exactReadCost: { pages: 2, rows: 2 },
+      reconciliationCost: { pages: 104, rows: 650 },
     });
 
     // An exact read must still observe revocation after discovery rather than

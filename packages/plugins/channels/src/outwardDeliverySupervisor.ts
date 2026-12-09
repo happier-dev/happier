@@ -12,6 +12,7 @@ import {
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
+import { areConversationConnectionTransportOriginsEqual } from './connectionLifecycle.js';
 import { hasCurrentConversationExecutionPlacement, isConversationConnectionPlacedForInvocation } from './reconciliation.js';
 import { asChannelStateRow, readConversationConnectionUpdateRow } from './accountLocalBindingPolicy.js';
 import {
@@ -182,21 +183,24 @@ function isJsonRecord(value: JsonValue): value is JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function bindingIdFromRow(value: JsonValue, rowId: string): string | undefined {
+function bindingIdentityFromRow(
+  value: JsonValue,
+  rowId: string,
+): Readonly<{ bindingId: string; connectionId: string }> | undefined {
   if (!isJsonRecord(value) || !isJsonRecord(value.payload)) return undefined;
-  return value[CHANNEL_STATE_FIELD.recordKind] === CHANNEL_STATE_RECORD_KIND.binding
-    && value[CHANNEL_STATE_FIELD.id] === rowId
-    && value[CHANNEL_STATE_FIELD.bindingId] === rowId
-    && value.payload.enabled === true
-    && value.payload.deletionState === 'none'
-    ? rowId
-    : undefined;
+  if (
+    value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.binding
+    || value[CHANNEL_STATE_FIELD.id] !== rowId
+    || value[CHANNEL_STATE_FIELD.bindingId] !== rowId
+    || value.payload.enabled !== true
+    || value.payload.deletionState !== 'none'
+  ) return undefined;
+  const connectionId = value[CHANNEL_STATE_FIELD.connectionId];
+  return typeof connectionId === 'string' ? { bindingId: rowId, connectionId } : undefined;
 }
 
 function bindingConnectionIdFromRow(value: JsonValue, rowId: string): string | undefined {
-  if (bindingIdFromRow(value, rowId) === undefined || !isJsonRecord(value)) return undefined;
-  const connectionId = value[CHANNEL_STATE_FIELD.connectionId];
-  return typeof connectionId === 'string' ? connectionId : undefined;
+  return bindingIdentityFromRow(value, rowId)?.connectionId;
 }
 
 type OutwardDeliveryWorkFailureBoundary =
@@ -343,6 +347,12 @@ async function readCurrentBindings(
   bindingIds: readonly string[];
   discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow>;
 }>> {
+  const cycleRouting = readCycleRouting !== undefined
+    ? await readCycleRouting()
+    : await context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null;
+  if (cycleRouting === null || context.signal.aborted) {
+    return { bindingIds: [], discoveredRows: new Map() };
+  }
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const bindings: Array<{
     bindingId: string;
@@ -362,11 +372,10 @@ async function readCurrentBindings(
     for (const stored of page.rows) {
       const bindingRow = asChannelStateRow(stored);
       if (bindingRow === undefined) continue;
-      const bindingId = bindingIdFromRow(bindingRow.value, bindingRow.rowId);
-      const connectionId = bindingConnectionIdFromRow(bindingRow.value, bindingRow.rowId);
-      if (bindingId === undefined || connectionId === undefined) continue;
-      bindings.push({ bindingId, connectionId, bindingRow });
-      connectionIds.add(connectionId);
+      const identity = bindingIdentityFromRow(bindingRow.value, bindingRow.rowId);
+      if (identity === undefined) continue;
+      bindings.push({ bindingId: identity.bindingId, connectionId: identity.connectionId, bindingRow });
+      connectionIds.add(identity.connectionId);
     }
     cursor = page.nextCursor;
   } while (cursor !== undefined && !context.signal.aborted);
@@ -375,24 +384,30 @@ async function readCurrentBindings(
   // Each effect reads current placement at its own authority boundary.
   const placedConnections = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>>>();
   const candidates = [...connectionIds];
-  const cycleRouting = candidates.length > 0 && readCycleRouting !== undefined
-    ? await readCycleRouting()
-    : undefined;
-  for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-    const page = await collection.query({
+  if (candidates.length > 0 && !context.signal.aborted) {
+    const chunks: string[][] = [];
+    for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      chunks.push(candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+    }
+    const pages = await Promise.all(chunks.map((chunk) => collection.query({
       index: CHANNEL_STATE_INDEX_ID.byKind,
-      prefixes: candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)
-        .map(connectionId => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
+      prefixes: chunk.map(connectionId => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
       order: 'asc',
       limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-    }, { signal: context.signal });
-    for (const stored of page.rows) {
-      const row = asChannelStateRow(stored);
-      if (row === undefined) continue;
-      const connection = readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
-      if (connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
-        && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin, cycleRouting)) {
-        placedConnections.set(row.rowId, row);
+    }, { signal: context.signal })));
+    for (const page of pages) {
+      if (context.signal.aborted) break;
+      for (const stored of page.rows) {
+        const row = asChannelStateRow(stored);
+        if (row === undefined) continue;
+        const connection = readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
+        if (
+          connection.lifecycle.enabled
+          && connection.lifecycle.deletionState === 'none'
+          && areConversationConnectionTransportOriginsEqual(cycleRouting, connection.transportOrigin)
+        ) {
+          placedConnections.set(row.rowId, row);
+        }
       }
     }
   }
@@ -411,23 +426,31 @@ async function readBindingsForChangedStateRows(
   context: BackgroundServiceContext,
   rowIds: readonly string[],
 ): Promise<ReadonlySet<string>> {
+  if (rowIds.length === 0) return new Set();
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   // Deleted rows still need exact binding cleanup. The relation index
   // finds bindings affected by changes to their connection.
   const bindingIds = new Set(rowIds);
-  const prefixes = rowIds.map(rowId => [rowId, CHANNEL_STATE_RECORD_KIND.binding]);
-  let cursor: string | undefined;
-  do {
-    const page = await collection.query({
-      index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
-      prefixes,
-      order: 'asc',
-      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-      ...(cursor === undefined ? {} : { cursor }),
-    }, { signal: context.signal });
-    for (const row of page.rows) bindingIds.add(row.rowId);
-    cursor = page.nextCursor;
-  } while (cursor !== undefined && !context.signal.aborted);
+  const uniqueRowIds = [...bindingIds];
+  const chunks: string[][] = [];
+  for (let start = 0; start < uniqueRowIds.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+    chunks.push(uniqueRowIds.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+  }
+  await Promise.all(chunks.map(async (chunk) => {
+    const prefixes = chunk.map(rowId => [rowId, CHANNEL_STATE_RECORD_KIND.binding]);
+    let cursor: string | undefined;
+    do {
+      const page = await collection.query({
+        index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+        prefixes,
+        order: 'asc',
+        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+        ...(cursor === undefined ? {} : { cursor }),
+      }, { signal: context.signal });
+      for (const row of page.rows) bindingIds.add(row.rowId);
+      cursor = page.nextCursor;
+    } while (cursor !== undefined && !context.signal.aborted);
+  }));
   return bindingIds;
 }
 
@@ -778,8 +801,9 @@ export async function runConversationOutwardDeliveryCycle(
       return;
     }
     const pendingRequestKeys = new Set<string>();
-    if (!pending.truncated || pending.requests.some(request => request.kind !== 'user_action')) statusTargets.set(bindingId, {
-      target: source, waitingForApproval: pending.requests.some(request => request.kind !== 'user_action'),
+    const hasNonUserAction = pending.requests.some(request => request.kind !== 'user_action');
+    if (!pending.truncated || hasNonUserAction) statusTargets.set(bindingId, {
+      target: source, waitingForApproval: hasNonUserAction,
     });
     for (const request of pending.requests) {
       if (context.signal.aborted) break;
@@ -963,7 +987,7 @@ export async function runConversationOutwardDeliveryCycle(
             const connection = readConversationConnectionUpdateRow({ row: connectionRow, connectionId: binding.connectionId });
             return witness.sourceRevisionOrEpoch === `${connection.lifecycle.authorityEpoch}:${projection.binding.authorityEpoch}`
               && connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
-              && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin);
+              && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin, await readCycleRouting());
           },
         }),
         onSkippedAssistantItem: skippedAssistantItem => logOutwardDeliverySupervisorWorkFailure(context, 'transcript-projection', {

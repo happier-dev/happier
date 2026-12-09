@@ -16,6 +16,15 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDAT
 import { readTelegramUpdate } from './telegramBotApi.js';
 
 const ignored = { kind: 'settled', disposition: 'ignored' } as const;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function isAdmissibleTelegramWebhookUpdate(update: NonNullable<ReturnType<typeof readTelegramUpdate>>): boolean {
+  const message = update.message;
+  if (message === null) return false;
+  if (message.chatType !== 'private' && message.chatType !== 'group' && message.chatType !== 'supergroup') return false;
+  if (update.kind === 'editedMessage' && message.editedAtMs === null) return false;
+  return true;
+}
 
 /** The daemon host delivers verified content and stamps this Action's exact caller. */
 export async function receiveTelegramWebhook(rawInput: unknown, context: PluginInvocationContext): Promise<PluginWebhookActionResult> {
@@ -37,7 +46,7 @@ export async function receiveTelegramWebhook(rawInput: unknown, context: PluginI
   if (connectionId === null) return { kind: 'deadLetter', code: 'telegram_webhook_endpoint_invalid' };
   let update: ReturnType<typeof readTelegramUpdate>;
   try {
-    const body = new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input));
+    const body = UTF8_DECODER.decode(decodePluginWebhookActionRawBody(input));
     update = readTelegramUpdate(JSON.parse(body));
   } catch {
     return { kind: 'deadLetter', code: 'telegram_webhook_payload_invalid' };
@@ -45,6 +54,7 @@ export async function receiveTelegramWebhook(rawInput: unknown, context: PluginI
   if (update === null || update.updateId !== input.delivery.providerDeliveryId) {
     return { kind: 'deadLetter', code: 'telegram_webhook_payload_invalid' };
   }
+  if (!isAdmissibleTelegramWebhookUpdate(update)) return ignored;
 
   const snapshots = ConversationProviderConnectionReadResultV1Schema.parse(await services.actions.execute(
     { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },

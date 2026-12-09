@@ -1885,20 +1885,20 @@ describe('Channels outward-delivery supervisor', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(bindingReads()).toBe(0);
       expect.soft(connectionReads()).toBe(0);
-      expect.soft(connectionPages()).toBe(1);
+      expect.soft(connectionPages()).toBe(0);
       expect(execute).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(60_000);
       expect.soft(connectionReads()).toBe(0);
-      expect.soft(connectionPages()).toBe(1);
+      expect.soft(connectionPages()).toBe(0);
 
       for (let index = 0; index < 50; index += 1) for (const changed of changes) changed();
       await vi.advanceTimersByTimeAsync(0);
       expect(bindingReads()).toBe(0);
       expect.soft(connectionReads()).toBe(0);
-      expect.soft(connectionPages()).toBe(2);
+      expect.soft(connectionPages()).toBe(0);
       await vi.advanceTimersByTimeAsync(60_000);
       expect.soft(connectionReads()).toBe(0);
-      expect.soft(connectionPages()).toBe(2);
+      expect.soft(connectionPages()).toBe(0);
 
       // Real placement recovery still discovers all admitted local work without extra per-binding state.get rereads.
       placed = true;

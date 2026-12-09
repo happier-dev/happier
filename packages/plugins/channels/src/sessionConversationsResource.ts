@@ -179,9 +179,12 @@ async function fetchChannelsSessionConversationsSnapshot(
   const uniqueConnectionIds = [...new Set(bindings.map(binding => binding.connectionId))];
   const uniqueBindingIds = [...new Set(bindings.map(binding => binding.bindingId))];
   const readFrontiers = async () => {
-    const rows: Array<Awaited<ReturnType<typeof collection.query>>['rows'][number]> = [];
-    for (let offset = 0; offset < uniqueBindingIds.length; offset += 1_000) {
-      const chunk = uniqueBindingIds.slice(offset, offset + 1_000);
+    const chunks: string[][] = [];
+    for (let offset = 0; offset < uniqueBindingIds.length; offset += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      chunks.push(uniqueBindingIds.slice(offset, offset + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+    }
+    const chunkRows = await Promise.all(chunks.map(async (chunk) => {
+      const localRows: Array<Awaited<ReturnType<typeof collection.query>>['rows'][number]> = [];
       let cursor: string | undefined;
       do {
         const page = await collection.query({
@@ -191,11 +194,12 @@ async function fetchChannelsSessionConversationsSnapshot(
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           ...(cursor === undefined ? {} : { cursor }),
         }, { signal });
-        rows.push(...page.rows);
+        localRows.push(...page.rows);
         cursor = page.nextCursor;
       } while (cursor !== undefined);
-    }
-    return rows;
+      return localRows;
+    }));
+    return chunkRows.flat();
   };
   const [connections, frontierRows, deliveries] = await Promise.all([
     includeLastDeliveries
