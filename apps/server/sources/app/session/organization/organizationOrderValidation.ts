@@ -1,6 +1,8 @@
+import type { Prisma } from "@prisma/client";
 import type { ReorderSessionOrganizationRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { createVisibleUnarchivedOrganizationSessionWhere } from "./sessionVisibility";
 import type { SessionOrganizationTx } from "./types";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -47,36 +49,89 @@ async function fetchActiveOrderEntitySets(params: Readonly<{
     entries: readonly OrderEntryLike[];
     reader: OrderEntityReader;
     authentication: SessionAccessAuthentication;
+    sessionWhere?: Prisma.SessionWhereInput;
+    knownReadableSessionIds?: ReadonlySet<string>;
+    activeFolderIds?: ReadonlySet<string>;
+    activeTagIds?: ReadonlySet<string>;
 }>): Promise<ActiveOrderEntitySets> {
     const { sessionIds, folderIds, tagIds } = collectServerOwnedOrderEntityIds(params.entries);
 
-    const [sessions, folders, tags] = await Promise.all([
-        sessionIds.length > 0
-            ? params.reader.session.findMany({
+    const activeSessionIds = new Set<string>();
+    const missingSessionIds = params.knownReadableSessionIds
+        ? sessionIds.filter((sessionId) => {
+            if (params.knownReadableSessionIds!.has(sessionId)) {
+                activeSessionIds.add(sessionId);
+                return false;
+            }
+            return true;
+        })
+        : sessionIds;
+
+    if (missingSessionIds.length > 0) {
+        const sessionWhere = params.sessionWhere ?? await buildSessionAccessWhere({
+            tx: params.reader,
+            accountId: params.accountId,
+            capability: 'readTranscript',
+            mode: 'effective_access_v1',
+            authentication: params.authentication,
+        });
+        for (const chunk of portableQueryChunks({
+            values: missingSessionIds,
+            bindingsPerValue: 1,
+            fixedBindings: 150,
+        })) {
+            const sessions = await params.reader.session.findMany({
                 where: {
-                    AND: [{ id: { in: sessionIds } }, await buildSessionAccessWhere({ tx: params.reader, accountId: params.accountId, capability: 'readTranscript', mode: 'effective_access_v1', authentication: params.authentication })],
+                    AND: [{ id: { in: [...chunk] } }, sessionWhere],
                 },
                 select: { id: true },
-            })
-            : Promise.resolve([]),
-        folderIds.length > 0
-            ? params.reader.sessionOrganizationFolder.findMany({
-                where: { accountId: params.accountId, id: { in: folderIds }, archivedAt: null },
+            });
+            for (const session of sessions) activeSessionIds.add(session.id);
+        }
+    }
+
+    let activeFolderIds: ReadonlySet<string>;
+    if (params.activeFolderIds) {
+        activeFolderIds = params.activeFolderIds;
+    } else {
+        const foundFolderIds = new Set<string>();
+        for (const chunk of portableQueryChunks({
+            values: folderIds,
+            bindingsPerValue: 1,
+            fixedBindings: 102,
+        })) {
+            const folders = await params.reader.sessionOrganizationFolder.findMany({
+                where: { accountId: params.accountId, id: { in: [...chunk] }, archivedAt: null },
                 select: { id: true },
-            })
-            : Promise.resolve([]),
-        tagIds.length > 0
-            ? params.reader.sessionOrganizationTag.findMany({
-                where: { accountId: params.accountId, id: { in: tagIds }, archivedAt: null },
+            });
+            for (const folder of folders) foundFolderIds.add(folder.id);
+        }
+        activeFolderIds = foundFolderIds;
+    }
+
+    let activeTagIds: ReadonlySet<string>;
+    if (params.activeTagIds) {
+        activeTagIds = params.activeTagIds;
+    } else {
+        const foundTagIds = new Set<string>();
+        for (const chunk of portableQueryChunks({
+            values: tagIds,
+            bindingsPerValue: 1,
+            fixedBindings: 102,
+        })) {
+            const tags = await params.reader.sessionOrganizationTag.findMany({
+                where: { accountId: params.accountId, id: { in: [...chunk] }, archivedAt: null },
                 select: { id: true },
-            })
-            : Promise.resolve([]),
-    ]);
+            });
+            for (const tag of tags) foundTagIds.add(tag.id);
+        }
+        activeTagIds = foundTagIds;
+    }
 
     return {
-        sessionIds: new Set(sessions.map((session) => session.id)),
-        folderIds: new Set(folders.map((folder) => folder.id)),
-        tagIds: new Set(tags.map((tag) => tag.id)),
+        sessionIds: activeSessionIds,
+        folderIds: activeFolderIds,
+        tagIds: activeTagIds,
     };
 }
 
@@ -133,16 +188,28 @@ export async function validateSessionOrganizationSessionOrderItems(params: Reado
         itemKey: entry.itemKey,
     }));
     const sessionIds = unique(entries.map((entry) => entry.itemKey));
-    const sessions = sessionIds.length > 0
-        ? await params.reader.session.findMany({
-            where: {
-                id: { in: sessionIds },
-                ...await createVisibleUnarchivedOrganizationSessionWhere(params.reader, params.accountId, params.authentication),
-            },
-            select: { id: true },
-        })
-        : [];
-    const visibleUnarchivedSessionIds = new Set(sessions.map((session) => session.id));
+    const visibleUnarchivedSessionIds = new Set<string>();
+    if (sessionIds.length > 0) {
+        const visibleSessionWhere = await createVisibleUnarchivedOrganizationSessionWhere(
+            params.reader,
+            params.accountId,
+            params.authentication,
+        );
+        for (const chunk of portableQueryChunks({
+            values: sessionIds,
+            bindingsPerValue: 1,
+            fixedBindings: 150,
+        })) {
+            const sessions = await params.reader.session.findMany({
+                where: {
+                    id: { in: [...chunk] },
+                    ...visibleSessionWhere,
+                },
+                select: { id: true },
+            });
+            for (const session of sessions) visibleUnarchivedSessionIds.add(session.id);
+        }
+    }
     return entries.every((entry) => visibleUnarchivedSessionIds.has(entry.itemKey));
 }
 
@@ -151,6 +218,10 @@ export async function filterValidSessionOrganizationOrderEntries<T extends Order
     entries: readonly T[];
     reader: OrderEntityReader;
     authentication: SessionAccessAuthentication;
+    sessionWhere?: Prisma.SessionWhereInput;
+    knownReadableSessionIds?: ReadonlySet<string>;
+    activeFolderIds?: ReadonlySet<string>;
+    activeTagIds?: ReadonlySet<string>;
 }>): Promise<T[]> {
     if (params.entries.length === 0) return [];
 
@@ -159,6 +230,10 @@ export async function filterValidSessionOrganizationOrderEntries<T extends Order
         entries: params.entries,
         reader: params.reader,
         authentication: params.authentication,
+        sessionWhere: params.sessionWhere,
+        knownReadableSessionIds: params.knownReadableSessionIds,
+        activeFolderIds: params.activeFolderIds,
+        activeTagIds: params.activeTagIds,
     });
     return params.entries.filter((entry) => isOrderEntryValidForActiveEntities(entry, active));
 }

@@ -984,11 +984,25 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
             tagIds.push(assignment.tagId);
             groupedTagAssignments.set(assignment.sessionId, tagIds);
         }
+        const knownReadableSessionIds = new Set<string>();
+        for (const pin of pins) knownReadableSessionIds.add(pin.sessionId);
+        for (const assignment of folderAssignments) knownReadableSessionIds.add(assignment.sessionId);
+        for (const assignment of tagAssignments) knownReadableSessionIds.add(assignment.sessionId);
+        if (attentionStandings) {
+            for (const standing of attentionStandings) knownReadableSessionIds.add(standing.sessionId);
+        }
+        if (sessionAppearances) {
+            for (const appearance of sessionAppearances) knownReadableSessionIds.add(appearance.sessionId);
+        }
         const validOrderEntries = await filterValidSessionOrganizationOrderEntries({
             accountId: params.accountId,
             entries: orderEntries,
             reader: tx,
             authentication: params.authentication,
+            sessionWhere,
+            knownReadableSessionIds,
+            ...(params.request.includeFolders ? { activeFolderIds: new Set(folders.map((folder) => folder.id)) } : {}),
+            ...(params.request.includeTags ? { activeTagIds: new Set(tags.map((tag) => tag.id)) } : {}),
         });
 
         return createSessionOrganizationSnapshot({

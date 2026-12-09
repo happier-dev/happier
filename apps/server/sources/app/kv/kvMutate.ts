@@ -20,6 +20,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { assertUserKvKeyStorageAdmission } from "./userKvKeyStorage";
 import { assertAccountJsonKvReadStoredContentMatchesAccount } from "./accountJsonKvStoredContentRead";
 import { publishTaskKvMutationChangesInTx, readTaskKvMutationAudienceInTx } from "@/app/todos/taskChanges";
@@ -66,12 +67,18 @@ export type UserKvMutationApplication = Readonly<{
 
 type UserKvStoreRow = Awaited<ReturnType<Tx["userKVStore"]["findUnique"]>>;
 
+export type UserKvMutationExpectedVersion = Readonly<{
+    key: string;
+    expectedVersion: number;
+}>;
+
 /** A late CAS refusal must escape inTx so an earlier batch write rolls back. */
 export class UserKvMutationConflictError extends Error {
     constructor(
         readonly accountId: string,
         readonly key: string,
         readonly candidateKeys?: readonly string[],
+        readonly expectedVersions?: readonly UserKvMutationExpectedVersion[],
     ) {
         super("UserKVStore mutation lost its expected revision");
         this.name = "UserKvMutationConflictError";
@@ -83,12 +90,46 @@ export async function readUserKvMutationConflict(error: unknown,
     validateCurrent?: (current: Readonly<{ key: string; value: Uint8Array | null; version: number }>) => Promise<void> | void,
 ): Promise<NonNullable<KVMutateResult["errors"]>[number] | null> {
     if (!(error instanceof UserKvMutationConflictError)) return null;
+    if (error.expectedVersions && error.expectedVersions.length > 0) {
+        const currentByKey = new Map<string, { key: string; version: number; value: Uint8Array | null }>();
+        for (const chunk of portableQueryChunks({
+            values: error.expectedVersions,
+            bindingsPerValue: 1,
+            fixedBindings: 102,
+        })) {
+            const rows = await db.userKVStore.findMany({
+                where: { accountId: error.accountId, key: { in: chunk.map(entry => entry.key) } },
+                select: { key: true, version: true, value: true },
+            });
+            for (const row of rows) currentByKey.set(row.key, row);
+        }
+        const mismatched = error.expectedVersions.find(
+            entry => (currentByKey.get(entry.key)?.version ?? -1) !== entry.expectedVersion,
+        );
+        const conflictKey = mismatched?.key ?? error.key;
+        const current = currentByKey.get(conflictKey) ?? null;
+        if (current) await validateCurrent?.({ key: conflictKey, version: current.version, value: current.value });
+        return {
+            key: conflictKey,
+            error: "version-mismatch",
+            version: current?.version ?? -1,
+            value: current?.value ? privacyKit.encodeBase64(current.value) : null,
+        };
+    }
     if (error.candidateKeys && error.candidateKeys.length > 1) {
-        const current = await db.userKVStore.findFirst({
-            where: { accountId: error.accountId, key: { in: [...error.candidateKeys] } },
-            orderBy: { key: "asc" },
-            select: { key: true, version: true, value: true },
-        });
+        let current: { key: string; version: number; value: Uint8Array | null } | null = null;
+        for (const chunk of portableQueryChunks({
+            values: error.candidateKeys,
+            bindingsPerValue: 1,
+            fixedBindings: 102,
+        })) {
+            const row = await db.userKVStore.findFirst({
+                where: { accountId: error.accountId, key: { in: [...chunk] } },
+                orderBy: { key: "asc" },
+                select: { key: true, version: true, value: true },
+            });
+            if (row && (!current || row.key < current.key)) current = row;
+        }
         const conflictKey = current?.key ?? error.key;
         if (current) await validateCurrent?.({ key: conflictKey, version: current.version, value: current.value });
         return { key: conflictKey, error: "version-mismatch", version: current?.version ?? -1,
@@ -227,6 +268,86 @@ export async function applyUserKvMutationsInTx(
                             key: item.key,
                             value: item.value,
                             version,
+                        };
+                    }
+                }
+                cursor = runEnd - 1;
+                continue;
+            }
+        }
+        if (mutation.version !== -1 && keyCounts.get(mutation.key) === 1 && typeof tx.$executeRaw === "function") {
+            let runEnd = cursor + 1;
+            while (
+                runEnd < writeOrder.length
+                && writeOrder[runEnd]!.mutation.version !== -1
+                && keyCounts.get(writeOrder[runEnd]!.mutation.key) === 1
+            ) {
+                runEnd++;
+            }
+            if (runEnd - cursor >= 2) {
+                // Batch contiguous runs of distinct existing-key CAS updates into portable
+                // set-wise UPDATEs (SQLite + PostgreSQL + MySQL) bounded to <= 900 binds/query.
+                const run = writeOrder.slice(cursor, runEnd);
+                const { sql, identifier } = storageSql();
+                const table = identifier("UserKVStore");
+                const accountIdCol = identifier("accountId");
+                const keyCol = identifier("key");
+                const valueCol = identifier("value");
+                const versionCol = identifier("version");
+                const updatedAtCol = identifier("updatedAt");
+                const now = new Date();
+                const uniformVersion = run.every(
+                    ({ mutation: item }) => item.version === run[0]!.mutation.version,
+                );
+                for (const chunk of portableQueryChunks({
+                    values: run,
+                    bindingsPerValue: uniformVersion ? 3 : 5,
+                    fixedBindings: uniformVersion ? 102 : 101,
+                })) {
+                    const valueCases = sql.join(
+                        chunk.map(({ mutation: item }) => {
+                            const decoded = item.value ? privacyKit.decodeBase64(item.value) : null;
+                            return decoded === null
+                                ? sql.sql`WHEN ${item.key} THEN NULL`
+                                : sql.sql`WHEN ${item.key} THEN ${decoded}`;
+                        }),
+                        " ",
+                    );
+                    const keyList = sql.join(chunk.map(({ mutation: item }) => sql.sql`${item.key}`));
+                    const versionPredicate = uniformVersion
+                        ? sql.sql`${versionCol} = ${chunk[0]!.mutation.version}`
+                        : sql.sql`${versionCol} = CASE ${keyCol} ${sql.join(
+                            chunk.map(({ mutation: item }) => sql.sql`WHEN ${item.key} THEN ${item.version}`),
+                            " ",
+                        )} ELSE -1 END`;
+                    const updated = await tx.$executeRaw(sql.sql`
+                        UPDATE ${table}
+                        SET ${valueCol} = CASE ${keyCol} ${valueCases} ELSE ${valueCol} END,
+                            ${versionCol} = ${versionCol} + 1,
+                            ${updatedAtCol} = ${now}
+                        WHERE ${accountIdCol} = ${ctx.uid}
+                            AND ${keyCol} IN (${keyList})
+                            AND ${versionPredicate}
+                    `);
+                    if (updated !== chunk.length) {
+                        throw new UserKvMutationConflictError(
+                            ctx.uid,
+                            chunk[0]!.mutation.key,
+                            chunk.map(({ mutation: item }) => item.key),
+                            chunk.map(({ mutation: item }) => ({
+                                key: item.key,
+                                expectedVersion: item.version,
+                            })),
+                        );
+                    }
+                    for (const { mutation: item, index: itemIndex } of chunk) {
+                        const nextVersion = item.version + 1;
+                        appliedVersionsByKey.set(item.key, nextVersion);
+                        results[itemIndex] = { key: item.key, version: nextVersion };
+                        changes[itemIndex] = {
+                            key: item.key,
+                            value: item.value,
+                            version: nextVersion,
                         };
                     }
                 }
