@@ -532,11 +532,15 @@ describe('native confirmation of a carried executor review', () => {
       const answer = confirmActionReview(input);
       try {
         await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
-        expect(screen.getTextContent()).toContain('Delete the receiving Account and its saved data.');
+        // Erasure copy is owned by the canonical presenter (548e0c7f6c2), not the receiver's carried summary.
+        const consequence = presentActionApproval({ actionId: input.actionId, actionArgs: input.actionArgs, preview: input.preview,
+          kind: 'confirmation' }).summary ?? '';
+        expect(consequence).not.toBe('');
+        expect(screen.getTextContent()).toContain(consequence.split('\n\n')[0]);
         expect(screen.findByTestId('actions.confirmation-review.typed-confirmation')).not.toBeNull();
         // The prompt follows the card's lead; the request's facts and Technical details close the card (R19-D6).
         const text = screen.getTextContent();
-        expect(text.indexOf('Type DELETE to continue.')).toBeLessThan(text.indexOf('Delete the receiving Account and its saved data.'));
+        expect(text.indexOf('Type DELETE to continue.')).toBeLessThan(text.indexOf(consequence.split('\n\n')[0]));
         await act(async () => {
           screen.changeTextByTestId('actions.confirmation-review.typed-confirmation', typed);
         });
