@@ -1,6 +1,6 @@
 import type { Prisma as PrismaNamespace, PrismaClient as PrismaClientInstance } from "@prisma/client";
 import type { SqlDriverAdapter, SqlDriverAdapterFactory } from "@prisma/driver-adapter-utils";
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { FramedPgliteSocketServer } from "./pgliteFramedSocketServer.mjs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -411,7 +411,8 @@ export async function initDbPglite(): Promise<void> {
         let pglite: PGlite | null = null;
         let server: FramedPgliteSocketServer | null = null;
         try {
-            pglite = new PGlite(dbDir);
+            const { PGlite: PGliteCtor } = await import("@electric-sql/pglite");
+            pglite = new PGliteCtor(dbDir);
             // `PGlite` initializes asynchronously. Ensure it's ready before starting the socket server.
             await pglite.waitReady;
             server = new FramedPgliteSocketServer({

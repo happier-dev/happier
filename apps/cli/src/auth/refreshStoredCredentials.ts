@@ -9,7 +9,7 @@ import {
   PredecessorMachineCredentialScopeV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
-import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { configuration } from '@/configuration';
 import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExists } from '@/daemon/identity/store';

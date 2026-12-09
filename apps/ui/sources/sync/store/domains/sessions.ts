@@ -548,6 +548,7 @@ type SessionsDomainDependencies = {
     machineDisplayById: Record<string, import('../../domains/machines/machineDisplayRenderable').MachineDisplayRenderable>;
     machineListByServerId?: Readonly<Record<string, readonly Machine[] | null | undefined>>;
     sessionMessages: Record<string, SessionMessages>;
+    sessionPending?: Record<string, unknown>;
     sessionMessageToolVersion: MessagesDomain['sessionMessageToolVersion'];
     sessionUserMessageHistory: SessionUserMessageHistory;
     sessionMessagesHistoryStartLoaded: Record<string, true>;
@@ -3343,6 +3344,11 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 [sessionId]: _deletedReviewDrafts,
                 ...remainingReviewDraftsWithoutCarrier
             } = state.reviewCommentsDraftsBySessionId;
+            let remainingSessionPending = state.sessionPending;
+            if (retireActiveCarrier && state.sessionPending && Object.prototype.hasOwnProperty.call(state.sessionPending, sessionId)) {
+                const { [sessionId]: _deletedPending, ...restPending } = state.sessionPending;
+                remainingSessionPending = restPending;
+            }
 
             const remainingSessionMessages = retireActiveCarrier
                 ? remainingSessionMessagesWithoutCarrier
@@ -3427,6 +3433,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     }
                     : {}),
                 sessionMessages: remainingSessionMessages,
+                ...(remainingSessionPending !== state.sessionPending ? { sessionPending: remainingSessionPending } : {}),
                 sessionUserMessageHistory: retireActiveCarrier
                     ? removeSessionUserMessageHistory(state.sessionUserMessageHistory, sessionId)
                     : state.sessionUserMessageHistory,

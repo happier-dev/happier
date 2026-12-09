@@ -93,8 +93,12 @@ function evictDiscovery(key: string): void {
  */
 function reclaimUnreachableDiscovery(instanceId: string, currentCredentialDigest: string, now: number): void {
     for (const [key, cached] of [...discoveryCache]) {
+        if (cached.expiresAtMs <= now) {
+            evictDiscovery(key);
+            continue;
+        }
         if (cached.instanceId !== instanceId) continue;
-        if (cached.credentialDigest === currentCredentialDigest && cached.expiresAtMs > now) continue;
+        if (cached.credentialDigest === currentCredentialDigest) continue;
         evictDiscovery(key);
     }
 }

@@ -194,14 +194,25 @@ export class TranscriptRecoveryCoordinator {
     this.backoffByKey.delete(key);
   }
 
+  private pruneAbandonedBackoffs(nowMs: number, keepKey: string): void {
+    const staleCutoffMs = nowMs - this.errorBackoffMaxMs;
+    for (const [entryKey, entry] of this.backoffByKey) {
+      if (entryKey !== keepKey && entry.retryAt <= staleCutoffMs) {
+        this.backoffByKey.delete(entryKey);
+      }
+    }
+  }
+
   private applyBackoff(key: string): void {
+    const nowMs = Date.now();
+    this.pruneAbandonedBackoffs(nowMs, key);
     const existing = this.backoffByKey.get(key);
     const attempt = (existing?.attempt ?? 0) + 1;
     const multiplier = 2 ** Math.max(0, attempt - 1);
     const delayMs = Math.min(this.errorBackoffMaxMs, this.errorBackoffBaseMs * multiplier);
     this.backoffByKey.set(key, {
       attempt,
-      retryAt: Date.now() + delayMs,
+      retryAt: nowMs + delayMs,
     });
   }
 }

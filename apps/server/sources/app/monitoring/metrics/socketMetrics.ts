@@ -86,7 +86,8 @@ function popRecentDisconnectHeap(): readonly [number, string] | undefined {
     return top;
 }
 
-function recordRecentDisconnect(reconnectKey: string, nowMs: number): void {
+function recordRecentDisconnect(reconnectKey: string, nowMs: number, reconnectWindowMs: number): void {
+    pruneExpiredRecentDisconnects(nowMs, reconnectWindowMs);
     recentDisconnectsByReconnectKey.set(reconnectKey, nowMs);
     pushRecentDisconnectHeap([nowMs, reconnectKey]);
 }
@@ -575,6 +576,7 @@ export function recordSocketDisconnect(params: Readonly<{
 export function untrackWebSocketConnection(params: Readonly<{
     socketId: string;
     reason?: string;
+    reconnectWindowMs?: number;
     nowMs?: number;
 }>): void {
     const tracked = activeConnectionsBySocketId.get(params.socketId);
@@ -588,7 +590,11 @@ export function untrackWebSocketConnection(params: Readonly<{
     decrementRefCount(activeUsers, tracked.userId);
     decrementRefCount(activeSessions, tracked.sessionId);
     decrementRefCount(activeMachines, tracked.machineId);
-    recordRecentDisconnect(tracked.reconnectKey, params.nowMs ?? Date.now());
+    recordRecentDisconnect(
+        tracked.reconnectKey,
+        params.nowMs ?? Date.now(),
+        params.reconnectWindowMs ?? resolveSocketReconnectWindowMs(),
+    );
 
     if (tracked.transport === "polling") {
         recordSocketTransportUpgradeOutcome({

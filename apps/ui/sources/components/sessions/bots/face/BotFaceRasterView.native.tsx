@@ -15,22 +15,27 @@ import type { BotFaceRasterImage } from './botFaceRaster';
 
 /** A raster face's device pixels as a Skia image (its original buffer, no copy on this side). */
 export function makeBotFaceSkImage(image: BotFaceRasterImage) {
-  return Skia.Image.MakeImage(
-    {
-      width: image.width,
-      height: image.height,
-      colorType: ColorType.RGBA_8888,
-      alphaType: AlphaType.Unpremul,
-    },
-    Skia.Data.fromBytes(
-      new Uint8Array(
-        image.data.buffer,
-        image.data.byteOffset,
-        image.data.byteLength,
-      ),
+  const data = Skia.Data.fromBytes(
+    new Uint8Array(
+      image.data.buffer,
+      image.data.byteOffset,
+      image.data.byteLength,
     ),
-    image.width * 4,
   );
+  try {
+    return Skia.Image.MakeImage(
+      {
+        width: image.width,
+        height: image.height,
+        colorType: ColorType.RGBA_8888,
+        alphaType: AlphaType.Unpremul,
+      },
+      data,
+      image.width * 4,
+    );
+  } finally {
+    data?.dispose?.();
+  }
 }
 
 /** How a raster face is sampled when painted at its logical size: pixel-snapped unless shaded below device pixels. */

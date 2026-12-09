@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { createJiti } from 'jiti';
+import type { createJiti } from 'jiti';
 
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 
@@ -22,10 +22,28 @@ export type PluginSourceDependencyResolution = Readonly<{
 type NativeFileUrlMode = 'generation-keyed' | 'canonical';
 
 const moduleLoadCache = new Map<string, Promise<PluginModuleNamespace>>();
-type TypeScriptGenerationLoaderState = Readonly<{
-    loader: ReturnType<typeof createJiti>;
-    moduleLoadCache: Map<string, Promise<PluginModuleNamespace>>;
+type JitiLoader = ReturnType<typeof createJiti>;
+type PluginSourceLoaderOptions = PluginSourceDependencyResolution & Readonly<{
+    forceTranspile?: boolean;
 }>;
+type TypeScriptGenerationLoaderState = {
+    readonly options: PluginSourceLoaderOptions;
+    loader: JitiLoader | null;
+    loaderPromise: Promise<JitiLoader> | null;
+    readonly moduleLoadCache: Map<string, Promise<PluginModuleNamespace>>;
+};
+let jitiFactoryPromise: Promise<typeof createJiti> | null = null;
+async function loadCreateJiti(): Promise<typeof createJiti> {
+    if (!jitiFactoryPromise) {
+        jitiFactoryPromise = import('jiti')
+            .then((mod) => mod.createJiti)
+            .catch((error) => {
+                jitiFactoryPromise = null;
+                throw error;
+            });
+    }
+    return await jitiFactoryPromise;
+}
 const typescriptGenerationLoaderStates = new WeakMap<
     object,
     TypeScriptGenerationLoaderState
@@ -61,10 +79,9 @@ export function isSupportedPluginAuthorSourceExtension(entryPath: string): boole
     );
 }
 
-function createPluginSourceLoader(options: PluginSourceDependencyResolution & Readonly<{
-    forceTranspile?: boolean;
-}> = {}): ReturnType<typeof createJiti> {
-    return createJiti(import.meta.url, {
+async function createPluginSourceLoader(options: PluginSourceLoaderOptions = {}): Promise<JitiLoader> {
+    const createJitiFn = await loadCreateJiti();
+    return createJitiFn(import.meta.url, {
         // Cached transforms remain source-validated; module identity still
         // belongs to the admitted graph. Only imports get Node CJS namespaces.
         fsCache: true,
@@ -107,7 +124,7 @@ export async function loadPluginAuthorSourceModule(
             `Plugin author source entry is not a regular file: '${resolvedEntryPath}'`,
         );
     }
-    const loader = createPluginSourceLoader({
+    const loader = await createPluginSourceLoader({
         ...options,
         // Mutable JS author entries need the same asynchronous transform as TS;
         // synchronous require cannot expose a native CJS import namespace.
@@ -210,20 +227,42 @@ function resolveTypeScriptGenerationLoaderState(
 ): TypeScriptGenerationLoaderState {
     const current = typescriptGenerationLoaderStates.get(generationScope);
     if (current) return current;
-    const created = Object.freeze({
-        loader: createPluginSourceLoader(),
+    const created: TypeScriptGenerationLoaderState = {
+        options: {},
+        loader: null,
+        loaderPromise: null,
         moduleLoadCache: new Map<string, Promise<PluginModuleNamespace>>(),
-    });
+    };
     typescriptGenerationLoaderStates.set(generationScope, created);
     return created;
 }
 
+async function ensureTypeScriptGenerationLoader(
+    state: TypeScriptGenerationLoaderState,
+): Promise<JitiLoader> {
+    if (state.loader) return state.loader;
+    if (!state.loaderPromise) {
+        state.loaderPromise = createPluginSourceLoader(state.options)
+            .then((loader) => {
+                state.loader = loader;
+                return loader;
+            })
+            .catch((error) => {
+                state.loaderPromise = null;
+                throw error;
+            });
+    }
+    return await state.loaderPromise;
+}
+
 export function createPluginTypeScriptGenerationScope(options: PluginSourceDependencyResolution = {}): object {
     const generationScope = Object.freeze({});
-    typescriptGenerationLoaderStates.set(generationScope, Object.freeze({
-        loader: createPluginSourceLoader(options),
+    typescriptGenerationLoaderStates.set(generationScope, {
+        options,
+        loader: null,
+        loaderPromise: null,
         moduleLoadCache: new Map<string, Promise<PluginModuleNamespace>>(),
-    }));
+    });
     return generationScope;
 }
 
@@ -238,18 +277,19 @@ export async function createPluginTypeScriptCandidateScope(options: PluginSource
     const canonicalRoot = await realpath(resolve(options.rootPath));
     const candidateScope = createPluginTypeScriptGenerationScope(options);
     const state = resolveTypeScriptGenerationLoaderState(candidateScope);
+    const loader = await ensureTypeScriptGenerationLoader(state);
     // Only the pinned Jiti patch declares this default-off instance option.
     // Unpatched installs retain their current evaluation behavior.
-    if ('forceTranspile' in state.loader.options) {
-        state.loader.options.forceTranspile = true;
+    if ('forceTranspile' in loader.options) {
+        loader.options.forceTranspile = true;
     }
-    for (const cachedPath of Object.keys(state.loader.cache)) {
+    for (const cachedPath of Object.keys(loader.cache)) {
         const absoluteCachedPath = resolve(cachedPath);
         if (
             absoluteCachedPath === canonicalRoot
             || isCanonicalAbsolutePathInsideRoot(canonicalRoot, absoluteCachedPath)
         ) {
-            delete state.loader.cache[cachedPath];
+            delete loader.cache[cachedPath];
         }
     }
     return candidateScope;
@@ -352,14 +392,15 @@ async function importFileBackedModule(params: Readonly<{
         const generationState = resolveTypeScriptGenerationLoaderState(
             generationScope,
         );
+        const loader = await ensureTypeScriptGenerationLoader(generationState);
         const graphModulePath = await realpath(params.resolvedEntryPath);
-        const cachedModule = generationState.loader.cache[
+        const cachedModule = loader.cache[
             graphModulePath
         ];
         if (cachedModule?.loaded) {
             return cachedModule.exports as PluginModuleNamespace;
         }
-        return await generationState.loader.import(graphModulePath) as PluginModuleNamespace;
+        return await loader.import(graphModulePath) as PluginModuleNamespace;
     }
 
     return await import(resolveNativePluginModuleUrl({

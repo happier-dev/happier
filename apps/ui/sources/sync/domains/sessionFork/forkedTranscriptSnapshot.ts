@@ -1,6 +1,7 @@
 import type { StorageState } from '@/sync/store/types';
 import type { Message } from "@happier-dev/session-core/messages";
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
+import { registerSessionTranscriptDerivedCacheClear } from '@/sync/runtime/sessionTranscriptDerivedCaches';
 import { LruMap } from '@/utils/cache/lruMap';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { SessionForkVisualOriginV1Schema, SessionForkVisualsV1Schema, type SessionForkVisualCopyV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
@@ -78,7 +79,7 @@ export type ForkedTranscriptSnapshot = Readonly<{
 type MinimalState = Pick<StorageState, 'sessions' | 'sessionMessages'>
   & Partial<Pick<StorageState, 'sessionMessagesHistoryStartLoaded' | 'sessionLocalStateScope'>>;
 
-type CacheEntry = Partial<Record<'live' | 'structure', Readonly<{
+type CacheEntry = Readonly<{ childSessionId: string }> & Partial<Record<'live' | 'structure', Readonly<{
   key: string;
   snapshot: ForkedTranscriptSnapshot;
   // Lifetime checks must not retain an evicted reducer's full raw/sidechain graph.
@@ -87,6 +88,22 @@ type CacheEntry = Partial<Record<'live' | 'structure', Readonly<{
 
 const cacheByChildSessionId = new LruMap<string, CacheEntry>({
   maxEntries: loadSyncTuning().transcriptForkedSnapshotCacheMaxSessions,
+});
+
+registerSessionTranscriptDerivedCacheClear((sessionId) => {
+  cacheByChildSessionId.delete(sessionId);
+  const dependentChildIds: string[] = [];
+  for (const entry of cacheByChildSessionId.values()) {
+    const referencesSession =
+      entry.live?.snapshot.segments.some((segment) => segment.sessionId === sessionId) === true
+      || entry.structure?.snapshot.segments.some((segment) => segment.sessionId === sessionId) === true;
+    if (referencesSession) {
+      dependentChildIds.push(entry.childSessionId);
+    }
+  }
+  for (const childId of dependentChildIds) {
+    cacheByChildSessionId.delete(childId);
+  }
 });
 
 function normalizeSeq(seq: unknown): number | null {
@@ -415,7 +432,7 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
     visualCopies,
   };
 
-  cacheByChildSessionId.set(childSessionId, { ...cacheByChildSessionId.get(childSessionId), [mode]: {
+  cacheByChildSessionId.set(childSessionId, { ...cacheByChildSessionId.get(childSessionId), childSessionId, [mode]: {
     key, snapshot, reducers: reducers.map(reducer => reducer ? new WeakSet([reducer]) : null),
   } });
   return snapshot;
