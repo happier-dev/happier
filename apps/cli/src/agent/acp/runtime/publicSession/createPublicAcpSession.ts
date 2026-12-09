@@ -2960,7 +2960,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           retryable: false,
         });
       }
-      if (fork.resumeSource) {
+      if (fork?.resumeSource) {
         await backend.resumeExtensionForkSource({ sessionId: request.source.providerSessionId, cwd: request.source.cwd });
         assertComposerCurrent(dependencies);
       }
