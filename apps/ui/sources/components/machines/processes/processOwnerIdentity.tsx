@@ -10,7 +10,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { useSession } from '@/sync/store/hooks';
+import { useSession, useSessionSelector } from '@/sync/store/hooks';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -187,6 +188,10 @@ export const ProcessOwnerMark = React.memo(function ProcessOwnerMark(
   );
 });
 
+function selectSessionPresentationAgentId(session: Session | null): string | null {
+  return session ? readSessionPresentationAgentId(session) : null;
+}
+
 function SessionOwnerMark(
   props: Readonly<{
     sessionId: string;
@@ -196,10 +201,11 @@ function SessionOwnerMark(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const session = useSession(props.sessionId, props.serverId);
-  const agentId = session
-    ? readSessionPresentationAgentId(session)
-    : null;
+  const agentId = useSessionSelector(
+    props.sessionId,
+    props.serverId ?? undefined,
+    selectSessionPresentationAgentId,
+  );
   if (!agentId)
     return (
       <Icon

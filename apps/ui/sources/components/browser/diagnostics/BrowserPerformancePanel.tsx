@@ -29,9 +29,21 @@ const METRICS: readonly Readonly<{ key: string; unit: Unit; thresholds?: readonl
     { key: 'navLoadEventEndMs', unit: 'ms' },
 ];
 
+let cachedScoreNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let cachedScoreNumberFormat: Intl.NumberFormat | null = null;
+
+function getScoreNumberFormat(): Intl.NumberFormat {
+    const Ctor = Intl.NumberFormat;
+    if (cachedScoreNumberFormatCtor !== Ctor || cachedScoreNumberFormat === null) {
+        cachedScoreNumberFormatCtor = Ctor;
+        cachedScoreNumberFormat = new Ctor(undefined, { maximumFractionDigits: 3 });
+    }
+    return cachedScoreNumberFormat;
+}
+
 function formatMetric(value: number, unit: Unit): string {
     if (unit === 'ms') return formatDurationMs(value);
-    if (unit === 'score') return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value);
+    if (unit === 'score') return getScoreNumberFormat().format(value);
     return formatNumber(value);
 }
 
@@ -54,7 +66,7 @@ function latestMetrics(events: readonly BrowserDiagnosticEventProjection[]): Rea
 
 export function BrowserPerformancePanel(props: BrowserDiagnosticsFamilyPanelProps): React.ReactElement {
     const values = React.useMemo(() => latestMetrics(props.events), [props.events]);
-    const present = METRICS.filter((metric) => values.has(metric.key));
+    const present = React.useMemo(() => METRICS.filter((metric) => values.has(metric.key)), [values]);
     return (
         <BrowserDiagnosticsFamilyPanelFrame
             {...props}

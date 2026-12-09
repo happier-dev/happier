@@ -13,8 +13,12 @@ import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServe
 import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { useShallow } from 'zustand/react/shallow';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { isSessionRouteHydrationAvailable, isSessionRouteHydrationMissing } from '@/sync/domains/session/sessionRouteHydrationState';
-import { useSession } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { machineReadSessionLogTail } from '@/sync/ops';
 import { t } from '@/text';
 import { useUnistyles } from 'react-native-unistyles';
@@ -25,6 +29,22 @@ import { useDestinationPageTitle } from '@/components/appShell/workspace/Destina
 
 
 const LOG_TAIL_MAX_BYTES = 200_000;
+const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
+
+function selectSessionLogFacts(session: Session | null): Readonly<{
+    sessionId: string | null;
+    metadataLogPath: string | null;
+}> {
+    if (!session) return { sessionId: null, metadataLogPath: null };
+    const ownerMetadata = readSessionOwnerMetadataView(session);
+    const raw = typeof ownerMetadata?.sessionLogPath === 'string'
+        ? ownerMetadata.sessionLogPath.trim()
+        : '';
+    return {
+        sessionId: session.id,
+        metadataLogPath: raw.length > 0 ? raw : null,
+    };
+}
 
 export function SessionLogScreen() {
     useDestinationPageTitle(t('sessionLog.title'));
@@ -39,15 +59,18 @@ export function SessionLogScreen() {
         routeScope.hydrationOptions,
     );
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
-    const session = useSession(sessionId, routeScope.hydrationOptions?.serverId);
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-
-    const metadataLogPath = React.useMemo(() => {
-        const raw = typeof ownerMetadata?.sessionLogPath === 'string'
-            ? ownerMetadata.sessionLogPath.trim()
-            : '';
-        return raw.length > 0 ? raw : null;
-    }, [ownerMetadata]);
+    const scopedServerId = routeScope.hydrationOptions?.serverId?.trim() || undefined;
+    const activeServerId = useActiveServerSnapshot(Boolean(scopedServerId)).serverId;
+    const sessionScope = React.useMemo(
+        () => ({ sessions: sessionId ? ([sessionId] as const) : EMPTY_SESSION_IDS }),
+        [sessionId],
+    );
+    const { sessionId: resolvedSessionId, metadataLogPath } = useStorage(
+        useShallow((state) => selectSessionLogFacts(
+            selectHomeQualifiedSession(state, sessionId, scopedServerId, activeServerId),
+        )),
+        sessionScope,
+    );
 
     const resolvedMachineId = useSessionMachineTarget(sessionId, routeScope.hydrationOptions?.serverId)?.machineId ?? null;
 
@@ -62,7 +85,7 @@ export function SessionLogScreen() {
         activeRequest.current?.abort();
         activeRequest.current = null;
         setLoading(false);
-        if (!session?.id) return;
+        if (!resolvedSessionId) return;
         if (!sessionHydrated) return;
         if (!metadataLogPath) return;
         if (!resolvedMachineId) {
@@ -95,10 +118,10 @@ export function SessionLogScreen() {
                 setLoading(false);
             }
         }
-    }, [metadataLogPath, resolvedMachineId, routeScope.hydrationOptions?.serverId, session?.id, sessionHydrated]);
+    }, [metadataLogPath, resolvedMachineId, resolvedSessionId, routeScope.hydrationOptions?.serverId, sessionHydrated]);
 
     React.useEffect(() => {
-        if (!session?.id) return;
+        if (!resolvedSessionId) return;
         if (!sessionHydrated) return;
         if (!metadataLogPath) return;
         void refreshTail();
@@ -107,7 +130,7 @@ export function SessionLogScreen() {
             activeRequest.current = null;
             setLoading(false);
         };
-    }, [metadataLogPath, refreshTail, session?.id, sessionHydrated]);
+    }, [metadataLogPath, refreshTail, resolvedSessionId, sessionHydrated]);
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
         return <SessionInvalidLinkFallback />;
@@ -124,7 +147,7 @@ export function SessionLogScreen() {
         );
     }
 
-    if (!session) {
+    if (!resolvedSessionId) {
         return (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
                 <Icon name="trash" size={48} color={theme.colors.text.secondary} />

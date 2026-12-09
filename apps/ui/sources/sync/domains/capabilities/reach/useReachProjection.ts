@@ -51,11 +51,17 @@ export function useReachProjects(serverId?: string | null) {
     const workspaceRefs = rows.workspaceRefs.filter(ref => areServerProfileIdentifiersEquivalent(ref.serverId, scope.serverId));
     const grouped = projectProjectListV1({ serverId: scope.serverId, workspaceRefs,
       organizations: rows.organizations, normalizeServerId: resolveServerProfileScopeIdForIdentifier });
+    const organizationByProjectKey = new Map<string, (typeof rows.organizations)[number]>();
+    for (const row of rows.organizations) {
+      if (!areServerProfileIdentifiersEquivalent(row.key.serverId, scope.serverId)) continue;
+      if (!organizationByProjectKey.has(row.key.projectKey)) {
+        organizationByProjectKey.set(row.key.projectKey, row);
+      }
+    }
     // Hidden Projects remain valid rule targets and must keep their names in existing rules.
     const projects = [...grouped.projectGroups, ...grouped.hiddenProjectGroups].map(group => {
       const ref = group.items[0]!;
-      const organization = rows.organizations.find(row => row.key.projectKey === group.projectKey.projectKey
-        && areServerProfileIdentifiersEquivalent(row.key.serverId, scope.serverId));
+      const organization = organizationByProjectKey.get(group.projectKey.projectKey);
       return { projectKey: group.projectKey.projectKey,
         name: organization?.value.label ?? resolveWorkspaceDisplayLabel({ scope: ref, workspaceRef: ref,
           fallbackPathLabel: resolveWorkspacePathBasenameV1(ref.rootPath) ?? ref.rootPath }),

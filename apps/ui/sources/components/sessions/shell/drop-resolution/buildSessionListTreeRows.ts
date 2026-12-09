@@ -92,22 +92,66 @@ function appendImplicitRootDropZones(params: Readonly<{
     rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>;
     containers: ReadonlyMap<string, SessionListTreeContainerMetadata>;
 }>): void {
-    const rowsById = new Map(params.rows.map((row) => [row.id, row]));
+    const rowsById = new Map<string, TreeRow>();
+    for (const row of params.rows) rowsById.set(row.id, row);
+
+    const directRowsByContainerId = new Map<string, Array<{ metadata: SessionListTreeRowMetadata; row: TreeRow }>>();
+    const childrenByParentRowId = new Map<string, string[]>();
+
+    for (const metadata of params.rowMetadataById.values()) {
+        if (metadata.parentRowId) {
+            let children = childrenByParentRowId.get(metadata.parentRowId);
+            if (!children) {
+                children = [];
+                childrenByParentRowId.set(metadata.parentRowId, children);
+            }
+            children.push(metadata.rowId);
+        }
+        const container = params.containers.get(metadata.containerId);
+        if (!container) continue;
+        const matchesKind = container.kind === 'workspace-order'
+            ? metadata.kind === 'workspace-root'
+            : metadata.kind !== 'workspace-root';
+        if (!matchesKind) continue;
+        const row = rowsById.get(metadata.rowId);
+        if (!row) continue;
+        let bucket = directRowsByContainerId.get(metadata.containerId);
+        if (!bucket) {
+            bucket = [];
+            directRowsByContainerId.set(metadata.containerId, bucket);
+        }
+        bucket.push({ metadata, row });
+    }
+
+    const subtreeBottomByRowId = new Map<string, number>();
+    const resolveSubtreeBottom = (rowId: string, visiting: Set<string>): number => {
+        const cached = subtreeBottomByRowId.get(rowId);
+        if (cached !== undefined) return cached;
+        const row = rowsById.get(rowId);
+        let bottom = row ? row.bounds.y + row.bounds.height : -Infinity;
+        if (visiting.has(rowId)) return bottom;
+        visiting.add(rowId);
+        const children = childrenByParentRowId.get(rowId);
+        if (children) {
+            for (const childId of children) {
+                const childBottom = resolveSubtreeBottom(childId, visiting);
+                if (childBottom > bottom) bottom = childBottom;
+            }
+        }
+        visiting.delete(rowId);
+        subtreeBottomByRowId.set(rowId, bottom);
+        return bottom;
+    };
+
+    const visiting = new Set<string>();
     for (const container of params.containers.values()) {
-        const directRows = Array.from(params.rowMetadataById.values())
-            .filter((metadata) => metadata.containerId === container.containerId
-                && (container.kind === 'workspace-order'
-                    ? metadata.kind === 'workspace-root'
-                    : metadata.kind !== 'workspace-root'))
-            .sort((left, right) => left.itemIndex - right.itemIndex)
-            .map((metadata) => ({
-                metadata,
-                row: rowsById.get(metadata.rowId) ?? null,
-            }))
-            .filter((entry): entry is { metadata: SessionListTreeRowMetadata; row: TreeRow } => Boolean(entry.row));
-        const first = directRows[0]?.row ?? null;
-        const last = directRows[directRows.length - 1]?.row ?? null;
-        if (!first || !last) continue;
+        const directRows = directRowsByContainerId.get(container.containerId);
+        if (!directRows || directRows.length === 0) continue;
+        if (directRows.length > 1) {
+            directRows.sort((left, right) => left.metadata.itemIndex - right.metadata.itemIndex);
+        }
+        const first = directRows[0].row;
+        const last = directRows[directRows.length - 1].row;
 
         params.dropZones.push({
             containerId: container.containerId,
@@ -130,14 +174,9 @@ function appendImplicitRootDropZones(params: Readonly<{
         for (let index = 0; index < directRows.length - 1; index += 1) {
             const current = directRows[index];
             const next = directRows[index + 1];
-            const subtreeRows = collectVisibleSubtreeRows({
-                sourceRowId: current.metadata.rowId,
-                rowsById,
-                rowMetadataById: params.rowMetadataById,
-            });
             const subtreeBottom = Math.max(
                 current.row.bounds.y + current.row.bounds.height,
-                ...subtreeRows.map((row) => row.bounds.y + row.bounds.height),
+                resolveSubtreeBottom(current.metadata.rowId, visiting),
             );
             const gapHeight = next.row.bounds.y - subtreeBottom;
             if (gapHeight <= 0) continue;
@@ -157,27 +196,6 @@ function appendImplicitRootDropZones(params: Readonly<{
             });
         }
     }
-}
-
-function collectVisibleSubtreeRows(params: Readonly<{
-    sourceRowId: string;
-    rowsById: ReadonlyMap<string, TreeRow>;
-    rowMetadataById: ReadonlyMap<string, SessionListTreeRowMetadata>;
-}>): TreeRow[] {
-    const descendants = new Set<string>([params.sourceRowId]);
-    let changed = true;
-    while (changed) {
-        changed = false;
-        for (const metadata of params.rowMetadataById.values()) {
-            if (!metadata.parentRowId || descendants.has(metadata.rowId)) continue;
-            if (!descendants.has(metadata.parentRowId)) continue;
-            descendants.add(metadata.rowId);
-            changed = true;
-        }
-    }
-    return Array.from(descendants)
-        .map((rowId) => params.rowsById.get(rowId))
-        .filter((row): row is TreeRow => Boolean(row));
 }
 
 export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams): SessionListTreeModel {

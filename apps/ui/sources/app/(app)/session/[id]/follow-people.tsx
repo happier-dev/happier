@@ -12,9 +12,14 @@ import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionI
 import { buildScopedSessionRouteHref, readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useSession } from '@/sync/store/hooks';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+
+function selectSessionOwnerMachineId(session: Session | null): string | null {
+    return session ? (readSessionOwnerMetadataView(session)?.machineId ?? null) : null;
+}
 
 function readDirection(value: string | string[] | undefined): SessionPeopleFollowDirection | null {
     const direction = Array.isArray(value) ? value[0] : value;
@@ -33,7 +38,7 @@ export function SessionFollowPeopleScreen() {
     const direction = readDirection(params.direction);
     const target = React.useMemo(() => ({ serverId: serverId ?? '', sessionId: sessionId ?? '' }), [serverId, sessionId]);
     const people = useSessionPeopleFollow(target);
-    const session = useSession(sessionId ?? '', serverId);
+    const machineId = useSessionSelector(sessionId ?? '', serverId ?? undefined, selectSessionOwnerMachineId);
     const back = React.useCallback(() => {
         if (!sessionId || !serverId) return;
         safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) as Href });
@@ -45,7 +50,7 @@ export function SessionFollowPeopleScreen() {
     return <>
         {header}
         <SessionPeopleFollowSheet target={target} direction={direction} people={people}
-            machineId={session ? (readSessionOwnerMetadataView(session)?.machineId ?? null) : null}
+            machineId={machineId}
             host={{ kind: 'page', onClose: back }} />
     </>;
 }

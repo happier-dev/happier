@@ -9,6 +9,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
@@ -82,15 +83,38 @@ export function BrowserPluginSurfacePlacements(props: BrowserPluginSurfacePlacem
     return <BrowserPanelPlacements {...props} placements={browserPanelPlacements} />;
 }
 
+const EMPTY_OPEN_PLACEMENTS: ReturnType<typeof selectRenderablePluginSurfacePlacementsForBinding> = Object.freeze([]);
+
 function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Readonly<{
     placements: ReturnType<typeof selectRenderablePluginSurfacePlacementsForBinding>;
 }>): React.ReactElement | null {
     const channel = props.channel ?? 'internal';
-    const pane = useAppPaneScope(`browser-panels:${props.browserSessionId}`);
-    const openPlacements = props.placements.filter((placement) => {
-        const state = pane.scopeState?.right.tabState[placement.id];
-        return typeof state === 'object' && state !== null && 'isOpen' in state && state.isOpen === true;
-    });
+    const selectOpenPlacementKey = React.useCallback((scope: PaneScopeState | null): string => {
+        const tabState = scope?.right.tabState;
+        if (!tabState) return '';
+        let key = '';
+        for (const placement of props.placements) {
+            const state = tabState[placement.id];
+            if (typeof state === 'object' && state !== null && 'isOpen' in state && state.isOpen === true) {
+                key = key ? `${key}\0${placement.id}` : placement.id;
+            }
+        }
+        return key;
+    }, [props.placements]);
+    const pane = useAppPaneScope(`browser-panels:${props.browserSessionId}`, selectOpenPlacementKey);
+    const openPlacements = React.useMemo(() => {
+        if (!pane.scopeState) return EMPTY_OPEN_PLACEMENTS;
+        const openIds = new Set(pane.scopeState.split('\0'));
+        return props.placements.filter((placement) => openIds.has(placement.id));
+    }, [pane.scopeState, props.placements]);
+    const policyContext = React.useMemo(
+        () => createPluginUiPolicyEvaluationContext({
+            platform: props.platform,
+            channel,
+            ...(props.isFeatureEnabled ? { isFeatureEnabled: props.isFeatureEnabled } : {}),
+        }),
+        [channel, props.isFeatureEnabled, props.platform],
+    );
 
     // §3.1: the panel supplies facts only. The host-ActionSpec front door, the
     // contributed-action branch, the resource snapshot authority, the surface
@@ -125,11 +149,7 @@ function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Rea
                         platform={props.platform}
                         channel={channel}
                         nowMs={props.nowMs}
-                        policyContext={createPluginUiPolicyEvaluationContext({
-                            platform: props.platform,
-                            channel,
-                            ...(props.isFeatureEnabled ? { isFeatureEnabled: props.isFeatureEnabled } : {}),
-                        })}
+                        policyContext={policyContext}
                         binding={binding}
                     />
                 </View>

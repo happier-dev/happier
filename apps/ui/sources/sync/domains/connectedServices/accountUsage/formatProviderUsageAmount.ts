@@ -4,11 +4,23 @@ import { t } from '@/text';
 
 import type { ConnectedServiceQuotaReportedAmount, ProviderUsageAmount, ProviderUsageMeterPresentation } from './presentProviderConnectionUsage';
 
+let cachedDefaultNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let cachedDefaultNumberFormat: Intl.NumberFormat | null = null;
+
+function getDefaultNumberFormat(): Intl.NumberFormat {
+    const Ctor = Intl.NumberFormat;
+    if (cachedDefaultNumberFormatCtor !== Ctor || cachedDefaultNumberFormat === null) {
+        cachedDefaultNumberFormatCtor = Ctor;
+        cachedDefaultNumberFormat = new Ctor();
+    }
+    return cachedDefaultNumberFormat;
+}
+
 function formatMoney(value: number, unit: ProviderUsageMeterPresentation['unit'], currency?: string): string {
     const magnitude = Math.abs(value);
     const text = currency || unit === 'usd'
         ? formatUsageCost(magnitude, currency ?? 'USD')
-        : new Intl.NumberFormat().format(magnitude);
+        : getDefaultNumberFormat().format(magnitude);
     return value < 0 ? `−${text}` : text;
 }
 

@@ -277,6 +277,20 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
         disabled: home.disabled === true || input.fixedHomeServerIds?.has(home.serverId) === true,
     }));
     const visibleAudiences = input.audiences.filter((audience) => homeSet.has(audience.serverId));
+    let groupsByTeamKey: Map<string, SessionListFilterAudienceOption[]> | null = null;
+    if (input.audiencePresentation === 'team_drilldown') {
+        groupsByTeamKey = new Map<string, SessionListFilterAudienceOption[]>();
+        for (const candidate of visibleAudiences) {
+            if (candidate.kind !== 'group') continue;
+            const teamKey = `${candidate.serverId}\0${candidate.teamId}`;
+            let bucket = groupsByTeamKey.get(teamKey);
+            if (!bucket) {
+                bucket = [];
+                groupsByTeamKey.set(teamKey, bucket);
+            }
+            bucket.push(candidate);
+        }
+    }
     const audienceOptions: SelectionListOption[] = input.audiencePresentation !== 'team_drilldown'
         ? visibleAudiences.map((audience) => audienceSelectionOption(audience, input.fixedAudienceKeys))
         : visibleAudiences.flatMap((audience) => {
@@ -284,11 +298,7 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
             if (audience.kind === 'outside_teams') {
                 return [audienceSelectionOption(audience, input.fixedAudienceKeys)];
             }
-            const groups = visibleAudiences.filter((candidate) => (
-                candidate.kind === 'group'
-                && candidate.serverId === audience.serverId
-                && candidate.teamId === audience.teamId
-            ));
+            const groups = groupsByTeamKey?.get(`${audience.serverId}\0${audience.teamId}`) ?? [];
             return [{
                 id: audienceTeamStepId(audience),
                 label: audience.label,

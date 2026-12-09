@@ -10,9 +10,14 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { buildScopedSessionRouteHref, readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useSession } from '@/sync/store/hooks';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+
+function selectSessionOwnerMachineId(session: Session | null): string | null {
+    return session ? (readSessionOwnerMetadataView(session)?.machineId ?? null) : null;
+}
 
 /**
  * A Session source's Follow panel as a page, where a phone pushes it from the People pane (lab P2-Sp). It is the same
@@ -26,7 +31,7 @@ export function SessionFollowSourceScreen() {
     // A Session source's id, or another source kind's qualified key (`followSourceKey`).
     const sourceKey = normalizeSessionId(params.source);
     const enabled = useFeatureEnabled('sessions.following', { scopeKind: 'spawn', serverId: serverId ?? '' });
-    const session = useSession(sessionId ?? '', serverId);
+    const destinationMachineId = useSessionSelector(sessionId ?? '', serverId ?? undefined, selectSessionOwnerMachineId);
     const back = React.useCallback(() => {
         if (!sessionId || !serverId) return;
         safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) as Href });
@@ -39,7 +44,7 @@ export function SessionFollowSourceScreen() {
         <SessionFollowSourcesEditor
             destination={{ id: sessionId }}
             serverId={serverId}
-            destinationMachineId={session ? (readSessionOwnerMetadataView(session)?.machineId ?? null) : null}
+            destinationMachineId={destinationMachineId}
             page={{
                 sourceKey,
                 onClose: back,

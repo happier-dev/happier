@@ -18,6 +18,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useProfile, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { profileDefaults, type Profile } from '@/sync/domains/profiles/profile';
 import { t } from '@/text';
 
 import {
@@ -35,12 +36,18 @@ import { useBugReportComposerModel } from './hooks/useBugReportComposerModel';
 import { Icon } from '@/components/ui/icons/Icon';
 
 const submitRowStyle: ViewStyle = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 12 };
+const BUG_REPORT_PROFILE_KEYS = ['linkedProviders'] as const;
+const selectBugReportLinkedProviders = (profile: Profile) => profile.linkedProviders;
 
 export const BugReportComposerView = React.memo(function BugReportComposerView(props: Readonly<{ initialSessionTarget?: BugReportSessionTarget | null }>) {
   const safeArea = useSafeAreaInsets();
   const { theme } = useUnistyles();
   const machines = useActiveMachineFacts();
-  const profile = useProfile();
+  const linkedProviders = useProfile(selectBugReportLinkedProviders, BUG_REPORT_PROFILE_KEYS);
+  const profile = React.useMemo<Profile>(
+    () => ({ ...profileDefaults, linkedProviders }),
+    [linkedProviders],
+  );
   const activeServer = useActiveServerSnapshot();
   const [sessionTarget, setSessionTarget] = React.useState(props.initialSessionTarget ?? null);
   const isSessionVisible = useSessionRecordingVisibility(sessionTarget !== null);

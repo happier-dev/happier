@@ -83,6 +83,56 @@ export const getLanguageDisplayName = (language: Language) => {
     return parts.join(' - ');
 };
 
+type DisplayNamesPair = Readonly<{
+    languageNames: Intl.DisplayNames;
+    regionNames: Intl.DisplayNames;
+}>;
+
+const DISPLAY_NAMES_CACHE_LIMIT = 32;
+let cachedDisplayNamesCtor: typeof Intl.DisplayNames | undefined;
+const displayNamesCache = new Map<string, DisplayNamesPair>();
+
+const LANGUAGE_BY_CODE = new Map<string | null, Language>();
+const LANGUAGE_BY_BASE_CODE = new Map<string, Language>();
+for (const language of LANGUAGES) {
+    if (!LANGUAGE_BY_CODE.has(language.code)) {
+        LANGUAGE_BY_CODE.set(language.code, language);
+    }
+    if (typeof language.code === 'string') {
+        const base = language.code.split('-')[0];
+        if (base && !LANGUAGE_BY_BASE_CODE.has(base)) {
+            LANGUAGE_BY_BASE_CODE.set(base, language);
+        }
+    }
+}
+
+function getDisplayNamesForLocale(displayLocale: string): DisplayNamesPair | null {
+    const Ctor = Intl.DisplayNames;
+    if (typeof Ctor !== 'function') {
+        if (cachedDisplayNamesCtor !== undefined) {
+            displayNamesCache.clear();
+            cachedDisplayNamesCtor = undefined;
+        }
+        return null;
+    }
+    if (cachedDisplayNamesCtor !== Ctor) {
+        displayNamesCache.clear();
+        cachedDisplayNamesCtor = Ctor;
+    }
+    const cached = displayNamesCache.get(displayLocale);
+    if (cached) return cached;
+    const pair: DisplayNamesPair = {
+        languageNames: new Ctor([displayLocale], { type: 'language' }),
+        regionNames: new Ctor([displayLocale], { type: 'region' }),
+    };
+    if (displayNamesCache.size >= DISPLAY_NAMES_CACHE_LIMIT) {
+        const oldest = displayNamesCache.keys().next().value;
+        if (oldest !== undefined) displayNamesCache.delete(oldest);
+    }
+    displayNamesCache.set(displayLocale, pair);
+    return pair;
+}
+
 /**
  * Present an arbitrary validated BCP-47 language hint using the active UI
  * locale, while retaining the canonical language list as the fallback/native
@@ -93,17 +143,20 @@ export function getLanguageDisplayNameForCode(code: string, displayLocale = 'en'
     const normalized = code.trim();
     if (!normalized) return code;
     const [languageCode, regionCode] = normalized.split('-');
-    const canonical = LANGUAGES.find((language) => language.code === normalized)
-        ?? LANGUAGES.find((language) => typeof language.code === 'string' && language.code.split('-')[0] === languageCode);
+    const canonical = LANGUAGE_BY_CODE.get(normalized) ?? LANGUAGE_BY_BASE_CODE.get(languageCode);
     try {
-        const languageNames = new Intl.DisplayNames([displayLocale], { type: 'language' });
-        const regionNames = new Intl.DisplayNames([displayLocale], { type: 'region' });
-        const localizedLanguage = languageNames.of(languageCode) ?? canonical?.name ?? languageCode;
+        const displayNames = getDisplayNamesForLocale(displayLocale);
+        if (!displayNames) {
+            if (!canonical) return normalized;
+            if (!regionCode || canonical.code === normalized) return getLanguageDisplayName(canonical);
+            return `${canonical.name}${canonical.name === canonical.nativeName ? '' : ` (${canonical.nativeName})`} - ${regionCode}`;
+        }
+        const localizedLanguage = displayNames.languageNames.of(languageCode) ?? canonical?.name ?? languageCode;
         const nativeSuffix = canonical?.nativeName
             && canonical.nativeName.toLocaleLowerCase(displayLocale) !== localizedLanguage.toLocaleLowerCase(displayLocale)
             ? ` (${canonical.nativeName})`
             : '';
-        const localizedRegion = regionCode ? regionNames.of(regionCode) : null;
+        const localizedRegion = regionCode ? displayNames.regionNames.of(regionCode) : null;
         return `${localizedLanguage}${nativeSuffix}${localizedRegion ? ` - ${localizedRegion}` : ''}`;
     } catch {
         if (!canonical) return normalized;
@@ -116,7 +169,7 @@ export function getLanguageDisplayNameForCode(code: string, displayLocale = 'en'
  * Find a language by its code (including null for autodetect)
  */
 export const findLanguageByCode = (code: string | null): Language | undefined => {
-    return LANGUAGES.find(lang => lang.code === code);
+    return LANGUAGE_BY_CODE.get(code);
 };
 
 /**
