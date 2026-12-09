@@ -70,6 +70,18 @@ it('classifies a Session open as a drive of its Machine for both envelope versio
   expect(readExternalActionMachineReachTargetV1('session.list', v1({}, session))).toBeNull();
 });
 
+it('projects the native fork source Session without an envelope target or Session default', () => {
+  const actionId = 'session.fork';
+  const spec = getActionSpec(actionId);
+  const target = { kind: 'session' as const, sessionId: 'fork-source' };
+  const input = spec.inputSchema.parse({ sessionId: target.sessionId, strategy: 'native', forkPoint: { type: 'latest' } });
+
+  expect(spec.machineRuntimeDemandForInput?.(input, { serverId: 'home' })).toEqual({ target, serverId: 'home' });
+  expect(readExternalActionMachineReachTargetV1(actionId, { v: 1, requestId: 'fork', input },
+    { kind: 'machine', machineId: 'receiving' })).toEqual(target);
+  expect(projectExternalActionMachineRuntimeDemandV1(actionId, input, undefined)).toBe('required');
+});
+
 it('demands the explicit Sync controller for flush while passive relationship reads stay asleep', () => {
   expect(getActionSpec('workspace.sync.relationship.flush').machineRuntimeDemandForInput?.(
     { controllerMachineId: 'sync-controller', relationshipId: 'link' }, context))

@@ -322,7 +322,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.fork', executionPlacement: 'session', originalExecution: { machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     // Forking drives the parent Session's Machine.
-    machineRuntimeDemandForInput: (input, context) => resolveSessionDriveMachineRuntimeDemandV1({ sessionId: readRecord(input).parentSessionId }, context),
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     operation: {
       version: 1,
       visibility: 'activity',
