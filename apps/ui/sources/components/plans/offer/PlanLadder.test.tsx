@@ -87,6 +87,35 @@ describe('PlanLadder', () => {
     expect(screen.findHostByTestId('plan-ladder-compare-files')).not.toBeNull();
   });
 
+  it('keys every plan with the short lowercase facts and says who each Cloud plan is for (plans-system r2)', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const screen = await renderScreen(
+      <PlanLadder
+        columns={[
+          ...ladder(null),
+          ...buildPlanLadder({ baseLimits: null, plans: [plan('studio', 'Studio', 4900, {})], currentPlanId: null }),
+        ]}
+        team={null}
+        compact={false}
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={null}
+        onSetUpTeam={null}
+      />,
+    );
+    // The long comparison titles squeezed a desktop column until its value vanished; the print keeps the short keys.
+    const text = screen.getTextContent();
+    expect(text).toMatch(/history[\s\S]*files[\s\S]*pins/);
+    expect(text).not.toContain('Sessions');
+    expect(text).not.toContain('Files and artifacts');
+    for (const id of ['free', 'lite', 'plus', 'pro']) {
+      expect(screen.findHostByTestId(`plan-ladder-audience-${id}`)).not.toBeNull();
+    }
+    // A plan this app has no line for (a server's own plan) draws none rather than a guess.
+    expect(screen.findHostByTestId('plan-ladder-audience-studio')).toBeNull();
+  });
+
   it('gives the next plan up the primary, marks the current plan, and sends lower plans to billing', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const choose = vi.fn();

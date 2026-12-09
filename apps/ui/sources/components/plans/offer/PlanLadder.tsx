@@ -15,6 +15,7 @@ import { t } from '@/text';
 
 import {
   nextPlanUp,
+  planAudienceLine,
   planShortName,
   planCompareRows,
   planPrintFacts,
@@ -164,6 +165,7 @@ export const PlanLadder = React.memo(function PlanLadder(
                 price={column.price}
                 unit={t('planSurface.perMonthShort')}
               />
+              <PlanAudience id={column.id} side={!props.compact} />
             </View>
             <HappierMetadata
               presentation="leaders"
@@ -276,6 +278,23 @@ function PlanName(props: Readonly<{ name: string }>) {
   );
 }
 
+/**
+ * Who the plan is for, under its price (plans-system r2 `.who`). Side by side every head reserves two lines, so the
+ * facts below start on one line across the plans; stacked, it takes only what it needs.
+ */
+function PlanAudience(props: Readonly<{ id: string; side: boolean }>) {
+  const line = planAudienceLine(props);
+  if (!line) return null;
+  return (
+    <Text
+      testID={`plan-ladder-audience-${props.id}`}
+      style={[styles.cellLine, styles.audience, props.side ? styles.audienceSide : null]}
+    >
+      {line}
+    </Text>
+  );
+}
+
 /** A plan's or a seat's price line; none where this app may not show it (native apps name plans without web prices). */
 function Price(props: Readonly<{ price: PlanPriceV1 | null; unit: string }>) {
   const shown = shownPlanPrice(props.price);
@@ -376,6 +395,12 @@ const styles = StyleSheet.create((theme) => ({
   cellLine: {
     ...Typography.variant('body'),
     color: theme.colors.text.secondary,
+  },
+  audience: {
+    marginTop: theme.space.s2,
+  },
+  audienceSide: {
+    minHeight: 2 * (Typography.variant('body').lineHeight ?? 0),
   },
   // The action sits at the foot of every plan, so the actions line up across the row.
   actionSlot: {

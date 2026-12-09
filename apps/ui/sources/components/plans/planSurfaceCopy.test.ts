@@ -92,6 +92,16 @@ describe('plan facts', () => {
         expect(values('pro')).toEqual(['1 year', '500 MB', '50', '3', '60 min/mo']);
     });
 
+    it('says who every Happier Cloud plan is for, so a new catalog plan cannot ship without its line', async () => {
+        const { HAPPIER_CLOUD_PLANS_CONFIG_V1: config, HAPPIER_CLOUD_FREE_LIMITS_V1 } = await import('@happier-dev/protocol/plans/happierCloudPlansCatalog');
+        const { planAudienceLine } = await import('./planSurfaceCopy');
+        const ladder = buildPlanLadder({ baseLimits: HAPPIER_CLOUD_FREE_LIMITS_V1, plans: config.plans, currentPlanId: null });
+        const lines = ladder.map(planAudienceLine);
+        expect(lines.every((line) => typeof line === 'string' && line.length > 0)).toBe(true);
+        expect(new Set(lines).size).toBe(lines.length);
+        expect(planAudienceLine(buildPlanLadder({ baseLimits: null, plans: [plan('studio', 4900, 10)], currentPlanId: null })[0]!)).toBeNull();
+    });
+
     it('leaves out a fact no plan on this server carries, and compares every limit the server sends', async () => {
         const { planCompareRows, planPrintFacts } = await import('./planSurfaceCopy');
         const bare = buildPlanLadder({ baseLimits: limits({ sessionRetentionDays: 60, pinnedSessions: 50 }), plans: [plan('plus', 699, 500)], currentPlanId: null });

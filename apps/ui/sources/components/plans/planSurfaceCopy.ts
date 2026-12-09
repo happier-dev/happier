@@ -129,11 +129,11 @@ function formatCapacity(value: number | null | undefined, locale?: string): stri
 /** Built per call, so a language change reaches the keys and titles. One list for the ladder, "What changes" and the Home's Plans page. */
 export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     return {
-    history: { id: 'history', limit: 'sessionRetentionDays', key: t('planSurface.ladderSessions'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
+    history: { id: 'history', limit: 'sessionRetentionDays', key: t('planSurface.factHistory'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
     subagents: { id: 'subagents', limit: 'subagentRetentionDays', key: t('planSurface.factSubagents'), title: t('planSurface.ladderSubagents'), value: (limits) => formatRetentionPeriod(limits.subagentRetentionDays) },
     toolOutputs: { id: 'toolOutputs', limit: 'toolOutputRetentionDays', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
     pins: { id: 'pins', limit: 'pinnedSessions', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
-    files: { id: 'files', limit: 'artifactStorageBytes', key: t('planSurface.ladderFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
+    files: { id: 'files', limit: 'artifactStorageBytes', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
     machines: { id: 'machines', limit: 'registeredPersistentMachinesMax', key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
     agents: { id: 'agents', limit: 'concurrentInteractiveRuns', key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
     alwaysOnEvents: { id: 'alwaysOnEvents', limit: 'hostedIngressEventsPerMonth', key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
@@ -157,6 +157,21 @@ export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     searchConsole: { id: 'searchConsole', limit: 'growthGscSyncsPerMonth', key: t('planSurface.factSearchConsole'), title: t('planSurface.quota.searchConsole'), value: (limits) => formatMonthlyAllowance(limits.growthGscSyncsPerMonth) },
     social: { id: 'social', limit: 'growthSocialJobsPerMonth', key: t('planSurface.factSocial'), title: t('planSurface.quota.social'), value: (limits) => formatMonthlyAllowance(limits.growthSocialJobsPerMonth) },
     };
+}
+
+/**
+ * Who a Happier Cloud plan is for, the line under its price (plans-system r2), so a ladder whose base tier reads
+ * "No limit" never looks like paying for less. Keyed by the Cloud catalog's plan ids (`happierCloudPlansCatalog.ts`;
+ * a test fails when the catalog gains a plan without a line); a server's own plan has none rather than a guess.
+ */
+export function planAudienceLine(column: Pick<PlanLadderColumn, 'id'>): string | null {
+    switch (column.id) {
+        case FREE_COLUMN_ID: return t('planSurface.audienceFree');
+        case 'lite': return t('planSurface.audienceLite');
+        case 'plus': return t('planSurface.audiencePlus');
+        case 'pro': return t('planSurface.audiencePro');
+        default: return null;
+    }
 }
 
 /** Whether any column carries the fact: a server that runs none of it for anyone has no row for it. */
