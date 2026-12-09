@@ -1186,15 +1186,21 @@ export function startHostedPresetWorker(options: Readonly<{
         clearTimeout(deadline);
         deadline = undefined;
         if (needsRecovery) {
+            const delay = Math.max(0, Math.min(
+                needsRemoteWakeFallback || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
+                lifecycleNextAt === undefined ? Number.POSITIVE_INFINITY : lifecycleNextAt - Date.now(),
+            ));
+            const maxTimerDelayMs = 2_147_483_647;
             deadline = setTimeout(() => {
                 deadline = undefined;
+                if (delay > maxTimerDelayMs) {
+                    scheduleRecovery();
+                    return;
+                }
                 retryPending = false;
                 fullLifecyclePending = true;
                 wake();
-            }, Math.max(0, Math.min(
-                needsRemoteWakeFallback || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
-                lifecycleNextAt === undefined ? Number.POSITIVE_INFINITY : lifecycleNextAt - Date.now(),
-            )));
+            }, Math.min(delay, maxTimerDelayMs));
             deadline.unref();
         }
     }

@@ -13,6 +13,7 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 
 const homeId = `srv_${'d'.repeat(32)}`;
+const retentionMs = 30 * 24 * 60 * 60 * 1_000;
 
 describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () => {
     it('performs 0 post-start idle DB reads, wakes immediately on local enqueue, and fires scheduled lifecycle recovery at its deadline', async () => {
@@ -37,7 +38,7 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
                     id: presetId,
                     owner: { kind: 'account', accountId: account.id },
                     contentEncryptionMode: 'plain',
-                    retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                    retention: { kind: 'unused', afterMs: retentionMs, effect: 'delete' },
                     wakeOnAcceptedMessage: true,
                     content: {
                         t: 'plain',
@@ -144,7 +145,7 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
 
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
 
-            // 3. Report machine idle with 60s retention expiry; verify no polling before the deadline, then scheduled fire at 60s.
+            // 3. Report a deadline beyond the native timer range without introducing idle sweeps.
             await db.machine.update({
                 where: { id: enrolled.id },
                 data: {
@@ -158,13 +159,16 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
             await worker.settled();
             dbReads.length = 0;
 
-            // Halfway to the 60s retention deadline (6x fallbackPollMs): still 0 idle DB reads.
-            await vi.advanceTimersByTimeAsync(30_000);
+            await vi.advanceTimersByTimeAsync(2);
             await worker.settled();
             expect(dbReads).toEqual([]);
 
-            // At the 60s scheduled recovery boundary: lifecycle sweep fires.
-            await vi.advanceTimersByTimeAsync(30_000);
+            await vi.advanceTimersByTimeAsync(retentionMs - 3);
+            await worker.settled();
+            expect(dbReads).toEqual([]);
+
+            // At the persisted deadline, the lifecycle sweep fires.
+            await vi.advanceTimersByTimeAsync(1);
             await worker.settled();
             expect(dbReads.filter(entry => entry === 'ManagedMachine.findMany').length).toBeGreaterThanOrEqual(1);
         } finally {
