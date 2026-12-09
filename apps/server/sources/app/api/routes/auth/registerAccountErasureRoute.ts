@@ -1,7 +1,7 @@
 import { homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema, AccountErasureRequestV1Schema, AccountErasureResponseV1Schema } from '@happier-dev/protocol/auth/accountErasure';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
-import { accountErasureFailureResponse, deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
+import { accountErasureFailureResponse, deleteAccountForErasure, readManualAccountManagedResourceDependenciesInTx } from "@/app/plugins/data/accountDataErase";
 import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import { readAccountErasurePreviewInTx } from "@/app/deployments/deploymentAccountPurge";
 import { inTx } from "@/storage/inTx";
@@ -23,13 +23,14 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
     };
     app.get(
         ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
-        { preHandler: app.authenticate, schema: { response: { 200: AccountErasurePreviewResponseV1Schema } } },
+        { preHandler: [app.authenticate, requirePresentUser], schema: { response: { 200: AccountErasurePreviewResponseV1Schema } } },
         async (request, reply) => {
-            const [storeCancellations, deploymentPreview] = await Promise.all([
+            const [storeCancellations, preview] = await Promise.all([
                 readStoreCancellations(request, request.userId),
-                inTx(tx => readAccountErasurePreviewInTx(tx, request.userId)),
+                inTx(async tx => ({ ...await readAccountErasurePreviewInTx(tx, request.userId),
+                    managedResources: await readManualAccountManagedResourceDependenciesInTx(tx, request.userId) })),
             ]);
-            return await reply.send({ ...deploymentPreview, ...(storeCancellations.length ? { storeCancellations } : {}) });
+            return await reply.send({ ...preview, ...(storeCancellations.length ? { storeCancellations } : {}) });
         },
     );
     app.post(

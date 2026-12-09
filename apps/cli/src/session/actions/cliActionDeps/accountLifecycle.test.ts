@@ -2,6 +2,8 @@ import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { ManagedResourceDependencyV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { StoredCredentials } from '@/persistence';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliAccountLifecycleAction } from './accountLifecycle';
@@ -16,11 +18,12 @@ const terminalCredentials = (accountId = 'owner'): StoredCredentials => ({
 const terminal: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
 
 async function home(reply: (attempt: number) => Readonly<{ status: number; body: unknown }>, profile: unknown = { id: 'owner' },
-  machines: unknown[] = []) {
+  machines: unknown[] = [], preview: unknown = { sharedEnvironments: [], managedResources: [] }) {
   const app = Fastify();
   const bodies: unknown[] = [];
   app.get('/v1/account/profile', async () => profile);
   app.get('/v1/machines', async () => machines);
+  app.get(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, async () => preview);
   app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async (request, response) => {
     bodies.push(request.body);
     const next = reply(bodies.length);
@@ -36,10 +39,10 @@ describe('CLI Account self-deletion', () => {
 
   async function setup(options: Readonly<{ credentials?: StoredCredentials;
     reply?: (attempt: number) => Readonly<{ status: number; body: unknown }>; retire?: () => Promise<void>;
-    profile?: unknown; machines?: unknown[] }> = {}) {
+    profile?: unknown; machines?: unknown[]; preview?: unknown }> = {}) {
     const serverId = 'home';
     const server = await home(options.reply ?? (() => ({ status: 200, body: { status: 'deleted' } })),
-      options.profile, options.machines);
+      options.profile, options.machines, options.preview);
     closers.push(server.close);
     const retireLocalSignIn = vi.fn(options.retire ?? (async () => undefined));
     const action = createCliAccountLifecycleAction({ credentials: options.credentials ?? terminalCredentials(),
@@ -115,6 +118,32 @@ describe('CLI Account self-deletion', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'account_erasure_managed_resources_review_required',
       effectAttempted: false, details: { home: blocker, remedy: expect.stringContaining('app') } });
     expect(retireLocalSignIn).not.toHaveBeenCalled();
+  });
+
+  it('does not revoke upstream OAuth when managed-resource review blocks erasure', async () => {
+    const account = { service: { pluginId: 'example.oauth', localId: 'provider' }, accountId: 'work' };
+    const transport = await import('@/session/transport/rpc/machineRpc');
+    const rpc = vi.spyOn(transport, 'callMachineRpc').mockResolvedValue({ status: 'remoteOnly', account,
+      remoteStatus: 'remoteRevoked' });
+    const provider = { pluginId: 'example.compute', localId: 'cloud' };
+    const resource = ManagedResourceDependencyV1Schema.parse({
+      managedId: 'managed-1', homeId: 'home', custodianAccountId: 'owner', intentRevision: 7,
+      controller: { machineId: 'machine-a', installationId: 'install-a' },
+      provider,
+      allocation: 'may-exist', observation: { observedAt: 1, availability: 'unavailable',
+        billing: { location: 'cloud', stoppedBilling: 'unknown' } },
+      resource: { contributionRef: provider, schemaVersion: 1, value: { instance: 'native-1' } },
+      nativeOperationRef: { contributionRef: provider, schemaVersion: 1, value: { operation: 'delete-1' } },
+      recovery: { reference: 'native-1', reason: 'response_lost', consoleUrl: 'https://compute.example/resources/native-1' },
+      cleanup: { disposition: 'pending', reason: 'response_lost' },
+    });
+    const { serverId, action } = await setup({ machines: [{ id: 'machine-a' }],
+      preview: { sharedEnvironments: [], managedResources: [resource] },
+      profile: { id: 'owner', connectedAccountsV4: [{ ref: account, kind: 'oauth' }] },
+      reply: () => ({ status: 409, body: { error: 'account_erasure_managed_resources_review_required', resources: [resource] } }) });
+    const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'account_erasure_managed_resources_review_required' });
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it('runs terminal-confirmed self-deletion here and leaves every other client Action to its port', async () => {

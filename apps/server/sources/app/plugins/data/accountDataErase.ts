@@ -809,7 +809,7 @@ export async function finishPendingAccountErasures(): Promise<void> {
 }
 
 /** Owns retirement, idempotent external cleanup, and the fenced database purge. */
-async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, accountId: string): Promise<readonly ManagedResourceDependencyV1[]> {
+export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, accountId: string): Promise<readonly ManagedResourceDependencyV1[]> {
     const resources = await readManagedResourceDependenciesInTx(tx, { kind: "account", accountId });
     if (resources.length === 0) return resources;
     const hosted = new Set(await listHostedManagedMachineIdsForAccountInTx(tx, accountId));

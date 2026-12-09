@@ -312,7 +312,7 @@ describe("registerAccountErasureRoute", () => {
                 headers: { "x-test-user-id": "impact-owner" } });
             expect(response.statusCode, response.body).toBe(200);
             expect(AccountErasurePreviewResponseV1Schema.parse(response.json())).toEqual({ sharedEnvironments: [{ environmentId: "shared", contentArtifactId: "shared",
-                contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 }] });
+                contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 }], managedResources: [] });
         });
         expect(disconnect).not.toHaveBeenCalled();
         expect(await db.account.findUnique({ where: { id: "impact-owner" }, select: { status: true } })).toEqual({ status: "active" });
@@ -325,5 +325,14 @@ describe("registerAccountErasureRoute", () => {
         expect(await erase("malformed", disconnect, "NO")).toEqual({ statusCode: 400, body: { error: "invalid_request" } });
         expect(await db.account.findUnique({ where: { id: "malformed" } })).not.toBeNull();
         expect(disconnect).not.toHaveBeenCalled();
+    });
+
+    it("does not disclose managed-resource preview to an API token", async () => {
+        await createAccount("preview-owner");
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const response = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "preview-owner", "x-test-auth-token-kind": "api_token" } });
+            expect(response.statusCode).toBe(403);
+        });
     });
 });

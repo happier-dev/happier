@@ -3,6 +3,7 @@ import { DeploymentArtifactContentReferenceV1Schema, readDeploymentArtifactHeade
   type OpenedDeploymentArtifactV1 } from '../deployments/deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ManagedResourceDependencyV1Schema } from '../machines/managed/managedDependencyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 = '/v1/auth/account/delete/preview' as const;
@@ -21,6 +22,7 @@ export const AccountErasureStoreCancellationV1Schema = z.strictObject({
 export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.strictObject({
   sharedEnvironments: z.array(z.strictObject({ ...sharedEnvironment, ...DeploymentArtifactContentReferenceV1Schema.shape })),
   storeCancellations: z.optional(z.array(AccountErasureStoreCancellationV1Schema)),
+  managedResources: z.optional(z.array(ManagedResourceDependencyV1Schema)),
 }));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 
