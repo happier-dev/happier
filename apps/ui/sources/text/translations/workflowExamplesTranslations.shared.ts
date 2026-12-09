@@ -15,6 +15,9 @@ export type Copy = Readonly<{
     weeklyDependencyCheck: ExampleCopy; investigateNewSentryIssue: ExampleCopy;
     dailySelfRepair: ExampleCopy; repoHygieneSweep: ExampleCopy;
     workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy;
+    checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
+    checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
+    checkFirstFlakyTestEvidence: ExampleCopy;
     repairUntilItPasses: ExampleCopy; triageAnIssue: ExampleCopy; morningDigest: ExampleCopy; deployOnPush: ExampleCopy;
     notifyWhenAgentWaits: ExampleCopy; dailySummaryInSession: ExampleCopy; memoryUpkeepInSession: ExampleCopy;
     installDepsInWorktree: ExampleCopy; testAfterEveryTurn: ExampleCopy; noSessions: string;
@@ -39,6 +42,11 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         repoHygieneSweep: { title: 'Repo hygiene sweep', description: 'Run a whole-repository Hunt with the reviewers and checks you choose.' },
         workALabelledQueue: { title: 'Work a labelled queue', description: 'Claim Tasks labelled agent-ok, review the fix, and open a pull request.' },
         fixAnIncident: { title: 'Fix an incident', description: 'Choose an incident Task, get an independent review of the investigation, and open a pull request with the fix.' },
+        checkFirstCiFailure: { title: 'Check-first CI failure', description: 'Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.' },
+        checkFirstSentryRegression: { title: 'Check-first Sentry regression', description: 'Filter Sentry regressions with a quiet code check and wake an agent only when triage is needed.' },
+        checkFirstDeploymentHealth: { title: 'Check-first deployment health', description: 'Check deployment health quietly on a schedule and wake an agent only when findings appear.' },
+        checkFirstDependencyAdvisory: { title: 'Check-first dependency advisory', description: 'Check for new dependency advisories quietly first and wake an agent only when actionable ones appear.' },
+        checkFirstFlakyTestEvidence: { title: 'Check-first flaky test evidence', description: 'Check for repeated flaky test failures quietly first and wake an agent only when evidence accumulates.' },
         sessionNotifyDescription: "A notification whenever this session’s agent needs your input.",
         sessionDailySummaryDescription: "A summary here every day at 09:00.",
         sessionTestDescription: "Run an editable test command after every completed, failed or cancelled turn.",

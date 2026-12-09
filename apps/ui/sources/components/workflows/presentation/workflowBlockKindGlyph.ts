@@ -13,7 +13,10 @@ export const WORKFLOW_BLOCK_KIND_GLYPH = {
     workflow: 'tree-structure',
     action: 'lightning',
     wait: 'hand',
+    code: 'code',
+    finish: 'check-circle',
     parallel: 'git-branch',
     loop: 'repeat',
     if: 'diamond',
+    group: 'layers',
 } as const satisfies Readonly<Record<WorkflowBlock['kind'], IconName>>;

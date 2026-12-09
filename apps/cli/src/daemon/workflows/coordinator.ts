@@ -1,4 +1,4 @@
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -32,7 +32,20 @@ import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/p
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { runWorkflowCodeStep, type WorkflowCodeStepPlacement } from '@/codeMode/runWorkflowCodeStep';
+import type { ScriptToolConnection } from '@/codeMode/runCodeModeBroker';
+import {
+  checkSessionAttentionRequestCurrentnessV1,
+  planSessionAttentionResolutionV1,
+  type SessionAttentionPendingRequestRefV1,
+  type SessionAttentionStepOutcomeV1,
+} from './sessionAttentionResolution';
+import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import type {
+  AutomationSessionLifecycleAttentionKind,
+  AutomationSessionLifecycleRequestKind,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readWorkflowActionApprovalSettlement, type WorkflowActionApprovalContext } from './actionApproval';
@@ -353,6 +366,10 @@ export type WorkflowActionExecutor = Readonly<{
     signal?: AbortSignal }>) => Promise<ExecutionRunTerminalObservation>;
   observeOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
   observeWorkflow?: (workflow: ActionCompletionWorkflow, context: ActionExecutorContext) => Promise<unknown>;
+  /** Canonical Action & MCP broker connection used by `kind: 'code'` steps on Machine/Sandbox. */
+  codeModeConnection?: ScriptToolConnection;
+  /** Execution placement for `kind: 'code'` steps (`shared_server` is refused). */
+  codeModePlacement?: WorkflowCodeStepPlacement;
 }>;
 
 export type WorkflowAcceptedAuthorizationCurrentness = (params: Readonly<{
@@ -361,12 +378,14 @@ export type WorkflowAcceptedAuthorizationCurrentness = (params: Readonly<{
 }>) => boolean | Promise<boolean>;
 
 export type WorkflowCoordinatorResult = Readonly<{
-  state: 'succeeded' | 'interrupted' | 'paused' | 'cancelled' | 'outcome_uncertain' | 'failed' | 'waiting_for_review';
+  state: 'succeeded' | 'skipped' | 'interrupted' | 'paused' | 'cancelled' | 'outcome_uncertain' | 'failed' | 'waiting_for_review';
   parkRevision?: number;
   completedWithFailures?: boolean;
   finalOutput?: WorkflowJsonValue;
   finalResult?: WorkflowFinalResultV1;
   reason?: string;
+  skippedReason?: WorkflowSkippedReasonV1;
+  skippedSummary?: string;
 }>;
 
 type Frame = WorkflowScopeFrame & {
@@ -398,6 +417,15 @@ class WorkflowLeafFailure extends Error {
     readonly resultFailureReason?: Extract<ExecutionRunResultDecodeResult, { ok: false }>['reason'],
   ) {
     super(code);
+  }
+}
+
+class WorkflowFinishNoWorkTermination extends Error {
+  constructor(
+    readonly skippedReason: WorkflowSkippedReasonV1,
+    readonly summary?: string,
+  ) {
+    super(skippedReason);
   }
 }
 
@@ -1113,6 +1141,14 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(finalResult ? { finalResult } : {}),
         };
       } catch (error) {
+        if (error instanceof WorkflowFinishNoWorkTermination) {
+          return {
+            state: 'skipped',
+            reason: error.skippedReason,
+            skippedReason: error.skippedReason,
+            ...(error.summary !== undefined ? { skippedSummary: error.summary } : {}),
+          };
+        }
         if (error instanceof WorkflowControlBoundary) return { state: error.state,
           ...(error.code ? { reason: error.code } : {}),
           ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
@@ -1936,6 +1972,68 @@ async function executeBlock(
       await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
       return;
     }
+  }
+  if (block.kind === 'finish') {
+    let summaryText: string | undefined;
+    if (block.summary !== undefined) {
+      const resolvedSummary = await resolveWorkflowValueReference(block.summary, runtime);
+      if (typeof resolvedSummary === 'string' && resolvedSummary.trim().length > 0) {
+        summaryText = resolvedSummary.trim();
+      }
+    }
+    await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'no_work');
+    throw new WorkflowFinishNoWorkTermination(block.outcome, summaryText);
+  }
+  if (block.kind === 'code') {
+    await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, async () => {
+      const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
+      const admitted = await context.deps.store.admit({
+        key,
+        blockKind: 'code',
+        path: { blockId: block.id, scope },
+        attempt: 0,
+        lifecycle: 'running',
+        ...(parentKey ? { parentKey } : {}),
+        memberOrdinal,
+      });
+      if (admitted.lifecycle === 'completed') return;
+      const resolvedInputs = await Promise.all(
+        block.input.map((ref) => resolveWorkflowValueReference(ref, runtime)),
+      );
+      const connection: ScriptToolConnection = context.deps.codeModeConnection ?? {
+        search: async () => ({ tools: [] }),
+        describe: async () => ({ error: 'code_mode_broker_unavailable' }),
+        call: async () => ({ ok: false, errorCode: 'code_mode_broker_unavailable', error: 'Code mode broker unavailable' }),
+      };
+      const codeResult = await runWorkflowCodeStep({
+        code: block.code,
+        connection,
+        placement: context.deps.codeModePlacement ?? 'machine',
+        input: resolvedInputs.length === 1 ? resolvedInputs[0] : resolvedInputs,
+        steps: {},
+        trigger: frame.resultContext.triggerEventValues?.[0] ?? null,
+        timeoutMs: block.timeoutMs,
+        signal: context.signal,
+      });
+      if (!codeResult.ok) {
+        await context.deps.store.commitFact({
+          key: admitted.key,
+          lifecycle: 'failed',
+          reason: codeResult.errorCode,
+          reasonMessage: codeResult.error,
+          ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
+        });
+        throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
+      }
+      const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal);
+      await context.deps.store.commitFact({
+        key: admitted.key,
+        lifecycle: 'completed',
+        result: codeResult.output as WorkflowJsonValue,
+        ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+      });
+    });
+    return;
   }
   if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow') {
     await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, async () => {
@@ -2829,8 +2927,17 @@ async function executeActionBlock(
     // not finite output. Retain uncertainty through the existing invocation owner.
     return await fail('action_outcome_unknown', 'outcome_uncertain');
   }
-  if (commandOutput?.success && commandOutput.data.exitCode !== 0) {
-    return await fail('command_failed', 'failed', true, commandOutput.data);
+  if (commandOutput?.success) {
+    const configuredSuccessExitCodes = (row.execution?.kind === 'action'
+      && typeof row.execution.input === 'object'
+      && row.execution.input !== null
+      && 'successExitCodes' in row.execution.input
+      && Array.isArray((row.execution.input as { successExitCodes?: unknown }).successExitCodes))
+      ? (row.execution.input as { successExitCodes: readonly number[] }).successExitCodes
+      : undefined;
+    if (!isAcceptedCommandExitCodeV1(commandOutput.data.exitCode, configuredSuccessExitCodes)) {
+      return await fail('command_failed', 'failed', true, commandOutput.data);
+    }
   }
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
@@ -3949,4 +4056,75 @@ async function executeLoop(
       }
     }
   }, loopProgress);
+}
+
+/**
+ * Canonical session-attention workflow settlement owner: projects stale or abstained
+ * attention outcomes cleanly into `WorkflowCoordinatorResult` (`skipped/stale` or
+ * `skipped/abstain`) without closing pending human requests on abstain/failure.
+ */
+export function settleSessionAttentionWorkflowOutcomeV1<
+  TRequest extends SessionAttentionPendingRequestRefV1,
+>(params: Readonly<{
+  requestId: string;
+  sourceTurnId: string;
+  pendingRequests: readonly TRequest[];
+  stepOutcome: SessionAttentionStepOutcomeV1;
+  requestKind: AutomationSessionLifecycleRequestKind;
+  attentionKind: AutomationSessionLifecycleAttentionKind;
+  requesterAccountId: string;
+  sessionOwnerAccountId: string;
+  approvalProfile: ApprovalProfileV1 | null | undefined;
+}>):
+  | Readonly<{ kind: 'execute'; actionId: 'session.permission.respond' | 'session.user_action.answer'; safety: 'safe' | 'danger'; decision: unknown }>
+  | Readonly<{ kind: 'settle'; coordinatorResult: WorkflowCoordinatorResult; leaveRequestOpen: boolean }> {
+  const currentness = checkSessionAttentionRequestCurrentnessV1({
+    requestId: params.requestId,
+    sourceTurnId: params.sourceTurnId,
+    pendingRequests: params.pendingRequests,
+  });
+  if (!currentness.current) {
+    return {
+      kind: 'settle',
+      leaveRequestOpen: false,
+      coordinatorResult: {
+        state: 'skipped',
+        reason: 'stale',
+        skippedReason: 'stale',
+        skippedSummary: 'Session attention request already resolved before automation ran',
+      },
+    };
+  }
+
+  const plan = planSessionAttentionResolutionV1({
+    stepOutcome: params.stepOutcome,
+    requestKind: params.requestKind,
+    attentionKind: params.attentionKind,
+    requesterAccountId: params.requesterAccountId,
+    sessionOwnerAccountId: params.sessionOwnerAccountId,
+    approvalProfile: params.approvalProfile,
+  });
+  if (plan.kind === 'execute') {
+    return plan;
+  }
+  if (plan.settlement.state === 'skipped') {
+    return {
+      kind: 'settle',
+      leaveRequestOpen: plan.settlement.leaveRequestOpen,
+      coordinatorResult: {
+        state: 'skipped',
+        reason: plan.settlement.reason,
+        skippedReason: plan.settlement.reason,
+        ...(plan.settlement.detail ? { skippedSummary: plan.settlement.detail } : {}),
+      },
+    };
+  }
+  return {
+    kind: 'settle',
+    leaveRequestOpen: true,
+    coordinatorResult: {
+      state: 'failed',
+      reason: plan.settlement.errorCode,
+    },
+  };
 }

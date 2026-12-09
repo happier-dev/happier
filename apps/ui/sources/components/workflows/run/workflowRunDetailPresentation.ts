@@ -1010,3 +1010,39 @@ export function isObservedCompletionTransition(params: Readonly<{
     if (isTerminalWorkflowRunState(params.previousState)) return false;
     return params.nextState === 'succeeded';
 }
+
+/**
+ * Calm, honest single-line summary for quiet `skipped` Runs (PLAN-D1 FD1-4):
+ * discloses `0 agent turns` and honest placement (`runs on <machine>` or `uses sandbox compute`).
+ */
+export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
+    skippedReason?: string | null;
+    skippedSummary?: string | null;
+    machineLabel?: string | null;
+    usesSandbox?: boolean;
+}>): string {
+    const placement = params.usesSandbox
+        ? 'uses sandbox compute'
+        : params.machineLabel?.trim()
+            ? `runs on ${params.machineLabel.trim()}`
+            : null;
+    const suffix = placement ? ` · 0 agent turns · ${placement}` : ' · 0 agent turns';
+
+    switch (params.skippedReason) {
+        case 'unchanged':
+            return `Unchanged since last run${suffix}`;
+        case 'overlap_coalesced':
+            return `Coalesced while previous run was active${suffix}`;
+        case 'stale':
+            return `Stale request${suffix}`;
+        case 'abstain':
+            return `Abstained · left open for you${suffix}`;
+        case 'source_unavailable':
+            return 'Source unavailable · check connection';
+        case 'no_work':
+        default: {
+            const lead = params.skippedSummary?.trim() ? params.skippedSummary.trim() : 'Nothing to do';
+            return `${lead}${suffix}`;
+        }
+    }
+}

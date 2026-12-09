@@ -29,9 +29,10 @@ import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/w
 import { WorkflowBuiltinMark } from '@/components/workflows/presentation/WorkflowBuiltinMark';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
-/** What the Add menu asks its list to insert: a structure or Agent step by kind, or a step-kind seed. */
+/** What the Add menu asks its list to insert: a structure or Agent step by kind, a step-kind seed, or Check-first sugar. */
 export type WorkflowAddBlockRequest =
     | Readonly<{ kind: WorkflowBlockKind }>
+    | Readonly<{ kind: 'check_first' }>
     | WorkflowLeafBlockSeed;
 
 /**
@@ -382,6 +383,9 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     title: t('workflows.tabs.steps'),
                     options: [
                         { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'step' }) },
+                        { id: optionId('code'), label: 'Code (JavaScript)', subtitle: 'Runs on your Machine or Sandbox · 0 agent turns', icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.code} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'code' }) },
+                        { id: optionId('finish'), label: 'Finish (Nothing to do)', subtitle: 'Settle quietly as skipped/no_work with 0 agent turns', icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.finish} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'finish' }) },
+                        { id: optionId('check-first'), label: 'Check first', subtitle: 'Check -> If -> Finish (Nothing to do) or Agent', icon: () => <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'check_first' }) },
                         { id: optionId('workflow'), label: t('workflows.page.blocks.menuRun'), subtitle: t('workflows.page.blocks.workflowSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: workflowsStep },
                         { id: optionId('action'), label: t('workflows.page.blocks.menuAction'), subtitle: t('workflows.page.blocks.noAgentTurn'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.action} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, openStep: actionsStep },
                         ...effectPresets,

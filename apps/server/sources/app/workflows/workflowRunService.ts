@@ -9,7 +9,17 @@ import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/w
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
-import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowSkippedReasonV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowSkippedReasonV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+export {
+    evaluateWorkflowTriggerPreflightV1,
+    resolveWorkflowOverlapAdmissionV1,
+    WorkflowObservationFingerprintLedgerV1,
+    type WorkflowTriggerPreflightResultV1,
+    type WorkflowOverlapAdmissionResultV1,
+    type WorkflowActiveRunSnapshotV1,
+    type WorkflowObservationFingerprintKeyV1,
+    type WorkflowObservationFingerprintClaimResultV1,
+} from './workflowPreflightAndDedupe';
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -245,6 +255,9 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         ...(origin.kind === "automation" && row.automationScopeCaptured
             ? { automationScopeSessionId: row.automationScopeSessionId } : {}),
         state,
+        ...(state === "skipped" && row.errorCode !== null && WorkflowSkippedReasonV1Schema.safeParse(row.errorCode).success
+            ? { skippedReason: row.errorCode as WorkflowSkippedReasonV1 }
+            : {}),
         ...(row.errorCode !== null ? { errorCode: row.errorCode } : {}),
         revision: row.revision,
         machineId,

@@ -170,7 +170,7 @@ export function WorkflowStepIoOverlay(
     facts === null
       ? [null, '', '']
       : (JSON.parse(facts) as [string, string, string]);
-  const hasStepTab = props.renderStepTab !== null && kind === 'step';
+  const hasStepTab = props.renderStepTab !== null && (kind === 'step' || kind === 'code');
   const [centreTab, setCentreTab] = React.useState<WorkflowStepIoCentreTab>(
     props.initialTab,
   );

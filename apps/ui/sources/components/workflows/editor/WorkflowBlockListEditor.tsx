@@ -32,6 +32,7 @@ import type { SessionAuthoringControlFacts } from '@/components/sessions/authori
 import {
   collectWorkflowBlockIds,
   createWorkflowParallelBranch,
+  insertWorkflowBlock,
   moveWorkflowBlock,
   removeWorkflowBlock,
   setWorkflowStepExecutionField,
@@ -51,6 +52,7 @@ import {
   WorkflowAddBlockMenu,
   type WorkflowAddBlockRequest,
 } from './WorkflowAddBlockMenu';
+import { buildCheckFirstSugarBlocks } from './checkFirstSugar';
 import { WorkflowActionBlockEditor } from './WorkflowActionBlockEditor';
 import { WorkflowNestedWorkflowBlockEditor } from './WorkflowNestedWorkflowBlockEditor';
 import { WorkflowWaitBlockEditor } from './WorkflowWaitBlockEditor';
@@ -234,6 +236,27 @@ export function addWorkflowEditorBlock(params: Readonly<{
   onSelect: (blockId: string | null) => void;
   requestPromptFocus?: (blockId: string) => void;
 }>): void {
+  if (params.request.kind === 'check_first') {
+    const sugarBlocks = buildCheckFirstSugarBlocks(collectWorkflowBlockIds(params.draft));
+    let nextDraft = params.draft;
+    let previousId = params.afterBlockId;
+    for (let i = 0; i < sugarBlocks.length; i += 1) {
+      const block = sugarBlocks[i]!;
+      nextDraft = insertWorkflowBlock(nextDraft, {
+        list: params.list,
+        ...(params.index !== undefined
+          ? { index: params.index + i }
+          : previousId === undefined
+            ? {}
+            : { afterBlockId: previousId }),
+        block,
+      });
+      previousId = block.id;
+    }
+    params.onChange(nextDraft);
+    params.onSelect(sugarBlocks[0]?.id ?? null);
+    return;
+  }
   const insertion = insertWorkflowEditorBlock(params.draft, {
     request: params.request,
     list: params.list,

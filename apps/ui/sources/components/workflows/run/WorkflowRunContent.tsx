@@ -143,7 +143,7 @@ import {
     type WorkflowRunFailurePresentation,
     type WorkflowRecoveryContinuation,
 } from './workflowRunDetailPresentation';
-import { describeWorkflowRunFailedStep, formatWorkflowRunFailureCauseLine, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
+import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, formatWorkflowRunFailureCauseLine, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
 
 /**
  * One managed Run's detail body, shared by the exact Run route, the Automation
@@ -205,6 +205,10 @@ export type WorkflowRunContentProps = Readonly<{
     notificationOperation?: React.ReactNode;
     /** The same start controller's pending/refusal, retained when its composer is dismissed. */
     runAgainStatus?: React.ReactNode;
+    /** Bypasses observationFingerprint deduplication on a skipped run ("Run again anyway"). */
+    onRunAgainAnyway?: () => void;
+    /** Opens a failed Run in Side Chat (Plan F UF4) for interactive debugging. */
+    onOpenFailureInSideChat?: (context: Readonly<{ runId: string; errorCode: string | null; summary: string }>) => void;
     /**
      * Shown inside another pane (the Inbox's detail): the host pane is the pane, so the Run opens no
      * details column or right rail of its own, and its header is the title alone, like every other
@@ -1559,6 +1563,37 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {pageStateControls ? (
                     <View testID={`${testIDPrefix}-page-controls`} style={styles.headerControls}>{stateControls}</View>
                 ) : phone && props.embedded !== true && outcomeUndecided ? <View style={styles.headerControlsHeld} /> : null}
+                {props.run.state === 'skipped' ? (
+                    <View testID={`${testIDPrefix}-quiet-skipped`} style={styles.headerControls}>
+                        <Text testID={`${testIDPrefix}-quiet-skipped-summary`} style={styles.metric}>
+                            {formatQuietSkippedRunRowSubtitle({
+                                skippedReason: props.run.skippedReason ?? props.run.errorCode,
+                                skippedSummary: props.run.skippedSummary,
+                                machineLabel: props.machineName ?? props.run.machineId,
+                            })}
+                        </Text>
+                        {props.onRunAgainAnyway ? (
+                            <ToolbarButton
+                                testID={`${testIDPrefix}-run-again-anyway`}
+                                label="Run again anyway"
+                                onPress={props.onRunAgainAnyway}
+                            />
+                        ) : null}
+                    </View>
+                ) : null}
+                {props.run.state === 'failed' && props.onOpenFailureInSideChat ? (
+                    <View testID={`${testIDPrefix}-failure-side-chat-row`} style={styles.headerControls}>
+                        <ToolbarButton
+                            testID={`${testIDPrefix}-open-failure-side-chat`}
+                            label="Open failure in Side Chat"
+                            onPress={() => props.onOpenFailureInSideChat?.({
+                                runId: props.run.id,
+                                errorCode: props.run.errorCode ?? null,
+                                summary: props.resultLabel ?? props.run.errorCode ?? 'Workflow run failed',
+                            })}
+                        />
+                    </View>
+                ) : null}
                 {props.runAgainStatus}
                 {/* The durable receipt, so the request survives its own
                     transport and names what it is waiting on. */}

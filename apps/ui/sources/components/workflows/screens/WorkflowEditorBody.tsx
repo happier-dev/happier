@@ -94,6 +94,7 @@ import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowStepIoOverlay, type WorkflowStepIoCentreTab, type WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoCodeTab } from '../editor/stepIo/WorkflowStepIoCodeTab';
 import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
 import {
@@ -1318,7 +1319,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             editable={documentEditable}
             compact={compactLayout}
             anchorRef={settingsPopover.anchorRef}
-            renderStepTab={settingsBlockKind !== 'step' ? null : ({ onShowResult }) => (
+            renderStepTab={settingsBlockKind === 'step' ? ({ onShowResult }) => (
                 <WorkflowStepIoStepTab
                     draftStore={draftStore}
                     blockId={settingsPopover.blockId}
@@ -1333,7 +1334,15 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     {...(onShowResult === undefined ? {} : { onShowResult })}
                     testIDPrefix={`${testIDPrefix}-step-io`}
                 />
-            )}
+            ) : settingsBlockKind === 'code' ? () => (
+                <WorkflowStepIoCodeTab
+                    draftStore={draftStore}
+                    blockId={settingsPopover.blockId}
+                    onChange={onChange}
+                    editable={documentEditable}
+                    testIDPrefix={`${testIDPrefix}-step-io`}
+                />
+            ) : null}
             settings={(
                 <WorkflowEditorInspector
                     {...buildSettingsProps(settingsPopover.blockId)}
