@@ -46,7 +46,7 @@ export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
       for (let predecessor = index - 1; predecessor >= start && !editability; predecessor -= 1) {
         const owner = migrateBlock(list[predecessor]!, `${path}/${predecessor}`);
         const location = blockLocation(list[predecessor + 1]!, path, predecessor + 1);
-        if (owner.kind !== 'step' && owner.kind !== 'action' && owner.kind !== 'workflow' && owner.kind !== 'wait') {
+        if (owner.kind !== 'step' && owner.kind !== 'action' && owner.kind !== 'workflow' && owner.kind !== 'wait' && owner.kind !== 'code') {
           manual(location, 'A legacy failure block follows a structure without its own failure branch.');
           return list;
         }
@@ -86,12 +86,15 @@ export function prepareEditableWorkflowDefinitionV1<T extends DefinitionFields>(
       case 'step':
       case 'action':
       case 'workflow':
-      case 'wait': {
+      case 'wait':
+      case 'code': {
         const original = block.onFailure?.steps;
         if (original === undefined) return block;
         const steps = migrateList(original, `${path}/onFailure/steps`);
         return steps === original ? block : { ...block, onFailure: { then: block.onFailure!.then, steps } };
       }
+      case 'finish':
+        return block;
       case 'group': {
         const body = migrateList(block.body, `${path}/body`);
         const always = block.always && migrateList(block.always, `${path}/always`);

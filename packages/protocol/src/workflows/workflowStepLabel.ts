@@ -13,12 +13,14 @@ export const WORKFLOW_TRIGGER_SET_STORAGE_NAME = 'Workflow triggers';
 
 const DEFAULT_TRIGGER_THEN_LABELS = { runWorkflow: 'Run a workflow', sendPrompt: 'Send a prompt', notifyMe: 'Notify me', doAction: 'Do an action' };
 
-function workflowExecutableLeafDefaultLabel(kind: 'step' | 'wait' | 'action' | 'workflow', labels = DEFAULT_TRIGGER_THEN_LABELS): string {
+function workflowExecutableLeafDefaultLabel(kind: 'step' | 'wait' | 'action' | 'workflow' | 'code' | 'finish', labels = DEFAULT_TRIGGER_THEN_LABELS): string {
   switch (kind) {
     case 'step': return 'Agent step';
     case 'wait': return 'Wait for you';
     case 'action': return labels.doAction;
     case 'workflow': return labels.runWorkflow;
+    case 'code': return 'Code';
+    case 'finish': return 'Finish (Nothing to do)';
   }
 }
 
@@ -52,7 +54,9 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
     case 'step':
     case 'wait':
     case 'action':
-    case 'workflow': return workflowExecutableLeafDefaultLabel(first.kind, labels);
+    case 'workflow':
+    case 'code':
+    case 'finish': return workflowExecutableLeafDefaultLabel(first.kind, labels);
     case 'parallel': return 'Side by side';
     case 'group': return 'Group';
     case 'if': return 'If';
@@ -64,7 +68,7 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
 /** Authored labels for a static Artifact preview; containers and runtime occurrences are omitted. */
 export function workflowDefinitionPreviewStepsV1(blocks: readonly WorkflowBlock[]): readonly string[] {
   return walkWorkflowBlocks(blocks).flatMap((block) => {
-    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') return [workflowBlockReferenceLabel(block)];
+    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish') return [workflowBlockReferenceLabel(block)];
     return [];
   });
 }
@@ -123,7 +127,7 @@ export function workflowDefinitionDisplayTitleV1(blocks: readonly unknown[]): st
   let steps = 0;
   for (const candidate of walkWorkflowBlocks(blocks)) {
     const block = readJsonRecord(candidate);
-    if (block === null || (block.kind !== 'step' && block.kind !== 'wait' && block.kind !== 'action' && block.kind !== 'workflow')) continue;
+    if (block === null || (block.kind !== 'step' && block.kind !== 'wait' && block.kind !== 'action' && block.kind !== 'workflow' && block.kind !== 'code' && block.kind !== 'finish')) continue;
     steps += 1;
     if (title !== null) continue;
     const name = typeof block.name === 'string' ? block.name.trim() : '';

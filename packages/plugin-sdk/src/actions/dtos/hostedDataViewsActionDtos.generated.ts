@@ -4,6 +4,9 @@
 import type { JsonValue } from '../../identity.js';
 
 export type HostedDataViewsActionInputById = {
+    readonly "dataViews.hosted.remove": {
+        viewArtifactId: string;
+    };
     readonly "dataViews.hosted.result.read": {
         runId: string;
     };
@@ -26,6 +29,12 @@ export type HostedDataViewsActionInputById = {
     };
 };
 export type HostedDataViewsActionResultById = {
+    readonly "dataViews.hosted.remove": {
+        ok: false;
+        code: 'data_view_not_found';
+    } | {
+        ok: true;
+    };
     readonly "dataViews.hosted.result.read": {
         ok: false;
         code: 'data_view_result_not_found' | 'data_view_result_unavailable';

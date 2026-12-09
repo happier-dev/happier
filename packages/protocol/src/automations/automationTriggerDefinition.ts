@@ -44,10 +44,26 @@ export * from './automationRunLifecycle.js';
 import { AutomationOnceScheduleSchema, AutomationScheduleSchema } from './automationSchedule.js';
 export { AutomationOnceScheduleSchema } from './automationSchedule.js';
 
+export const AUTOMATION_OVERLAP_POLICIES_V1 = [
+  'skip_duplicate',
+  'keep_latest',
+  'queue_all',
+  'allow_concurrent',
+] as const;
+export const AutomationOverlapPolicyV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_OVERLAP_POLICIES_V1));
+export type AutomationOverlapPolicyV1 = z.infer<typeof AutomationOverlapPolicyV1Schema>;
+
+/** Scheduled checks default to `keep_latest` (coalesce overlaps); event triggers queue per distinct subject. */
+export function resolveDefaultAutomationOverlapPolicyV1(triggerKind: string): AutomationOverlapPolicyV1 {
+  return triggerKind === 'schedule' ? 'keep_latest' : 'queue_all';
+}
+
 export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('schedule'),
   schedule: AutomationScheduleSchema,
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
+  preflightFilter: z.optional(z.nullable(AutomationEventFilterV1Schema)),
 }));
 export type AutomationScheduleTrigger = z.infer<typeof AutomationScheduleTriggerSchema>;
 
@@ -143,6 +159,8 @@ export const AutomationPluginEventDefinitionTriggerSchema = lazyZodSchema(() => 
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
   filter: z.nullable(AutomationEventFilterV1Schema),
+  preflightFilter: z.optional(z.nullable(AutomationEventFilterV1Schema)),
+  overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));

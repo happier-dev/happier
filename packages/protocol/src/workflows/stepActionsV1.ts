@@ -3,8 +3,18 @@ import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { PreNormalizedActionSpec } from '../actions/actionSpecs.js';
 import { WorkflowDiscussionRoundProjectInputV1Schema, WorkflowDiscussionRoundProjectResultV1Schema } from './workflowDiscussionRoundV1.js';
-import { WorkflowMachineCommandOutputV1Schema } from './commandOutputV1.js';
-export { WorkflowMachineCommandOutputV1Schema, getWorkflowActionOutputKindV1, type WorkflowMachineCommandOutputV1 } from './commandOutputV1.js';
+import {
+  CommandSuccessExitCodesV1Schema,
+  WorkflowMachineCommandOutputV1Schema,
+} from './commandOutputV1.js';
+export {
+  CommandSuccessExitCodesV1Schema,
+  WorkflowMachineCommandOutputV1Schema,
+  getWorkflowActionOutputKindV1,
+  isAcceptedCommandExitCodeV1,
+  type CommandSuccessExitCodesV1,
+  type WorkflowMachineCommandOutputV1,
+} from './commandOutputV1.js';
 
 export { WORKFLOW_EFFECT_ACTION_IDS_V1, type WorkflowEffectActionIdV1 } from './workflowEffectActionIdsV1.js';
 
@@ -18,6 +28,7 @@ export const WorkflowMachineCommandInputV1Schema = lazyZodSchema(() => z.strictO
   stdin: z.optional(StrictJsonValueSchema),
   env: z.optional(z.record(z.string().check(z.minLength(1), z.refine((key) => !/[=\0]/u.test(key), 'Invalid environment key')),
     z.string().check(z.refine((value) => !value.includes('\0'), 'Environment values cannot contain NUL')))),
+  successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
 }));
 /** Authored shell syntax is never resolved from event/input/result data. */
 export function isWorkflowActionLiteralFieldV1(actionId: string, field: string): boolean {

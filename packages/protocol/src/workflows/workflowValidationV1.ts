@@ -33,6 +33,7 @@ import {
   collectWorkflowConditionValueReferences, isWorkflowSeriesCondition,
   selectWorkflowLexicalScope,
   WorkflowAuthoredResultReferenceSchema,
+  WorkflowValueReferenceSchema,
   type WorkflowCondition,
   type WorkflowLexicalScope,
   type WorkflowReferenceScope,
@@ -73,6 +74,7 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   onRunFailure: z.optional(z.array(z.unknown())),
   alwaysAtEnd: z.optional(z.array(z.unknown())),
   finalOutput: z.optional(WorkflowAuthoredResultReferenceSchema),
+  observationFingerprint: z.optional(WorkflowValueReferenceSchema),
 }));
 
 const WorkflowIngressBlocksSchema = lazyZodSchema(() => {
@@ -361,6 +363,7 @@ function normalizeIngressShape(
     ...(onRunFailure === undefined ? {} : { onRunFailure }),
     ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }),
     ...(envelope.finalOutput === undefined ? {} : { finalOutput: envelope.finalOutput }),
+    ...(envelope.observationFingerprint === undefined ? {} : { observationFingerprint: envelope.observationFingerprint }),
   };
 
   return { kind: 'parsed', definition: candidate };
@@ -1023,6 +1026,8 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
       case 'action':
       case 'workflow':
       case 'wait':
+      case 'code':
+      case 'finish':
         break;
       case 'parallel':
         for (let branchIndex = block.branches.length - 1; branchIndex >= 0; branchIndex -= 1) {
@@ -1130,6 +1135,28 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
       case 'workflow':
       case 'wait': {
         validateNonAgentLeaf(state, block, blockPath);
+        break;
+      }
+      case 'code': {
+        validateStepExecution(state, block, blockPath);
+        if (block.onlyWhen !== undefined) {
+          validateCondition(state, block.onlyWhen, joinPath(blockPath, 'onlyWhen'), block.id);
+        }
+        block.input.forEach((reference, index) => {
+          validateValueReference(state, reference, joinPath(blockPath, 'input', index), block.id, {
+            allowSessionContext: true,
+            allowStructuredTriggerEvent: true,
+          });
+        });
+        break;
+      }
+      case 'finish': {
+        if (block.onlyWhen !== undefined) {
+          validateCondition(state, block.onlyWhen, joinPath(blockPath, 'onlyWhen'), block.id);
+        }
+        if (block.summary !== undefined) {
+          validateValueReference(state, block.summary, joinPath(blockPath, 'summary'), block.id);
+        }
         break;
       }
       case 'parallel': {
@@ -1366,7 +1393,11 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
     handlerStarts: new Map(),
     locateResultField: createWorkflowResultFieldLocator(invocationBlocks),
     closedResultFields: new Map(walkWorkflowBlocks(invocationBlocks).flatMap((block) => {
-      const fields = block.kind === 'step' || block.kind === 'wait' ? readWorkflowClosedResultFieldNames(block.result) : null;
+      const fields = block.kind === 'step' || block.kind === 'wait'
+        ? readWorkflowClosedResultFieldNames(block.result)
+        : block.kind === 'code'
+          ? readWorkflowClosedResultFieldNames(block.output)
+          : null;
       return fields === null ? [] : [[block.id, fields] as const];
     })),
   };
@@ -1383,6 +1414,15 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
     first += handler.length;
   }
   validateFinalOutput(state, definition);
+  if (definition.observationFingerprint !== undefined) {
+    state.levels.push(level);
+    state.positions.push(definition.blocks.length);
+    validateValueReference(state, definition.observationFingerprint, '/observationFingerprint', undefined, {
+      allowStructuredTriggerEvent: true,
+    });
+    state.levels.pop();
+    state.positions.pop();
+  }
   return state.issues;
 }
 

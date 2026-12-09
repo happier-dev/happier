@@ -177,7 +177,7 @@ export type WorkflowAcceptedParticipantV1 = z.infer<typeof WorkflowAcceptedParti
 
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
-  kind: z.enum(['step', 'action', 'workflow', 'wait']),
+  kind: z.enum(['step', 'action', 'workflow', 'wait', 'code', 'finish']),
   selection: WorkflowStepExecutionSelectionSchema,
   /** Lexical workspace intent before defaults are flattened into selection. */
   authoredWorkspace: WorkflowStepExecutionSelectionSchema.shape.workspace._zod.def.innerType,

@@ -15,6 +15,8 @@ export type WorkMapProjectionNodeKind =
   | 'action'
   | 'workflow'
   | 'wait'
+  | 'code'
+  | 'finish'
   | 'parallel'
   | 'group'
   | 'branch'
@@ -103,6 +105,8 @@ export const ENGLISH_WORK_MAP_LABELS_V1: WorkMapProjectionLabelsV1 = {
       case 'action': return 'Action';
       case 'wait': return 'Wait for you';
       case 'workflow': return 'Run a Workflow';
+      case 'code': return 'Code';
+      case 'finish': return 'Finish (Nothing to do)';
       case 'parallel': return 'Side by side';
       case 'group': return 'Group';
       case 'if': return 'If';
@@ -174,7 +178,11 @@ export function projectWorkMapV1(
   const rootOrdinals = listWorkflowBlockOrdinalsV1(rootBlocks);
   const resultFacts = (block: WorkflowBlock, workflowPath: readonly string[], ordinals: ReadonlyMap<string, string>) => {
     const stepOrdinal = ordinals.get(block.id);
-    const returns = block.kind === 'step' || block.kind === 'wait' ? listWorkflowDeclaredResultFields(block.result) : undefined;
+    const returns = block.kind === 'step' || block.kind === 'wait'
+      ? listWorkflowDeclaredResultFields(block.result)
+      : block.kind === 'code'
+        ? listWorkflowDeclaredResultFields(block.output)
+        : undefined;
     return {
       ...(stepOrdinal === undefined ? {} : { stepOrdinal }),
       ...(returns === undefined ? {} : { returns }),
@@ -186,7 +194,7 @@ export function projectWorkMapV1(
   };
 
   const visitStepFailure = (
-    owner: Extract<WorkflowBlock, { kind: 'step' | 'action' | 'wait' | 'workflow' }>,
+    owner: Extract<WorkflowBlock, { kind: 'step' | 'action' | 'wait' | 'workflow' | 'code' }>,
     ownerNodeId: string,
     ownerEditTarget: WorkMapProjectionEditTarget,
     workflowPath: readonly string[],
@@ -261,7 +269,8 @@ export function projectWorkMapV1(
       switch (block.kind) {
         case 'action':
         case 'wait':
-        case 'workflow': {
+        case 'workflow':
+        case 'code': {
           declarations.push({
             nodeId,
             blockId: block.id,
@@ -283,6 +292,19 @@ export function projectWorkMapV1(
             }
           }
           visitStepFailure(block, nodeId, editTarget, workflowPath, childEditTarget, refs, ordinals, referenceContext);
+          break;
+        }
+        case 'finish': {
+          declarations.push({
+            nodeId,
+            blockId: block.id,
+            kind: 'finish',
+            editTarget,
+            label: labels.block(block, blockLabels[nodeId]),
+            parentNodeId,
+            ...failureOnly,
+            ...resultFacts(block, workflowPath, ordinals),
+          });
           break;
         }
         case 'step':

@@ -152,7 +152,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     const block = frame.blocks[Number(index.memberOrdinal)];
     if (!block || block.kind !== progress.blockKind || block.id !== progress.invocationPath.blockId) return undefined;
     if (position === ancestry.length - 1) return params.includeStructuralFrames
-      || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow'
+      || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
       ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId, rootConversationOwnerRecordId, inputs } : undefined;
     const next = ancestry[position + 1]!;
     const handler = 'onFailure' in block ? block.onFailure?.steps : undefined;

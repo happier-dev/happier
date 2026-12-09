@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_41b26e28b75e912c, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b54a7c48fe2c891e, ActionDtoShape_ba99f2faf6b30e16, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_d8bdb8edd0fabbb2, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e7ee87f907d9adb1 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_3c1d0c135b3ef50e, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_635f251cb65fbdcd, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_bcc5403a329e1d7e, ActionDtoShape_cd4237a2e4d5c43b, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e, ActionDtoShape_e0ef070edcb0b432, ActionDtoShape_e7ee87f907d9adb1 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -15,6 +15,7 @@ export type WorkflowDiagnosticsActionInputById = {
         viewRef: unknown;
         previewTo: number;
         granularity: 'day' | 'hour' | 'week';
+        machineId?: string | undefined;
     } | {
         robustScoreThreshold: number;
         minAbsoluteChange: number;
@@ -23,6 +24,7 @@ export type WorkflowDiagnosticsActionInputById = {
         viewRef: unknown;
         previewTo: number;
         granularity: 'day' | 'hour' | 'week';
+        machineId?: string | undefined;
     };
     readonly "workflow.trigger.test": {
         trigger: null | {
@@ -45,7 +47,7 @@ export type WorkflowDiagnosticsActionInputById = {
         [x: string]: never;
     };
     readonly "workflow.starters.resolve": {
-        key: 'ask-once' | 'backup-verify' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'test-after-every-turn' | 'triage-an-issue' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
+        key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'test-after-every-turn' | 'triage-an-issue' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
         session?: ActionDtoShape_160d9843059d14a4;
         timezone?: null | string | undefined;
     };
@@ -92,24 +94,24 @@ export type WorkflowDiagnosticsActionResultById = {
     };
     readonly "workflow.starters.list": {
         examples: {
-            key: 'ask-once' | 'backup-verify' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'test-after-every-turn' | 'triage-an-issue' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
+            key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'test-after-every-turn' | 'triage-an-issue' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition: Readonly<ActionDtoShape_b54a7c48fe2c891e>;
+            definition: Readonly<ActionDtoShape_e0ef070edcb0b432>;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
-            triggerSeed?: ActionDtoShape_ba99f2faf6b30e16;
+            triggerSeed?: ActionDtoShape_bcc5403a329e1d7e;
         }[];
     };
     readonly "workflow.starters.resolve": {
         status: 'ready';
         example: {
-            key: 'ask-once' | 'backup-verify' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'test-after-every-turn' | 'triage-an-issue' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
+            key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'test-after-every-turn' | 'triage-an-issue' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition: Readonly<ActionDtoShape_b54a7c48fe2c891e>;
+            definition: Readonly<ActionDtoShape_e0ef070edcb0b432>;
             eventSeed?: ActionDtoShape_e7ee87f907d9adb1;
-            triggerSeed?: ActionDtoShape_ba99f2faf6b30e16;
-            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_41b26e28b75e912c | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_d8bdb8edd0fabbb2 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
+            triggerSeed?: ActionDtoShape_bcc5403a329e1d7e;
+            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_635f251cb65fbdcd | ActionDtoShape_3c1d0c135b3ef50e | ActionDtoShape_cd4237a2e4d5c43b | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
             sessionTarget?: ActionDtoShape_160d9843059d14a4;
         };
     } | {

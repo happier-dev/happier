@@ -93,7 +93,18 @@ export const WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 = [
   'pending', 'waiting_for_capacity', 'admitting', 'running', 'waiting_for_approval',
   'needs_attention', 'cancel_requested', 'outcome_uncertain', 'waiting_for_review',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
-export const WorkflowInvocationBlockKindV1Schema = lazyZodSchema(() => z.enum(['root', 'step', 'action', 'wait', 'workflow', 'parallel', 'loop', 'if', 'group']));
+export const WorkflowInvocationBlockKindV1Schema = lazyZodSchema(() => z.enum(['root', 'step', 'action', 'wait', 'workflow', 'finish', 'code', 'parallel', 'loop', 'if', 'group']));
+
+export const WORKFLOW_SKIPPED_REASONS_V1 = [
+  'no_work',
+  'unchanged',
+  'overlap_coalesced',
+  'stale',
+  'source_unavailable',
+  'abstain',
+] as const;
+export const WorkflowSkippedReasonV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_SKIPPED_REASONS_V1));
+export type WorkflowSkippedReasonV1 = z.infer<typeof WorkflowSkippedReasonV1Schema>;
 
 /** Lifecycle eligibility only; the authorized host validates exact initial-input and frozen leaf evidence. */
 export function isWorkflowDraftPublicationLifecycleV1(lifecycle: WorkflowInvocationLifecycleV1): boolean {
@@ -278,6 +289,10 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Retained Automation scope from the Run producer; null is Account scope, omission is unread. */
   automationScopeSessionId: zMini.optional(zMini.nullable(preservedBoundedNfcString(191, 'Session ids'))),
   state: WorkflowRunStateV1Schema,
+  /** Typed reason when a Run settles in the `skipped` terminal state (e.g. `no_work`, `unchanged`, `overlap_coalesced`). */
+  skippedReason: z.optional(z.nullable(WorkflowSkippedReasonV1Schema)),
+  /** Optional concise human-readable summary recorded alongside a quiet `skipped` settlement. */
+  skippedSummary: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   /** Content-free refusal recorded by the existing Run terminal writer. */
   errorCode: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   revision: z.number().check(z.int(), z.nonnegative(), z.int()),

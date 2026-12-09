@@ -241,13 +241,16 @@ function applyWorkflowStepExecutionTargets(
         case 'step':
         case 'action':
         case 'workflow':
-        case 'wait': {
+        case 'wait':
+        case 'code': {
           if (!block.onFailure?.steps) return block;
           const steps = rewriteList(block.onFailure.steps);
           if (steps === block.onFailure.steps) return block;
           listChanged = true;
           return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
         }
+        case 'finish':
+          return block;
         case 'parallel': {
           let branchChanged = false;
           const branches = block.branches.map((branch): WorkflowParallelBranch => {

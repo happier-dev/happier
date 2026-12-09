@@ -8,7 +8,7 @@ import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actio
 import { ActionIdSchema, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.js';
-import { WorkflowMachineCommandOutputV1Schema } from '../workflows/commandOutputV1.js';
+import { WorkflowMachineCommandOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
 import { isFilesystemActionId } from '../actions/filesystemActionFamily.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '../actions/accountLifecycleActionIdsV1.js';
 import { ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS } from '../actions/accountLifecycleActionFamily.js';
@@ -174,6 +174,12 @@ function parseStrictApprovalFailure(input: Readonly<{
       : WorkflowMachineCommandOutputV1Schema).safeParse(input.failure.details);
     const schema = getActionSpec(input.request.actionId).inputSchema;
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
+    if (args.success && details.success && input.failure.errorCode === 'command_failed') {
+      const configuredCodes = (args.data as { successExitCodes?: readonly number[] }).successExitCodes;
+      if (configuredCodes && isAcceptedCommandExitCodeV1(details.data.exitCode, configuredCodes)) {
+        return null;
+      }
+    }
     return (admittedReceipt || args.success) && details.success ? { ...input.failure, details: details.data } : null;
   }
   if (input.request.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1

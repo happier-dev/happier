@@ -13,6 +13,7 @@ export type WorkflowEffectsActionInputById = {
         command: string;
         stdin?: unknown;
         env?: Record<string, string> | undefined;
+        successExitCodes?: number[] | undefined;
     };
     readonly "workflow.discussion.round.project": {
         collections: string[];

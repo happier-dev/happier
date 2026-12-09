@@ -35,6 +35,7 @@ export type ProjectExecutionActionInputById = {
         choice?: ActionDtoShape_b4fd80ccfa6fb9ac;
         expectedEffectDigest?: string | undefined;
         memoryDemand?: ActionDtoShape_bb415ea32b4e9a54;
+        successExitCodes?: number[] | undefined;
     };
     readonly "projects.compute.exec": {
         workspace: ActionDtoShape_eacbd2712dd8771d;

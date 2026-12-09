@@ -21,6 +21,8 @@ export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'backup-verify', 'nightly-backups', 'restore-drill', 'daily-health-digest', 'restart-when-needed', 'deployment-move', 'deployment-data-move',
   'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
   'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
+  'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
+  'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
 ] as const;
 export type WorkflowStarterExampleKeyV1 = (typeof WORKFLOW_STARTER_EXAMPLE_KEYS_V1)[number];
 export type WorkflowStarterExampleV1 = Readonly<{
@@ -264,6 +266,122 @@ const dailySelfRepair: WorkflowDefinitionV1 = {
   finalOutput: result('file-tasks'),
 };
 
+function createCheckFirstStarterWorkflowV1(params: Readonly<{
+  checkName: string;
+  checkCode: string;
+  dataField: string;
+  agentId: string;
+  agentName: string;
+  agentPrompt: string;
+}>): WorkflowDefinitionV1 {
+  return {
+    version: 1,
+    defaults: { conversation: { kind: 'fresh' } },
+    inputs: [],
+    observationFingerprint: result('check', ['fingerprint']),
+    blocks: [
+      {
+        kind: 'code',
+        id: 'check',
+        name: params.checkName,
+        code: params.checkCode,
+        timeoutMs: 30_000,
+        input: [],
+        output: {
+          kind: 'json',
+          schema: {
+            type: 'object',
+            required: ['outcome', 'fingerprint', 'summary'],
+            additionalProperties: true,
+            properties: {
+              outcome: { type: 'string', enum: ['no_work', 'continue'] },
+              fingerprint: { type: 'string' },
+              summary: { type: 'string' },
+              [params.dataField]: { type: 'string' },
+            },
+          },
+        },
+      },
+      {
+        kind: 'if',
+        id: 'decide',
+        name: 'If nothing needs attention',
+        when: {
+          kind: 'compare',
+          operator: 'eq',
+          left: result('check', ['outcome']),
+          right: literal('no_work'),
+        },
+        then: [
+          {
+            kind: 'finish',
+            id: 'finish-no-work',
+            name: 'Nothing to do',
+            outcome: 'no_work',
+            summary: { ...result('check', ['summary']), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } },
+          },
+        ],
+        otherwise: [
+          agent(
+            params.agentId,
+            params.agentName,
+            'scout',
+            params.agentPrompt,
+            [{ ...result('check', [params.dataField]), producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } }],
+            true,
+          ),
+        ],
+      },
+    ],
+    finalOutput: result('check'),
+  };
+}
+
+const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
+  checkName: 'Check CI status',
+  checkCode: 'return { outcome: "no_work", fingerprint: "ci-green", summary: "All CI checks green", failedJobs: "" };',
+  dataField: 'failedJobs',
+  agentId: 'investigate-ci',
+  agentName: 'Investigate failing CI checks',
+  agentPrompt: 'Read-only first: inspect the supplied failed CI jobs and logs, explain the root cause with file/line evidence, and propose at most one focused repair round in a draft pull request. Never merge automatically.',
+});
+
+const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
+  checkName: 'Check Sentry regressions',
+  checkCode: 'return { outcome: "no_work", fingerprint: "sentry-clear", summary: "No new Sentry regressions", issue: "" };',
+  dataField: 'issue',
+  agentId: 'investigate-sentry',
+  agentName: 'Triage Sentry regression',
+  agentPrompt: 'Read-only first: analyze the supplied Sentry regression stack trace and recent commits, summarize user impact and root cause, and propose at most one minimal repair round in a draft PR. Never merge automatically.',
+});
+
+const checkFirstDeploymentHealth = createCheckFirstStarterWorkflowV1({
+  checkName: 'Check deployment health',
+  checkCode: 'return { outcome: "no_work", fingerprint: "deploy-healthy", summary: "Deployment healthy", findings: "" };',
+  dataField: 'findings',
+  agentId: 'diagnose-deploy',
+  agentName: 'Diagnose deployment health issue',
+  agentPrompt: 'Read-only first: review the supplied deployment health findings, identify likely regressions or misconfigurations, and prepare an actionable incident summary with at most one proposed remediation round. Never merge or deploy automatically.',
+});
+
+const checkFirstDependencyAdvisory = createCheckFirstStarterWorkflowV1({
+  checkName: 'Check dependency advisories',
+  checkCode: 'return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };',
+  dataField: 'advisories',
+  agentId: 'assess-advisories',
+  agentName: 'Assess dependency advisories',
+  agentPrompt: 'Read-only first: inspect the supplied dependency and security advisories against project lockfiles, report real reachability, and propose at most one targeted dependency update round in a draft PR. Never merge automatically.',
+});
+
+const checkFirstFlakyTestEvidence = createCheckFirstStarterWorkflowV1({
+  checkName: 'Check flaky test runs',
+  checkCode: 'return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };',
+  dataField: 'flakes',
+  agentId: 'collect-flake-evidence',
+  agentName: 'Collect flaky-test evidence',
+  agentPrompt: 'Read-only first: examine the supplied flaky test evidence and failure logs, isolate timing or shared-state causes, and propose at most one minimal stabilization round in a draft PR. Never merge automatically.',
+});
+
 /** Seeds only: these keys never enter the runtime workflow-reference grammar. */
 export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('ask-once', 'askOnce', askOnce),
@@ -300,6 +418,11 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('repo-hygiene-sweep', 'repoHygieneSweep', REPOSITORY_REVIEW_WORKFLOW_V1),
   example('work-a-labelled-queue', 'workALabelledQueue', WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1),
   example('fix-an-incident', 'fixAnIncident', FIX_AN_INCIDENT_EXAMPLE_V1),
+  example('check-first-ci-failure', 'checkFirstCiFailure', checkFirstCiFailure, offUntilConfigured('*/15 * * * *')),
+  example('check-first-sentry-regression', 'checkFirstSentryRegression', checkFirstSentryRegression, sentryIssueTransition),
+  example('check-first-deployment-health', 'checkFirstDeploymentHealth', checkFirstDeploymentHealth, offUntilConfigured('*/10 * * * *')),
+  example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory, offUntilConfigured('0 9 * * 1')),
+  example('check-first-flaky-test-evidence', 'checkFirstFlakyTestEvidence', checkFirstFlakyTestEvidence, offUntilConfigured('0 */6 * * *')),
 ]);
 
 let cachedBotMemoryUpkeepEnabled: SessionInitialTriggerV1 | undefined;

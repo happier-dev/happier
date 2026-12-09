@@ -469,7 +469,38 @@ export function projectWorkflowWaitMetadataV1({ waitKind, choices, links }: Work
     ...(links === undefined ? {} : { links }),
   };
 }
-export const WorkflowLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [WorkflowAgentLeafV1Schema, WorkflowActionLeafV1Schema, WorkflowNestedLeafV1Schema, WorkflowWaitLeafV1Schema]));
+export const WorkflowFinishLeafV1Schema = lazyZodSchema(() => z.strictObject({
+  id: WorkflowBlockIdSchema,
+  name: WorkflowBlockNameV1Schema,
+  kind: z.literal('finish'),
+  outcome: z._default(z.literal('no_work'), 'no_work'),
+  summary: zMini.optional(WorkflowValueReferenceSchema),
+  onlyWhen: zMini.optional(WorkflowConditionSchema),
+  runWhen: z.optional(WorkflowRunWhenV1Schema),
+}).check(z.overwrite(omitEmptyWorkflowBlockName)));
+export type WorkflowFinishLeafV1 = z.infer<typeof WorkflowFinishLeafV1Schema>;
+
+export const WorkflowCodeLeafV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workflowLeafFields,
+  kind: z.literal('code'),
+  ...canonicalFailureFields(),
+  retry: z.optional(WorkflowRetryV1Schema),
+  code: z.string().check(z.minLength(1)),
+  timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
+  input: z._default(z.array(WorkflowValueReferenceSchema), []),
+  output: zMini.optional(WorkflowResultContractSchema),
+  pauseForReview: z.optional(z.boolean()),
+}).check(z.overwrite(omitEmptyWorkflowBlockName)));
+export type WorkflowCodeLeafV1 = z.infer<typeof WorkflowCodeLeafV1Schema>;
+
+export const WorkflowLeafV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  WorkflowAgentLeafV1Schema,
+  WorkflowActionLeafV1Schema,
+  WorkflowNestedLeafV1Schema,
+  WorkflowWaitLeafV1Schema,
+  WorkflowFinishLeafV1Schema,
+  WorkflowCodeLeafV1Schema,
+]));
 export type WorkflowLeafV1 = z.infer<typeof WorkflowLeafV1Schema>;
 function refineWorkflowEvaluatorRunWhen(value: Readonly<{ runWhen?: WorkflowRunWhenV1 }>, context: z.core.$RefinementCtx) {
   if (value.runWhen !== undefined && value.runWhen !== 'success') {
@@ -700,6 +731,8 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   const action = optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;
   const wait = optionalIds ? workflowFieldsWithOptionalId(WorkflowWaitLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowWaitLeafV1Schema;
+  const finish = optionalIds ? workflowFieldsWithOptionalId(WorkflowFinishLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowFinishLeafV1Schema;
+  const code = optionalIds ? workflowFieldsWithOptionalId(WorkflowCodeLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowCodeLeafV1Schema;
   const parallel = optionalIds ? workflowFieldsWithOptionalId(WorkflowParallelBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowParallelBlockFieldsSchema;
   // A lane's blank name is omitted, exactly as a block's (one canonical spelling).
   const branch = (optionalIds ? lazyZodSchema(() => z.partial(WorkflowParallelBranchFieldsSchema, { id: true })) : WorkflowParallelBranchFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName));
@@ -714,6 +747,8 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     shallowAction,
     replaceWorkflowChildFields(workflow, shallowFailure),
     replaceWorkflowChildFields(wait, shallowFailure),
+    finish,
+    replaceWorkflowChildFields(code, shallowFailure),
     z.extend(parallel, { branches: z.array(z.extend(branch, { blocks: z.array(z.unknown()).check(z.minLength(1)) })).check(z.minLength(1)) }),
     replaceWorkflowChildFields(loop, { body: z.array(z.unknown()).check(z.minLength(1)),
       repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [shallowStep, shallowAction])
@@ -783,6 +818,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     const projectedStep = replaceWorkflowChildFields(step, handler);
     const projectedAction = replaceWorkflowChildFields(action, handler);
     const shapes = [projectedStep, projectedAction, replaceWorkflowChildFields(workflow, handler), replaceWorkflowChildFields(wait, handler),
+      finish, replaceWorkflowChildFields(code, handler),
       z.extend(parallel, {
         branches: z.array(z.extend(branch, { blocks: z.array(schema).check(z.minLength(1)) })).check(z.minLength(1)),
       }),
@@ -820,6 +856,8 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   onRunFailure: z.optional(z.array(WorkflowBlockSchema)),
   alwaysAtEnd: z.optional(z.array(WorkflowBlockSchema)),
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
+  /** Typed value reference compared and claimed atomically per Workflow revision to deduplicate unchanged observations. */
+  observationFingerprint: zMini.optional(WorkflowValueReferenceSchema),
 }));
 
 export type WorkflowDefinitionV1 = Readonly<{
@@ -831,6 +869,7 @@ export type WorkflowDefinitionV1 = Readonly<{
   onRunFailure?: readonly WorkflowBlock[];
   alwaysAtEnd?: readonly WorkflowBlock[];
   finalOutput?: z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
+  observationFingerprint?: WorkflowValueReference;
 }>;
 
 /** Root and group handlers extend the owner's existing invocation slots. */
@@ -899,6 +938,7 @@ export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   onRunFailure: z.optional(z.array(WorkflowIngressBlockSchema)),
   alwaysAtEnd: z.optional(z.array(WorkflowIngressBlockSchema)),
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
+  observationFingerprint: zMini.optional(WorkflowValueReferenceSchema),
 }));
 export type WorkflowIngressV1 = z.infer<typeof WorkflowIngressSchema>;
 /** Epoch-neutral alias consumed by the workflow Action request schemas. */

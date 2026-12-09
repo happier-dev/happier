@@ -64,7 +64,7 @@ export function collectWorkflowBlockIds(draft: WorkflowDefinitionDraftV1): Reado
 /** Authored executable leaves; containers and repeated runtime occurrences do not count. */
 export function countWorkflowStepsV1(blocks: readonly WorkflowBlock[]): number {
   return walkWorkflowBlocks(blocks).filter((block) =>
-    block.kind === 'step' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'wait').length;
+    block.kind === 'step' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'wait' || block.kind === 'code' || block.kind === 'finish').length;
 }
 
 type WorkflowDraftLists = Pick<WorkflowDefinitionDraftV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'>;
@@ -114,7 +114,10 @@ export function findWorkflowBlockListRef(
         case 'action':
         case 'workflow':
         case 'wait':
+        case 'code':
           if (block.onFailure?.steps) found = search(block.onFailure.steps, { kind: 'stepFailure', stepId: block.id });
+          break;
+        case 'finish':
           break;
       }
       if (found !== null) return found;
@@ -180,7 +183,8 @@ function mapBlockList(
       case 'step':
       case 'action':
       case 'workflow':
-      case 'wait': {
+      case 'wait':
+      case 'code': {
         if (!block.onFailure) return block;
         const prior = block.onFailure.steps ?? [];
         const inner = target.kind === 'stepFailure' && target.stepId === block.id ? rewrite(prior) : mapBlockList(prior, target, rewrite);
@@ -188,6 +192,8 @@ function mapBlockList(
         changed = true;
         return { ...block, onFailure: { ...block.onFailure, steps: [...inner] } };
       }
+      case 'finish':
+        return block;
       case 'parallel': {
         let branchChanged = false;
         const branches = block.branches.map((branch): WorkflowParallelBranch => {
@@ -926,7 +932,7 @@ export function createWorkflowBlockId(prefix: string, takenIds: ReadonlySet<stri
   return `${prefix}-${ordinal}`;
 }
 
-export type WorkflowBlockKind = 'step' | 'parallel' | 'loop' | 'if';
+export type WorkflowBlockKind = 'step' | 'code' | 'finish' | 'parallel' | 'loop' | 'if';
 
 export function createWorkflowBlock(
   kind: WorkflowBlockKind,
@@ -949,6 +955,22 @@ export function createWorkflowBlock(
   switch (kind) {
     case 'step':
       return emptyStep();
+    case 'code':
+      return {
+        kind: 'code',
+        id: nextId('code'),
+        name: 'Check (JavaScript)',
+        code: 'return { outcome: "no_work", summary: "Nothing to do" };',
+        timeoutMs: 30_000,
+        input: [],
+      };
+    case 'finish':
+      return {
+        kind: 'finish',
+        id: nextId('finish'),
+        name: 'Nothing to do',
+        outcome: 'no_work',
+      };
     case 'parallel': {
       const id = nextId('parallel');
       return {

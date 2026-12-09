@@ -1,0 +1,245 @@
+import { describe, expect, it } from 'vitest';
+import {
+  WorkflowDefinitionV1Schema,
+  WorkflowBlockSchema,
+  type WorkflowDefinitionV1,
+} from './workflowV1.js';
+import { validateWorkflowDefinition } from './workflowValidationV1.js';
+import {
+  WORKFLOW_SKIPPED_REASONS_V1,
+  WorkflowSkippedReasonV1Schema,
+  WorkflowInvocationBlockKindV1Schema,
+  WorkflowRunSummaryV1Schema,
+} from './workflowProgressV1.js';
+import { projectWorkMapV1, ENGLISH_WORK_MAP_LABELS_V1 } from './workMapProjectionV1.js';
+import {
+  collectWorkflowBlockIds,
+  countWorkflowStepsV1,
+  createWorkflowBlock,
+  findWorkflowBlockListRef,
+  insertWorkflowBlock,
+  type WorkflowDefinitionDraftV1,
+} from './workflowDefinitionEditV1.js';
+import {
+  WorkflowMachineCommandInputV1Schema,
+  isAcceptedCommandExitCodeV1,
+} from './stepActionsV1.js';
+import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '../actions/projectActionFamily.js';
+import {
+  AUTOMATION_OVERLAP_POLICIES_V1,
+  AutomationOverlapPolicyV1Schema,
+  resolveDefaultAutomationOverlapPolicyV1,
+  AutomationScheduleTriggerSchema,
+  AutomationPluginEventDefinitionTriggerSchema,
+} from '../automations/automationTriggerDefinition.js';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
+
+describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exit Codes, Overlap, 5 Templates)', () => {
+  it('parses and validates kind: finish and kind: code blocks with observationFingerprint', () => {
+    const def: WorkflowDefinitionV1 = {
+      version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+      inputs: [],
+      observationFingerprint: { kind: 'result', producer: { blockId: 'check' }, path: ['fingerprint'] },
+      blocks: [
+        {
+          kind: 'code',
+          id: 'check',
+          name: 'Check CI status',
+          code: 'return { outcome: "no_work", fingerprint: "sha-1" };',
+          timeoutMs: 15_000,
+          input: [],
+          output: {
+            kind: 'json',
+            schema: {
+              type: 'object',
+              properties: {
+                outcome: { type: 'string' },
+                fingerprint: { type: 'string' },
+              },
+              required: ['outcome'],
+              additionalProperties: false,
+            },
+          },
+        },
+        {
+          kind: 'if',
+          id: 'branch',
+          name: 'If nothing to do',
+          when: {
+            kind: 'compare',
+            operator: 'eq',
+            left: { kind: 'result', producer: { blockId: 'check' }, path: ['outcome'] },
+            right: { kind: 'literal', value: 'no_work' },
+          },
+          then: [
+            {
+              kind: 'finish',
+              id: 'done-quiet',
+              name: 'Nothing to do',
+              outcome: 'no_work',
+              summary: { kind: 'literal', value: 'All checks green' },
+            },
+          ],
+          otherwise: [
+            {
+              kind: 'step',
+              id: 'repair',
+              name: 'Investigate failure',
+              document: { text: 'Investigate the reported CI failure.', references: [], attachments: [] },
+              input: [{ kind: 'result', producer: { blockId: 'check', scope: { kind: 'outer', levels: 1 } } }],
+              result: { kind: 'text' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const parsed = WorkflowDefinitionV1Schema.parse(def);
+    expect(parsed.observationFingerprint).toEqual({
+      kind: 'result',
+      producer: { blockId: 'check', scope: { kind: 'current' } },
+      path: ['fingerprint'],
+    });
+    const validation = validateWorkflowDefinition(parsed);
+    expect(validation.issues).toEqual([]);
+    expect(validation.valid).toBe(true);
+
+    const map = projectWorkMapV1(parsed, ENGLISH_WORK_MAP_LABELS_V1);
+    expect(map.some((n) => n.blockId === 'check' && n.kind === 'code')).toBe(true);
+    expect(map.some((n) => n.blockId === 'done-quiet' && n.kind === 'finish')).toBe(true);
+    expect(countWorkflowStepsV1(parsed.blocks)).toBe(3);
+  });
+
+  it('supports code and finish block creation and insertion in workflowDefinitionEditV1', () => {
+    const draft: WorkflowDefinitionDraftV1 = {
+      name: 'Check first draft',
+      inputs: [],
+      defaults: {},
+      blocks: [],
+    };
+    const codeBlock = createWorkflowBlock('code', collectWorkflowBlockIds(draft));
+    expect(codeBlock.kind).toBe('code');
+    const withCode = insertWorkflowBlock(draft, { list: { kind: 'root' }, block: codeBlock });
+    const finishBlock = createWorkflowBlock('finish', collectWorkflowBlockIds(withCode));
+    expect(finishBlock.kind).toBe('finish');
+    const withBoth = insertWorkflowBlock(withCode, { list: { kind: 'root' }, block: finishBlock });
+    expect(withBoth.blocks.map((b) => b.kind)).toEqual(['code', 'finish']);
+    expect(findWorkflowBlockListRef(withBoth, finishBlock.id)).toEqual({ kind: 'root' });
+  });
+
+  it('exports all 6 typed skipped reasons and accepts code/finish invocation block kinds', () => {
+    expect(WORKFLOW_SKIPPED_REASONS_V1).toEqual([
+      'no_work',
+      'unchanged',
+      'overlap_coalesced',
+      'stale',
+      'source_unavailable',
+      'abstain',
+    ]);
+    for (const reason of WORKFLOW_SKIPPED_REASONS_V1) {
+      expect(WorkflowSkippedReasonV1Schema.parse(reason)).toBe(reason);
+    }
+    expect(WorkflowInvocationBlockKindV1Schema.parse('code')).toBe('code');
+    expect(WorkflowInvocationBlockKindV1Schema.parse('finish')).toBe('finish');
+
+    const summary = WorkflowRunSummaryV1Schema.parse({
+      attentionRequired: false,
+      failureUnseen: false,
+      invocationAttentionRequired: false,
+      attentionSeenFailureAt: null,
+      sourceArtifactId: null,
+      ownerAccountId: 'acct-1',
+      visibleTeamId: null,
+      id: 'run-1',
+      origin: { kind: 'direct' },
+      state: 'skipped',
+      skippedReason: 'no_work',
+      skippedSummary: 'Nothing to do',
+      revision: 1,
+      machineId: 'machine-1',
+      workflowCustodyState: null,
+      originDeliveryAckRevision: null,
+      availability: {
+        pause: false,
+        resumeBoundary: false,
+        restoreWorkspace: false,
+        cancel: false,
+        inspectExecution: false,
+        disabledReasons: [],
+      },
+      createdAt: '2026-12-07T00:00:00.000Z',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+      finishedAt: '2026-12-07T00:00:01.000Z',
+    });
+    expect(summary.skippedReason).toBe('no_work');
+  });
+
+  it('supports opt-in successExitCodes on machines.command.run and projects.script.run defaulting to [0]', () => {
+    expect(isAcceptedCommandExitCodeV1(0)).toBe(true);
+    expect(isAcceptedCommandExitCodeV1(1)).toBe(false);
+    expect(isAcceptedCommandExitCodeV1(1, [0, 1])).toBe(true);
+    expect(isAcceptedCommandExitCodeV1(2, [0, 1])).toBe(false);
+
+    const cmd = WorkflowMachineCommandInputV1Schema.parse({
+      command: 'git diff --quiet',
+      successExitCodes: [0, 1],
+    });
+    expect(cmd.successExitCodes).toEqual([0, 1]);
+
+    const script = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].parse({
+      workspace: { serverId: 's1', workspaceId: 'w1', machineId: 'm1', rootPath: '/repo' },
+      selection: { kind: 'named', name: 'check' },
+      successExitCodes: [0, 1],
+    });
+    expect(script.successExitCodes).toEqual([0, 1]);
+  });
+
+  it('defines overlap policy vocabulary and trigger defaults (keep_latest for schedule, queue_all for events)', () => {
+    expect(AUTOMATION_OVERLAP_POLICIES_V1).toEqual([
+      'skip_duplicate',
+      'keep_latest',
+      'queue_all',
+      'allow_concurrent',
+    ]);
+    for (const policy of AUTOMATION_OVERLAP_POLICIES_V1) {
+      expect(AutomationOverlapPolicyV1Schema.parse(policy)).toBe(policy);
+    }
+    expect(resolveDefaultAutomationOverlapPolicyV1('schedule')).toBe('keep_latest');
+    expect(resolveDefaultAutomationOverlapPolicyV1('pluginEvent')).toBe('queue_all');
+    expect(resolveDefaultAutomationOverlapPolicyV1('sessionLifecycle')).toBe('queue_all');
+
+    const scheduleTrigger = AutomationScheduleTriggerSchema.parse({
+      kind: 'schedule',
+      schedule: { kind: 'interval', scheduleExpr: null, everyMs: 300_000, timezone: null },
+      overlapPolicy: 'keep_latest',
+      preflightFilter: { v: 1, all: [{ op: 'eq', field: '/conclusion', value: 'failure' }] },
+    });
+    expect(scheduleTrigger.overlapPolicy).toBe('keep_latest');
+    expect(scheduleTrigger.preflightFilter?.all).toHaveLength(1);
+
+    expect(AutomationPluginEventDefinitionTriggerSchema).toBeDefined();
+  });
+
+  it('ships all 5 read-only-first check-first starter templates that validate cleanly and never auto-merge', () => {
+    const requiredKeys = [
+      'check-first-ci-failure',
+      'check-first-sentry-regression',
+      'check-first-deployment-health',
+      'check-first-dependency-advisory',
+      'check-first-flaky-test-evidence',
+    ] as const;
+
+    for (const key of requiredKeys) {
+      const template = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === key);
+      expect(template, `Missing starter template ${key}`).toBeDefined();
+      const validation = validateWorkflowDefinition(template!.definition);
+      expect(validation.valid, `Template ${key} failed validation: ${JSON.stringify(validation.issues)}`).toBe(true);
+      const serialized = JSON.stringify(template!.definition);
+      expect(serialized).toContain('"kind":"finish"');
+      expect(serialized).toContain('"outcome":"no_work"');
+      expect(serialized.toLowerCase()).not.toContain('auto-merge');
+      expect(WorkflowBlockSchema.safeParse(template!.definition.blocks[0]).success).toBe(true);
+    }
+  });
+});
