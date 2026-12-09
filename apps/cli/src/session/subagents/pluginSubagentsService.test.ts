@@ -77,6 +77,30 @@ describe('createPluginSubagentsService', () => {
     expect(await service.get(first.id)).toEqual(completed);
   });
 
+  it('projects native child lineage in the bound parent inventory through custody settlement and replay', async () => {
+    const store = createHostSubagentStore();
+    const service = createPluginSubagentsService({ store, identity, isCurrent: () => true, durableCustody: createDurableCustody() });
+    const nativeChild = { vendorSessionId: 'native-child', sidechainId: 'child-log', agentKind: 'reviewer', label: 'Review' };
+    const running = { observationId: 'child', status: 'running' as const, nativeChild };
+    const observed = await service.observe(running);
+    expect(await store.get({ id: observed.id, parentSessionId: identity.parentSessionId })).toMatchObject({
+      origin: 'agent', kind: 'native', status: 'running', label: 'Review',
+      agentRef: { agentId: identity.contributionId, agentKind: 'reviewer' },
+      vendorRef: { agentSessionId: 'native-child' },
+      transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
+    });
+    expect(await store.get({ id: observed.id, parentSessionId: 'other-parent' })).toBeNull();
+
+    await service.observe({ ...running, status: 'completed' });
+    await service.observe(running);
+    await service.list();
+    expect(await store.get({ id: observed.id, parentSessionId: identity.parentSessionId })).toMatchObject({
+      origin: 'agent', kind: 'native', status: 'completed',
+      vendorRef: { agentSessionId: 'native-child' },
+      transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
+    });
+  });
+
   it('accepts provider observations while keeping custody correlation and revisions host-owned', async () => {
     const store = createHostSubagentStore();
     const custody = createDurableCustody();

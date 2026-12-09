@@ -128,9 +128,11 @@ describe('Grok session notifications', () => {
     } }, extensionContext);
     expect(observe).toHaveBeenNthCalledWith(1, expect.objectContaining({
       observationId: 'grok-native:sub-1', groupId: 'run-1', status: 'running',
+      nativeChild: { vendorSessionId: 'child-1', agentKind: 'explore', label: 'Inspect code' },
     }), expect.anything());
     expect(observe).toHaveBeenNthCalledWith(2, expect.objectContaining({
       observationId: 'grok-native:sub-1', groupId: 'run-1', status: expectedStatus,
+      nativeChild: { vendorSessionId: 'child-1', agentKind: 'explore', label: 'Inspect code' },
     }), expect.anything());
 
     await observer({ sessionId: 'parent', update: {

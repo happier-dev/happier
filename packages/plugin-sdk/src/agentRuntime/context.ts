@@ -682,6 +682,13 @@ export type AgentSessionSubagentObservation = Readonly<{
   observationId: string;
   groupId?: string;
   status: SubagentSummary['status'];
+  /** Provider evidence only. The host supplies the owning Agent and parent Session. */
+  nativeChild?: Readonly<{
+    vendorSessionId?: string;
+    agentKind?: string;
+    sidechainId?: string;
+    label?: string;
+  }>;
   detail?: JsonValue;
 }>;
 

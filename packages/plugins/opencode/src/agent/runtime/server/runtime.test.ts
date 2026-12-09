@@ -1035,18 +1035,13 @@ describe('createOpenCodeServerRuntime', () => {
     expect(observations).toEqual([{
       observationId: 'child / Session-01',
       status: 'running',
-      detail: {
-        origin: 'agent',
-        kind: 'native',
-        agentRef: { agentId: 'opencode', agentKind: 'explore' },
-        vendorRef: {
-          agentSessionId: 'child / Session-01',
-          vendorSource: 'opencode',
-        },
+      nativeChild: {
+        agentKind: 'explore',
+        vendorSessionId: 'child / Session-01',
         label: 'Inspect the runtime',
-        agentMetadata: { parentProviderSessionId: 'ses-1' },
-        transcript: { parentSessionId: 'happy-session-1', sidechainId: 'child / Session-01' },
+        sidechainId: 'child / Session-01',
       },
+      detail: { parentProviderSessionId: 'ses-1' },
     }]);
   });
 

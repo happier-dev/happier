@@ -260,7 +260,7 @@ describe('managed Codex native children', () => {
       await f.notify('turn/started', { threadId: 'child', turn: { id: 'child-turn' } });
       await f.notify('item/agentMessage/delta', { threadId: 'child', turnId: 'child-turn', itemId: 'message', delta: 'Child ' });
       await f.notify('item/started', { threadId: 'child', turnId: 'child-turn', item: { id: 'cmd', type: 'commandExecution', command: 'pwd', cwd: '/child' } });
-      expect(f.observations).toEqual([expect.objectContaining({ status: 'running', detail: expect.objectContaining({ vendorRef: { agentSessionId: 'child', vendorSource: 'codex' }, transcript: { sidechainId: 'child' } }) })]);
+      expect(f.observations).toEqual([expect.objectContaining({ status: 'running', nativeChild: { vendorSessionId: 'child', sidechainId: 'child' } })]);
       expect(f.events.filter((event) => event.kind === 'turn-complete')).toHaveLength(0);
       await f.notify('turn/completed', { threadId: 'parent', turn: { id: 'parent-turn', status: 'completed' } });
       await waitForCodexAppServerRuntimeTurnCompletion(f.runtime);

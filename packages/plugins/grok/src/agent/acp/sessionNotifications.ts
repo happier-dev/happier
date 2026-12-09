@@ -2,6 +2,7 @@ import type {
   AgentAcpExtensionContext,
   AgentAcpNotificationExtension,
   AgentSessionRuntimeContext,
+  AgentSessionSubagentObservation,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -247,7 +248,11 @@ export function createGrokSessionNotificationObserver(params: Readonly<{
   const now = params.now ?? Date.now;
   const snapshots = new Map<string, SessionWorkflowRunSnapshotV1>();
   const providerRevisionByRun = new Map<string, number>();
-  const subagentDetailById = new Map<string, JsonObject>();
+  const subagentById = new Map<string, {
+    groupId?: string;
+    nativeChild: NonNullable<AgentSessionSubagentObservation['nativeChild']>;
+    detail: Readonly<Record<string, string | null>>;
+  }>();
   const workflowRecordKind = ACTIVITY_SESSION_SYSTEM_RECORD_KINDS[0];
   const currentSession = params.context.services.sessions.current;
   const workflowPublisher = currentSession ? createWorkflowActivityPublisher({
@@ -311,13 +316,15 @@ export function createGrokSessionNotificationObserver(params: Readonly<{
     const subagentId = string(update.subagent_id);
     if (subagentId && update.sessionUpdate === 'subagent_spawned') {
       const groupId = string(update.workflow_run_id) ?? undefined;
-      const detail = {
-        origin: 'agent',
-        kind: 'native',
-        agentRef: { agentId: 'grok', agentKind: string(update.subagent_type) ?? 'subagent' },
-        label: string(update.description) ?? subagentId,
-        agentMetadata: {
-          childSessionId: string(update.child_session_id),
+      const vendorSessionId = string(update.child_session_id);
+      const observation = {
+        ...(groupId ? { groupId } : {}),
+        nativeChild: {
+          ...(vendorSessionId ? { vendorSessionId } : {}),
+          agentKind: string(update.subagent_type) ?? 'subagent',
+          label: string(update.description) ?? subagentId,
+        },
+        detail: {
           parentSessionId: string(update.parent_session_id),
           parentPromptId: string(update.parent_prompt_id),
           model: string(update.model),
@@ -327,44 +334,41 @@ export function createGrokSessionNotificationObserver(params: Readonly<{
           resumedFrom: string(update.resumed_from),
           workflowRunId: groupId ?? null,
         },
-      } satisfies JsonObject;
-      subagentDetailById.set(subagentId, detail);
+      };
+      subagentById.set(subagentId, observation);
       const subagentObserver = params.context.session.services.subagents;
       await subagentObserver.observe({
         observationId: `grok-native:${subagentId}`,
-        ...(groupId ? { groupId } : {}),
         status: 'running',
-        detail,
+        ...observation,
       }, { signal: extensionContext.signal });
       return;
     }
     if (subagentId && (update.sessionUpdate === 'subagent_progress' || update.sessionUpdate === 'subagent_finished')) {
-      const baseDetail = subagentDetailById.get(subagentId) ?? {
-        origin: 'agent', kind: 'native', agentRef: { agentId: 'grok', agentKind: 'subagent' }, label: subagentId,
-      };
+      const base = subagentById.get(subagentId);
+      const vendorSessionId = string(update.child_session_id);
       const status = update.sessionUpdate === 'subagent_finished' ? mapSubagentTerminalStatus(update.status) : 'running';
-      const groupId = string((asRecord(baseDetail.agentMetadata))?.workflowRunId) ?? undefined;
       const subagentObserver = params.context.session.services.subagents;
       await subagentObserver.observe({
         observationId: `grok-native:${subagentId}`,
-        ...(groupId ? { groupId } : {}),
+        ...(base?.groupId ? { groupId: base.groupId } : {}),
         status,
+        nativeChild: {
+          ...(base?.nativeChild ?? { agentKind: 'subagent', label: subagentId }),
+          ...(vendorSessionId ? { vendorSessionId } : {}),
+        },
         detail: {
-          ...baseDetail,
-          agentMetadata: {
-            ...(asRecord(baseDetail.agentMetadata) ?? {}),
-            childSessionId: string(update.child_session_id),
-            durationMs: integer(update.duration_ms),
-            turns: integer(update.turns) ?? integer(update.turn_count),
-            toolCalls: integer(update.tool_calls) ?? integer(update.tool_call_count),
-            tokensUsed: integer(update.tokens_used),
-            contextWindowTokens: integer(update.context_window_tokens),
-            contextUsagePct: integer(update.context_usage_pct),
-            toolsUsed: Array.isArray(update.tools_used) ? update.tools_used.filter((tool): tool is string => typeof tool === 'string') : null,
-            errorCount: integer(update.error_count),
-            error: string(update.error),
-            output: string(update.output),
-          },
+          ...base?.detail,
+          durationMs: integer(update.duration_ms),
+          turns: integer(update.turns) ?? integer(update.turn_count),
+          toolCalls: integer(update.tool_calls) ?? integer(update.tool_call_count),
+          tokensUsed: integer(update.tokens_used),
+          contextWindowTokens: integer(update.context_window_tokens),
+          contextUsagePct: integer(update.context_usage_pct),
+          toolsUsed: Array.isArray(update.tools_used) ? update.tools_used.filter((tool): tool is string => typeof tool === 'string') : null,
+          errorCount: integer(update.error_count),
+          error: string(update.error),
+          output: string(update.output),
         },
       }, { signal: extensionContext.signal });
       return;

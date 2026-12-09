@@ -7,6 +7,8 @@ import {
   type SubagentsService,
   type SubagentSummary,
 } from '@happier-dev/plugin-sdk/sessions/subagents';
+import type { AgentSessionSubagentObservation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { serializeSessionSubagentCustodyDetailV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { normalizePluginSourceCustodyV1, PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginSourceCustodyV1, SubagentRefV1 } from '@happier-dev/protocol';
@@ -28,12 +30,8 @@ type StoreState = {
 
 type ListSnapshot = Readonly<{ queryKey: string; items: readonly SubagentSummary[]; offset: number }>;
 
-type SubagentObservation = Readonly<{
-  observationId: string;
-  groupId?: string;
-  status: SubagentSummary['status'];
-  detail?: JsonValue;
-}>;
+type SubagentObservation = AgentSessionSubagentObservation;
+type NativeChildObservation = NonNullable<SubagentObservation['nativeChild']>;
 
 export type PluginSubagentsHostService = SubagentsService & Readonly<{
   capabilities(): Readonly<{
@@ -109,7 +107,7 @@ function normalizeObservation(input: unknown): SubagentObservation {
   assertDataOnly(input);
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('plugin_subagent_input_invalid');
   const value = input as Record<string, unknown>;
-  if (Object.keys(value).some((key) => !['observationId', 'groupId', 'status', 'detail'].includes(key))) {
+  if (Object.keys(value).some((key) => !['observationId', 'groupId', 'status', 'detail', 'nativeChild'].includes(key))) {
     fail('plugin_subagent_input_invalid');
   }
   if (
@@ -117,6 +115,7 @@ function normalizeObservation(input: unknown): SubagentObservation {
     || typeof value.status !== 'string' || !subagentStatuses.has(value.status as SubagentSummary['status'])
     || (value.groupId !== undefined && typeof value.groupId !== 'string')
   ) fail('plugin_subagent_input_invalid');
+  const nativeChild = value.nativeChild === undefined ? undefined : normalizeNativeChild(value.nativeChild);
   const detail = value.detail === undefined
     ? undefined
     : AgentRuntimeJsonValueV1Schema.safeParse(value.detail);
@@ -125,8 +124,28 @@ function normalizeObservation(input: unknown): SubagentObservation {
     observationId: value.observationId,
     ...(value.groupId !== undefined ? { groupId: value.groupId as string } : {}),
     status: value.status as SubagentSummary['status'],
+    ...(nativeChild === undefined ? {} : { nativeChild }),
     ...(detail !== undefined ? { detail: detail.data } : {}),
   });
+}
+
+function normalizeNativeChild(input: unknown): NativeChildObservation {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('plugin_subagent_input_invalid');
+  const fields = input as Record<string, unknown>;
+  if (Object.keys(fields).some(key => !['vendorSessionId', 'agentKind', 'sidechainId', 'label'].includes(key))) {
+    fail('plugin_subagent_input_invalid');
+  }
+  const { vendorSessionId, sidechainId, agentKind, label } = fields;
+  if ((vendorSessionId !== undefined && !readNonBlankOpaqueIdentifier(vendorSessionId))
+    || (sidechainId !== undefined && !readNonBlankOpaqueIdentifier(sidechainId))
+    || (agentKind !== undefined && !readNonBlankOpaqueIdentifier(agentKind))
+    || (label !== undefined && typeof label !== 'string')) fail('plugin_subagent_input_invalid');
+  return {
+    ...(typeof vendorSessionId === 'string' ? { vendorSessionId } : {}),
+    ...(typeof sidechainId === 'string' ? { sidechainId } : {}),
+    ...(typeof agentKind === 'string' ? { agentKind } : {}),
+    ...(typeof label === 'string' ? { label } : {}),
+  };
 }
 
 function boundedLimit(value: number | undefined, fallback: number): number {
@@ -226,6 +245,7 @@ export function createPluginSubagentsService(params: Readonly<{
   const mirrorSummary = async (
     summary: PluginSubagentDurableSummary,
     observationId: string,
+    observation?: SubagentObservation,
     preloaded?: Readonly<{ byId: ReadonlyMap<string, SubagentRefV1>; complete: boolean }>,
   ): Promise<SubagentSummary> => {
     // Receipts replay immutable operation results. Their revision is not the current projection.
@@ -237,14 +257,28 @@ export function createPluginSubagentsService(params: Readonly<{
       const { revision: _revision, ...receipt } = summary;
       return Object.freeze(receipt);
     }
+    const nativeChild = observation?.nativeChild;
+    const native = nativeChild !== undefined || existing?.kind === 'native';
+    const agentId = params.identity.contributionId;
+    const agentKind = nativeChild?.agentKind ?? existing?.agentRef?.agentKind;
+    const vendorRef = nativeChild?.vendorSessionId
+      ? { agentSessionId: nativeChild.vendorSessionId }
+      : existing?.vendorRef;
+    const transcript = nativeChild?.sidechainId
+      ? { parentSessionId: params.identity.parentSessionId, sidechainId: nativeChild.sidechainId }
+      : existing?.transcript;
+    const label = nativeChild?.label ?? existing?.label;
     const stored = await params.store.upsert({
       actor: { kind: 'plugin', pluginId: params.identity.pluginId, agentId: params.identity.contributionId },
       input: {
         id: summary.id,
         parentSessionId: summary.parentSessionId,
-        origin: 'plugin',
-        kind: 'custom',
-        agentRef: { agentId: params.identity.contributionId },
+        origin: native ? 'agent' : 'plugin',
+        kind: native ? 'native' : 'custom',
+        agentRef: { agentId, ...(agentKind === undefined ? {} : { agentKind }) },
+        ...(vendorRef === undefined ? {} : { vendorRef }),
+        ...(transcript === undefined ? {} : { transcript }),
+        ...(label === undefined ? {} : { label }),
         status: normalizeStatus(summary.status),
         ...(summary.groupId ? { groupRef: { groupId: summary.groupId, groupKind: 'custom', memberId: observationId } } : {}),
         agentMetadata: {
@@ -275,7 +309,7 @@ export function createPluginSubagentsService(params: Readonly<{
         complete: existingRefs.length < 256,
       };
       for (const summary of summaries) {
-        await mirrorSummary(summary, summary.id, preloaded);
+        await mirrorSummary(summary, summary.id, undefined, preloaded);
       }
     });
     assertCurrent();
@@ -348,6 +382,9 @@ export function createPluginSubagentsService(params: Readonly<{
         const normalizedGroupId = observation.groupId === undefined
           ? undefined
           : params.durableCustody!.normalizeGroupId(observation.groupId);
+        const detail = observation.nativeChild
+          ? { nativeChild: observation.nativeChild, detail: observation.detail ?? null }
+          : observation.detail;
         const summary = await params.durableCustody!.mutate({
           scope,
           operationId: observationOperationId({
@@ -355,17 +392,17 @@ export function createPluginSubagentsService(params: Readonly<{
             subagentId: id,
             groupId: normalizedGroupId ?? null,
             status: observation.status,
-            detail: observation.detail ?? null,
+            detail: detail ?? null,
           }),
           subagentId: id,
           groupId: observation.groupId,
           status: observation.status,
-          detail: observation.detail,
+          detail,
           signal: options.signal,
         });
         if (options.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
-        const mirrored = await mirrorSummary(summary, observation.observationId);
+        const mirrored = await mirrorSummary(summary, observation.observationId, observation);
         if (options.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
         return mirrored;

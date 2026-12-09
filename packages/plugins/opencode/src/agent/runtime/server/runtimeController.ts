@@ -1839,21 +1839,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     await subagents.observe({
       observationId: childSessionId,
       status,
-      detail: {
-        origin: 'agent',
-        kind: 'native',
-        agentRef: {
-          agentId: 'opencode',
-          ...(agentKind ? { agentKind } : {}),
-        },
-        vendorRef: {
-          agentSessionId: childSessionId,
-          vendorSource: 'opencode',
-        },
+      nativeChild: {
+        vendorSessionId: childSessionId,
+        ...(agentKind ? { agentKind } : {}),
         ...(title === undefined ? {} : { label: title }),
-        agentMetadata: { parentProviderSessionId: parentSessionId },
-        ...(params.scope.kind === 'session' ? { transcript: { parentSessionId: params.scope.sessionId, sidechainId: childSessionId } } : {}),
+        ...(params.scope.kind === 'session' ? { sidechainId: childSessionId } : {}),
       },
+      detail: { parentProviderSessionId: parentSessionId },
     }, { signal: params.ctx.abort.signal });
   };
 

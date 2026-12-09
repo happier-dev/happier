@@ -55,13 +55,8 @@ export function createCodexNativeChildObserver(params: Readonly<{
         observationId: child.key,
         groupId: child.threadId,
         status,
-        detail: {
-          origin: 'agent', kind: 'native', agentRef: { agentId: 'codex' },
-          vendorRef: { agentSessionId: child.threadId, vendorSource: 'codex' },
-          transcript: { sidechainId: child.threadId },
-          agentMetadata: { parentProviderSessionId: child.parentThreadId, providerTurnId: child.turnId },
-          ...(error ? { error } : {}),
-        },
+        nativeChild: { vendorSessionId: child.threadId, sidechainId: child.threadId },
+        detail: { parentProviderSessionId: child.parentThreadId, providerTurnId: child.turnId, ...(error ? { error } : {}) },
       });
     } catch (error) {
       params.logger.warn('Codex native child lifecycle publication failed', {
