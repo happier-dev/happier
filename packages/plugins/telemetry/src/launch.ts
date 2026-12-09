@@ -13,7 +13,7 @@ export type CaptureUrlOffer = Readonly<{
 }>;
 type Proxy = Awaited<ReturnType<typeof startPostgresProxy>>;
 type Receiver = Awaited<ReturnType<CaptureRuntime['acquireReceiver']>>;
-type ProxySlot = {proxy:Proxy; users:Set<symbol>; recorders:Set<symbol>; attribution:{ binding?: { database: string; memberKey: string } }};
+type ProxySlot = {proxy:Proxy; users:Set<symbol>; recorders:Set<symbol>; attribution:Map<string, Map<string, number>>};
 type ReceiverSlot = {receiver:Receiver; users:Map<symbol, WorktreeFindingSubjects | undefined>};
 type WorktreeFindingDelivery = (traceIds: readonly string[], subjects: WorktreeFindingSubjects) => void;
 // These are actual live socket references, never persisted assignments or a port allocator.
@@ -32,11 +32,11 @@ async function acquireProxy(runtime:CaptureRuntime,context:LocalPartition,offer:
   : undefined;
  let pending=active.get(key);
  if(!pending){
-  const attribution: ProxySlot['attribution'] = { binding };
+  const attribution: ProxySlot['attribution'] = new Map();
   pending=startPostgresProxy({listenHost:'127.0.0.1',listenPort:offer.assignedPort,upstream:offer.upstream,
    onObservations: (observations, observedDatabase) => {
-    const selected = attribution.binding;
-    runtime.observeWire(observations, context, selected && observedDatabase === selected.database ? selected.memberKey : undefined);
+    const members = observedDatabase === undefined ? undefined : attribution.get(observedDatabase);
+    runtime.observeWire(observations, context, members?.size === 1 ? members.keys().next().value : undefined);
    },
    onCoverage:coverage=>{ if(coverage.reason !== 'cancel') runtime.recordCoverage(partition,coverage.reason,context.physicalRootIdentity); },
   }).then(proxy=>({proxy,users:new Set<symbol>(),recorders:new Set<symbol>(),attribution}));
@@ -44,14 +44,33 @@ async function acquireProxy(runtime:CaptureRuntime,context:LocalPartition,offer:
   void pending.catch(()=>{if(active.get(key)===pending)active.delete(key);});
  }
  const slot=await pending,token=Symbol();
- // A shared listener can keep live connections after either lease ends.
- const current = slot.attribution.binding;
- if (current?.memberKey !== binding?.memberKey || current?.database !== binding?.database) slot.attribution.binding = undefined;
+ if (binding) {
+  const members = slot.attribution.get(binding.database) ?? new Map<string, number>();
+  members.set(binding.memberKey, (members.get(binding.memberKey) ?? 0) + 1);
+  slot.attribution.set(binding.database, members);
+ }
  slot.users.add(token);slot.recorders.add(token);slot.proxy.setRecording(true);
  let released:Promise<void>|undefined;
  const stopRecording=()=>{slot.recorders.delete(token);if(!slot.recorders.size)slot.proxy.setRecording(false);};
  return {port:slot.proxy.port,stopRecording,release(){
-  released??=(async()=>{stopRecording();slot.users.delete(token);if(!slot.users.size){if(active.get(key)===pending)active.delete(key);await slot.proxy.stop();}})();return released;
+  released ??= (async () => {
+   stopRecording();
+   slot.users.delete(token);
+   if (binding) {
+    const members = slot.attribution.get(binding.database);
+    const count = members?.get(binding.memberKey);
+    if (members && count !== undefined) {
+     if (count === 1) members.delete(binding.memberKey);
+     else members.set(binding.memberKey, count - 1);
+     if (members.size === 0) slot.attribution.delete(binding.database);
+    }
+   }
+   if (slot.users.size === 0) {
+    if (active.get(key) === pending) active.delete(key);
+    await slot.proxy.stop();
+   }
+  })();
+  return released;
  }};
 }
 async function acquireReceiver(runtime: CaptureRuntime, context: LocalPartition, port: number,

@@ -34,20 +34,23 @@ describe('contribution-time local bindings',()=>{
    workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/workspace' },
    source: { kind: 'service', serviceId: 'web', variable: 'DATABASE_URL' },
   } as const;
-  const original = `postgres://user@127.0.0.1:${port}/selected`;
-  const lease = await bindLocalCapture({
+  const offer = (database: string, variable: string) => {
+   const original = `postgres://user@127.0.0.1:${port}/${database}`;
+   return { name: variable, original, upstream: { host: '127.0.0.1', port }, assignedPort: 0,
+    databaseMember: { ...databaseMember, source: { ...databaseMember.source, variable } },
+    hostSpan: { start: original.indexOf('127.'), end: original.lastIndexOf('/') } };
+  };
+  const selected = offer('selected', 'DATABASE_URL');
+  const second = offer('second', 'SECOND_DATABASE_URL');
+  const alias = offer('selected', 'ALIAS_DATABASE_URL');
+  const context = {
    enabled: true, partition: 'chosen', physicalRootIdentity: '/workspace', runtime, signal: new AbortController().signal,
-   urls: [{ name: 'DATABASE_URL', original, upstream: { host: '127.0.0.1', port }, assignedPort: 0,
-    databaseMember, hostSpan: { start: original.indexOf('127.'), end: original.lastIndexOf('/') } }],
-  });
+  };
+  const lease = await bindLocalCapture({ ...context, urls: [selected, second] });
   try {
    const proxyPort = Number(new URL(lease.replacements.DATABASE_URL!).port);
-   for (const scenario of [
-    { database: 'selected', applicationName: 's'.repeat(9_949) },
-    { database: 'neighbor' },
-    { database: undefined },
-    { database: 'oversized', applicationName: 'x'.repeat(9_949) },
-   ]) {
+   expect(Number(new URL(lease.replacements.SECOND_DATABASE_URL!).port)).toBe(proxyPort);
+   async function query(scenario: { database?: string; applicationName?: string; table?: string }) {
     const socket = createConnection(proxyPort, '127.0.0.1');
     try {
      await once(socket, 'connect');
@@ -57,7 +60,8 @@ describe('contribution-time local bindings',()=>{
      const startup = Buffer.alloc(8);
      startup.writeInt32BE(startup.length + parameters.length);
      startup.writeInt32BE(196608, 4);
-     const query = Buffer.from(`SELECT id FROM ${scenario.database ?? 'unattributed'}_items\0`);
+     const table = scenario.table ?? `${scenario.database ?? 'unattributed'}_items`;
+     const query = Buffer.from(`SELECT id FROM ${table}\0`);
      const queryHeader = Buffer.alloc(5);
      queryHeader.write('Q');
      queryHeader.writeInt32BE(query.length + 4, 1);
@@ -71,11 +75,33 @@ describe('contribution-time local bindings',()=>{
      socket.destroy();
     }
    }
+   await query({ database: 'selected', applicationName: 's'.repeat(9_949) });
+   await query({ database: 'second' });
+   await query({ database: 'neighbor' });
+   await query({});
+   await query({ database: 'oversized', applicationName: 'x'.repeat(9_949) });
    const read = { worktree: 'chosen', kind: 'query', limit: 10 } as const;
-   expect((await runtime.store.list(read)).map(item => item.shape).sort())
-    .toEqual(['select id from neighbor_items', 'select id from selected_items', 'select id from unattributed_items']);
-   expect((await runtime.store.list({ ...read, databaseMember })).map(item => item.shape))
-    .toEqual(['select id from selected_items']);
+   const shapes = async (member?: typeof selected.databaseMember) =>
+    (await runtime.store.list({ ...read, databaseMember: member })).map(item => item.shape).sort();
+   expect(await shapes()).toEqual([
+    'select id from neighbor_items', 'select id from second_items',
+    'select id from selected_items', 'select id from unattributed_items',
+   ]);
+   expect(await shapes(selected.databaseMember)).toEqual(['select id from selected_items']);
+   expect(await shapes(second.databaseMember)).toEqual(['select id from second_items']);
+
+   const aliasLease = await bindLocalCapture({ ...context, urls: [alias] });
+   try {
+    expect(Number(new URL(aliasLease.replacements.ALIAS_DATABASE_URL!).port)).toBe(proxyPort);
+    await query({ database: 'selected', table: 'ambiguous_items' });
+    expect(await shapes()).toContain('select id from ambiguous_items');
+    expect(await shapes(alias.databaseMember)).toEqual([]);
+    expect(await shapes(selected.databaseMember)).toEqual(['select id from selected_items']);
+   } finally {
+    await aliasLease.release();
+   }
+   await query({ database: 'selected', table: 'after_alias_items' });
+   expect(await shapes(selected.databaseMember)).toEqual(['select id from after_alias_items', 'select id from selected_items']);
   } finally {
    await lease.release();
    await new Promise<void>(resolve => upstream.close(() => resolve()));
