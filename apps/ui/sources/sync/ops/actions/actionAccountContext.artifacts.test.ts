@@ -1246,6 +1246,51 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(await account.readArtifactPublicLinkResource('binary-artifact')).toMatchObject({ body, encryptionMode: 'plain', dataKey: null, access: 'edit' });
         } finally { account.dispose(); }
     });
+    it('records a Store listing on the exact owned Artifact revision and preserves its body', async () => {
+        const { recordArtifactPublishedAs } = await import('@/components/store/publish/freezeArtifactForStore');
+        const home = await upsertAndActivateServer({ serverUrl: 'https://store-artifact-publication.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const scope = { serverId: home.id, accountId };
+        const tokenBody = encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url');
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: `header.${tokenBody}.signature` });
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const header = { title: 'Source draft', kind: 'home-hub-layout.v1', v: 1 };
+        const body = 'source body';
+        const row: Artifact = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(header),
+            body: encodePlainArtifactStoredContent({ body }), headerVersion: 3, bodyVersion: 4, seq: 4, createdAt: 1, updatedAt: 1 };
+        const writes: ArtifactUpdateRequest[] = [];
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)),
+                id => id === artifactId ? { artifactId, ok: true, artifact: row, recipientCensus: null }
+                    : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
+            if (path === `/v1/artifacts/${artifactId}`) {
+                if (init?.method !== 'POST') return json(row);
+                writes.push(JSON.parse(String(init.body)));
+                return json({ success: true, headerVersion: 4, bodyVersion: 5 });
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const publishedAs = { indexUrl: 'https://store.test/index', listingId: 'draft' };
+
+        await expect(recordArtifactPublishedAs(scope, artifactId, publishedAs)).resolves.toBe(true);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).toMatchObject({
+            expectedHeaderVersion: 3,
+            expectedBodyVersion: 4,
+            body: encodePlainArtifactStoredContent({ body }),
+        });
+        expect(decodePlainArtifactStoredContent(writes[0]?.header ?? '')).toMatchObject({ ...header, publishedAs });
+    });
+
     it('returns the committed Artifact create acknowledgement without depending on a subsequent read', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-create-acknowledgement.test', scope: 'tab' });
         await upsertAndActivateServer({ serverUrl: 'https://artifact-create-other-home.test', scope: 'tab' });

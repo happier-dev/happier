@@ -81,7 +81,7 @@ export async function recordArtifactPublishedAs(
   const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
   try {
     const artifact = await account.readArtifact(artifactId, { fresh: true, ownerOnly: true, signal });
-    if (!artifact || artifact.access !== 'owner' || !artifact.rawHeader || artifact.headerVersion === undefined || artifact.bodyVersion === undefined) {
+    if (!artifact || artifact.access !== 'owner' || !artifact.rawHeader || artifact.body === undefined || artifact.headerVersion === undefined || artifact.bodyVersion === undefined) {
       return false;
     }
     const rawHeader = artifact.rawHeader;
@@ -90,12 +90,13 @@ export async function recordArtifactPublishedAs(
       ? { ...rawHeader, metadata: { ...(rawHeader.metadata as Record<string, unknown>), publishedAs: valid } }
       : { ...rawHeader, publishedAs: valid };
     const expectedRevision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
-    const result = await account.updateArtifact({
+    const result = await account.updateArtifactDocument({
       artifactId,
       expectedRevision,
       header: nextHeader,
-      body: artifact.body ?? '',
-    });
+      body: artifact.body,
+      signal,
+    }, artifact);
     return result.ok;
   } finally {
     account.dispose();
