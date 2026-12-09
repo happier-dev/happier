@@ -3,7 +3,7 @@ import { parseMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/
 import { createMcpCatalogPermissionChoiceV1, type InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import { randomUUID } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
@@ -58,6 +58,15 @@ import {
   type PiRuntimeEvent,
 } from './events.js';
 import { classifyPiAgentEndBoundary } from './lifecycle.js';
+import {
+  forkPiNativeTurn,
+  PI_TURN_CHECKPOINT_RECORD_TYPE,
+  PI_TURN_FORK_RESULT_TYPE,
+  readPiTurnEntryCheckpoint,
+  readPiTurnForkResult,
+  type PiNativeTurnFork,
+  type PiTurnEntryCheckpoint,
+} from './turnFork.js';
 import {
   buildPiProviderFailureLogEvidence,
   readPiProviderFailureDiagnostic,
@@ -204,6 +213,7 @@ type PiRuntimeOperationsParams = Readonly<{
   resumeSessionSelector?: string | null;
   resumeProviderSessionId?: string | null;
   forkSourceProviderSessionId?: string;
+  nativeTurnFork?: PiNativeTurnFork;
   sessionId: string;
   eagerStart?: boolean;
   sessionOpenLifecycle?: PiSessionOpenLifecycle;
@@ -535,6 +545,10 @@ function createRuntimeOperations(params: Readonly<{
   logger: PluginLoggerService;
   initialSessionId: string | null;
   forkSourceProviderSessionId?: string;
+  nativeTurnFork?: Readonly<{
+    extensionPath: string;
+    readResult(): ReturnType<typeof readPiTurnForkResult>;
+  }>;
   providerModelId?: string;
   subscribeRuntimeEvents: (handler: PiConversationEventHandler, replayStartupEvents?: boolean) => () => void;
   publishRuntimeEvent: RuntimeEventPublisher;
@@ -555,6 +569,7 @@ function createRuntimeOperations(params: Readonly<{
   let nativeMcpInventoryIncomplete = false;
   let sessionId = params.initialSessionId;
   let activeTurn: ActiveTurnState | null = null;
+  let activeTurnCheckpoint: PiTurnEntryCheckpoint | null = null;
   let activeTurnStartObserved = false;
   let activeTurnAssistantMessageObserved = false;
   let turnStartedAtMs: number | undefined;
@@ -631,6 +646,7 @@ function createRuntimeOperations(params: Readonly<{
     nativeMcpInventory = null;
     nativeMcpInventoryIncomplete = false;
     activeTurn = null;
+    activeTurnCheckpoint = null;
     activeTurnJoinedInProgress = false;
     activeTurnStartObserved = false;
     activeTurnAssistantMessageObserved = false;
@@ -734,6 +750,15 @@ function createRuntimeOperations(params: Readonly<{
         servers: [...counts].map(([serverName, toolCallCount]) => ({ serverName, toolCallCount, schemaBytes: null })),
       });
     }
+    if (activeTurnCheckpoint) {
+      params.publishRuntimeEvent({
+        kind: 'turn-rollback-boundary',
+        emittedAtMs: Date.now(),
+        turnId: turn.turnId,
+        ...(terminalProviderTurnId ? { agentTurnId: terminalProviderTurnId } : {}),
+        providerCheckpoint: activeTurnCheckpoint,
+      });
+    }
     params.publishRuntimeEvent({
         kind: 'turn-complete',
         emittedAtMs: Date.now(),
@@ -817,6 +842,10 @@ function createRuntimeOperations(params: Readonly<{
       activeTurnJoinedInProgress = true;
     }
     const turn = activeTurn;
+    if (type === PI_TURN_CHECKPOINT_RECORD_TYPE) {
+      if (turn && !activeTurnJoinedInProgress) activeTurnCheckpoint = readPiTurnEntryCheckpoint(record, sessionId);
+      return;
+    }
     if (type === PI_ASSISTANT_USAGE_RECORD_TYPE) {
       if (turn) params.observeAssistantUsage?.(record, turn.turnId, observedAtMs);
       return;
@@ -901,6 +930,7 @@ function createRuntimeOperations(params: Readonly<{
       piRetryableProviderFailure: activeTurnProviderFailure?.diagnostic.piRetryable,
     });
     if (agentEndBoundary === 'retrying') {
+      activeTurnCheckpoint = null;
       retryingTurnProviderFailure = activeTurnProviderFailure;
       activeTurnProviderFailure = null;
       return;
@@ -998,12 +1028,21 @@ function createRuntimeOperations(params: Readonly<{
           if (sessionId !== forkSourceId) {
             throw new Error('Pi session mismatch: the native fork source could not be verified');
           }
-          const fork = await ownedLifecycle.waitFor(params.rpc.send(
-            { type: 'clone' },
-            ownedLifecycle.remainingMs('native session fork'),
-          ), 'native session fork');
-          if (isRecord(fork.data) && fork.data.cancelled === true) {
-            throw new Error('Pi cancelled the native fork');
+          let selectedChildId: string | undefined;
+          if (params.nativeTurnFork) {
+            selectedChildId = await ownedLifecycle.waitFor(forkPiNativeTurn({
+              ...params.nativeTurnFork,
+              rpc: params.rpc,
+              remainingMs: (phase) => ownedLifecycle.remainingMs(phase),
+            }), 'native turn fork');
+          } else {
+            const fork = await ownedLifecycle.waitFor(params.rpc.send(
+              { type: 'clone' },
+              ownedLifecycle.remainingMs('native session fork'),
+            ), 'native session fork');
+            if (isRecord(fork.data) && fork.data.cancelled === true) {
+              throw new Error('Pi cancelled the native fork');
+            }
           }
           const stateAfter = await ownedLifecycle.waitFor(params.rpc.send(
             { type: 'get_state' },
@@ -1013,6 +1052,12 @@ function createRuntimeOperations(params: Readonly<{
           sessionId = readSessionIdFromState(openedState);
           if (!sessionId || sessionId === forkSourceId) {
             throw new Error('Pi did not open a distinct native fork child');
+          }
+          if (selectedChildId) {
+            const childFile = isRecord(openedState) ? readString(openedState.sessionFile) : null;
+            if (sessionId !== selectedChildId || !childFile || !isAbsolute(childFile)) {
+              throw new Error('Pi did not reopen the native child at the selected turn');
+            }
           }
         } else if (!sessionId && !requestedResumeSelector) {
           await ownedLifecycle.waitFor(params.rpc.send(
@@ -1587,6 +1632,7 @@ async function createPiConversationRuntimeOperations(
     const preparation = preparePiHappierToolsExtension({
       directory: params.cwd,
       permissionMode: params.permissionMode,
+      ...(params.nativeTurnFork ? { nativeTurnFork: params.nativeTurnFork } : {}),
     });
     ownedToolsExtension = sessionOpenLifecycle
       ? await sessionOpenLifecycle.waitFor(preparation, 'Happier input bridge preparation', async lateTools => await lateTools.dispose())
@@ -1817,10 +1863,15 @@ async function createPiConversationRuntimeOperations(
     : null;
   let mcpStartupFailure: Error | null = null;
   let capabilityNoticePublication = Promise.resolve();
+  let nativeTurnForkResult: ReturnType<typeof readPiTurnForkResult> = null;
   rpc = createPiJsonStreamRpcClient({
     handle,
     ...(happierSessionId && sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
     onEvent(record) {
+      if (record.type === PI_TURN_FORK_RESULT_TYPE) {
+        if (params.nativeTurnFork) nativeTurnForkResult = readPiTurnForkResult(record);
+        return;
+      }
       usageProjector.observeRecord(record);
       const extensionUserInput = parsePiExtensionUserInput(record);
       if (extensionUserInput !== null) {
@@ -1909,6 +1960,10 @@ async function createPiConversationRuntimeOperations(
     logger: params.logger,
     initialSessionId: params.initialSessionId ?? null,
     forkSourceProviderSessionId: params.forkSourceProviderSessionId,
+    ...(params.nativeTurnFork ? { nativeTurnFork: {
+      extensionPath: happierToolsExtension.extensionPath,
+      readResult: () => nativeTurnForkResult,
+    } } : {}),
     adoptsHeldAgent: params.adoptsHeldAgent === true,
     providerModelId: params.providerModelId,
     mcpServerNames: params.mcpServerNames,

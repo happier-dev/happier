@@ -35,6 +35,83 @@ describe('Pi Agent runtime', () => {
     vi.useRealTimers();
   });
 
+  it('uses the completed Pi entry checkpoint to open and publish the native child instead of the parent', async () => {
+    const parentState = { sessionId: 'native-parent', sessionFile: '/native/parent.jsonl', messageCount: 6 };
+    const childState = { sessionId: 'native-child', sessionFile: '/native/child.jsonl', messageCount: 2 };
+    const boundary = hostBoundaries(undefined, parentState);
+    let activeState = parentState;
+    boundary.write.mockImplementation(async (command) => {
+      if (!command || typeof command !== 'object' || Array.isArray(command)) throw new Error('Expected Pi RPC command');
+      let data = {};
+      if (command.type === 'get_state') data = activeState;
+      if (command.type === 'get_commands') {
+        const args = boundary.spawn.mock.calls[0]![0].launch.args!;
+        const configIndex = args.indexOf('--happier-tools-config');
+        const config = JSON.parse(readFileSync(args[configIndex + 1]!, 'utf8'));
+        const nativeFork = config.nativeTurnFork;
+        if (nativeFork?.providerSessionId === parentState.sessionId && nativeFork.entryId === 'first-reply') {
+          data = { commands: [{ name: 'happier-fork-native-turn', source: 'extension',
+            sourceInfo: { path: args[configIndex - 1] } }] };
+        }
+      }
+      if (command.type === 'prompt' && command.message === '/happier-fork-native-turn') {
+        activeState = childState;
+        await boundary.emit({ type: 'happier-pi-native-fork', status: 'forked', providerSessionId: childState.sessionId });
+        data = { disposition: 'handled' };
+      }
+      await boundary.emit({ type: 'response', id: command.id, command: command.type, success: true, data });
+    });
+    const runtime = createPiAgentRuntime();
+    const session = await runtime.sessions.open({
+      kind: 'fork', sessionId: 'child', cwd: '/workspace',
+      source: { sessionId: 'parent', providerSessionId: parentState.sessionId, cwd: '/workspace', target: {
+        turnId: 'first-turn', providerCheckpoint: { kind: 'pi_session_entry', entryId: 'first-reply' },
+      } },
+    }, boundary.context);
+    openedSessions.push(session);
+    const events: unknown[] = [];
+    session.watch((event) => events.push(event));
+    expect(events.filter((event) => typeof event === 'object' && event && 'kind' in event && event.kind === 'provider-session-id'))
+      .toEqual([expect.objectContaining({ providerSessionId: childState.sessionId })]);
+    await expect(session.send({
+      inputIds: ['child-input'], input: { text: 'Continue the child' }, delivery: { kind: 'newTurn', turnId: 'child-turn' },
+    })).resolves.toMatchObject({ status: 'admitted' });
+  });
+
+  it('refuses a historical fork when Pi would treat the extension command as a normal prompt', async () => {
+    const parentState = { sessionId: 'native-parent', sessionFile: '/native/parent.jsonl', messageCount: 6 };
+    const boundary = hostBoundaries(undefined, parentState);
+    await expect(createPiAgentRuntime().sessions.open({
+      kind: 'fork', sessionId: 'child', cwd: '/workspace',
+      source: { sessionId: 'parent', providerSessionId: parentState.sessionId, cwd: '/workspace', target: {
+        turnId: 'first-turn', providerCheckpoint: { kind: 'pi_session_entry', entryId: 'first-reply' },
+      } },
+    }, boundary.context)).rejects.toMatchObject({ code: 'agent_session_fork_unavailable' });
+    expect(boundary.write.mock.calls.map(([command]) =>
+      command && typeof command === 'object' && !Array.isArray(command) ? command.type : null,
+    )).not.toContain('prompt');
+  });
+
+  it('publishes the observed native checkpoint for the completed host turn', async () => {
+    const boundary = hostBoundaries();
+    const runtime = createPiAgentRuntime();
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'parent', cwd: '/workspace' }, boundary.context);
+    openedSessions.push(session);
+    const events: unknown[] = [];
+    session.watch((event) => events.push(event));
+    await expect(session.send({ inputIds: ['input'], input: { text: 'Select this turn' },
+      delivery: { kind: 'newTurn', turnId: 'first-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+    await boundary.emit({ type: 'agent_start' });
+    await boundary.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First native reply' } });
+    await boundary.emit({ type: 'happier-pi-turn-boundary', nativeSessionId: 'pi-shared', entryId: 'first-reply' });
+    await boundary.emit({ type: 'agent_end', willRetry: false });
+
+    expect(events).toContainEqual(expect.objectContaining({
+      kind: 'turn-rollback-boundary', turnId: 'first-turn',
+      providerCheckpoint: { kind: 'pi_session_entry', entryId: 'first-reply' },
+    }));
+  });
+
   it.skipIf(process.platform !== 'linux').each(['oversized', 'configured', 'ordinary'] as const)(
     'opens a persistent Session with %s Pi storage',
     async (storage) => {

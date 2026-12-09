@@ -26,6 +26,7 @@ import {
   type PreparedPiHappierToolsExtension,
 } from '../tools/assets.js';
 import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
+import { readPiNativeTurnFork } from './rpc/turnFork.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export {
@@ -83,9 +84,7 @@ async function openPiSession(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
 ): Promise<AgentSessionRuntime> {
-  if (request.kind === 'fork' && request.source.target) {
-    throw new Error('Pi does not support native session fork at a historical turn');
-  }
+  const nativeTurnFork = request.kind === 'fork' ? readPiNativeTurnFork(request.source) : null;
   assertPiToolPolicySupported(request.configuration);
   const permissionMode = resolvePiConfiguredPermissionMode(request.configuration);
   const startupInstructions = request.kind === 'fork' ? undefined : request.startupInstructions;
@@ -129,6 +128,7 @@ async function openPiSession(
         const toolPreparation = preparePiHappierToolsExtension({
           permissionMode,
           ...(config ? { config } : { directory: request.cwd }),
+          ...(nativeTurnFork ? { nativeTurnFork } : {}),
           mcpServersStrictMode: request.mcpServersStrictMode,
           mcpServers: request.mcpServers, mcpToolPolicy: request.mcpToolPolicy });
         preparedTools = await lifecycle.waitFor(
@@ -154,6 +154,7 @@ async function openPiSession(
           resumeSessionSelector: resolvePiResumeSessionSelector(request),
           resumeProviderSessionId: request.kind === 'resume' ? request.providerSessionId : null,
           ...(request.kind === 'fork' ? { forkSourceProviderSessionId: request.source.providerSessionId } : {}),
+          ...(nativeTurnFork ? { nativeTurnFork } : {}),
           sessionId: request.sessionId,
           adoptsHeldAgent: context.session.services.adoptsHeldAgent === true,
           ...(context.session.services.nativeLaunch ? { nativeLaunch: context.session.services.nativeLaunch } : {}),

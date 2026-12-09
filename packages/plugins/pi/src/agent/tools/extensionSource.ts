@@ -1,4 +1,5 @@
 import { buildPiMcpExtensionSource } from './mcpExtensionSource.js';
+import { buildPiNativeTurnForkCommandSource, PI_TURN_CHECKPOINT_RECORD_TYPE } from '../runtime/rpc/turnFork.js';
 
 export const PI_HAPPIER_TOOLS_CONFIG_FLAG = 'happier-tools-config';
 export const PI_MCP_APPROVAL_CALL_PREFIX = 'happier:mcp-approval:';
@@ -19,6 +20,7 @@ const MCP_APPROVAL_CALL_PREFIX = ${JSON.stringify(PI_MCP_APPROVAL_CALL_PREFIX)};
 const MCP_DELIVERY_RECORD_TYPE = ${JSON.stringify(PI_MCP_DELIVERY_RECORD_TYPE)};
 const MCP_CAPABILITY_NOTICE_RECORD_TYPE = ${JSON.stringify(PI_MCP_CAPABILITY_NOTICE_RECORD_TYPE)};
 const ASSISTANT_USAGE_RECORD_TYPE = ${JSON.stringify(PI_ASSISTANT_USAGE_RECORD_TYPE)};
+const TURN_CHECKPOINT_RECORD_TYPE = ${JSON.stringify(PI_TURN_CHECKPOINT_RECORD_TYPE)};
 const USER_INPUT_NOTIFICATION_TYPE = ${JSON.stringify(PI_USER_INPUT_NOTIFICATION_TYPE)};
 const TOOL_OUTPUT_MAX_BYTES = 50 * 1024;
 const TOOL_OUTPUT_MAX_LINES = 2000;
@@ -245,17 +247,19 @@ function invoke(config, toolName, args, callId, signal, cwd) {
 }
 
 ${buildPiMcpExtensionSource()}
+${buildPiNativeTurnForkCommandSource()}
 
 export default function happierPiToolsExtension(pi) {
   pi.registerFlag(CONFIG_FLAG, { description: "Happier session tool configuration", type: "string" });
   let registered = false;
   let mcpServers;
   pi.on("session_shutdown", async () => { await mcpServers?.close(); });
-  pi.on("session_start", async () => {
+  pi.on("session_start", async (_event, ctx) => {
     if (registered) return;
     const config = readConfig(pi);
     if (!config) return;
     registered = true;
+    if (config.nativeTurnFork) registerNativeTurnFork(pi, config.nativeTurnFork, ctx.sessionManager);
     const names = [];
     const mcpToolAliases = {};
     const activateTools = () => {
@@ -274,16 +278,23 @@ export default function happierPiToolsExtension(pi) {
       // Pi appends each completed message before agent_end. Match this run's
       // assistant objects to the persisted entries used by native accounting.
       // Stop at the first older assistant, and never read the whole history.
-      const pending = new Set(event.messages.filter(message => message.role === "assistant" && message.usage));
+      const pending = new Set(event.messages.filter(message => message.role === "assistant"));
       const manager = ctx.sessionManager;
       const records = [];
+      let terminalEntry;
       for (let entry = manager.getLeafEntry(); pending.size && entry;
         entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
         if (entry.type !== "message" || entry.message.role !== "assistant") continue;
         if (!pending.delete(entry.message)) break;
+        terminalEntry ??= entry;
         const { usage, model, stopReason, timestamp } = entry.message;
-        records.push({ type: ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId: manager.getSessionId(),
+        if (usage) records.push({ type: ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId: manager.getSessionId(),
           inferenceId: entry.id, usage, model, stopReason, timestamp });
+      }
+      if (terminalEntry && manager.getSessionFile()
+        && (terminalEntry.message.stopReason === "stop" || terminalEntry.message.stopReason === "length")) {
+        fs.writeSync(1, JSON.stringify({ type: TURN_CHECKPOINT_RECORD_TYPE,
+          nativeSessionId: manager.getSessionId(), entryId: terminalEntry.id }) + "\\n");
       }
       for (const record of records.reverse()) fs.writeSync(1, JSON.stringify(record) + "\\n");
     });

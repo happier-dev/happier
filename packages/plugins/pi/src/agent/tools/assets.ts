@@ -4,6 +4,7 @@ import type { AgentSessionMcpLaunchConfig, AgentSessionNativeToolBridgeConfig, A
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 
 import { buildPiToolsForPermissionMode } from '../runtime/rpc/permissions.js';
+import type { PiNativeTurnFork } from '../runtime/rpc/turnFork.js';
 import { buildPiHappierToolsExtensionSource } from './extensionSource.js';
 
 export type PreparedPiHappierToolsExtension = Readonly<{
@@ -19,6 +20,7 @@ export async function preparePiHappierToolsExtension(params: Readonly<{
   mcpServers?: Readonly<Record<string, AgentSessionMcpLaunchConfig>>;
   mcpServersStrictMode?: AgentSessionOpenRequest['mcpServersStrictMode'];
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
+  nativeTurnFork?: PiNativeTurnFork;
 }> & (Readonly<{ config: AgentSessionNativeToolBridgeConfig; directory?: never }>
   | Readonly<{ config?: never; directory: string }>)): Promise<PreparedPiHappierToolsExtension> {
   const config = params.config ?? { v: 1, directory: params.directory, systemPrompt: '', tools: [] };
@@ -36,6 +38,7 @@ export async function preparePiHappierToolsExtension(params: Readonly<{
       path: configPath,
       mode: 0o600,
       contents: `${JSON.stringify({ ...config, nativeTools: nativeToolSelection, mcpServers: params.mcpServers ?? {},
+        ...(params.nativeTurnFork ? { nativeTurnFork: params.nativeTurnFork } : {}),
         ...(params.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: params.mcpServersStrictMode } : {}),
         ...(params.mcpToolPolicy ? { mcpToolPolicy: params.mcpToolPolicy } : {}) })}\n`,
     });

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 
+import { PI_TURN_CHECKPOINT_RECORD_TYPE } from '../runtime/rpc/turnFork.js';
 import {
   buildPiHappierToolsExtensionSource,
   PI_ASSISTANT_USAGE_RECORD_TYPE,
@@ -73,11 +74,16 @@ describe('Pi Happier tools extension', () => {
     const prepared = await preparePiHappierToolsExtension({ directory: root });
     let session: Awaited<ReturnType<typeof pi.createAgentSession>>['session'] | undefined;
     const usageRecords: unknown[] = [];
+    const checkpointRecords: unknown[] = [];
     const writeSync = fs.writeSync;
     const usageBoundary = vi.spyOn(fs, 'writeSync').mockImplementation((...args) => {
       const [fd, data] = args;
       if (fd === 1 && typeof data === 'string' && data.startsWith(`{"type":"${PI_ASSISTANT_USAGE_RECORD_TYPE}"`)) {
         usageRecords.push(JSON.parse(data));
+        return Buffer.byteLength(data);
+      }
+      if (fd === 1 && typeof data === 'string' && data.startsWith(`{"type":"${PI_TURN_CHECKPOINT_RECORD_TYPE}"`)) {
+        checkpointRecords.push(JSON.parse(data));
         return Buffer.byteLength(data);
       }
       return Reflect.apply(writeSync, fs, args);
@@ -99,7 +105,7 @@ describe('Pi Happier tools extension', () => {
         additionalExtensionPaths: [prepared.extensionPath], noSkills: true, noThemes: true, noContextFiles: true });
       await resourceLoader.reload();
       const opened = await pi.createAgentSession({ cwd: root, agentDir, settingsManager, modelRuntime, model,
-        thinkingLevel: 'off', tools: [], resourceLoader, sessionManager: pi.SessionManager.inMemory(root) });
+        thinkingLevel: 'off', tools: [], resourceLoader, sessionManager: pi.SessionManager.create(root, join(root, 'sessions')) });
       session = opened.session;
       expect(opened.extensionsResult.errors).toEqual([]);
       expect(opened.extensionsResult.extensions.map((extension) => extension.path)).toEqual([prepared.extensionPath, userExtensionPath]);
@@ -142,6 +148,11 @@ describe('Pi Happier tools extension', () => {
         inferenceId: entry.id,
         model: model.id,
         usage: expect.objectContaining({ totalTokens: 0 }),
+      })));
+      expect(checkpointRecords).toEqual(assistantEntries.map(entry => ({
+        type: PI_TURN_CHECKPOINT_RECORD_TYPE,
+        nativeSessionId: sessionManager.getSessionId(),
+        entryId: entry.id,
       })));
       expect(observations.at(-1)).toEqual({ type: 'happy-pi-user-input', text: 'transform me' });
       expect(events).toEqual(['input', 'input', 'input', 'start', 'transformed by discovered extension']);
