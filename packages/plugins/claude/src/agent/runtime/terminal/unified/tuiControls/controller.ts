@@ -208,7 +208,7 @@ export function createClaudeUnifiedTuiControlController(
     const modeOnly = isModeOnlyRuntimeConfigChange(desired);
     const settingsContext = {
       ...slashContext(reason),
-      ...(deps.supportsInFlightSettings === true ? { supportsInFlightSettings: true } : {}),
+      ...(deps.supportsInFlightSettings?.() === true ? { supportsInFlightSettings: true } : {}),
     };
     // Ordering: model → effort → ultracode → permission/plan mode.
     if (desired.model !== undefined) {

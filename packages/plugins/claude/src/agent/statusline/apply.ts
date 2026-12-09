@@ -67,6 +67,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
 }>): Readonly<{
     apply(payload: ClaudeStatuslinePayload): Promise<void>;
     readRuntimeTruth(): ClaudeStatuslineRuntimeTruth;
+    readRunningVersion(): string | null;
     applyModelEvidence(input: Readonly<{
         source: 'assistant' | 'control';
         modelId: string | null;
@@ -81,6 +82,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     let lastRuntimeTruthKey: string | null = null;
     let lastObservedModelId: string | null = null;
     let lastObservedEffortLevel: string | null = null;
+    let runningVersion: string | null = null;
     let hasStatuslineModel = false;
     const readRuntimeTruth = (): ClaudeStatuslineRuntimeTruth => ({
         modelId: lastObservedModelId,
@@ -172,6 +174,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
 
     return {
         readRuntimeTruth,
+        readRunningVersion: () => runningVersion,
         async apply(payload) {
             if (!matchesSession(params.readIdentity(), payload)) {
                 params.logger.debug('[ClaudeStatusline] ignoring statusline payload from foreign/stale Claude session', {
@@ -180,6 +183,8 @@ export function createClaudeStatuslineApplier(params: Readonly<{
                 });
                 return;
             }
+            const version = readString(payload.version);
+            if (version && /^\d+\.\d+\.\d+$/.test(version)) runningVersion = version;
             params.onQuotaEvidence?.(payload);
             if (readString(payload.model?.id)) hasStatuslineModel = true;
             maybePublishContext(payload);

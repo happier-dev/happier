@@ -1956,6 +1956,67 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       return dir;
     }
 
+    it.each([
+      { version: '2.1.72', timing: 'next_idle' },
+      { version: 'unknown', timing: 'next_idle' },
+      { version: '2.1.339', timing: 'current_window' },
+    ])('uses the attached Claude version $version for changes during an active response', async ({ version, timing }) => {
+      const sessionHooks = createStatuslineSessionHooksFixture();
+      const terminalHost = createTerminalHostFixture();
+      const active = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts', '● working',
+        '✶ Forging… (10s · esc to interrupt)'].join('\n');
+      const port = createFakeControlPort({ captures: [active] });
+      const captureScreen = port.captureScreen;
+      const controlPort = {
+        ...port,
+        async captureScreen() {
+          const capture = await captureScreen();
+          if (capture.status !== 'captured') return capture;
+          const entered = port.sentLiteral.includes('/model haiku');
+          const submitted = port.sentKeys.includes('Enter');
+          const text = entered ? active.replace('│ >   │', '│ > /model haiku │') : active;
+          return {
+            ...capture,
+            capture: {
+              ...capture.capture,
+              text: submitted ? `Set model to Haiku 5.5 and saved as your default for new sessions\n${active}` : text,
+              cursor: { x: entered && !submitted ? 16 : 4, y: submitted ? 2 : 1 },
+            },
+          };
+        },
+      };
+      terminalHost.service.controlPort = vi.fn(async () => controlPort);
+      const configDir = await createConfigDirWithStatusline();
+      const runtime = createClaudeUnifiedTerminalProviderOperations({
+        ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+          sessionHooks: sessionHooks.service, enabledFeatures: [CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID],
+        }),
+        directory: '/tmp/claude-project', happierSessionId: 'running-claude-version', hostPreference: 'zellij',
+        launchEnv: { CLAUDE_CONFIG_DIR: configDir }, permissionMode: 'default', initialModelId: 'sonnet',
+        knownProviderSession: { providerSessionId: 'attached-claude', transcriptPath: '/tmp/attached-claude.jsonl' },
+        tuiControl: { timings: { commandSettleMs: 0 } },
+      });
+
+      try {
+        await runtime.startProviderSession();
+        const { onStatuslineUpdate } = sessionHooks.startServerOptions[0] as {
+          onStatuslineUpdate: (data: Record<string, unknown>) => void | Promise<void>;
+        };
+        await onStatuslineUpdate({ session_id: 'different-claude', version: '2.1.339' });
+        await expect(runtime.updateProviderConfiguration({ modelId: 'haiku' }))
+          .resolves.toMatchObject({ status: 'applied', timing: 'next_idle' });
+        expect(port.sentLiteral).toEqual([]);
+
+        await onStatuslineUpdate({ session_id: 'attached-claude', version });
+        await expect(runtime.updateProviderConfiguration({ modelId: 'haiku' }))
+          .resolves.toMatchObject({ status: 'applied', timing });
+        expect(port.sentLiteral).toEqual(timing === 'current_window' ? ['/model haiku'] : []);
+      } finally {
+        await runtime.disposeProviderSession();
+        await rm(configDir, { recursive: true, force: true });
+      }
+    });
+
     it('publishes the current native context and skips unchanged statusline samples', async () => {
       const terminalHost = createTerminalHostFixture();
       const sessionHooks = createStatuslineSessionHooksFixture();

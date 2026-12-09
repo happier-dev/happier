@@ -16,6 +16,7 @@ import type {
 import {
   AgentRuntimeJsonValueSchema,
   canPublishSessionResumeIdentity,
+  compareVersions,
   type AgentSessionHookServerHandle,
   type AgentSessionHooksService,
   type AgentSessionHostServices,
@@ -440,10 +441,9 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
     windowMs?: number;
     pollIntervalMs?: number;
   }>;
-  /** Managed terminal capabilities and optional timing overrides for the control controller. */
+  /** Optional timing overrides for control verification in tests. */
   tuiControl?: Readonly<{
     timings?: Partial<ClaudeTuiControlTimings>;
-    readInFlightSettingsSupport?: () => Promise<boolean>;
   }>;
   /**
    * Startup policy for Claude's heavy-session interstitial ("Resume from summary" vs full
@@ -1666,7 +1666,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const controller = createClaudeUnifiedTuiControlController({
           port,
           featureEnabled: true,
-          supportsInFlightSettings: await params.tuiControl?.readInFlightSettingsSupport?.() ?? false,
+          supportsInFlightSettings: () => {
+            // Claude Code 2.1.73 made /effort executable during a response, matching /model.
+            const version = statuslineApplier.readRunningVersion();
+            return version !== null && compareVersions(version, '2.1.73') >= 0;
+          },
           settingsGuard: createClaudeSettingsGuard({
             // The SPAWNED process env decides which config root `/model`/`/effort` mutate.
             configDir: resolveClaudeConfigRootFromEnv(params.launchEnv),
