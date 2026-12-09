@@ -315,4 +315,61 @@ describe('DocumentSharedFolderSection', () => {
       await screen.unmount();
     }
   });
+
+  it('does not refetch folder placement or folder list when parent re-renders with an equal scope object', async () => {
+    let placementReads = 0;
+    let folderListReads = 0;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: (request) => {
+        if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'GET') {
+          placementReads += 1;
+          return Response.json({
+            folder: {
+              id: 'folder-1',
+              name: 'Design Reviews',
+              parentId: null,
+              projectKey: null,
+              ownerAccountId: accountId,
+              access: 'owner',
+            },
+          });
+        }
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+          folderListReads += 1;
+          return Response.json({
+            folders: [
+              {
+                id: 'folder-1',
+                name: 'Design Reviews',
+                parentId: null,
+                projectKey: null,
+                ownerAccountId: accountId,
+                access: 'owner',
+              },
+            ],
+          });
+        }
+        return undefined;
+      },
+    });
+    const serverId = served.homes.home!.id;
+    const screen = await renderScreen(
+      <DocumentSharedFolderSection scope={{ serverId, accountId }} artifactId="art-1" editable />,
+    );
+    try {
+      await vi.waitFor(() => expect(placementReads).toBe(1));
+      await vi.waitFor(() => expect(folderListReads).toBe(1));
+      for (let i = 0; i < 3; i += 1) {
+        await screen.update(
+          <DocumentSharedFolderSection scope={{ serverId, accountId }} artifactId="art-1" editable />,
+        );
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      expect(placementReads).toBe(1);
+      expect(folderListReads).toBe(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

@@ -34,6 +34,7 @@ export function DocumentSharedFolderSection(
   props: DocumentSharedFolderSectionProps,
 ): React.ReactElement | null {
   const { scope, artifactId, editable, projectKey } = props;
+  const { serverId, accountId } = scope;
   const [loaded, setLoaded] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
   const [currentFolder, setCurrentFolder] = React.useState<ArtifactSharedFolderV1 | null>(null);
@@ -43,13 +44,14 @@ export function DocumentSharedFolderSection(
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    const requestScope: ServerAccountScope = { serverId, accountId };
     const controller = new AbortController();
     let cancelled = false;
     setLoaded(false);
     setErrorMessage(null);
     void Promise.all([
-      readArtifactSharedFolderPlacement(scope, artifactId, controller.signal),
-      editable ? listArtifactSharedFolders(scope, projectKey ? { projectKey } : undefined, controller.signal) : Promise.resolve(null),
+      readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal),
+      editable ? listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal) : Promise.resolve(null),
     ]).then(([placement, listed]) => {
       if (cancelled) return;
       if (!placement.ok) {
@@ -70,7 +72,7 @@ export function DocumentSharedFolderSection(
       cancelled = true;
       controller.abort();
     };
-  }, [artifactId, editable, projectKey, scope]);
+  }, [accountId, artifactId, editable, projectKey, serverId]);
 
   const moveTo = React.useCallback(
     async (targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) => {

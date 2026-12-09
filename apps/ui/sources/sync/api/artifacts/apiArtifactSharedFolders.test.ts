@@ -304,4 +304,86 @@ describe('apiArtifactSharedFolders', () => {
       failedArtifactIds: ['art-e2ee'],
     });
   });
+
+  it('prepares E2EE recipient key envelopes across multiple artifacts concurrently', async () => {
+    const homeId = 'srv_artifact_shared_folder_concurrent';
+    const bob = pqcWriterActivationEnabled ? await makeSignedAccountResourceRecipient({
+      homeId, accountId: 'acct-bob', recoverySecret: new Uint8Array(32).fill(71),
+    }) : null;
+    const bobKeys = nacl.box.keyPair();
+    const ownerKeys = nacl.box.keyPair();
+    const dataKey = new Uint8Array(32).fill(51);
+    const ownerEnvelope = encodeBase64(
+      sealEncryptedDataKeyEnvelopeV1({
+        suite: 'legacy',
+        purpose: 'artifact',
+        dataKey,
+        recipientPublicKey: ownerKeys.publicKey,
+        randomBytes: (length) => new Uint8Array(length).fill(5),
+      }),
+      'base64',
+    );
+    const bobBinding = makeClassicalAccountResourceRecipient(bobKeys.publicKey);
+    const artifactIds = ['art-1', 'art-2', 'art-3', 'art-4'];
+    let inFlightCensus = 0;
+    let maxConcurrentCensus = 0;
+    const committedArtifacts: string[] = [];
+
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true, serverIdentityId: homeId }],
+      route: async (request) => {
+        const censusMatch = /^\/v1\/artifacts\/(art-\d+)\/access\/recipients$/u.exec(request.path);
+        if (censusMatch && request.method === 'GET') {
+          inFlightCensus += 1;
+          maxConcurrentCensus = Math.max(maxConcurrentCensus, inFlightCensus);
+          await new Promise<void>((resolve) => setTimeout(resolve, 15));
+          inFlightCensus -= 1;
+          return Response.json({
+            artifactId: censusMatch[1],
+            ownerAccountId,
+            encryptionMode: 'e2ee',
+            access: 'owner',
+            dataEncryptionKey: ownerEnvelope,
+            callerDataEncryptionKey: ownerEnvelope,
+            provenanceDataEncryptionKey: null,
+            recipients: [
+              {
+                recipientAccountId: 'acct-bob',
+                contentKey: {
+                  status: 'available',
+                  accountSigningPublicKey: bobBinding.publicKey,
+                  contentPublicKey: encodeBase64(bobBinding.contentPublicKey, 'base64'),
+                  contentPublicKeySignature: encodeBase64(bobBinding.contentPublicKeySig, 'base64'),
+                },
+                ...bob?.projection,
+                contentPublicKeyFingerprint: bob?.verified.bindingFingerprint ?? computeContentPublicKeyFingerprint(bobBinding.contentPublicKey),
+                encryptedDataKey: null,
+                recipientContentPublicKeyFingerprint: null,
+              },
+            ],
+          });
+        }
+        const commitMatch = /^\/v1\/artifacts\/(art-\d+)\/access\/key-envelopes$/u.exec(request.path);
+        if (commitMatch && request.method === 'POST') {
+          committedArtifacts.push(commitMatch[1]!);
+          return Response.json({ appliedRecipientAccountIds: ['acct-bob'], skippedRecipientAccountIds: [] });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
+    const { prepareSharedFolderArtifactKeys } = await import('./apiArtifactSharedFolders');
+    const outcome = await prepareSharedFolderArtifactKeys(
+      scope,
+      artifactIds.map((artifactId) => ({ artifactId, recipientAccountIds: ['acct-bob'] })),
+      { openDataKey: async () => dataKey },
+    );
+    expect(outcome).toEqual({
+      preparedPairs: 4,
+      skippedPlain: 0,
+      failedArtifactIds: [],
+    });
+    expect(committedArtifacts.sort()).toEqual(artifactIds);
+    expect(maxConcurrentCensus).toBeGreaterThanOrEqual(4);
+  });
 });

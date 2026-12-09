@@ -142,59 +142,69 @@ export async function prepareSharedFolderArtifactKeys(
     const resolvedEncryption = accountContext
       ? (await accountContext.resolveAccountEncryption(options.signal)).encryption
       : null;
-    for (const [artifactId, recipientSet] of byArtifact.entries()) {
-      try {
-        const census = await accessApi.readRecipients(artifactId, options.signal);
-        if (census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey) {
-          skippedPlain += 1;
-          continue;
-        }
-        const callerEnvelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
-        const dataKey = options.openDataKey
-          ? await options.openDataKey(artifactId, callerEnvelope)
-          : await resolveArtifactDataKey({
-              artifact: { id: artifactId, dataEncryptionKey: callerEnvelope },
-              encryption: resolvedEncryption,
-              artifactDataKeys,
-              workClass: 'interactive',
-            });
-        if (!dataKey) {
+    const entries = [...byArtifact.entries()];
+    const workerCount = Math.min(6, entries.length);
+    let nextIndex = 0;
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        if (options.signal?.aborted) return;
+        const index = nextIndex;
+        if (index >= entries.length) return;
+        nextIndex = index + 1;
+        const [artifactId, recipientSet] = entries[index]!;
+        try {
+          const census = await accessApi.readRecipients(artifactId, options.signal);
+          if (census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey) {
+            skippedPlain += 1;
+            continue;
+          }
+          const callerEnvelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
+          const dataKey = options.openDataKey
+            ? await options.openDataKey(artifactId, callerEnvelope)
+            : await resolveArtifactDataKey({
+                artifact: { id: artifactId, dataEncryptionKey: callerEnvelope },
+                encryption: resolvedEncryption,
+                artifactDataKeys,
+                workClass: 'interactive',
+              });
+          if (!dataKey) {
+            failedArtifactIds.push(artifactId);
+            continue;
+          }
+          const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
+          const provenanceDataKey = provenanceEnvelope
+            ? options.openProvenanceDataKey
+              ? (await options.openProvenanceDataKey(artifactId, provenanceEnvelope)) ?? undefined
+              : accountContext
+                ? (await resolveArtifactProvenanceDataKey({
+                    artifact: { id: artifactId, provenanceDataEncryptionKey: provenanceEnvelope },
+                    encryption: resolvedEncryption,
+                    artifactDataKeys,
+                    workClass: 'interactive',
+                  })) ?? undefined
+                : undefined
+            : undefined;
+          const committed = await runArtifactRecipientKeyPreparationV1({
+            artifactId,
+            homeId: accountContext?.serverIdentityId ?? transport?.serverIdentityId,
+            dataKey,
+            openedDataEncryptionKey: callerEnvelope,
+            recipientAccountIds: [...recipientSet],
+            ...(provenanceDataKey !== undefined ? { provenanceDataKey } : {}),
+            ...(provenanceEnvelope
+              ? { openedProvenanceDataEncryptionKey: provenanceEnvelope }
+              : {}),
+            randomBytes: getRandomBytes,
+            readCensus: () => Promise.resolve(census),
+            commit: (input) => accessApi.commitKeyEnvelopes(input, options.signal),
+            signal: options.signal,
+          });
+          preparedPairs += committed.appliedRecipientAccountIds.length;
+        } catch {
           failedArtifactIds.push(artifactId);
-          continue;
         }
-        const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
-        const provenanceDataKey = provenanceEnvelope
-          ? options.openProvenanceDataKey
-            ? (await options.openProvenanceDataKey(artifactId, provenanceEnvelope)) ?? undefined
-            : accountContext
-              ? (await resolveArtifactProvenanceDataKey({
-                  artifact: { id: artifactId, provenanceDataEncryptionKey: provenanceEnvelope },
-                  encryption: resolvedEncryption,
-                  artifactDataKeys,
-                  workClass: 'interactive',
-                })) ?? undefined
-              : undefined
-          : undefined;
-        const committed = await runArtifactRecipientKeyPreparationV1({
-          artifactId,
-          homeId: accountContext?.serverIdentityId ?? transport?.serverIdentityId,
-          dataKey,
-          openedDataEncryptionKey: callerEnvelope,
-          recipientAccountIds: [...recipientSet],
-          ...(provenanceDataKey !== undefined ? { provenanceDataKey } : {}),
-          ...(provenanceEnvelope
-            ? { openedProvenanceDataEncryptionKey: provenanceEnvelope }
-            : {}),
-          randomBytes: getRandomBytes,
-          readCensus: () => Promise.resolve(census),
-          commit: (input) => accessApi.commitKeyEnvelopes(input, options.signal),
-          signal: options.signal,
-        });
-        preparedPairs += committed.appliedRecipientAccountIds.length;
-      } catch {
-        failedArtifactIds.push(artifactId);
       }
-    }
+    }));
   } catch {
     return { preparedPairs, skippedPlain, failedArtifactIds: [...byArtifact.keys()] };
   } finally {
