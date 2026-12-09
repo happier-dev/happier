@@ -27,6 +27,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
+import { teamCredentialCatalogEntryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 
 // Only Socket transport is substituted; Action admission and scoped Machine routing stay real.
@@ -518,9 +519,8 @@ describe('Provider Account source visibility Action', () => {
             const agentTargetKey = 'agent:happier.agent.codex/codex';
             const experimental = createExperimentalProviderModelProjectionFixture({ agentTargetKey, modelId: 'model-a' });
             const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-                id: 'resource-a', teamId: 'team-a', displayName: 'Team gateway', resourceRevision: 1,
-                readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-                directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', sourcePresentation: null,
+                ...teamCredentialCatalogEntryFixture({ id: 'resource-a', teamId: 'team-a', displayName: 'Team gateway' }),
+                sourcePresentation: null,
                 providerModels: [{
                     selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a',
                         expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey, modelId: 'model-a' },
@@ -562,7 +562,11 @@ describe('Provider Account source visibility Action', () => {
         try {
             await describeProviderModels({ machineId: machine.id, agentTargetKey: 'agent:happier.agent.claude/claude', serverId });
         } catch (caught) { failure = caught; }
-        expect(failure).toEqual(createProviderErrorV1('agent_timeout', { machineId: machine.id }));
+        expect(failure).toEqual({
+            ...createProviderErrorV1('agent_timeout', { machineId: machine.id }),
+            requestId: expect.stringMatching(/\S/),
+            failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null },
+        });
         expect(presentProviderError(failure)).toMatchObject({
             titleKey: 'settingsProviders.errors.machineTimeoutTitle', action: 'retry',
         });

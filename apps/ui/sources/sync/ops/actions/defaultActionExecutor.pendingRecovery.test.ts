@@ -79,7 +79,7 @@ describe('registered UI Pending recovery Action delivery', () => {
         { workflowsEnabled: false, indexReply: 'missing', reads: [0, 0, 0] },
         { workflowsEnabled: true, indexReply: 'missing', reads: [1, 0, 0] },
         { workflowsEnabled: true, indexReply: 'empty', reads: [1, 0, 0] },
-        { workflowsEnabled: true, indexReply: 'unreachable', reads: [1, 0, 0] },
+        { workflowsEnabled: true, indexReply: 'unreachable', reads: [1, 1, 1] },
         { workflowsEnabled: true, indexReply: 'refused', reads: [1, 1, 1] },
     ] as const)('uses index demand for Workflows enabled=$workflowsEnabled and a $indexReply index', async ({ workflowsEnabled, indexReply, reads }) => {
         const { path, serverId, input, context } = await targetFixture('session.pending.action.set', false, { workflowsEnabled, indexReply });
@@ -169,7 +169,7 @@ describe('registered UI Pending recovery Action delivery', () => {
             { sessionId: 'session', localId: 'input', serverId, deliveryIntent }, context);
         expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
         expect(homes.requestsFor(path)).toMatchObject([{ serverId }]);
-        expect(homes.requestsFor('/v1/actions/session.open')).toMatchObject([{ serverId }]);
+        expect(homes.requestsFor('/v1/actions/session.open')).toEqual([]);
         expect(homes.requests.filter(request => request.method === 'DELETE')).toEqual([]);
     });
     it.each([
