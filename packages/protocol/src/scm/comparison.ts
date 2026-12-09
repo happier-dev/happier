@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { ActionInvokeInputProtocolSchema } from '../actions/actionInvokeInput.js';
 export { ScmFileViewedStateV1Schema, ScmFileViewedReadResultV1Schema, ScmFileViewedSetResultV1Schema } from './fileViewed.js';
 export type { ScmFileViewedStateV1, ScmFileViewedReadResultV1, ScmFileViewedSetResultV1 } from './fileViewed.js';

@@ -1,4 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 
 import { encodeBase64 } from './crypto/base64.js';

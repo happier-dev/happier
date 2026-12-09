@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import * as sha2 from '@noble/hashes/sha2';
+import * as sha2 from '@noble/hashes/sha2.js';
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1,
@@ -7,8 +7,8 @@ import {
 import { createReactNativePersistentArtifactStore } from './artifactFileMaterializer';
 
 // Observe the cryptographic boundary while executing its real implementation.
-vi.mock('@noble/hashes/sha2', async importOriginal => {
-    const original = await importOriginal<typeof import('@noble/hashes/sha2')>();
+vi.mock('@noble/hashes/sha2.js', async importOriginal => {
+    const original = await importOriginal<typeof import('@noble/hashes/sha2.js')>();
     return { ...original, sha256: Object.assign(vi.fn(original.sha256), original.sha256) };
 });
 

@@ -1,4 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 
 /** OpenSSH fingerprints hash the decoded RFC4253 key, never its base64 text. */

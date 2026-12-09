@@ -248,7 +248,7 @@
     "@livekit/react-native-webrtc": "^144.1.2",
     "@more-tech/react-native-libsodium": "^1.5.5",
     "@noble/ciphers": "^2.2.0",
-    "@noble/hashes": "^1.8.0",
+    "@noble/hashes": "2.5.0",
     "@peoplesgrocers/seti-ui-file-icons": "^1.11.3",
     "@pierre/diffs": "1.5.2",
     "@radix-ui/react-dialog": "^1.1.15",

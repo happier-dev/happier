@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
 import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';

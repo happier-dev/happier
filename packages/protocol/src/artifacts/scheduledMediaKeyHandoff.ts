@@ -7,8 +7,8 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import { AutomationCloudGrowthMediaHandoffSchema } from '../automations/automationApiV3.js';
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha2';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const ScheduledMediaWorkerRecipientSchema = z.strictObject({

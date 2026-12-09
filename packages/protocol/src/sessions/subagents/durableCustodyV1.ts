@@ -2,8 +2,8 @@ import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { AgentRuntimeJsonValueV1Schema } from '../../runtime/agentSessionV1.js';

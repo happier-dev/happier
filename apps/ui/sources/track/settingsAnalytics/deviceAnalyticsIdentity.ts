@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { randomUUID } from '@/platform/randomUUID';
 import { loadDeviceAnalyticsId, saveDeviceAnalyticsId } from '@/sync/domains/state/persistence';
 

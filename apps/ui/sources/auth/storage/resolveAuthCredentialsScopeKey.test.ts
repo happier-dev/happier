@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Counting seam over the real hash: the output stays the real digest, only the work done is observed.
 const hashCalls = vi.hoisted(() => ({ count: 0 }));
-vi.mock('@noble/hashes/sha2', async (importOriginal) => {
-    const original = await importOriginal<typeof import('@noble/hashes/sha2')>();
+vi.mock('@noble/hashes/sha2.js', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@noble/hashes/sha2.js')>();
     return { ...original, sha256: Object.assign((message: Uint8Array) => { hashCalls.count += 1; return original.sha256(message); }, original.sha256) };
 });
 

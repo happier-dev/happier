@@ -1,7 +1,7 @@
 import '../../zodRuntimePolicy.js';
 import { z } from 'zod';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { MachineAdminAccessV1Schema } from '../adminAccessV1.js';
 import { MachineAgentIsolationPolicyV1Schema } from '../agentIsolationV1.js';
 import { PluginJsonSchemaV2Schema, isRecursivelyClosedPluginJsonSchemaV2, PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';

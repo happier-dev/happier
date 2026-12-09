@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';

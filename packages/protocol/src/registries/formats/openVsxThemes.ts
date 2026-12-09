@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { VS_CODE_THEME_IMPORT_ADAPTER, resolveVsCodeThemeIncludes, ThemeImportIssueError } from '../../account/settings/themeProfileExternalThemeImportVsCode.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import { admitRegistryThemeItemV1, type RegistryItemSummaryV1, type RegistryContentRefV1 } from '../registryItemsV1.js';

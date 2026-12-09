@@ -1,7 +1,7 @@
 import { buildScmComparisonIdentity, buildScmComparisonSourceKey, type ScmChangeOccurrence, type ScmComparison, type ScmComparisonFile, type ScmComparisonSource } from './comparison.js';
 import { formatHunk, parseUnifiedDiffHunks, type Hunk } from '../diff/hunks.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 export type LocatedOccurrence = Readonly<{ file: ScmComparisonFile; occurrence: ScmChangeOccurrence; hunkIndex: number | null }>;
 export type ComparisonOccurrences = Readonly<{

@@ -52,7 +52,7 @@ describe('happier bin preflight', () => {
         manifest: { name: '@noble/hashes', version: '0.0.0', main: 'index.js' },
         files: {
           'hmac.js': 'export {};\n',
-          'sha512.js': 'export {};\n',
+          'sha2.js': 'export {};\n',
         },
       });
 
@@ -75,7 +75,7 @@ describe('happier bin preflight', () => {
   const presentStubs = {
     tweetnacl: { dir: ['tweetnacl'], manifest: { name: 'tweetnacl', version: '0.0.0', main: 'index.js' }, files: { 'index.js': 'module.exports = {};\n' } },
     'base64-js': { dir: ['base64-js'], manifest: { name: 'base64-js', version: '0.0.0', main: 'index.js' }, files: { 'index.js': 'module.exports = {};\n' } },
-    '@noble/hashes/hmac': { dir: ['@noble', 'hashes'], manifest: { name: '@noble/hashes', version: '0.0.0', main: 'index.js' }, files: { 'hmac.js': 'export {};\n' } },
+    '@noble/hashes/hmac.js': { dir: ['@noble', 'hashes'], manifest: { name: '@noble/hashes', version: '0.0.0', main: 'index.js' }, files: { 'hmac.js': 'export {};\n' } },
   } as const;
 
   // Each row installs every dependency checked before the missing one, so the
@@ -83,8 +83,8 @@ describe('happier bin preflight', () => {
   it.each([
     { missing: 'tweetnacl', present: [] },
     { missing: 'base64-js', present: ['tweetnacl'] },
-    { missing: '@noble/hashes/hmac', present: ['tweetnacl', 'base64-js'] },
-    { missing: '@noble/hashes/sha512', present: ['tweetnacl', 'base64-js', '@noble/hashes/hmac'] },
+    { missing: '@noble/hashes/hmac.js', present: ['tweetnacl', 'base64-js'] },
+    { missing: '@noble/hashes/sha2.js', present: ['tweetnacl', 'base64-js', '@noble/hashes/hmac.js'] },
   ] as const)('prints a helpful error when $missing is missing', ({ missing, present }) => {
     const repoRoot = resolve(__dirname, '..', '..', '..', '..');
     const { rootDir: tempRoot, cleanup } = createCliBinPreflightSandbox('happier-bin-preflight-');

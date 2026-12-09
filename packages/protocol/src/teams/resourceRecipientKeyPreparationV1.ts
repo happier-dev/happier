@@ -1,4 +1,4 @@
-import { hexToBytes } from '@noble/hashes/utils';
+import { hexToBytes } from '@noble/hashes/utils.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';

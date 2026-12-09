@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { asProtocolZod } from "./actions/internalProtocolZodAdapter.js";
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from './contributionIdentity.js';

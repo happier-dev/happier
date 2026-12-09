@@ -5,8 +5,8 @@ const nobleSha256Spy = vi.hoisted(() => ({
     fn: vi.fn<(data: Uint8Array | string) => void>(),
 }));
 
-vi.mock('@noble/hashes/sha256', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@noble/hashes/sha256')>();
+vi.mock('@noble/hashes/sha2.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@noble/hashes/sha2.js')>();
     const wrappedSha256 = Object.assign(
         (data: Parameters<typeof actual.sha256>[0]) => {
             nobleSha256Spy.fn(data);

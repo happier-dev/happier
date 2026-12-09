@@ -20,7 +20,7 @@ async function createRegistry() {
     { name: '@happier-dev/plugin-sdk', bin: { 'happier-plugin-build-ui': './build-ui.js' }, dependencies: { '@noble/hashes': '0.0.0' },
       exports: { '.': './index.js' }, files: {
         'build-ui.js': '// This fixture declares no UI artifacts.\n',
-        'index.js': "import { sha256 } from '@noble/hashes/sha2'; import { bytesToHex } from '@noble/hashes/utils'; export const marker = bytesToHex(sha256());",
+        'index.js': "import { sha256 } from '@noble/hashes/sha2.js'; import { bytesToHex } from '@noble/hashes/utils.js'; export const marker = bytesToHex(sha256());",
       } },
     { name: '@happier-dev/triage-protocol', dependencies: { '@happier-dev/channels-protocol': '0.0.0' },
       exports: { './ci/v1': './index.js' }, files: {
@@ -29,7 +29,7 @@ async function createRegistry() {
     { name: '@happier-dev/channels-protocol', dependencies: {},
       exports: { './v1': './index.js' }, files: { 'index.js': "export const marker = 'channels-transitive';" } },
     { name: '@noble/hashes', dependencies: {},
-      exports: { './sha2': './sha2.js', './utils': './utils.js' }, files: {
+      exports: { './sha2.js': './sha2.js', './utils.js': './utils.js' }, files: {
         'sha2.js': "export const sha256 = () => 'sha2-transitive';",
         'utils.js': "export const bytesToHex = value => 'utils:' + value;",
       } },

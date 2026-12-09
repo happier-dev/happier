@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { hmac } from '@noble/hashes/hmac';
+import { hmac } from '@noble/hashes/hmac.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { AutomationOccurrenceKeyV1Schema, AutomationOccurrenceEvidenceEqualityTagV1Schema,

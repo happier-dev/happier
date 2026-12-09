@@ -29,7 +29,7 @@
   },
   "dependencies": {
     "@happier-dev/protocol": "0.0.0",
-    "@noble/hashes": "^1.8.0"
+    "@noble/hashes": "2.5.0"
   },
   "devDependencies": {
     "@types/node": ">=20",

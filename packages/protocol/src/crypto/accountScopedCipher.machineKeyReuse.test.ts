@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const hmacCalls = vi.hoisted(() => ({ count: 0 }));
 
 // The hash library is the external boundary. Calls pass through, so the real key schedule runs and is counted.
-vi.mock('@noble/hashes/hmac', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@noble/hashes/hmac')>();
+vi.mock('@noble/hashes/hmac.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@noble/hashes/hmac.js')>();
   return { ...actual, hmac: Object.assign((...args: Parameters<typeof actual.hmac>) => {
     hmacCalls.count += 1;
     return actual.hmac(...args);

@@ -1,7 +1,7 @@
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';

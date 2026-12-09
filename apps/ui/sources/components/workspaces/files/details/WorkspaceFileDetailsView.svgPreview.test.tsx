@@ -19,8 +19,8 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async (_text: string) => true) }));
 const viewerViewport = vi.hoisted(() => ({ width: 1280 }));

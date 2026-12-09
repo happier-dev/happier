@@ -1,4 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
 import { SessionCreationTagV1Schema } from '../creation/sessionCreationIdentityV1.js';

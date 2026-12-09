@@ -1,5 +1,5 @@
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha2';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import type { MessageReactionV1, ReactionFactV1 } from './reactionsV1.js';

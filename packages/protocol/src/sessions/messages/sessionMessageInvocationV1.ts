@@ -8,7 +8,7 @@ import { CoordinationMessageRefV1Schema } from '../../discussions/references.js'
 import type { ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actions/actionExecutionResult.js';
 import type { SessionTargetV1 } from '../../actions/sessionTargetV1.js';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 
 /** Presentation only. Input/reply custody remains on each original receiver input. */

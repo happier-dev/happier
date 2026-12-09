@@ -11,8 +11,8 @@ import {
     type OpenableContentRefV1,
     type OpenableContentStatResultV1,
 } from '@happier-dev/protocol/plugins/openableContent';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';

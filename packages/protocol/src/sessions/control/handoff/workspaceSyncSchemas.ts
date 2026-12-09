@@ -1,7 +1,7 @@
 import { maxCodeUnits } from '../../../strings/maxCodeUnits.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { HandoffTargetReplacementApprovalV1Schema } from './handoffTargetReplacementApprovalV1.js';
 import { MachineInstallationPublicIdentityV1Schema } from '../../../machines/identity/installationKeySchemas.js';

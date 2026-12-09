@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 import { createCanonicalJsonSigningInput } from '../../../crypto/canonicalJson.js';
 

@@ -1,7 +1,7 @@
 import type { RegistryAppMappingV1 } from '../registryAppMappingV1.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';

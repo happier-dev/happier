@@ -7,7 +7,7 @@ import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../../w
 import { WorkflowDecimalV1Schema } from '../../workflows/workflowProgressV1.js';
 import { CoordinationMessageRefV1Schema } from '../../discussions/references.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../messages/structured/participantMessageV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';

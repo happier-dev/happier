@@ -68,7 +68,7 @@ test('UI postinstall builds its real password worker before Protocol dist exists
         await cp(join(repoRoot, 'packages/protocol/src'), join(protocolDir, 'src'), { recursive: true });
         await symlink(protocolDir, join(directory, 'node_modules/@happier-dev/protocol'), 'junction');
         for (const name of ['esbuild', 'zod', 'base64-js', '@noble/hashes', 'libsodium-wrappers-sumo', 'libsodium-sumo']) {
-            let packageDir = dirname(require.resolve(name === '@noble/hashes' ? '@noble/hashes/sha2' : name));
+            let packageDir = dirname(require.resolve(name === '@noble/hashes' ? '@noble/hashes/sha2.js' : name));
             while (JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8').catch(() => '{}')).name !== name) {
                 const parent = dirname(packageDir);
                 assert.notEqual(parent, packageDir, `package boundary for ${name}`);

@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 import type { ActionId } from '../actions/actionIds.js';

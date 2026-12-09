@@ -7,8 +7,8 @@
  * validation semantics are 100% preserved while shrinking serialized declarations
  * and AJV compilation work by an order of magnitude on composed action schemas.
  */
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';
 

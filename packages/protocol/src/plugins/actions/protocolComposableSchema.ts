@@ -26,8 +26,8 @@ import {
   ComposedStrictJsonRecord,
 } from '../contributions/strictJsonValue.js';
 import type { JsonValue as StrictRuntimeJsonValue } from '../../json/strictJsonValue.js';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 import { getResolvedLazyDefinitionValue } from '../../lazyZodSchema.js';
 import { readPaddedBase64DecodedLength } from '../../crypto/base64.js';

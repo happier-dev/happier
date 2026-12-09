@@ -1,10 +1,10 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { Directory, File, Paths } from 'expo-file-system';
 import type { NotificationSoundInfo, NotificationSoundRecords } from './notificationSoundRecords.types';
 
 function library() { return new Directory(Paths.document, 'notification-sounds'); }
-function directoryFor(id: string) { return new Directory(library(), bytesToHex(sha256(id))); }
+function directoryFor(id: string) { return new Directory(library(), bytesToHex(sha256(utf8ToBytes(id)))); }
 
 function readInfo(directory: Directory): NotificationSoundInfo | undefined {
     const file = new File(directory, 'info.json');

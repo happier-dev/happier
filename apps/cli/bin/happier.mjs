@@ -46,8 +46,8 @@ function preflightRequiredDependencies() {
   const required = [
     { name: 'tweetnacl', resolveWith: cliRequire },
     { name: 'base64-js', resolveWith: protocolRequire },
-    { name: '@noble/hashes/hmac', resolveWith: protocolRequire },
-    { name: '@noble/hashes/sha512', resolveWith: protocolRequire },
+    { name: '@noble/hashes/hmac.js', resolveWith: protocolRequire },
+    { name: '@noble/hashes/sha2.js', resolveWith: protocolRequire },
   ];
 
   for (const dep of required) {

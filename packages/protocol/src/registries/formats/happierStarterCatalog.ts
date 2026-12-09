@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
 import { RegistryStarterCatalogV1Schema, type RegistryStarterCatalogV1 } from '../registryStarterV1.js';

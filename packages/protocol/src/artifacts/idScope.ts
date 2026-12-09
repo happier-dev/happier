@@ -1,6 +1,7 @@
-import { hmac } from '@noble/hashes/hmac';
-import { sha1 } from '@noble/hashes/legacy';
-import { sha256 } from '@noble/hashes/sha2';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha1 } from '@noble/hashes/legacy.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from '../zodRuntimePolicy.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 
@@ -19,7 +20,8 @@ export function deriveAccountScopedArtifactIdV1(accountId: string, sourceId: str
 
 /** A stable source identity. Plain Accounts supply null and have no client content key. */
 export function derivePrivateArtifactSourceIdV1(occurrence: string, accountContentKey: Uint8Array | null): string {
-    const bytes = (accountContentKey === null ? sha1(occurrence) : hmac(sha256, accountContentKey, occurrence)).subarray(0, 16);
+    const input = utf8ToBytes(occurrence);
+    const bytes = (accountContentKey === null ? sha1(input) : hmac(sha256, accountContentKey, input)).subarray(0, 16);
     bytes[6] = (bytes[6]! & 0x0f) | 0x50;
     bytes[8] = (bytes[8]! & 0x3f) | 0x80;
     const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');

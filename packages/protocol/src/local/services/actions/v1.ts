@@ -5,8 +5,8 @@ import { WorkspaceRefV1WriteSchema } from '../../../workspaces/workspaceRefV1.js
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { BrowserHttpUrlV1Schema } from '../../../browser/url.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import type { WorkspaceRefV1 } from '../../../workspaces/workspaceRefV1.js';
 
 /** Source identity retained by Local Services; this input does not confer launch/control authority. */

@@ -1,5 +1,5 @@
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha2';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import tweetnacl from 'tweetnacl';
 
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65.js';

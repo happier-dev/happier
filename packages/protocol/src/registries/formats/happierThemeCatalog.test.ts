@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { createRegistryHostV1 } from '../registryHostV1.js';
 import { ThemeProfileV1Schema } from '../../account/settings/themeProfiles.js';
 import { webcrypto } from 'node:crypto';

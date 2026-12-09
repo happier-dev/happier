@@ -1,5 +1,5 @@
-import { sha1 } from '@noble/hashes/sha1';
-import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
+import { sha1 } from '@noble/hashes/legacy.js';
+import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js';
 import type { RegistrySkillSourceV1 } from './registryItemsV1.js';
 import type { RegistryFetchContextV1 } from './formats/registryFormatAdapterV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';

@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ProviderAccountSubscriptionV1Schema } from './accountSubscription.js';
 

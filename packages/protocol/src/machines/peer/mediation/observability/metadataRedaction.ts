@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { redactDiagnosticsHeaders } from '../../../../browser/diagnostics/egress/headers.js';
 import { isUnsafeTelemetryDataKey } from '../../../../common/sensitiveKeys.js';

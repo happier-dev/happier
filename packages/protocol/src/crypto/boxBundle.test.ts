@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { x25519 } from '@noble/curves/ed25519';
 
-import { sha512 } from '@noble/hashes/sha512';
+import { sha512 } from '@noble/hashes/sha2.js';
 import tweetnacl from 'tweetnacl';
 
 import {

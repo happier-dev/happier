@@ -39,7 +39,7 @@ describe('apps/cli bin/happier.mjs preflight', () => {
         manifest: { name: '@noble/hashes' },
         files: {
           'hmac.js': 'module.exports = {};\n',
-          'sha512.js': 'module.exports = {};\n',
+          'sha2.js': 'module.exports = {};\n',
         },
       });
 
@@ -81,7 +81,7 @@ describe('apps/cli bin/happier.mjs preflight', () => {
         manifest: { name: '@noble/hashes' },
         files: {
           'hmac.js': 'module.exports = {};\n',
-          'sha512.js': 'module.exports = {};\n',
+          'sha2.js': 'module.exports = {};\n',
         },
       });
 
@@ -121,7 +121,7 @@ describe('apps/cli bin/happier.mjs preflight', () => {
         manifest: { name: '@noble/hashes' },
         files: {
           'hmac.js': 'module.exports = {};\n',
-          'sha512.js': 'module.exports = {};\n',
+          'sha2.js': 'module.exports = {};\n',
         },
       });
 
@@ -212,7 +212,7 @@ describe('apps/cli bin/happier.mjs preflight', () => {
         manifest: { name: '@noble/hashes' },
         files: {
           'hmac.js': 'module.exports = {};\n',
-          'sha512.js': 'module.exports = {};\n',
+          'sha2.js': 'module.exports = {};\n',
         },
       });
 
@@ -278,7 +278,7 @@ describe('apps/cli bin/happier.mjs preflight', () => {
         manifest: { name: '@noble/hashes' },
         files: {
           'hmac.js': 'module.exports = {};\n',
-          'sha512.js': 'module.exports = {};\n',
+          'sha2.js': 'module.exports = {};\n',
         },
       });
 

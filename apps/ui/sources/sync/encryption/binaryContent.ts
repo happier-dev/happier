@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema,
     type BinaryBlobReferenceV1, type BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/binaryBlobV1';

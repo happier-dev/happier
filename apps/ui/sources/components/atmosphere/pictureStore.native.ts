@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { createBuiltinPictureAcquisition, readPictureSource } from './ensureBuiltinPicture';
@@ -15,7 +15,7 @@ function storeDirectory() { return new Directory(Paths.document, 'atmosphere'); 
 
 function recordDirectory(localId: string) {
     // Opaque names avoid URI-decoded separators and native filename-length limits.
-    return new Directory(storeDirectory(), bytesToHex(sha256(localId)));
+    return new Directory(storeDirectory(), bytesToHex(sha256(utf8ToBytes(localId))));
 }
 
 async function readInfo(directory: Directory): Promise<StoredInfo | undefined> {

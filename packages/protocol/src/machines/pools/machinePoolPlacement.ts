@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { MachinePoolPlacementPurposeV1 } from './v1.js';
 
@@ -120,7 +120,7 @@ export function selectMachinePoolCandidate(input: Readonly<{
     let selected: Readonly<MachinePoolSelectableMemberV1> | null = null;
     let selectedOrder = '';
     for (const member of candidates) {
-        const order = bytesToHex(sha256(JSON.stringify([input.requestKey, member.machineId])));
+        const order = bytesToHex(sha256(utf8ToBytes(JSON.stringify([input.requestKey, member.machineId]))));
         if (selected === null || order < selectedOrder || (order === selectedOrder && member.machineId < selected.machineId)) {
             selected = member;
             selectedOrder = order;

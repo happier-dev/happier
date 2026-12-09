@@ -1,5 +1,5 @@
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '../../crypto/ed25519.js';

@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { hexToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { hexToBytes } from '@noble/hashes/utils.js';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import {

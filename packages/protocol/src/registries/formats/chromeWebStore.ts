@@ -1,7 +1,7 @@
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import type { RegistryBrowserExtensionV1 } from '../registryBrowserExtensionV1.js';
 import type { RegistryContentRefV1, RegistryItemSummaryV1, RegistryItemV1, RegistryRemoteProvenanceV1 } from '../registryItemsV1.js';
 import { RegistryFetchErrorV1, type RegistryListPageV1 } from '../registryListV1.js';

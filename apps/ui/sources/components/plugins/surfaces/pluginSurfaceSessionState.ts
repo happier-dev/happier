@@ -10,8 +10,8 @@ import {
     type PluginUiSessionPermissionAnswerV1,
     type PluginUiSessionStateV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';

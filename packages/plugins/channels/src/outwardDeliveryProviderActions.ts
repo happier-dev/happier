@@ -12,7 +12,7 @@ import {
   ConversationDeliveryResultV1Schema,
   countConversationTextUnits,
 } from '@happier-dev/channels-protocol/v1';
-import { sha256 } from '@noble/hashes/sha256';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { isPluginError, type TargetedContributionsService } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {

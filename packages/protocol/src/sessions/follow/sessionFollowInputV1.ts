@@ -6,7 +6,7 @@ import { FollowEventV1Schema, isMessageBackedFollowEventV1 } from './sessionFoll
 import { SessionFollowSelectedDeliveryV1Schema } from './sessionFollowSelectedDeliveryV1.js';
 import { SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema, SessionFollowSourceTurnV1Schema,
   type SessionFollowSourceTurnV1 } from './sessionFollowSourceOccurrenceV1.js';
-import { sha256 } from '@noble/hashes/sha2';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, readExecutionRunAttentionRequestIds } from '../../execution/runs/runPrimitives.js';
 import { ExecutionRunFollowSourceV1Schema } from './sessionDeliveryMuteV1.js';

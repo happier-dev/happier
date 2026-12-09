@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { createPluginCollectionSharingClientV1 } from './collectionSharingClientV1.js';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
 import { createPluginCollectionSharingActionExecuteV1 } from './collectionSharingActionsV1.js';

@@ -1,7 +1,7 @@
-import { md5 } from '@noble/hashes/legacy';
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { md5 } from '@noble/hashes/legacy.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 const encoder = new TextEncoder();
 const bytes = (value: string | Uint8Array) => typeof value === 'string' ? encoder.encode(value) : value;

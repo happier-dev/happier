@@ -249,7 +249,7 @@ import { executeSessionCoordinatorEnableV1 } from './executor/sessionCoordinator
 import { withActionFailureCauseDiagnostic } from './executor/actionFailureDiagnostic.js';
 import { isProjectDefinitionActionId } from './projectDefinitionActionFamily.js';
 import { AccountHomeContinuationInputV1Schema } from './accountHomeContinuationV1.js';
-import { bytesToHex, randomBytes } from '@noble/hashes/utils';
+import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { resolveProjectActionMachineV1 } from './executor/projectActionPlacement.js';
 import type { AdmittedActionInputById } from './actionSpecs.js';
 import type { ApprovalStaleReason } from '../approvals/approvalExecutionFailure.js';

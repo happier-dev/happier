@@ -2,8 +2,8 @@
 import { Ajv, _ } from 'ajv';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import formatsImport, { type FormatName, type FormatsPlugin } from 'ajv-formats';
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { forEachJsonSchemaChild, jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 import { isNormalizedPluginJsonSchema, type PluginJsonSchemaV2 } from '../contributions/jsonSchema.js';

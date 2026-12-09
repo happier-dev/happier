@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput, defineComposerAttachment } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolNumber, defineProtocolString, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/plugin-sdk/protocol';
 import type { SessionSendAttachment } from '@happier-dev/plugin-sdk/sessions';

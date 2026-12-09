@@ -1,4 +1,4 @@
-import { hexToBytes, isBytes } from '@noble/hashes/utils';
+import { hexToBytes, isBytes } from '@noble/hashes/utils.js';
 
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from './boxBundleFormat.js';
 

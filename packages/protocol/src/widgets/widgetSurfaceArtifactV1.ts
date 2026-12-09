@@ -1,8 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { sha1 } from '@noble/hashes/sha1';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha1 } from '@noble/hashes/legacy.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createWidgetAreaReadFailureV1, projectWidgetAreaReadExceptionV1 } from './widgetAreaReadFailureV1.js';
 import { generateKeyBetween } from 'fractional-indexing';

@@ -1,5 +1,6 @@
-import { hmac } from '@noble/hashes/hmac';
-import { sha256 } from '@noble/hashes/sha2';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -21,9 +22,10 @@ export function computeManagedNativeResourceIdentityCommitmentV1(input: Readonly
   }
   const key = deriveKey(secret, 'Happier Managed Native Resource Identity', ['commitment', 'v1']);
   try {
-    return encodeBase64(hmac(sha256, key, createCanonicalJsonSigningInput({
+    const message = utf8ToBytes(createCanonicalJsonSigningInput({
       provider: input.provider, nativeId: input.nativeId,
-    })), 'base64url');
+    }));
+    return encodeBase64(hmac(sha256, key, message), 'base64url');
   } finally {
     key.fill(0);
   }

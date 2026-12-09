@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 import { findSha256, findSignedArtifactArchiveMetadataV1, type SignedArtifactArchiveMetadataV1 } from './checksums.js';
 import { verifyMinisign } from './minisign.js';

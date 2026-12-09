@@ -661,7 +661,7 @@
     "smol-toml": "^1.9.0",
     "tr46": "^5.1.1",
     "@noble/curves": "^1.9.0",
-    "@noble/hashes": "^1.8.0",
+    "@noble/hashes": "2.5.0",
     "@noble/post-quantum": "0.7.1",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",

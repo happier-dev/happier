@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { sha512 } from '@noble/hashes/sha512';
+import { sha512 } from '@noble/hashes/sha2.js';
 import tweetnacl from 'tweetnacl';
 
 import { openBoxBundle } from './boxBundle.js';

@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha2';
-import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { VOICE_MODEL_PACK_CONTRIBUTION_MAX_COMPONENT_BYTES_V1, VoiceModelPackContributionV1Schema } from '@happier-dev/protocol/modelPacks/contributionV1';
 import { VoiceModelPackIdentityV1Schema } from '@happier-dev/protocol/modelPacks/identityV1';

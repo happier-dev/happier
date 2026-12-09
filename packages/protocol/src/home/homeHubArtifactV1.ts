@@ -1,7 +1,7 @@
 import type { WorkBoardArtifactTransportV1, WorkBoardArtifactRevisionV1, WorkBoardArtifactV1 } from '../boards/workBoardArtifactV1.js';
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
-import { sha1 } from '@noble/hashes/sha1';
-import { bytesToHex, concatBytes } from '@noble/hashes/utils';
+import { sha1 } from '@noble/hashes/legacy.js';
+import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { HomeHubLayoutIntentSchema, normalizeHomeHubLayoutV1, getHomeHubDefaultLayoutV1, HOME_HUB_BUILTIN_DEFINITIONS,
     applyHomeHubLayoutIntent, buildHomeHubLayoutResult, captureHomeHubWidgetPresentationV1, HomeHubMutationErrorV1,

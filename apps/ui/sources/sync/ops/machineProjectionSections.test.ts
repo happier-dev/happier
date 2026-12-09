@@ -8,8 +8,8 @@ import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/pro
 
 // Count probes at the hashing engines; both keep their real behaviour.
 const hashing = vi.hoisted(() => ({ noble: 0, platform: 0, scramble: false }));
-vi.mock('@noble/hashes/sha2', async importOriginal => {
-    const actual = await importOriginal<typeof import('@noble/hashes/sha2')>();
+vi.mock('@noble/hashes/sha2.js', async importOriginal => {
+    const actual = await importOriginal<typeof import('@noble/hashes/sha2.js')>();
     const sha256 = Object.assign((message: Uint8Array) => { hashing.noble += 1; return actual.sha256(message); }, actual.sha256);
     return { ...actual, sha256 };
 });
