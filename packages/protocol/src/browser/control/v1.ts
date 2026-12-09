@@ -124,6 +124,10 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'session_not_found',
   'unsupported_command',
   'view_not_found',
+  'user_revoked',
+  'debugger_detached',
+  'cdp_method_blocked',
+  'url_scheme_blocked',
 ]));
 export type BrowserCommandErrorCodeV1 = z.infer<typeof BrowserCommandErrorCodeV1Schema>;
 

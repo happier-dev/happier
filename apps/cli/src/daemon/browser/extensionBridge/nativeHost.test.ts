@@ -151,4 +151,108 @@ describe('extensionBridge nativeHost framing & chunking', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('propagates correlated capture_ack success and typed failure back to stdout for capture_submit (BR-C1 / BR-R2)', async () => {
+    let eventsRes: http.ServerResponse | null = null;
+    let shouldAccept = false;
+
+    const server = http.createServer((req, res) => {
+      if (req.url === EXTENSION_BRIDGE_EVENTS_PATH) {
+        eventsRes = res;
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        res.write('\n');
+        return;
+      }
+      if (req.url === EXTENSION_BRIDGE_REPLY_PATH) {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          if (shouldAccept) {
+            res.end(JSON.stringify({ ok: true, captured: true }));
+          } else {
+            res.end(
+              JSON.stringify({
+                ok: false,
+                captured: false,
+                errorCode: 'capture_target_unavailable',
+                error: 'No active session is available.',
+              }),
+            );
+          }
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const outboundMessages: Array<Record<string, unknown>> = [];
+    const decoder = createNativeMessageFrameDecoder((msg) => {
+      outboundMessages.push(msg as Record<string, unknown>);
+    });
+    stdout.on('data', (chunk: Buffer) => decoder.push(chunk));
+
+    try {
+      const session = await connectNativeMessagingHostToDaemon({
+        daemonPort: port,
+        controlToken: 'tok-test',
+        stdin,
+        stdout,
+      });
+
+      stdin.write(
+        encodeNativeMessageFrame({
+          kind: 'capture_submit',
+          requestId: 'cap-fail-1',
+          mode: 'tab',
+          destination: 'active_session',
+          payload: { textExcerpt: 'hello' },
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(outboundMessages.some((m) => m.kind === 'capture_ack' && m.requestId === 'cap-fail-1')).toBe(true);
+      });
+      expect(outboundMessages.find((m) => m.requestId === 'cap-fail-1')).toMatchObject({
+        kind: 'capture_ack',
+        requestId: 'cap-fail-1',
+        ok: false,
+        errorCode: 'capture_target_unavailable',
+        error: 'No active session is available.',
+      });
+
+      shouldAccept = true;
+      stdin.write(
+        encodeNativeMessageFrame({
+          kind: 'capture_submit',
+          requestId: 'cap-ok-2',
+          mode: 'tab',
+          destination: 'active_session',
+          payload: { textExcerpt: 'hello' },
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(outboundMessages.some((m) => m.kind === 'capture_ack' && m.requestId === 'cap-ok-2')).toBe(true);
+      });
+      expect(outboundMessages.find((m) => m.requestId === 'cap-ok-2')).toMatchObject({
+        kind: 'capture_ack',
+        requestId: 'cap-ok-2',
+        ok: true,
+      });
+
+      session.close();
+      await session.closed;
+    } finally {
+      eventsRes?.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

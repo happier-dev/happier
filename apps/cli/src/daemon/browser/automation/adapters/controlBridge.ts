@@ -14,6 +14,8 @@ import type {
 import type { BrowserContextRoutes } from '../../context/routes';
 import type { BrowserDaemonControlAdapter } from '../../control/types';
 import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatched } from '../../sidecar/cdpTransport';
+import { CdpPolicyViolationError } from '../../extensionBridge/cdpPolicy';
+import { ExtensionBridgeTransportError } from '../../extensionBridge/extensionCdpControlTransport';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
 import type { BrowserAutomationViewRef } from '../owners';
@@ -491,7 +493,32 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     }, context);
   }
 
-  function operationError(context: BrowserAutomationAdapterExecutionContext): BrowserAutomationCdpPageQueryResult {
+  function operationError(
+    context: BrowserAutomationAdapterExecutionContext,
+    error?: unknown,
+  ): BrowserAutomationCdpPageQueryResult {
+    if (error instanceof CdpPolicyViolationError) {
+      return { ok: false, errorCode: error.code };
+    }
+    if (error instanceof ExtensionBridgeTransportError) {
+      if (
+        error.code === 'user_revoked' ||
+        error.code === 'debugger_detached' ||
+        error.code === 'cdp_method_blocked' ||
+        error.code === 'url_scheme_blocked'
+      ) {
+        return { ok: false, errorCode: error.code };
+      }
+      if (error.code === 'permission_denied') {
+        return { ok: false, errorCode: 'policy_denied' };
+      }
+      if (error.code === 'request_aborted') {
+        return { ok: false, errorCode: 'user_canceled' };
+      }
+      if (error.code === 'request_timeout') {
+        return { ok: false, errorCode: 'timed_out' };
+      }
+    }
     return { ok: false, errorCode: context.signal?.aborted ? 'user_canceled' : context.deadlineMs !== undefined && Date.now() >= context.deadlineMs ? 'timed_out' : 'runtime_unavailable' };
   }
 
@@ -654,8 +681,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         default:
           return { ok: false, errorCode: 'unsupported_action' };
       }
-    } catch {
-      return operationError(query);
+    } catch (error) {
+      return operationError(query, error);
     }
   }
 
@@ -898,8 +925,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         default:
           return { ok: false, errorCode: 'unsupported_action' };
       }
-    } catch {
-      return operationError(command);
+    } catch (error) {
+      return operationError(command, error);
     } };
     let result: BrowserAutomationCdpInputResult;
     try {

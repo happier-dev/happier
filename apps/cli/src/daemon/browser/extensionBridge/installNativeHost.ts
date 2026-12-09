@@ -20,12 +20,23 @@ export const SUPPORTED_CHROMIUM_BROWSERS = [
   'arc',
 ] as const;
 
+export const SUPPORTED_FIREFOX_BROWSERS = ['firefox'] as const;
+
+export const SUPPORTED_NATIVE_HOST_BROWSERS = [
+  ...SUPPORTED_CHROMIUM_BROWSERS,
+  ...SUPPORTED_FIREFOX_BROWSERS,
+] as const;
+
+export const DEFAULT_FIREFOX_EXTENSION_ID = 'browser-bridge@happier.dev';
+
 export type SupportedChromiumBrowser = (typeof SUPPORTED_CHROMIUM_BROWSERS)[number];
+export type SupportedFirefoxBrowser = (typeof SUPPORTED_FIREFOX_BROWSERS)[number];
+export type SupportedNativeHostBrowser = (typeof SUPPORTED_NATIVE_HOST_BROWSERS)[number];
 
 export type NativeHostPlatform = 'darwin' | 'linux' | 'win32';
 
 export type NativeHostManifestTarget = Readonly<{
-  browser: SupportedChromiumBrowser;
+  browser: SupportedNativeHostBrowser;
   manifestPath: string;
   registryKey?: string;
 }>;
@@ -97,7 +108,7 @@ export function resolveNativeHostManifestTargets(options?: Readonly<{
   platform?: NativeHostPlatform;
   homeDir?: string;
   localAppDataDir?: string;
-  browsers?: readonly SupportedChromiumBrowser[];
+  browsers?: readonly SupportedNativeHostBrowser[];
 }>): readonly NativeHostManifestTarget[] {
   const platform: NativeHostPlatform =
     options?.platform ??
@@ -106,8 +117,29 @@ export function resolveNativeHostManifestTargets(options?: Readonly<{
   const localAppData = options?.localAppDataDir ?? process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
   const browsers = options?.browsers ?? SUPPORTED_CHROMIUM_BROWSERS;
   const manifestFilename = `${HAPPIER_NATIVE_HOST_NAME}.json`;
+  const firefoxWin32ManifestFilename = `${HAPPIER_NATIVE_HOST_NAME}.firefox.json`;
 
   return browsers.map((browser) => {
+    if (browser === 'firefox') {
+      if (platform === 'darwin') {
+        return {
+          browser,
+          manifestPath: join(home, 'Library', 'Application Support', 'Mozilla', 'NativeMessagingHosts', manifestFilename),
+        };
+      }
+      if (platform === 'win32') {
+        return {
+          browser,
+          manifestPath: join(localAppData, 'Happier', 'NativeMessagingHosts', firefoxWin32ManifestFilename),
+          registryKey: `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HAPPIER_NATIVE_HOST_NAME}`,
+        };
+      }
+      return {
+        browser,
+        manifestPath: join(home, '.mozilla', 'native-messaging-hosts', manifestFilename),
+      };
+    }
+
     if (platform === 'darwin') {
       return {
         browser,
@@ -135,6 +167,34 @@ export function resolveNativeHostManifestTargets(options?: Readonly<{
       manifestPath: join(home, '.config', LINUX_BROWSER_DIRS[browser], 'NativeMessagingHosts', manifestFilename),
     };
   });
+}
+
+function isFirefoxAddonId(id: string): boolean {
+  return id.includes('@') || (id.startsWith('{') && id.endsWith('}'));
+}
+
+export function buildFirefoxNativeHostManifestPayload(input: Readonly<{
+  hostExecutablePath: string;
+  extensionIds: readonly string[];
+}>): Readonly<{
+  name: string;
+  description: string;
+  path: string;
+  type: 'stdio';
+  allowed_extensions: readonly string[];
+}> {
+  assertBinarySafeHostPath(input.hostExecutablePath);
+  const trimmedIds = input.extensionIds.map((id) => id.trim()).filter((id) => id.length > 0);
+  const geckoIds = trimmedIds.filter(isFirefoxAddonId);
+  const allowedExtensions = geckoIds.length > 0 ? geckoIds : [DEFAULT_FIREFOX_EXTENSION_ID];
+
+  return {
+    name: HAPPIER_NATIVE_HOST_NAME,
+    description: HAPPIER_NATIVE_HOST_DESCRIPTION,
+    path: input.hostExecutablePath.trim(),
+    type: 'stdio',
+    allowed_extensions: allowedExtensions,
+  };
 }
 
 export function buildNativeHostManifestPayload(input: Readonly<{
@@ -220,7 +280,7 @@ export async function installNativeHostManifests(input: Readonly<{
   platform?: NativeHostPlatform;
   homeDir?: string;
   localAppDataDir?: string;
-  browsers?: readonly SupportedChromiumBrowser[];
+  browsers?: readonly SupportedNativeHostBrowser[];
   onlyExistingBrowserDirs?: boolean;
   writeWindowsRegistryKey?: (registryKey: string, manifestPath: string) => Promise<void> | void;
 }>): Promise<Readonly<{ written: readonly NativeHostManifestTarget[]; wrapperPath: string }>> {
@@ -245,10 +305,6 @@ export async function installNativeHostManifests(input: Readonly<{
     localAppDataDir: input.localAppDataDir,
   });
 
-  const payload = buildNativeHostManifestPayload({
-    hostExecutablePath: wrapperPath,
-    extensionIds: input.extensionIds,
-  });
   const targets = resolveNativeHostManifestTargets({
     platform,
     homeDir: input.homeDir,
@@ -256,13 +312,31 @@ export async function installNativeHostManifests(input: Readonly<{
     browsers: input.browsers,
   });
 
+  const hasChromiumTarget = targets.some((target) => target.browser !== 'firefox');
+  const hasFirefoxTarget = targets.some((target) => target.browser === 'firefox');
+
+  const chromiumExtensionIds = input.extensionIds.filter((id) => !isFirefoxAddonId(id.trim()));
+  const chromiumPayload = hasChromiumTarget
+    ? buildNativeHostManifestPayload({
+        hostExecutablePath: wrapperPath,
+        extensionIds: chromiumExtensionIds.length > 0 ? chromiumExtensionIds : input.extensionIds,
+      })
+    : null;
+  const firefoxPayload = hasFirefoxTarget
+    ? buildFirefoxNativeHostManifestPayload({
+        hostExecutablePath: wrapperPath,
+        extensionIds: input.extensionIds,
+      })
+    : null;
+
   mkdirSync(dirname(wrapperPath), { recursive: true });
   writeFileSync(wrapperPath, wrapperContent, 'utf8');
   if (platform !== 'win32') {
     chmodSync(wrapperPath, 0o755);
   }
 
-  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  const chromiumSerialized = chromiumPayload ? `${JSON.stringify(chromiumPayload, null, 2)}\n` : '';
+  const firefoxSerialized = firefoxPayload ? `${JSON.stringify(firefoxPayload, null, 2)}\n` : '';
   const written: NativeHostManifestTarget[] = [];
   const writeRegistry =
     input.writeWindowsRegistryKey ?? (platform === 'win32' ? writeWindowsRegistryKeyDefault : undefined);
@@ -274,7 +348,7 @@ export async function installNativeHostManifests(input: Readonly<{
       continue;
     }
     mkdirSync(hostDir, { recursive: true });
-    writeFileSync(target.manifestPath, serialized, 'utf8');
+    writeFileSync(target.manifestPath, target.browser === 'firefox' ? firefoxSerialized : chromiumSerialized, 'utf8');
     if (target.registryKey) {
       if (!writeRegistry) {
         throw new Error(`Unable to register Windows native messaging host registry key: ${target.registryKey}`);
@@ -291,7 +365,7 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
   platform?: NativeHostPlatform;
   homeDir?: string;
   localAppDataDir?: string;
-  browsers?: readonly SupportedChromiumBrowser[];
+  browsers?: readonly SupportedNativeHostBrowser[];
   deleteWindowsRegistryKey?: (registryKey: string) => Promise<void> | void;
 }>): Promise<Readonly<{ removed: readonly NativeHostManifestTarget[] }>> {
   const platform: NativeHostPlatform =

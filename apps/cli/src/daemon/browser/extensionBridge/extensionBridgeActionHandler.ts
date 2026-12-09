@@ -21,12 +21,12 @@ import {
 } from './extensionCdpControlTransport';
 import {
   installNativeHostManifests,
-  SUPPORTED_CHROMIUM_BROWSERS,
+  SUPPORTED_NATIVE_HOST_BROWSERS,
   type NativeHostPlatform,
-  type SupportedChromiumBrowser,
+  type SupportedNativeHostBrowser,
 } from './installNativeHost';
 
-const SUPPORTED_BROWSER_SET = new Set<string>(SUPPORTED_CHROMIUM_BROWSERS);
+const SUPPORTED_BROWSER_SET = new Set<string>(SUPPORTED_NATIVE_HOST_BROWSERS);
 
 export type BrowserBridgeActionHandler = Readonly<{
   execute(
@@ -40,7 +40,7 @@ export type BrowserBridgeActionHandler = Readonly<{
 export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   bridge: ExtensionCdpControlTransport;
   custodianAccountId?: string;
-  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'>;
+  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'> & Partial<Pick<ExtensionBridgeControlAdapter, 'bindAttachedTab'>>;
   hostExecutablePath?: string;
   defaultExtensionIds?: readonly string[];
   installHost?: typeof installNativeHostManifests;
@@ -112,7 +112,7 @@ export function createExtensionBridgeActionHandler(
             message: decision.message,
           };
         }
-        let browsers: SupportedChromiumBrowser[] | undefined;
+        let browsers: SupportedNativeHostBrowser[] | undefined;
         if (input.browsers) {
           const invalid = input.browsers.filter((b) => !SUPPORTED_BROWSER_SET.has(b));
           if (invalid.length > 0) {
@@ -122,7 +122,7 @@ export function createExtensionBridgeActionHandler(
               message: `Unsupported browser target(s): ${invalid.join(', ')}.`,
             };
           }
-          browsers = input.browsers as SupportedChromiumBrowser[];
+          browsers = input.browsers as SupportedNativeHostBrowser[];
         }
         const extensionIds = input.extensionIds ?? options.defaultExtensionIds ?? [];
         const hostExecutablePath = options.hostExecutablePath ?? process.execPath;
@@ -161,9 +161,16 @@ export function createExtensionBridgeActionHandler(
             ...scope,
             tabId: input.tabId,
             browserSessionId: input.browserSessionId,
+            ...(input.viewId ? { viewId: input.viewId } : {}),
             ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
           });
           attachedTargetIds.add(handle.targetId);
+          options.adapter?.bindAttachedTab?.({
+            browserSessionId: input.browserSessionId,
+            ...(input.viewId ? { viewId: input.viewId } : {}),
+            targetId: handle.targetId,
+            ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+          });
           return {
             status: 'attached',
             targetId: handle.targetId,

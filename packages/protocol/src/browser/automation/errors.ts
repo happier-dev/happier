@@ -24,6 +24,10 @@ export const BrowserAutomationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'timed_out',
   'unsupported_action',
   'user_canceled',
+  'user_revoked',
+  'debugger_detached',
+  'cdp_method_blocked',
+  'url_scheme_blocked',
   'view_closed',
 ]));
 export type BrowserAutomationErrorCodeV1 = z.infer<typeof BrowserAutomationErrorCodeV1Schema>;

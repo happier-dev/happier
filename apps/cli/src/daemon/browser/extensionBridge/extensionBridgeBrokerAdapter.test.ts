@@ -191,4 +191,268 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     detach();
     bridge.dispose();
   });
+
+  it('binds attachTab and drag-in attached lifecycle events into broker views (BR-C2 / BR-R1)', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    const detach = bridge.attachBridgeWriter((frame) => {
+      if (frame.kind === 'attach_tab') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'tab-77', sessionId: 'ext-tab-77', mine: false },
+        });
+      }
+    });
+
+    const broker = createBrowserDaemonControlBroker();
+    const adapter = createExtensionBridgeControlAdapter({
+      bridge,
+      custodianAccountId: 'acct-alice',
+    });
+    const unregister = broker.registerAdapter(adapter);
+    const aliceScope = {
+      requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+    };
+
+    const { createExtensionBridgeActionHandler } = await import('./extensionBridgeActionHandler');
+    const handler = createExtensionBridgeActionHandler({
+      bridge,
+      custodianAccountId: 'acct-alice',
+      adapter,
+    });
+
+    const attached = await handler.execute(
+      'browser.bridge.attachTab',
+      { browserSessionId: 'sess-adopt', viewId: 'view-adopted-77', tabId: 77 },
+      {
+        authorization: {
+          kind: 'session.browser',
+          actorAccountId: 'acct-alice',
+          custodianAccountId: 'acct-alice',
+        },
+      },
+    );
+    expect(attached).toMatchObject({ status: 'attached', targetId: 'tab-77', mine: false });
+    expect(broker.listViews('sess-adopt', aliceScope)).toHaveLength(1);
+    expect(broker.ownsView({ browserSessionId: 'sess-adopt', viewId: 'view-adopted-77' })).toBe(true);
+    expect(adapter.contextCapture.resolvePageHandle({ browserSessionId: 'sess-adopt', viewId: 'view-adopted-77' })).toEqual({
+      targetId: 'tab-77',
+      sessionId: 'ext-tab-77',
+    });
+
+    // Drag-in lifecycle event also binds a broker view for its owning session
+    bridge.handleIncomingBridgeMessage({
+      kind: 'tab_lifecycle',
+      event: 'attached',
+      targetId: 'tab-88',
+      sessionId: 'ext-tab-88',
+      browserSessionId: 'sess-adopt',
+      mine: false,
+      url: 'https://docs.example.com/guide',
+    });
+
+    const viewsAfterDragIn = broker.listViews('sess-adopt', aliceScope);
+    expect(viewsAfterDragIn).toHaveLength(2);
+    expect(viewsAfterDragIn.some((v) => v.sourceId === 'extension:tab-88')).toBe(true);
+
+    handler.dispose();
+    unregister();
+    adapter.dispose();
+    detach();
+    bridge.dispose();
+  });
+
+  it('redacts nested URLs, inline query secrets, and password markup even without sensitiveValues (BR-R3)', () => {
+    const redacted = redactExtensionBridgeCapturePayload({
+      mode: 'element',
+      destination: 'active_session',
+      url: 'https://app.example.com/checkout?session_secret=topsecret&step=2',
+      title: 'Checkout',
+      payload: {
+        kind: 'element',
+        url: 'https://app.example.com/checkout?api_key=nested-secret&tab=pay',
+        text: 'Redirecting to https://auth.example.com/cb?code=oauth-secret-code&state=ok',
+        outerHTML:
+          '<form action="https://api.example.com/login?token=html-secret"><input type="password" value="Hunter2Secret!"><a href="https://cdn.example.com/doc?sig=href-secret">Doc</a></form>',
+        errors: [
+          {
+            source: 'resource',
+            url: 'https://api.example.com/v1/me?access_token=console-secret&v=1',
+            text: 'HTTP 401 loading https://api.example.com/v1/me?access_token=console-secret&v=1',
+          },
+        ],
+      },
+    });
+
+    const serialized = JSON.stringify(redacted);
+    expect(redacted.redacted).toBe(true);
+    expect(serialized).not.toContain('topsecret');
+    expect(serialized).not.toContain('nested-secret');
+    expect(serialized).not.toContain('oauth-secret-code');
+    expect(serialized).not.toContain('html-secret');
+    expect(serialized).not.toContain('Hunter2Secret!');
+    expect(serialized).not.toContain('href-secret');
+    expect(serialized).not.toContain('console-secret');
+  });
+
+  it('preserves typed user_revoked, debugger_detached, cdp_method_blocked, and url_scheme_blocked causes (BR-R4)', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    let replyMode: 'user_revoked' | 'debugger_detached' | 'cdp_method_blocked' = 'user_revoked';
+    const detach = bridge.attachBridgeWriter((frame) => {
+      if (frame.kind === 'open_tab') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'tab-99', sessionId: 'ext-tab-99', mine: true },
+        });
+        return;
+      }
+      if (frame.kind === 'cdp_command') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: false,
+          errorCode: replyMode,
+          error: `Typed error: ${replyMode}`,
+        });
+      }
+    });
+
+    const adapter = createExtensionBridgeControlAdapter({
+      bridge,
+      custodianAccountId: 'acct-alice',
+    });
+    const aliceScope = {
+      requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+    };
+
+    await adapter.dispatchCommand(
+      {
+        kind: 'openView',
+        commandId: 'cmd-open-99',
+        browserSessionId: 'sess-err',
+        viewId: 'view-99',
+        platform: 'desktop',
+        engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'ext-99', url: 'https://example.com' },
+        focus: false,
+      },
+      aliceScope,
+    );
+
+    // url_scheme_blocked via navigate
+    const blockedScheme = await adapter.dispatchCommand(
+      {
+        kind: 'navigate',
+        commandId: 'cmd-nav-bad',
+        browserSessionId: 'sess-err',
+        viewId: 'view-99',
+        url: 'file:///etc/passwd',
+      },
+      aliceScope,
+    );
+    expect(blockedScheme).toMatchObject({ status: 'failed', error: { code: 'url_scheme_blocked' } });
+
+    // user_revoked via reload
+    replyMode = 'user_revoked';
+    const revoked = await adapter.dispatchCommand(
+      { kind: 'reload', commandId: 'cmd-rel-1', browserSessionId: 'sess-err', viewId: 'view-99' },
+      aliceScope,
+    );
+    expect(revoked).toMatchObject({ status: 'failed', error: { code: 'user_revoked' } });
+
+    // debugger_detached via reload
+    replyMode = 'debugger_detached';
+    const detachedErr = await adapter.dispatchCommand(
+      { kind: 'reload', commandId: 'cmd-rel-2', browserSessionId: 'sess-err', viewId: 'view-99' },
+      aliceScope,
+    );
+    expect(detachedErr).toMatchObject({ status: 'failed', error: { code: 'debugger_detached' } });
+
+    // cdp_method_blocked via reload
+    replyMode = 'cdp_method_blocked';
+    const methodBlocked = await adapter.dispatchCommand(
+      { kind: 'reload', commandId: 'cmd-rel-3', browserSessionId: 'sess-err', viewId: 'view-99' },
+      aliceScope,
+    );
+    expect(methodBlocked).toMatchObject({ status: 'failed', error: { code: 'cdp_method_blocked' } });
+
+    adapter.dispose();
+    detach();
+    bridge.dispose();
+  });
+
+  it('cleans up stale broker views on transport EOF and reconciles inventory on reconnect hello (BR-R8)', async () => {
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
+    const detach = bridge.attachBridgeWriter((frame) => {
+      if (frame.kind === 'open_tab') {
+        bridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'tab-eof-1', sessionId: 'ext-eof-1', mine: true },
+        });
+      }
+    });
+
+    const adapter = createExtensionBridgeControlAdapter({
+      bridge,
+      custodianAccountId: 'acct-alice',
+    });
+    const lifecycleEvents: Array<{ type: string; viewId: string }> = [];
+    adapter.subscribeViewLifecycle((ev) => lifecycleEvents.push({ type: ev.type, viewId: ev.viewId }));
+
+    const aliceScope = {
+      requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+    };
+
+    await adapter.dispatchCommand(
+      {
+        kind: 'openView',
+        commandId: 'cmd-open-eof',
+        browserSessionId: 'sess-eof',
+        viewId: 'view-eof-1',
+        platform: 'desktop',
+        engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'ext-eof', url: 'https://example.com' },
+        focus: false,
+      },
+      aliceScope,
+    );
+
+    expect(adapter.listViews('sess-eof', aliceScope)).toHaveLength(1);
+    expect(adapter.ownsView({ browserSessionId: 'sess-eof', viewId: 'view-eof-1' })).toBe(true);
+
+    // Transport EOF immediately retires stale owned views and notifies lifecycle subscribers
+    detach();
+    expect(adapter.listViews('sess-eof', aliceScope)).toHaveLength(0);
+    expect(adapter.ownsView({ browserSessionId: 'sess-eof', viewId: 'view-eof-1' })).toBe(false);
+    expect(lifecycleEvents.some((e) => e.type === 'unbound' && e.viewId === 'view-eof-1')).toBe(true);
+
+    // Reconnect hello with attachedTabs reconciles live inventory
+    const detach2 = bridge.attachBridgeWriter(() => {});
+    bridge.handleIncomingBridgeMessage({
+      kind: 'hello',
+      browser: 'chromium',
+      attachedTabs: [
+        {
+          targetId: 'tab-restored-2',
+          sessionId: 'ext-restored-2',
+          browserSessionId: 'sess-eof',
+          viewId: 'view-restored-2',
+          mine: false,
+          url: 'https://restored.example.com',
+        },
+      ],
+    });
+
+    expect(adapter.listViews('sess-eof', aliceScope)).toHaveLength(1);
+    expect(adapter.ownsView({ browserSessionId: 'sess-eof', viewId: 'view-restored-2' })).toBe(true);
+
+    adapter.dispose();
+    detach2();
+    bridge.dispose();
+  });
 });

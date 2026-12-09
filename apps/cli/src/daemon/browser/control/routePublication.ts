@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { invalidateProcessLaunchDiscovery } from "@/processes/launchNotification";
 import { join, resolve } from "node:path";
 import type { ApiMachineClient } from "@/api/apiMachine";
@@ -202,6 +203,45 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           : {}),
       })
     : null;
+  const extensionBridgeCaptureSink: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'] =
+    params.onExtensionBridgeCapture ??
+    (async (capture) => {
+      const targetSessionId =
+        capture.sessionId?.trim() || extensionBridgeControlAdapter?.getActiveBrowserSessionId();
+      if (!targetSessionId) {
+        throw new Error('No active session is available for capture delivery.');
+      }
+      if (params.extensionBridgeCustodianAccountId) {
+        const sessionOwnerAccountId = readSessionAccountId(targetSessionId);
+        if (sessionOwnerAccountId && sessionOwnerAccountId !== params.extensionBridgeCustodianAccountId) {
+          throw new Error('Capture target session does not belong to the Machine custodian account.');
+        }
+      }
+      const label = capture.title?.trim() || capture.url || `Browser ${capture.mode} capture`;
+      await params.daemonSessionMutationCustody.stageTranscriptMessage({
+        sessionId: targetSessionId,
+        localId: `browser_capture:${randomUUID()}`,
+        messageRole: 'user',
+        payload: {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `[Browser ${capture.mode} capture] ${label}`,
+          },
+          meta: {
+            happierBrowserCaptureV1: {
+              v: 1,
+              mode: capture.mode,
+              destination: capture.destination,
+              ...(capture.url ? { url: capture.url } : {}),
+              ...(capture.title !== undefined ? { title: capture.title } : {}),
+              payload: capture.payload,
+              redacted: capture.redacted,
+            },
+          },
+        },
+      });
+    });
   const extensionBridgeActionHandler = params.extensionBridge
     ? createExtensionBridgeActionHandler({
         bridge: params.extensionBridge,
@@ -211,9 +251,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         ...(extensionBridgeControlAdapter
           ? { adapter: extensionBridgeControlAdapter }
           : {}),
-        ...(params.onExtensionBridgeCapture
-          ? { onCaptureAccepted: params.onExtensionBridgeCapture }
-          : {}),
+        onCaptureAccepted: extensionBridgeCaptureSink,
       })
     : null;
   const unregisterExtensionBridgeControlAdapter = extensionBridgeControlAdapter
@@ -234,6 +272,42 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     string,
     BrowserSidecarContextCaptureSurface
   >();
+  const compositeCdpEventListeners = new Set<
+    Parameters<NonNullable<BrowserSidecarContextCaptureSurface['subscribeCdpEvents']>>[0]
+  >();
+  const compositeViewLifecycleListeners = new Set<
+    Parameters<NonNullable<BrowserSidecarContextCaptureSurface['subscribeViewLifecycle']>>[0]
+  >();
+  const compositeSurfaceUnsubs = new Set<() => void>();
+  const attachedCompositeSurfaces = new WeakSet<BrowserSidecarContextCaptureSurface>();
+
+  function attachSurfaceToCompositeStreams(surface: BrowserSidecarContextCaptureSurface | null): void {
+    if (!surface || attachedCompositeSurfaces.has(surface)) return;
+    attachedCompositeSurfaces.add(surface);
+    const unsubCdp = surface.subscribeCdpEvents?.((event) => {
+      for (const listener of [...compositeCdpEventListeners]) {
+        try {
+          listener(event);
+        } catch {
+          // Non-fatal listener isolation.
+        }
+      }
+    });
+    if (unsubCdp) compositeSurfaceUnsubs.add(unsubCdp);
+    const unsubLifecycle = surface.subscribeViewLifecycle?.((event) => {
+      for (const listener of [...compositeViewLifecycleListeners]) {
+        try {
+          listener(event);
+        } catch {
+          // Non-fatal listener isolation.
+        }
+      }
+    });
+    if (unsubLifecycle) compositeSurfaceUnsubs.add(unsubLifecycle);
+  }
+
+  attachSurfaceToCompositeStreams(extensionBridgeControlAdapter?.contextCapture ?? null);
+
   const compositeContextCapture: BrowserSidecarContextCaptureSurface = {
     get interactions() {
       return getActiveContextCaptureSurfaces().find(
@@ -321,19 +395,19 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       return null;
     },
     subscribeCdpEvents: (listener) => {
-      const unsubscribers = getActiveContextCaptureSurfaces()
-        .map((surface) => surface.subscribeCdpEvents?.(listener))
-        .filter((unsub): unsub is () => void => Boolean(unsub));
+      attachSurfaceToCompositeStreams(browserSidecarContextCapture);
+      attachSurfaceToCompositeStreams(extensionBridgeControlAdapter?.contextCapture ?? null);
+      compositeCdpEventListeners.add(listener);
       return () => {
-        for (const unsub of unsubscribers) unsub();
+        compositeCdpEventListeners.delete(listener);
       };
     },
     subscribeViewLifecycle: (listener) => {
-      const unsubscribers = getActiveContextCaptureSurfaces()
-        .map((surface) => surface.subscribeViewLifecycle?.(listener))
-        .filter((unsub): unsub is () => void => Boolean(unsub));
+      attachSurfaceToCompositeStreams(browserSidecarContextCapture);
+      attachSurfaceToCompositeStreams(extensionBridgeControlAdapter?.contextCapture ?? null);
+      compositeViewLifecycleListeners.add(listener);
       return () => {
-        for (const unsub of unsubscribers) unsub();
+        compositeViewLifecycleListeners.delete(listener);
       };
     },
     subscribeBrowserEvents: (listener) => {
@@ -527,6 +601,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           renderFiniteBatch = browserSidecarControlAdapterResult.renderFiniteBatch;
           browserSidecarContextCapture =
             browserSidecarControlAdapterResult.contextCapture ?? null;
+          attachSurfaceToCompositeStreams(browserSidecarContextCapture);
           if (browserControlBroker.hasExecutableAdapters()) {
             if (browserSidecarControlAdapterResult.contextCapture) {
               browserProfilePasskeys = createBrowserProfilePasskeyAuthenticator({
@@ -578,78 +653,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               resolveInputControl: resolveBrowserInputControl,
             });
           }
-          if (
-            browserDiagnosticsEnabled &&
-            !browserSidecarDiagnosticsRuntime &&
-            browserSidecarContextCapture?.subscribeCdpEvents &&
-            browserSidecarContextCapture.subscribeViewLifecycle &&
-            browserSidecarContextCapture.getNavigationState
-          ) {
-            const subscribeCdpEvents =
-              browserSidecarContextCapture.subscribeCdpEvents;
-            const subscribeViewLifecycle =
-              browserSidecarContextCapture.subscribeViewLifecycle;
-            const getNavigationState = browserSidecarContextCapture.getNavigationState;
-            browserSidecarDiagnosticsRuntime = createSidecarCdpDiagnosticsRuntime({
-              ownerAccountId: params.machineId,
-              store: browserDiagnosticsStore,
-              resolveInputControl: resolveBrowserInputControl,
-              contextCapture: {
-                transport: browserSidecarContextCapture.transport,
-                resolvePageHandle: (view) =>
-                  browserSidecarContextCapture.resolvePageHandle(view),
-                subscribeCdpEvents,
-                subscribeViewLifecycle,
-                getNavigationState,
-              },
-              isEnabled: () =>
-                browserDaemonFeatureGate.isEnabled('browser.diagnostics'),
-              onError: (error) => {
-                logger.debug(
-                  '[DAEMON RUN] Browser sidecar diagnostics runtime error (non-fatal)',
-                  error,
-                );
-              },
-            });
-          }
-          if (
-            browserDiagnosticsEnabled &&
-            !browserDiagnosticsInteractionTransport &&
-            browserSidecarContextCapture?.transport &&
-            browserSidecarContextCapture.subscribeViewLifecycle
-          ) {
-            const subscribeViewLifecycle =
-              browserSidecarContextCapture.subscribeViewLifecycle;
-            const interactionContextCapture = browserSidecarContextCapture;
-            browserDiagnosticsInteractionTransport =
-              createBrowserDiagnosticsInteractionTransport({
-                resolveInputControl: resolveBrowserInputControl,
-                contextCapture: {
-                  transport: interactionContextCapture.transport,
-                  resolvePageHandle: (view) =>
-                    interactionContextCapture.resolvePageHandle(view),
-                  subscribeViewLifecycle,
-                  ...(interactionContextCapture.subscribeCdpEvents
-                    ? {
-                        subscribeCdpEvents:
-                          interactionContextCapture.subscribeCdpEvents,
-                      }
-                    : {}),
-                },
-                onError: (error) => {
-                  logger.debug(
-                    '[DAEMON RUN] Browser diagnostics interaction transport error (non-fatal)',
-                    error,
-                  );
-                },
-              });
-            browserDiagnosticsActionRoutes =
-              createBrowserDiagnosticsActionRoutes({
-                store: browserDiagnosticsStore,
-                interaction: browserDiagnosticsInteractionTransport,
-              });
-            browserDiagnosticsActionRoutesHasInteraction = true;
-          }
         } else if (
           browserSidecarControlAdapterResult &&
           !browserSidecarControlAdapterResult.ok
@@ -662,6 +665,75 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             },
           );
         }
+      }
+      if (
+        browserDiagnosticsEnabled &&
+        !browserSidecarDiagnosticsRuntime &&
+        getActiveContextCaptureSurfaces().length > 0 &&
+        compositeContextCapture.subscribeCdpEvents &&
+        compositeContextCapture.subscribeViewLifecycle &&
+        compositeContextCapture.getNavigationState
+      ) {
+        const subscribeCdpEvents = compositeContextCapture.subscribeCdpEvents;
+        const subscribeViewLifecycle = compositeContextCapture.subscribeViewLifecycle;
+        const getNavigationState = compositeContextCapture.getNavigationState;
+        browserSidecarDiagnosticsRuntime = createSidecarCdpDiagnosticsRuntime({
+          ownerAccountId: params.machineId,
+          store: browserDiagnosticsStore,
+          resolveInputControl: resolveBrowserInputControl,
+          contextCapture: {
+            transport: compositeContextCapture.transport,
+            resolvePageHandle: (view) =>
+              compositeContextCapture.resolvePageHandle(view),
+            subscribeCdpEvents,
+            subscribeViewLifecycle,
+            getNavigationState,
+          },
+          isEnabled: () =>
+            browserDaemonFeatureGate.isEnabled('browser.diagnostics'),
+          onError: (error) => {
+            logger.debug(
+              '[DAEMON RUN] Browser diagnostics runtime error (non-fatal)',
+              error,
+            );
+          },
+        });
+      }
+      if (
+        browserDiagnosticsEnabled &&
+        !browserDiagnosticsInteractionTransport &&
+        getActiveContextCaptureSurfaces().length > 0 &&
+        compositeContextCapture.subscribeViewLifecycle
+      ) {
+        const subscribeViewLifecycle = compositeContextCapture.subscribeViewLifecycle;
+        browserDiagnosticsInteractionTransport =
+          createBrowserDiagnosticsInteractionTransport({
+            resolveInputControl: resolveBrowserInputControl,
+            contextCapture: {
+              transport: compositeContextCapture.transport,
+              resolvePageHandle: (view) =>
+                compositeContextCapture.resolvePageHandle(view),
+              subscribeViewLifecycle,
+              ...(compositeContextCapture.subscribeCdpEvents
+                ? {
+                    subscribeCdpEvents:
+                      compositeContextCapture.subscribeCdpEvents,
+                  }
+                : {}),
+            },
+            onError: (error) => {
+              logger.debug(
+                '[DAEMON RUN] Browser diagnostics interaction transport error (non-fatal)',
+                error,
+              );
+            },
+          });
+        browserDiagnosticsActionRoutes =
+          createBrowserDiagnosticsActionRoutes({
+            store: browserDiagnosticsStore,
+            interaction: browserDiagnosticsInteractionTransport,
+          });
+        browserDiagnosticsActionRoutesHasInteraction = true;
       }
       if (
         browserControlBroker.hasExecutableAdapters() &&
@@ -1041,6 +1113,10 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     browserSidecarDiagnosticsRuntime = null;
     unregisterBrowserSidecarControlAdapter?.();
     unregisterExtensionBridgeControlAdapter?.();
+    for (const unsub of compositeSurfaceUnsubs) unsub();
+    compositeSurfaceUnsubs.clear();
+    compositeCdpEventListeners.clear();
+    compositeViewLifecycleListeners.clear();
     extensionBridgeControlAdapter?.dispose();
     extensionBridgeActionHandler?.dispose();
     contextCaptureTargetOwners.clear();

@@ -1,15 +1,84 @@
 (() => {
   const MAX_TEXT_LENGTH = 24_000;
+  const SENSITIVE_AUTOCOMPLETE = new Set([
+    'current-password',
+    'new-password',
+    'one-time-code',
+    'cc-number',
+    'cc-csc',
+    'cc-exp',
+  ]);
+  const SENSITIVE_FIELD_NAME_RE = /(pass(word|wd)?|otp|totp|one[-_]?time|pin|cvv|cvc|secret|token)/i;
+
+  function collectSensitiveFieldValues() {
+    const values = new Set();
+    try {
+      const inputs = document.querySelectorAll('input, textarea, [data-sensitive], [data-happier-sensitive]');
+      for (const el of inputs) {
+        const tag = el.tagName?.toLowerCase();
+        const type = (el.getAttribute?.('type') || '').toLowerCase();
+        const autocomplete = (el.getAttribute?.('autocomplete') || '').toLowerCase().trim();
+        const nameOrId = `${el.getAttribute?.('name') || ''} ${el.getAttribute?.('id') || ''}`;
+        let cssMasked = false;
+        if (typeof window.getComputedStyle === 'function') {
+          try {
+            const style = window.getComputedStyle(el);
+            const textSecurity = style?.getPropertyValue?.('-webkit-text-security') || '';
+            if (textSecurity && textSecurity !== 'none') cssMasked = true;
+          } catch {
+            // Ignore style read failures on detached nodes.
+          }
+        }
+        const isSensitive =
+          type === 'password' ||
+          SENSITIVE_AUTOCOMPLETE.has(autocomplete) ||
+          SENSITIVE_FIELD_NAME_RE.test(nameOrId) ||
+          el.hasAttribute?.('data-sensitive') ||
+          el.hasAttribute?.('data-happier-sensitive') ||
+          cssMasked;
+        if (!isSensitive) continue;
+        const raw = tag === 'input' || tag === 'textarea' ? el.value : el.textContent;
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+          values.add(raw);
+        }
+      }
+    } catch {
+      // Non-fatal census fallback.
+    }
+    return [...values];
+  }
+
+  function sanitizeOuterHtml(target) {
+    try {
+      const clone = target.cloneNode(true);
+      if (clone instanceof Element) {
+        const sensitiveInputs = clone.querySelectorAll('input[type="password"], input[autocomplete="one-time-code"], input[autocomplete="current-password"], input[autocomplete="new-password"], [data-sensitive], [data-happier-sensitive]');
+        for (const el of sensitiveInputs) {
+          if (el.hasAttribute('value')) el.setAttribute('value', '[REDACTED]');
+          if (el.tagName.toLowerCase() !== 'input') el.textContent = '[REDACTED]';
+        }
+        if (clone.matches?.('input[type="password"], input[autocomplete="one-time-code"]') && clone.hasAttribute('value')) {
+          clone.setAttribute('value', '[REDACTED]');
+        }
+        return clone.outerHTML.slice(0, 8000);
+      }
+    } catch {
+      // Fall back to direct outerHTML slice; daemon sanitizer also masks values.
+    }
+    return (target.outerHTML || '').slice(0, 8000);
+  }
 
   function captureCurrentTab() {
     const selection = typeof window.getSelection === 'function' ? String(window.getSelection() || '').trim() : '';
     const rawText = (document.body?.innerText || '').trim().slice(0, MAX_TEXT_LENGTH);
+    const sensitiveValues = collectSensitiveFieldValues();
     return {
       kind: 'tab',
       url: location.href,
       title: document.title,
       selection: selection || undefined,
       textExcerpt: rawText,
+      sensitiveValues,
       capturedAt: Date.now(),
     };
   }
@@ -45,6 +114,7 @@
       url: location.href,
       title: document.title,
       errors: entries,
+      sensitiveValues: collectSensitiveFieldValues(),
       capturedAt: Date.now(),
     };
   }
@@ -124,7 +194,8 @@
           id: target.id || undefined,
           className: typeof target.className === 'string' ? target.className : undefined,
           text: (target.textContent || '').trim().slice(0, 4000),
-          outerHTML: target.outerHTML.slice(0, 8000),
+          outerHTML: sanitizeOuterHtml(target),
+          sensitiveValues: collectSensitiveFieldValues(),
           capturedAt: Date.now(),
         });
       }

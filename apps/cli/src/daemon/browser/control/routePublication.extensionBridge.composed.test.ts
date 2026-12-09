@@ -7,6 +7,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { startDaemonControlServer } from '@/daemon/controlServer';
 import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { createBrowserRoutePublication } from './routePublication';
+import { createBrowserDaemonFeatureGate } from '../featureGate';
 import type { BrowserDaemonControlRoutes } from './routes';
 import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
@@ -584,6 +585,174 @@ describe('daemon live extension bridge wiring (composed)', () => {
       await publication.dispose();
       extensionBridge.dispose();
       await controlServer.stop();
+    }
+  });
+
+  it('delivers extension captures via default daemonSessionMutationCustody sink and wires composite diagnostics on extension-only machines (BR-C1 / BR-C5 / BR-R5)', async () => {
+    const custodianAccountId = 'acct-custodian-diag';
+    const controlToken = 'test-control-token-ext-diag';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const stagedMessages: Array<Record<string, unknown>> = [];
+
+    let publishedControlRoutes: BrowserDaemonControlRoutes | null = null;
+    let publishedDiagnosticsRoutes: import('../diagnostics/routes').BrowserDiagnosticsRoutes | null = null;
+    let publishedDiagnosticsActionRoutes: import('../diagnostics/actionRoutes').BrowserDiagnosticsActionRoutes | null = null;
+
+    const publication = createBrowserRoutePublication({
+      readSessionAccountId: (sessionId) => (sessionId === 'sess-diag-1' ? custodianAccountId : null),
+      params: {
+        machineId: 'machine-ext-diag',
+        credentials: {
+          token: 'test-token',
+          encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        },
+        serverBaseUrl: 'https://api.happier.example.test',
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async (mutation) => {
+            stagedMessages.push(mutation as unknown as Record<string, unknown>);
+          },
+        },
+        getApiMachineForSessions: () => null,
+        browserDaemonFeatureGate: createBrowserDaemonFeatureGate({
+          env: {},
+          resolveServerFeaturesSnapshot: () => ({
+            status: 'ready',
+            features: FeaturesResponseSchema.parse({
+              features: {
+                browser: {
+                  enabled: true,
+                  viewTargets: { enabled: true },
+                  internal: { enabled: true },
+                  context: { enabled: true },
+                  diagnostics: { enabled: true },
+                  automation: { enabled: true },
+                  sidecar: { enabled: false },
+                },
+              },
+            }),
+          }),
+        }),
+        onBrowserControlRoutesReady: (routes) => {
+          publishedControlRoutes = routes;
+        },
+        onBrowserDiagnosticsRoutesReady: (routes) => {
+          publishedDiagnosticsRoutes = routes;
+        },
+        extensionBridge,
+        extensionBridgeCustodianAccountId: custodianAccountId,
+        processEnv: {},
+      },
+      runtimeActionRouteProviderTarget: {
+        setBrowserDiagnosticsActionRoutesProvider: (provider) => {
+          publishedDiagnosticsActionRoutes = provider ? provider() : null;
+        },
+      },
+      resolveServerFeaturesSnapshot: () => undefined,
+      setGuardBrowserResourceOwner: () => {},
+      shutdownSignal: new AbortController().signal,
+    });
+
+    const detach = extensionBridge.attachBridgeWriter((frame) => {
+      if (frame.kind === 'open_tab' && typeof frame.requestId === 'string') {
+        extensionBridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: { targetId: 'tab-diag-1', sessionId: 'ext-diag-1', mine: true },
+        });
+        return;
+      }
+      if (frame.kind === 'cdp_command' && typeof frame.requestId === 'string') {
+        if (frame.method === 'Runtime.evaluate') {
+          extensionBridge.handleIncomingBridgeMessage({
+            kind: 'bridge_reply',
+            requestId: frame.requestId,
+            ok: true,
+            result: { result: { type: 'string', value: 'ext-eval-ok' } },
+          });
+          return;
+        }
+        extensionBridge.handleIncomingBridgeMessage({
+          kind: 'bridge_reply',
+          requestId: frame.requestId,
+          ok: true,
+          result: {},
+        });
+      }
+    });
+
+    try {
+      await publication.refreshBrowserRouteOwners();
+      expect(publishedControlRoutes).not.toBeNull();
+      expect(publishedDiagnosticsRoutes).not.toBeNull();
+      expect(publishedDiagnosticsActionRoutes).not.toBeNull();
+
+      const custodianScope = {
+        authorization: {
+          kind: 'session.browser' as const,
+          actorAccountId: custodianAccountId,
+          custodianAccountId,
+        },
+      };
+
+      // Open extension view on extension-only machine (sidecar disabled)
+      const opened = await publishedControlRoutes!.dispatchCommand(
+        {
+          kind: 'openView',
+          commandId: 'cmd-open-diag',
+          browserSessionId: 'sess-diag-1',
+          viewId: 'view-diag-1',
+          platform: 'desktop',
+          engineOverride: 'userBrowser',
+          target: { kind: 'externalUrl', targetId: 'ext-diag', url: 'https://app.example.com/diag' },
+          focus: false,
+        },
+        custodianScope,
+      );
+      expect(opened).toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+
+      // Emit a CDP console error event from the extension -> reaches diagnostics store
+      extensionBridge.handleIncomingBridgeMessage({
+        kind: 'cdp_event',
+        sessionId: 'ext-diag-1',
+        method: 'Runtime.consoleAPICalled',
+        params: {
+          type: 'error',
+          timestamp: Date.now() / 1000,
+          args: [{ type: 'string', value: 'Extension diagnostics error' }],
+        },
+      });
+
+      const { snapshot } = await publishedDiagnosticsRoutes!.readViewSnapshot({
+        browserSessionId: 'sess-diag-1',
+        viewId: 'view-diag-1',
+        navigationGeneration: 0,
+      });
+      expect(
+        snapshot.events.some(
+          (entry) => entry.kind === 'console.entry' && JSON.stringify(entry).includes('Extension diagnostics error'),
+        ),
+      ).toBe(true);
+
+      // Default production capture sink delivers to daemonSessionMutationCustody.stageTranscriptMessage
+      const delivery = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'active_session',
+        sessionId: 'sess-diag-1',
+        url: 'https://app.example.com/diag?token=secret-val',
+        title: 'Diag Page',
+        payload: { kind: 'tab', textExcerpt: 'hello world' },
+      });
+      expect(delivery).toEqual({ captured: true });
+      expect(stagedMessages).toHaveLength(1);
+      expect(stagedMessages[0]!.sessionId).toBe('sess-diag-1');
+      expect(JSON.stringify(stagedMessages[0])).not.toContain('secret-val');
+    } finally {
+      detach();
+      await publication.dispose();
+      extensionBridge.dispose();
     }
   });
 });

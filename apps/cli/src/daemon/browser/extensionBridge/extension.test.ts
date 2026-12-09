@@ -26,6 +26,19 @@ function createMockChrome() {
   const nativePort = {
     postMessage: vi.fn((msg: unknown) => {
       postedNativeMessages.push(msg);
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        (msg as Record<string, unknown>).kind === 'capture_submit' &&
+        typeof (msg as Record<string, unknown>).requestId === 'string'
+      ) {
+        const requestId = (msg as Record<string, unknown>).requestId as string;
+        queueMicrotask(() => {
+          for (const listener of [...nativePortMessageListeners]) {
+            listener({ kind: 'capture_ack', requestId, ok: true });
+          }
+        });
+      }
     }),
     disconnect: vi.fn(),
     onMessage: {
@@ -721,13 +734,19 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(allTabs[3]!.groupId).not.toBe(allTabs[4]!.groupId);
   });
 
-  it('connects native port on demand and disconnects cleanly on last-tab detach when no popup is open (zero-tab residency)', async () => {
+  it('keeps native port open once explicitly connected (popup close and last-tab close) with zero keepalive alarms, and disconnects cleanly on explicit disconnect (BR-C7 / BR-R7)', async () => {
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const mock = createMockChrome();
     const onConnectListeners: Array<(port: { name: string; onDisconnect: { addListener: (fn: () => void) => void } }) => void> = [];
+    const onMessageListeners: Array<(msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean> = [];
     (mock.chrome.runtime as Record<string, unknown>).onConnect = {
       addListener: (fn: (port: { name: string; onDisconnect: { addListener: (fn: () => void) => void } }) => void) => {
         onConnectListeners.push(fn);
+      },
+    };
+    (mock.chrome.runtime as Record<string, unknown>).onMessage = {
+      addListener: (fn: (msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean) => {
+        onMessageListeners.push(fn);
       },
     };
     mock.tabs.set(91, { id: 91, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
@@ -735,31 +754,11 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const controller = createExtensionController(mock.chrome);
     await controller.init();
 
-    // At 0 attached tabs on startup, MV3 service worker must NOT eagerly hold a native messaging port open.
+    // At 0 attached tabs on startup before user connects, MV3 service worker does NOT eagerly hold a native port open.
     expect(mock.chrome.runtime.connectNative).not.toHaveBeenCalled();
     expect(controller.isConnected()).toBe(false);
 
-    // Explicit attach connects on demand.
-    await controller.handleNativeMessage({
-      kind: 'attach_tab',
-      requestId: 'req-zero-tab-1',
-      tabId: 91,
-      sessionLabel: 'idle-check',
-    });
-    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
-    expect(controller.isConnected()).toBe(true);
-
-    // Detaching the last tab when no popup is open releases the native port so Chrome can suspend the SW.
-    const nativePort = mock.chrome.runtime.connectNative.mock.results[0]!.value as { disconnect: ReturnType<typeof vi.fn> };
-    await controller.handleNativeMessage({
-      kind: 'close_tab',
-      requestId: 'req-zero-tab-close',
-      targetId: 'tab-91',
-    });
-    expect(nativePort.disconnect).toHaveBeenCalledTimes(1);
-    expect(controller.isConnected()).toBe(false);
-
-    // While a popup port is open, detaching the last tab keeps the native port open until the popup closes.
+    // Opening popup explicitly connects the companion extension.
     const popupDisconnectListeners: Array<() => void> = [];
     onConnectListeners.forEach((fn) =>
       fn({
@@ -769,22 +768,87 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         },
       }),
     );
-    expect(controller.isConnected()).toBe(true);
-    await controller.handleNativeMessage({
-      kind: 'attach_tab',
-      requestId: 'req-zero-tab-2',
-      tabId: 91,
-      sessionLabel: 'popup-open',
-    });
-    await controller.handleNativeMessage({
-      kind: 'detach_all',
-      requestId: 'req-zero-tab-detach-all',
-    });
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
     expect(controller.isConnected()).toBe(true);
 
-    // Closing the popup releases the now-idle native port.
+    // Closing the popup at 0 tabs MUST keep the native port open so the first agent open_tab works immediately, with zero keepalive alarms.
     popupDisconnectListeners.forEach((cb) => cb());
-    expect(nativePort.disconnect).toHaveBeenCalledTimes(2);
+    expect(controller.isConnected()).toBe(true);
+    expect(mock.alarms.size).toBe(0);
+
+    // Last-tab close also keeps the connected native port open with zero keepalive alarms.
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-zero-tab-1',
+      tabId: 91,
+      sessionLabel: 'idle-check',
+    });
+    await controller.handleNativeMessage({
+      kind: 'close_tab',
+      requestId: 'req-zero-tab-close',
+      targetId: 'tab-91',
+    });
+    expect(controller.isConnected()).toBe(true);
+    expect(mock.alarms.size).toBe(0);
+
+    // Explicit disconnect cleanly closes the native port and returns to zero native processes.
+    const nativePort = mock.chrome.runtime.connectNative.mock.results[0]!.value as { disconnect: ReturnType<typeof vi.fn> };
+    const disconnectResp = await new Promise<unknown>((resolve) => {
+      onMessageListeners[0]!({ kind: 'popup_disconnect' }, {}, resolve);
+    });
+    expect(disconnectResp).toMatchObject({ ok: true });
+    expect(nativePort.disconnect).toHaveBeenCalledTimes(1);
     expect(controller.isConnected()).toBe(false);
+  });
+
+  it('awaits correlated capture_ack from native host and propagates typed failure instead of returning ok:true (BR-C1 / BR-R2)', async () => {
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const mock = createMockChrome();
+    mock.tabs.set(55, { id: 55, url: 'https://app.example.com', title: 'App', groupId: -1, windowId: 1 });
+    (mock.chrome.tabs as Record<string, unknown>).query = vi.fn(async () => [
+      { id: 55, url: 'https://app.example.com', title: 'App', active: true },
+    ]);
+    (mock.chrome.scripting as Record<string, unknown>).executeScript = vi.fn(async () => [
+      { result: { kind: 'tab', url: 'https://app.example.com', title: 'App', textExcerpt: 'Hello' } },
+    ]);
+
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    // Intercept outbound capture_submit and reply with a correlated capture_ack failure
+    const originalConnectNative = mock.chrome.runtime.connectNative;
+    let onMessageCallback: ((msg: unknown) => void) | null = null;
+    (mock.chrome.runtime as Record<string, unknown>).connectNative = vi.fn((name: string) => {
+      const port = originalConnectNative(name);
+      port.onMessage.addListener = vi.fn((cb: (msg: unknown) => void) => {
+        onMessageCallback = cb;
+      });
+      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+        mock.postedNativeMessages.push(msg);
+        if (msg.kind === 'capture_submit' && typeof msg.requestId === 'string') {
+          queueMicrotask(() => {
+            onMessageCallback?.({
+              kind: 'capture_ack',
+              requestId: msg.requestId,
+              ok: false,
+              errorCode: 'capture_target_unavailable',
+              error: 'No active session is available.',
+            });
+          });
+        }
+      });
+      return port;
+    });
+
+    const result = await controller.triggerActiveTabCapture({
+      mode: 'tab',
+      destination: 'active_session',
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'capture_target_unavailable',
+      error: 'No active session is available.',
+    });
   });
 });

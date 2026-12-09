@@ -198,7 +198,10 @@ export function createExtensionController(chromeApi) {
   const inboundChunks = new Map();
   /** @type {Map<number, Array<Record<string, unknown>>>} */
   const tabConsoleErrors = new Map();
+  /** @type {Map<string, (ack: Record<string, unknown>) => void>} */
+  const pendingCaptureAcks = new Map();
   let unscopedSessionSeq = 0;
+  let captureSeq = 0;
 
   function resolveOwnerSessionId(sessionId) {
     if (typeof sessionId === 'string' && sessionId.trim()) {
@@ -222,6 +225,7 @@ export function createExtensionController(chromeApi) {
 
   let nativePort = null;
   let connected = false;
+  let explicitlyConnected = false;
   let initialized = false;
   let popupOpenCount = 0;
 
@@ -291,12 +295,35 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  function releaseIdleNativeConnection() {
-    if (attachedTabs.size > 0 || popupOpenCount > 0 || !nativePort) return;
+  function settleAllPendingCaptureAcks(errorCode, error) {
+    for (const [requestId, resolve] of [...pendingCaptureAcks.entries()]) {
+      pendingCaptureAcks.delete(requestId);
+      resolve({ ok: false, errorCode, error });
+    }
+  }
+
+  function disconnectNativePort() {
+    explicitlyConnected = false;
+    if (!nativePort) return;
     const port = nativePort;
     nativePort = null;
     connected = false;
     inboundChunks.clear();
+    settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
+    try {
+      port.disconnect?.();
+    } catch {
+      // Already disconnected.
+    }
+  }
+
+  function releaseIdleNativeConnection() {
+    if (explicitlyConnected || attachedTabs.size > 0 || popupOpenCount > 0 || !nativePort) return;
+    const port = nativePort;
+    nativePort = null;
+    connected = false;
+    inboundChunks.clear();
+    settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
     try {
       port.disconnect?.();
     } catch {
@@ -321,7 +348,9 @@ export function createExtensionController(chromeApi) {
     port.onDisconnect.addListener(() => {
       nativePort = null;
       connected = false;
+      explicitlyConnected = false;
       inboundChunks.clear();
+      settleAllPendingCaptureAcks('daemon_unavailable', 'Happier daemon is unavailable.');
     });
 
     postToNativeHost({
@@ -331,6 +360,13 @@ export function createExtensionController(chromeApi) {
         cdpAutomation: supportsCdpAutomation,
         activeTabCapture: true,
       },
+      attachedTabs: [...attachedTabs.values()].map((t) => ({
+        targetId: t.targetId,
+        sessionId: t.sessionId,
+        browserSessionId: t.ownerSessionId,
+        ...(t.viewId ? { viewId: t.viewId } : {}),
+        mine: t.mine,
+      })),
       extensionVersion: chromeApi.runtime.getManifest?.().version ?? '0.1.0',
     });
 
@@ -425,7 +461,7 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function attachDebuggerToTab({ tabId, ownerSessionId, sessionLabel, groupId, mine }) {
+  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
@@ -434,6 +470,7 @@ export function createExtensionController(chromeApi) {
       targetId,
       sessionId,
       ownerSessionId,
+      ...(typeof viewId === 'string' && viewId.trim() ? { viewId: viewId.trim() } : {}),
       sessionLabel: sessionLabel || 'session',
       groupId,
       mine: Boolean(mine),
@@ -527,6 +564,22 @@ export function createExtensionController(chromeApi) {
 
   async function handleNativeMessage(message) {
     if (!message || typeof message !== 'object') return;
+    if (message.kind === 'capture_ack' && typeof message.requestId === 'string') {
+      const resolveAck = pendingCaptureAcks.get(message.requestId);
+      if (resolveAck) {
+        pendingCaptureAcks.delete(message.requestId);
+        resolveAck(
+          message.ok === true
+            ? { ok: true }
+            : {
+                ok: false,
+                errorCode: typeof message.errorCode === 'string' ? message.errorCode : 'capture_target_unavailable',
+                error: typeof message.error === 'string' ? message.error : 'Capture target is unavailable.',
+              },
+        );
+      }
+      return;
+    }
     ensureNativeConnection();
     const { kind, requestId } = message;
 
@@ -584,6 +637,7 @@ export function createExtensionController(chromeApi) {
         const record = await attachDebuggerToTab({
           tabId,
           ownerSessionId,
+          viewId: message.viewId,
           sessionLabel: message.sessionLabel || 'session',
           groupId,
           mine: false,
@@ -593,6 +647,8 @@ export function createExtensionController(chromeApi) {
           event: 'attached',
           targetId: record.targetId,
           sessionId: record.sessionId,
+          browserSessionId: record.ownerSessionId,
+          ...(record.viewId ? { viewId: record.viewId } : {}),
           mine: false,
         });
         replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
@@ -734,8 +790,17 @@ export function createExtensionController(chromeApi) {
       };
     }
 
+    if (!nativePort) {
+      return { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
+    }
+    captureSeq += 1;
+    const captureRequestId = `capture-${Date.now()}-${captureSeq}`;
+    const ackPromise = new Promise((resolve) => {
+      pendingCaptureAcks.set(captureRequestId, resolve);
+    });
     postToNativeHost({
       kind: 'capture_submit',
+      requestId: captureRequestId,
       mode: isConsoleCapture ? 'console' : mode || 'tab',
       destination: destination || 'active_session',
       ...(sessionId ? { sessionId } : {}),
@@ -743,8 +808,9 @@ export function createExtensionController(chromeApi) {
       title: activeTab.title,
       payload,
     });
+    const ack = await ackPromise;
     releaseIdleNativeConnection();
-    return { ok: true };
+    return ack;
   }
 
   async function init() {
@@ -849,6 +915,7 @@ export function createExtensionController(chromeApi) {
                     event: 'attached',
                     targetId: record.targetId,
                     sessionId: record.sessionId,
+                    browserSessionId: record.ownerSessionId,
                     mine: false,
                     url: tab?.url,
                   });
@@ -885,6 +952,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.runtime.onConnect.addListener((port) => {
         if (port?.name !== 'happier-popup') return;
         popupOpenCount += 1;
+        explicitlyConnected = true;
         ensureNativeConnection();
         port.onDisconnect?.addListener(() => {
           popupOpenCount = Math.max(0, popupOpenCount - 1);
@@ -897,6 +965,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (!msg || typeof msg !== 'object') return false;
         if (msg.kind === 'popup_status') {
+          explicitlyConnected = true;
           ensureNativeConnection();
           sendResponse({
             connected,
@@ -908,6 +977,11 @@ export function createExtensionController(chromeApi) {
               mine: t.mine,
             })),
           });
+          return false;
+        }
+        if (msg.kind === 'popup_disconnect') {
+          disconnectNativePort();
+          sendResponse({ ok: true });
           return false;
         }
         if (msg.kind === 'popup_detach_all') {
@@ -931,6 +1005,7 @@ export function createExtensionController(chromeApi) {
     init,
     handleNativeMessage,
     triggerActiveTabCapture,
+    disconnect: disconnectNativePort,
     getAttachedTabs: () => new Map(attachedTabs),
     isConnected: () => connected,
   };

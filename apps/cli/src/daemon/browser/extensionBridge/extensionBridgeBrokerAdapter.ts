@@ -33,16 +33,26 @@ import {
   type ExtensionCdpControlTransport,
 } from './extensionCdpControlTransport';
 
-type BoundExtensionView = Readonly<{
+type BoundExtensionView = {
   browserSessionId: string;
   viewId: string;
   target: BrowserViewTargetV1;
   platform: BrowserPlatformV1;
   handle: BrowserSidecarCdpPageHandle;
-}>;
+  navigationGeneration: number;
+};
 
 export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readonly<{
   contextCapture: BrowserSidecarContextCaptureSurface;
+  bindAttachedTab(input: Readonly<{
+    browserSessionId: string;
+    viewId?: string;
+    targetId: string;
+    sessionId?: string;
+    url?: string;
+    platform?: BrowserPlatformV1;
+  }>): Readonly<{ browserSessionId: string; viewId: string }>;
+  getActiveBrowserSessionId(): string | undefined;
   dispose(): void;
 }>;
 
@@ -57,11 +67,24 @@ function mapBridgeErrorToCommandFailure(
   error: unknown,
 ): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> {
   if (error instanceof ExtensionBridgeTransportError) {
-    const code = error.code === 'permission_denied' ? 'permission_denied' : 'adapter_unavailable';
+    const code =
+      error.code === 'permission_denied' ||
+      error.code === 'user_revoked' ||
+      error.code === 'debugger_detached' ||
+      error.code === 'cdp_method_blocked' ||
+      error.code === 'url_scheme_blocked'
+        ? error.code
+        : 'adapter_unavailable';
+    const knownCompletion =
+      code === 'permission_denied' ||
+      code === 'user_revoked' ||
+      code === 'cdp_method_blocked' ||
+      code === 'url_scheme_blocked';
     return browserCommandDispatchFailure({
       commandId,
       adapterKind: 'userBrowserExtension',
       code,
+      ...(knownCompletion ? { completion: 'known' as const } : {}),
       message: error.message,
     });
   }
@@ -69,7 +92,8 @@ function mapBridgeErrorToCommandFailure(
     return browserCommandDispatchFailure({
       commandId,
       adapterKind: 'userBrowserExtension',
-      code: 'permission_denied',
+      code: error.code,
+      completion: 'known',
       message: error.message,
     });
   }
@@ -104,7 +128,63 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     }
   }
 
+  function bindAttachedTab(tabInput: Readonly<{
+    browserSessionId: string;
+    viewId?: string;
+    targetId: string;
+    sessionId?: string;
+    url?: string;
+    platform?: BrowserPlatformV1;
+  }>): Readonly<{ browserSessionId: string; viewId: string }> {
+    const viewId = tabInput.viewId?.trim() || `ext-view-${tabInput.targetId}`;
+    const identity = { browserSessionId: tabInput.browserSessionId, viewId };
+    const key = browserViewKey(identity);
+    const existing = viewsByKey.get(key);
+    if (existing && existing.handle.targetId === tabInput.targetId) {
+      return identity;
+    }
+    // Avoid duplicate bindings for the same targetId under another generated viewId
+    for (const bound of viewsByKey.values()) {
+      if (bound.handle.targetId === tabInput.targetId && bound.browserSessionId === tabInput.browserSessionId) {
+        return { browserSessionId: bound.browserSessionId, viewId: bound.viewId };
+      }
+    }
+    const url = tabInput.url && tabInput.url.trim().length > 0 ? tabInput.url : 'about:blank';
+    viewsByKey.set(key, {
+      browserSessionId: tabInput.browserSessionId,
+      viewId,
+      target: {
+        kind: 'externalUrl',
+        targetId: `ext:${tabInput.targetId}`,
+        url,
+      },
+      platform: tabInput.platform ?? 'desktop',
+      handle: {
+        targetId: tabInput.targetId,
+        ...(tabInput.sessionId ? { sessionId: tabInput.sessionId } : {}),
+      },
+      navigationGeneration: 0,
+    });
+    emitLifecycle({
+      browserSessionId: tabInput.browserSessionId,
+      viewId,
+      type: 'bound',
+    });
+    return identity;
+  }
+
   const unsubscribeBridgeLifecycle = input.bridge.subscribeLifecycle((event) => {
+    if (event.event === 'attached') {
+      if (!event.browserSessionId) return;
+      bindAttachedTab({
+        browserSessionId: event.browserSessionId,
+        ...(event.viewId ? { viewId: event.viewId } : {}),
+        targetId: event.targetId,
+        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        ...(event.url ? { url: event.url } : {}),
+      });
+      return;
+    }
     if (event.event !== 'detached') return;
     for (const [key, bound] of [...viewsByKey.entries()]) {
       if (bound.handle.targetId === event.targetId) {
@@ -118,6 +198,58 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       }
     }
   });
+
+  const unsubscribeBridgeConnection = input.bridge.subscribeConnection((event) => {
+    if (!event.connected) {
+      for (const [key, bound] of [...viewsByKey.entries()]) {
+        viewsByKey.delete(key);
+        emitLifecycle({
+          browserSessionId: bound.browserSessionId,
+          viewId: bound.viewId,
+          type: 'unbound',
+          sourceDestroyed: true,
+        });
+      }
+      return;
+    }
+    if (event.attachedTabs) {
+      const liveTargetIds = new Set(event.attachedTabs.map((item) => item.targetId));
+      for (const [key, bound] of [...viewsByKey.entries()]) {
+        if (!liveTargetIds.has(bound.handle.targetId)) {
+          viewsByKey.delete(key);
+          emitLifecycle({
+            browserSessionId: bound.browserSessionId,
+            viewId: bound.viewId,
+            type: 'unbound',
+            sourceDestroyed: true,
+          });
+        }
+      }
+      for (const item of event.attachedTabs) {
+        if (!item.browserSessionId) continue;
+        bindAttachedTab({
+          browserSessionId: item.browserSessionId,
+          ...(item.viewId ? { viewId: item.viewId } : {}),
+          targetId: item.targetId,
+          ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+          ...(item.url ? { url: item.url } : {}),
+        });
+      }
+    }
+  });
+
+  const unsubscribeBridgeCdpEvents = input.bridge.subscribeCdpEvents
+    ? input.bridge.subscribeCdpEvents((event) => {
+        if (event.method !== 'Page.frameNavigated' || !event.sessionId) return;
+        const frame = event.params?.frame as Record<string, unknown> | undefined;
+        if (frame && frame.parentId) return;
+        for (const bound of viewsByKey.values()) {
+          if (bound.handle.sessionId === event.sessionId) {
+            bound.navigationGeneration += 1;
+          }
+        }
+      })
+    : null;
 
   function hasBoundViewForSession(browserSessionId: string): boolean {
     for (const bound of viewsByKey.values()) {
@@ -222,6 +354,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           target: command.target,
           platform: command.platform,
           handle,
+          navigationGeneration: 0,
         };
         viewsByKey.set(browserViewKey(command), bound);
         emitLifecycle({
@@ -266,12 +399,14 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           method: 'Page.navigate',
           params: { url: command.url },
         });
+        bound.navigationGeneration += 1;
       } else if (command.kind === 'reload') {
         await input.bridge.dispatchPageCommand({
           ...scope,
           ...bound.handle,
           method: 'Page.reload',
         });
+        bound.navigationGeneration += 1;
       } else if (command.kind === 'stop') {
         await input.bridge.dispatchPageCommand({
           ...scope,
@@ -329,6 +464,14 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       openPage: (cmd) => input.bridge.openPage(cmd),
     },
     resolvePageHandle,
+    getNavigationState: (view) => {
+      const bound = viewsByKey.get(browserViewKey(view));
+      if (!bound) return null;
+      return {
+        navigationGeneration: bound.navigationGeneration,
+        lastUpdatedAtMs: Date.now(),
+      };
+    },
     subscribeCdpEvents: (listener) => input.bridge.subscribeCdpEvents!(listener),
     subscribeViewLifecycle,
   };
@@ -342,8 +485,17 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     supportsOpenView: (command) => command.engineOverride === 'userBrowser' && input.bridge.isConnected(),
     dispatchCommand,
     contextCapture,
+    bindAttachedTab,
+    getActiveBrowserSessionId() {
+      for (const bound of viewsByKey.values()) {
+        return bound.browserSessionId;
+      }
+      return undefined;
+    },
     dispose() {
       unsubscribeBridgeLifecycle();
+      unsubscribeBridgeConnection();
+      unsubscribeBridgeCdpEvents?.();
       viewsByKey.clear();
       lifecycleListeners.clear();
     },
@@ -361,9 +513,35 @@ function maskSensitiveStrings(text: string, sensitiveValues: readonly string[]):
   return masked;
 }
 
-function redactUnknownPayload(value: unknown, sensitiveValues: readonly string[]): unknown {
+const URL_FIELD_KEYS = new Set(['url', 'href', 'src', 'filename', 'action', 'documentURL', 'documentUrl']);
+const INLINE_HTTP_URL_PATTERN = /https?:\/\/[^\s"'<>`]+/g;
+const PASSWORD_INPUT_VALUE_PATTERN =
+  /(<input\b[^>]*\btype\s*=\s*(?:"password"|'password'|password)[^>]*\bvalue\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+const VALUE_THEN_PASSWORD_INPUT_PATTERN =
+  /(<input\b[^>]*\bvalue\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))([^>]*\btype\s*=\s*(?:"password"|'password'|password))/gi;
+
+function redactInlineUrlsAndSensitiveMarkup(text: string): string {
+  let result = text.replace(INLINE_HTTP_URL_PATTERN, (match) => {
+    const redacted = redactSidecarContextUrl(match);
+    return redacted ?? match;
+  });
+  result = result.replace(PASSWORD_INPUT_VALUE_PATTERN, (_full, prefix: string) => `${prefix}"[REDACTED]"`);
+  result = result.replace(
+    VALUE_THEN_PASSWORD_INPUT_PATTERN,
+    (_full, prefix: string, _d: string, _s: string, _u: string, suffix: string) => `${prefix}"[REDACTED]"${suffix}`,
+  );
+  return result;
+}
+
+function redactUnknownPayload(value: unknown, sensitiveValues: readonly string[], keyName?: string): unknown {
   if (typeof value === 'string') {
-    return maskSensitiveStrings(value, sensitiveValues);
+    if (keyName && URL_FIELD_KEYS.has(keyName)) {
+      const redactedUrl = redactSidecarContextUrl(value);
+      if (redactedUrl !== undefined) {
+        return maskSensitiveStrings(redactedUrl, sensitiveValues);
+      }
+    }
+    return maskSensitiveStrings(redactInlineUrlsAndSensitiveMarkup(value), sensitiveValues);
   }
   if (Array.isArray(value)) {
     return value.map((item) => redactUnknownPayload(item, sensitiveValues));
@@ -377,7 +555,7 @@ function redactUnknownPayload(value: unknown, sensitiveValues: readonly string[]
       if (key === 'headers' && entry && typeof entry === 'object' && !Array.isArray(entry)) {
         out[key] = redactSidecarDiagnosticsHeaders(entry as SidecarDiagnosticsHeaders);
       } else {
-        out[key] = redactUnknownPayload(entry, sensitiveValues);
+        out[key] = redactUnknownPayload(entry, sensitiveValues, key);
       }
     }
     return out;

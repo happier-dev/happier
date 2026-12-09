@@ -213,10 +213,10 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
 
   const replyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
 
-  async function postToDaemon(message: unknown): Promise<void> {
-    if (isClosed) return;
+  async function postToDaemon(message: unknown): Promise<Record<string, unknown> | null> {
+    if (isClosed) return null;
     const body = JSON.stringify(message);
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<Record<string, unknown> | null>((resolve, reject) => {
       const req = http.request(
         {
           host,
@@ -231,12 +231,25 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
           },
         },
         (res) => {
-          res.resume();
-          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-            resolve();
-          } else {
-            reject(new Error(`Daemon bridge reply failed with HTTP ${res.statusCode ?? 'unknown'}`));
-          }
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => {
+            if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+              if (chunks.length === 0) {
+                resolve(null);
+                return;
+              }
+              try {
+                const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+                resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null);
+              } catch {
+                resolve(null);
+              }
+            } else {
+              reject(new Error(`Daemon bridge reply failed with HTTP ${res.statusCode ?? 'unknown'}`));
+            }
+          });
+          res.on('error', reject);
         },
       );
       req.on('error', reject);
@@ -261,13 +274,52 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
 
   const stdinDecoder = createNativeMessageFrameDecoder(
     (message) => {
-      void postToDaemon(message).catch(() => {
-        writeToExtension({
-          kind: 'bridge_error',
-          code: 'daemon_unavailable',
-          message: 'Happier daemon control server is unavailable.',
-        });
-      });
+      const msgRecord =
+        message && typeof message === 'object' && !Array.isArray(message)
+          ? (message as Record<string, unknown>)
+          : null;
+      const isCaptureSubmit = msgRecord?.kind === 'capture_submit' && typeof msgRecord.requestId === 'string';
+      const captureRequestId = isCaptureSubmit ? (msgRecord.requestId as string) : null;
+
+      void postToDaemon(message).then(
+        (responseBody) => {
+          if (captureRequestId) {
+            const accepted = responseBody?.ok === true && responseBody?.captured === true;
+            writeToExtension({
+              kind: 'capture_ack',
+              requestId: captureRequestId,
+              ok: accepted,
+              ...(!accepted && typeof responseBody?.errorCode === 'string'
+                ? { errorCode: responseBody.errorCode }
+                : !accepted
+                  ? { errorCode: 'capture_target_unavailable' }
+                  : {}),
+              ...(!accepted && typeof responseBody?.error === 'string'
+                ? { error: responseBody.error }
+                : !accepted
+                  ? { error: 'Capture target is unavailable.' }
+                  : {}),
+            });
+          }
+        },
+        () => {
+          if (captureRequestId) {
+            writeToExtension({
+              kind: 'capture_ack',
+              requestId: captureRequestId,
+              ok: false,
+              errorCode: 'daemon_unavailable',
+              error: 'Happier daemon control server is unavailable.',
+            });
+            return;
+          }
+          writeToExtension({
+            kind: 'bridge_error',
+            code: 'daemon_unavailable',
+            message: 'Happier daemon control server is unavailable.',
+          });
+        },
+      );
     },
     () => {
       close();

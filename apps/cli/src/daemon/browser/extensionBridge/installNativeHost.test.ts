@@ -145,4 +145,61 @@ describe('extensionBridge installNativeHost', () => {
       ).rejects.toThrow(/binary-safe/i);
     }
   });
+
+  it('installs Firefox capture-only native messaging manifests using allowed_extensions across macOS, Linux, and Windows (BR-C3)', async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'happier-nm-firefox-'));
+    tempDirs.push(tempHome);
+
+    // Linux
+    const linuxInstalled = await installNativeHostManifests({
+      platform: 'linux',
+      homeDir: tempHome,
+      hostExecutablePath: '/usr/local/bin/happier',
+      extensionIds: ['browser-bridge@happier.dev'],
+      browsers: ['firefox' as never],
+    });
+    expect(linuxInstalled.written).toHaveLength(1);
+    expect(linuxInstalled.written[0]!.manifestPath).toBe(
+      join(tempHome, '.mozilla', 'native-messaging-hosts', `${HAPPIER_NATIVE_HOST_NAME}.json`),
+    );
+    const linuxManifest = JSON.parse(readFileSync(linuxInstalled.written[0]!.manifestPath, 'utf8')) as Record<string, unknown>;
+    expect(linuxManifest).toEqual({
+      name: HAPPIER_NATIVE_HOST_NAME,
+      description: 'Happier Browser Extension Native Messaging Bridge',
+      path: linuxInstalled.wrapperPath,
+      type: 'stdio',
+      allowed_extensions: ['browser-bridge@happier.dev'],
+    });
+    expect(linuxManifest).not.toHaveProperty('allowed_origins');
+
+    // macOS
+    const darwinTargets = resolveNativeHostManifestTargets({
+      platform: 'darwin',
+      homeDir: '/Users/testuser',
+      browsers: ['firefox' as never],
+    });
+    expect(darwinTargets[0]!.manifestPath).toBe(
+      join('/Users/testuser', 'Library', 'Application Support', 'Mozilla', 'NativeMessagingHosts', `${HAPPIER_NATIVE_HOST_NAME}.json`),
+    );
+
+    // Windows
+    const localAppData = join(tempHome, 'AppData', 'Local');
+    const registryWrites: Array<{ key: string; manifestPath: string }> = [];
+    const winInstalled = await installNativeHostManifests({
+      platform: 'win32',
+      homeDir: tempHome,
+      localAppDataDir: localAppData,
+      hostExecutablePath: 'C:\\Program Files\\Happier\\happier.exe',
+      extensionIds: ['browser-bridge@happier.dev'],
+      browsers: ['firefox' as never],
+      writeWindowsRegistryKey: (key, manifestPath) => {
+        registryWrites.push({ key, manifestPath });
+      },
+    });
+    expect(registryWrites).toHaveLength(1);
+    expect(registryWrites[0]!.key).toBe(`HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HAPPIER_NATIVE_HOST_NAME}`);
+    const winManifest = JSON.parse(readFileSync(winInstalled.written[0]!.manifestPath, 'utf8')) as Record<string, unknown>;
+    expect(winManifest.allowed_extensions).toEqual(['browser-bridge@happier.dev']);
+    expect(winManifest).not.toHaveProperty('allowed_origins');
+  });
 });
