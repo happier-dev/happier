@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
+import { isAccountIdForStorageKey, isBackupVaultStoragePrefixForAccount } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 const RefusalSchema = z.object({ error: z.enum([
@@ -36,7 +36,7 @@ export async function readBackupVaultAccessForHost(input: Readonly<{
   }
   const parsed = ResponseSchema.parse(await response.json());
   const endpoint = new URL(parsed.endpoint);
-  if (parsed.prefix !== `accounts/${input.accountId}/vault` || endpoint.protocol !== 'https:'
+  if (!isBackupVaultStoragePrefixForAccount(parsed.prefix, input.accountId) || endpoint.protocol !== 'https:'
     || !endpoint.hostname.endsWith('.backblazeb2.com') || endpoint.pathname !== '/'
     || !Number.isSafeInteger(parsed.usageBytes)
     || (parsed.storageBytes !== null && (!Number.isSafeInteger(parsed.storageBytes) || parsed.storageBytes <= 0))

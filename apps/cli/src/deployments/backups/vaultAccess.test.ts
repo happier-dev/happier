@@ -19,6 +19,14 @@ it('acquires only the requester Account scoped B2 destination without persisting
       body: JSON.stringify({ requestedBytes: 1 }) }));
 });
 
+it('opens a renewed Vault with the UUID prefix issued by the Home', async () => {
+  const prefix = `accounts/${accountId}/vault-b58f0043-ffd0-4b9e-95af-d7c1d881a19a`;
+  const access = await readBackupVaultAccessForHost({ accountId, token: 'requester-token',
+    serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 0, operation: 'recover',
+    fetchImpl: vi.fn<typeof fetch>(async () => Response.json({ ...valid, prefix, repositoryPrefix: null })) });
+  expect(access).toMatchObject({ config: { prefix }, repositoryPrefix: null });
+});
+
 it('accepts operator-managed self-hosted storage without a byte quota', async () => {
   const access = await readBackupVaultAccessForHost({ accountId, token: 'requester-token',
     serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 1,
@@ -39,6 +47,18 @@ it('uses the requester’s Vault consent at credential admission and preserves t
   await expect(readBackupVaultAccessForHost({ accountId, token: 'requester-token',
     serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 1, termsAcceptance, fetchImpl }))
     .rejects.toThrow('present_user_required');
+});
+
+it.each([
+  `accounts/${accountId}/vault-invalid-generation`,
+  `accounts/${accountId}/vault-b58f0043-ffd0-4b9e-95af-d7c1d881a19a/nested`,
+  `accounts/${accountId}/vault-b58f0043-ffd0-4b9e-95af-d7c1d881a19a\n`,
+  'accounts/c12345678901234567891/vault-b58f0043-ffd0-4b9e-95af-d7c1d881a19a',
+])('rejects invalid Vault storage scope %s', async prefix => {
+  await expect(readBackupVaultAccessForHost({ accountId, token: 'requester-token',
+    serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 0,
+    fetchImpl: vi.fn<typeof fetch>(async () => Response.json({ ...valid, prefix })) }))
+    .rejects.toThrow('backup_vault_scope_invalid');
 });
 
 it('refuses another Account prefix or a failed Home admission', async () => {

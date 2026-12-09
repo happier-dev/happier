@@ -714,7 +714,12 @@ describe('Backup Vault B2 admission', () => {
         await sendLapseNotices(lapsedAt, new Date(now.getTime() - 7 * 86_400_000), mailDelivery);
         const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
         expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, now, polar)).toBeNull();
-        await sendLapseNotices(lapsedAt, now);
+        const retried: AuthEmailMessage[] = [];
+        await sendLapseNotices(lapsedAt, now, {
+            isReady: async () => true,
+            deliver: async message => { retried.push(message); return { status: 'sent' }; },
+        });
+        expect(retried).toMatchObject([{ phase: 'read_only', deletionAt: now }]);
         expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, now, polar)).toBe(true);
     });
 
@@ -1033,7 +1038,18 @@ describe('Backup Vault B2 admission', () => {
             workerInterrupted = false;
             expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
             expect(files).toEqual([newFile]);
-            expect((await credential()).json()).toMatchObject({ prefix: renewed.prefix, usageBytes: 7, repositoryPrefix: '' });
+            const { readBackupVaultAccessForHost } = await import('../../../../cli/src/deployments/backups/vaultAccess');
+            const access = await readBackupVaultAccessForHost({
+                accountId, token: 'fixture-account', serverHttpBaseUrl: 'https://home.example.test',
+                requestedBytes: 0, operation: 'recover',
+                fetchImpl: async (url, init) => {
+                    const response = await app.inject({ method: 'POST', url: new URL(String(url)).pathname,
+                        headers: { 'x-test-user-id': accountId, 'content-type': 'application/json' },
+                        payload: String(init?.body) });
+                    return new Response(response.body, { status: response.statusCode });
+                },
+            });
+            expect(access).toMatchObject({ config: { prefix: renewed.prefix }, usageBytes: 7, repositoryPrefix: '' });
         } finally {
             finishDelete.resolve();
             await cleanup;

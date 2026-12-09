@@ -14,7 +14,7 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
-import { BACKUP_VAULT_GRACE_MS, BACKUP_VAULT_WARNING_LEAD_MS, BACKUP_VAULT_WARNING_MS, backupVaultLapseKey } from './lapseWindow';
+import { BACKUP_VAULT_WARNING_MS, backupVaultDeletionDeadline, backupVaultLapseKey } from './lapseWindow';
 
 const logModule = 'backup-vault-notices';
 const source = { kind: 'host', topic: 'backup_vault' } as const;
@@ -32,13 +32,20 @@ const noticeKey = (accountId: string, lapsedAt: string, phase: Phase, channel: C
     `backup-vault.notice.v1:${accountId}:${lapsedAt}:${phase}:${channel}`;
 
 const noAddress = 'no_address';
+type NoticeReceipt = Readonly<{ value: string; createdAt: Date }>;
+
+function readWarningSentAt(inbox?: NoticeReceipt, email?: NoticeReceipt): number | undefined {
+    if (!inbox || !email) return undefined;
+    const inboxAt = inbox.createdAt.getTime();
+    return email.value === noAddress ? inboxAt : Math.max(inboxAt, email.createdAt.getTime());
+}
 
 async function rememberSent(key: string, value: string): Promise<void> {
     await inTx(tx => tx.simpleCache.upsert({ where: { key }, create: { key, value, createdAt: new Date() }, update: {} }));
 }
 
 /** Use the existing per-channel receipts, including notices already sent before the erase guard. */
-export async function readBackupVaultNoticesEraseFloorInTx(tx: Tx, accountId: string, lapsedAt: string): Promise<number | null> {
+export async function readBackupVaultDeletionDeadlineInTx(tx: Tx, accountId: string, lapsedAt: string): Promise<number | null> {
     const startInbox = noticeKey(accountId, lapsedAt, 'read_only', 'in_app');
     const startEmail = noticeKey(accountId, lapsedAt, 'read_only', 'email');
     const warningInbox = noticeKey(accountId, lapsedAt, 'deletion_warning', 'in_app');
@@ -48,12 +55,9 @@ export async function readBackupVaultNoticesEraseFloorInTx(tx: Tx, accountId: st
         select: { key: true, value: true, createdAt: true },
     });
     const byKey = new Map(receipts.map(row => [row.key, row]));
-    const inbox = byKey.get(warningInbox);
-    const email = byKey.get(warningEmail);
-    if (!byKey.has(startInbox) || !byKey.has(startEmail) || !inbox || !email) return null;
-    const inboxAt = inbox.createdAt.getTime();
-    const warningAt = email.value === noAddress ? inboxAt : Math.max(inboxAt, email.createdAt.getTime());
-    return warningAt + BACKUP_VAULT_WARNING_LEAD_MS;
+    const warningAt = readWarningSentAt(byKey.get(warningInbox), byKey.get(warningEmail));
+    if (!byKey.has(startInbox) || !byKey.has(startEmail) || warningAt === undefined) return null;
+    return backupVaultDeletionDeadline(Date.parse(lapsedAt), warningAt);
 }
 
 async function readPolarMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
@@ -84,10 +88,9 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
     const candidates = input.lapses.flatMap(lapse => {
         const lapsedMs = Date.parse(lapse.lapsedAt);
         if (!Number.isFinite(lapsedMs) || now < lapsedMs) return [];
-        const deletionAt = new Date(Math.max(lapsedMs + BACKUP_VAULT_GRACE_MS, now + BACKUP_VAULT_WARNING_LEAD_MS));
         const phases: Phase[] = now >= lapsedMs + BACKUP_VAULT_WARNING_MS
             ? ['read_only', 'deletion_warning'] : ['read_only'];
-        return [{ ...lapse, deletionAt, phases: phases.map(phase => ({
+        return [{ ...lapse, lapsedMs, phases: phases.map(phase => ({
             phase,
             artifactKey: noticeKey(lapse.accountId, lapse.lapsedAt, phase, 'in_app'),
             pushKey: noticeKey(lapse.accountId, lapse.lapsedAt, phase, 'push'),
@@ -98,12 +101,12 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
         [artifactKey, pushKey, emailKey]));
     if (keys.length === 0) return;
     const receipts = await inReadSnapshot(tx => tx.simpleCache.findMany({
-        where: { key: { in: keys } }, select: { key: true, value: true },
+        where: { key: { in: keys } }, select: { key: true, value: true, createdAt: true },
     }));
-    const sent = new Map(receipts.map(row => [row.key, row.value]));
+    const sent = new Map(receipts.map(row => [row.key, row]));
     for (const candidate of candidates) {
         const phases = candidate.phases.filter(({ artifactKey, pushKey, emailKey }) =>
-            !sent.has(artifactKey) || !sent.has(pushKey) || sent.get(emailKey) !== 'sent');
+            !sent.has(artifactKey) || !sent.has(pushKey) || sent.get(emailKey)?.value !== 'sent');
         if (phases.length > 0) await deliverPendingNotices(input, { ...candidate, phases }, sent);
     }
 }
@@ -112,22 +115,30 @@ type PendingPhase = Readonly<{ phase: Phase; artifactKey: string; pushKey: strin
 
 async function deliverPendingNotices(
     input: NoticeDelivery,
-    lapse: Lapse & Readonly<{ deletionAt: Date; phases: readonly PendingPhase[] }>,
-    sent: ReadonlyMap<string, string>,
+    lapse: Lapse & Readonly<{ lapsedMs: number; phases: readonly PendingPhase[] }>,
+    sent: ReadonlyMap<string, NoticeReceipt>,
 ): Promise<void> {
-    const { accountId, deletionAt } = lapse;
+    const { accountId, lapsedAt, lapsedMs } = lapse;
     const current = await inReadSnapshot(tx => tx.simpleCache.findUnique({
         where: { key: backupVaultLapseKey(accountId) }, select: { value: true },
     }), { singleStatementRead: true });
     if (current?.value !== lapse.lapsedAt) return;
     let verifiedRead: ReturnType<typeof readAccountVerifiedMailboxInTx> | undefined;
+    const readVerified = () => verifiedRead ??= inReadSnapshot(
+        tx => readAccountVerifiedMailboxInTx(tx, accountId), { singleStatementRead: true },
+    );
+    const warningInbox = sent.get(noticeKey(accountId, lapsedAt, 'deletion_warning', 'in_app'));
+    const warningEmail = sent.get(noticeKey(accountId, lapsedAt, 'deletion_warning', 'email'));
+    const warningNeedsEmail = warningEmail?.value === noAddress && await readVerified().catch(() => null);
+    const warningAt = warningNeedsEmail ? undefined : readWarningSentAt(warningInbox, warningEmail);
+    const deletionAt = new Date(backupVaultDeletionDeadline(lapsedMs, warningAt ?? input.now.getTime()));
     let polarRead: ReturnType<typeof readPolarMailRecipient> | undefined;
     for (const { phase, artifactKey, pushKey, emailKey } of lapse.phases) {
         const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
         const body = phase === 'read_only'
             ? `Your Vault subscription has lapsed. New backups are paused and existing backups will be deleted no sooner than ${deletionAt.toISOString()}.`
             : `Your Vault subscription is still inactive. Backups will be deleted no sooner than ${deletionAt.toISOString()}.`;
-        let artifactId = sent.get(artifactKey) ?? null;
+        let artifactId = sent.get(artifactKey)?.value ?? null;
         if (!artifactId) {
             try {
                 artifactId = await writeAccountNotice({ accountId, title,
@@ -156,12 +167,10 @@ async function deliverPendingNotices(
                 log({ module: logModule, level: 'warn', reason: 'push_delivery_failed' }, 'Vault push notice pending');
             }
         }
-        const emailReceipt = sent.get(emailKey);
+        const emailReceipt = sent.get(emailKey)?.value;
         if (emailReceipt !== 'sent') {
             try {
-                const verified = await (verifiedRead ??= inReadSnapshot(
-                    tx => readAccountVerifiedMailboxInTx(tx, accountId), { singleStatementRead: true },
-                ));
+                const verified = await readVerified();
                 // A missing receipt address settles Polar for this phase. A newly
                 // verified Account mailbox can still reopen the email channel.
                 const recipient = verified ?? (emailReceipt === noAddress

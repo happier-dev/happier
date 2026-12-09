@@ -9,7 +9,7 @@ import { hasVerifiedBackupVaultInTx, readAccountBackupVaultInTx } from '@/app/pl
 import { readBackupVaultConfig, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
-import { deliverDueBackupVaultLapseNotices, readBackupVaultNoticesEraseFloorInTx } from './lapseNotices';
+import { deliverDueBackupVaultLapseNotices, readBackupVaultDeletionDeadlineInTx } from './lapseNotices';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase, type BackupVaultLapsePurchase } from './lapsePurchase';
 import { BACKUP_VAULT_GRACE_MS, backupVaultLapseKey as lapseKey, backupVaultLapseKeyPrefix } from './lapseWindow';
 
@@ -175,8 +175,8 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         }
         const lapse = await readExpiredBackupVaultLapseInTx(tx, accountId, now);
         if (!lapse || await hasVerifiedBackupVaultInTx(tx, accountId)) return null;
-        const noticeFloor = await readBackupVaultNoticesEraseFloorInTx(tx, accountId, lapse);
-        if (noticeFloor === null || now.getTime() < noticeFloor) return null;
+        const deadline = await readBackupVaultDeletionDeadlineInTx(tx, accountId, lapse);
+        if (deadline === null || now.getTime() < deadline) return null;
         const purchase = await tx.simpleCache.findUnique({ where: { key: lapsePurchaseKey(accountId) }, select: { value: true } });
         const current = await readAttachedBackupVaultPrefixInTx(tx, accountId);
         const lease = await acquireGlobalLock({ key: deletingKey(accountId), ttlMs: MIN_GLOBAL_LOCK_TTL_MS }, tx);
