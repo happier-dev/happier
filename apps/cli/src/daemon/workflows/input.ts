@@ -3,7 +3,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protoco
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
-import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesUnavailableV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -28,7 +28,8 @@ export type WorkflowInputResolutionErrorCode =
   | 'missing_required_input'
   | 'workflow_session_context_unavailable'
   | 'workflow_discussion_context_unavailable'
-  | 'workflow_input_too_large';
+  | 'workflow_input_too_large'
+  | WorkflowMetricSeriesUnavailableV1['unavailable'];
 
 export class WorkflowInputResolutionError extends Error {
   readonly code: WorkflowInputResolutionErrorCode;
@@ -422,7 +423,10 @@ export async function evaluateWorkflowAnomalyCondition(
 ): Promise<Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }>> {
   const source = await resolveConditionValue(condition.series, runtime);
   const series = WorkflowMetricSeriesV1Schema.safeParse(source);
-  if (!series.success) throw new WorkflowInputResolutionError('invalid_condition');
+  if (!series.success) {
+    const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source);
+    throw new WorkflowInputResolutionError(unavailable.success ? unavailable.data.unavailable : 'invalid_condition');
+  }
   const periodTo = series.data.periods.at(-1)?.period.to;
   if (!series.data.provenance.completeness.complete || series.data.truncatedTail || series.data.missingPeriods?.some(period =>
     periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };

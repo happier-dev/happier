@@ -25,6 +25,19 @@ it('evaluates a preceding Data View series Action through the canonical Workflow
   }) })).toBe(false);
 });
 
+it('preserves the source refusal when a preceding Data View cannot supply a series', async () => {
+  const condition: WorkflowCondition = { kind: 'anomaly', series: { kind: 'result',
+    producer: { blockId: 'read-series', scope: { kind: 'current' } }, path: [] },
+    robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0 };
+  const runtime = {
+    inputs: {},
+    resolveResult: async () => ({ unavailable: 'range_parameters_not_declared', provenance: { queryRef: { rowId: 'query-1' } } }),
+    resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }),
+  };
+
+  await expect(evaluateWorkflowCondition(condition, runtime)).rejects.toMatchObject({ code: 'range_parameters_not_declared' });
+});
+
 it.each([
   { name: 'rise', direction: 'increase', baseline: 100, current: 125, expected: 'anomaly' },
   { name: 'fall from a negative baseline', direction: 'decrease', baseline: -100, current: -125, expected: 'anomaly' },
