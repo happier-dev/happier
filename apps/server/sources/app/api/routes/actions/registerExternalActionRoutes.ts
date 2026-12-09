@@ -65,6 +65,7 @@ import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessi
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
@@ -1031,7 +1032,8 @@ export function registerExternalActionRoutes(
                     replacedByMachineId: true,
                     installationId: true,
                     installationPublicKey: true,
-                    ...(actionId.data === 'session.spawn_new' ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
+                    ...(actionId.data === 'session.spawn_new' ? { accessClass: true as const,
+                        installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
                 },
             });
             const installationPublicKey = selectedInstallation
@@ -1169,10 +1171,20 @@ export function registerExternalActionRoutes(
                         ...readStoredMachineInstallationBinding(machine.installationBinding),
                     }
                     : undefined;
+                const { accountId, custodianAccountId } = authorization.binding;
+                const custodianRecipient = sessionSpawnInstallation && machine?.accessClass === 'restricted'
+                    && requesterMode?.mode === 'e2ee' && accountId !== custodianAccountId
+                    ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId]))).get(custodianAccountId)
+                    : undefined;
                 return reply.header("cache-control", "no-store").send({
                     ...authorization,
                     ...(managedFiniteWake ? { managedFiniteWake } : {}),
-                    ...(sessionSpawnInstallation ? { sessionSpawnInstallation } : {}),
+                    ...(sessionSpawnInstallation ? { sessionSpawnInstallation: { ...sessionSpawnInstallation,
+                        ...(custodianRecipient ? { custodianRecipient: {
+                            signedXWingRecipient: custodianRecipient.signedXWingRecipient,
+                            recipientEd25519Pk: custodianRecipient.recipientEd25519Pk,
+                        } } : {}),
+                    } } : {}),
                 });
             } catch (error) {
                 if (error instanceof ApiTokenOperationError && (error.code === "credential_scope_denied" || error.code === "invalid_token"

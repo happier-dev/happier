@@ -2988,6 +2988,82 @@ describe("external Action execution authorization", () => {
         });
 
 
+    it('projects the admitted custodian’s current signing key for a foreign E2EE Session spawn', async () => {
+        const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { verifyAccountPqCurrentBinding } = await import('@happier-dev/protocol/crypto/accountPqCurrentBinding');
+        const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        const { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } = await import('@/app/machines/machineAccess');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { id: machineId, installationId } = fixture.machine;
+        const homeId = await getOrCreateServerIdentityId();
+        const { app } = await createApp(fixture.team.id);
+        try {
+            restrictedGrantWriter.enabled = true;
+            const custodian = await createRotatedE2eeAccount({ existingAccountId: fixture.account.id });
+            const requesterKeys = tweetnacl.box.keyPair();
+            const material = { type: 'dataKey' as const, machineKey: requesterKeys.secretKey };
+            const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(requesterKeys.publicKey) } });
+            const token = await auth.createToken(requester.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const machineKey = createMachineDataEncryptionKeyV1({
+                material: { type: 'dataKey', machineKey: custodian.retiredContent.secretKey },
+                dataKeyPublicKey: custodian.retiredContent.publicKey, randomBytes,
+            });
+            const installation = await createXWingDraft11Recipient(randomBytes(32));
+            await db.machine.update({ where: { id: machineId }, data: {
+                accessClass: 'restricted', active: true,
+                metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), machineKey.encryptionKey)),
+                dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+                installationXWingPublicKey: Buffer.from(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            } });
+            await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: requester.id, role: 'member' } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: fixture.account.id, machineId, principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+            const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: custodian.accountId, machineId }));
+            if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) {
+                throw new Error('Expected the Machine custodian’s exact key census');
+            }
+            const { machineOwnerEnvelopeFingerprint, callerDataEncryptionKey } = census;
+            expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, {
+                actorAccountId: custodian.accountId, machineId,
+                expectedMachineOwnerEnvelopeFingerprint: machineOwnerEnvelopeFingerprint,
+                expectedCallerDataEncryptionKey: callerDataEncryptionKey,
+                expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+                recipientKeyEnvelopes: [{ recipientAccountId: requester.id,
+                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                        dataKey: machineKey.encryptionKey, recipientPublicKey: requesterKeys.publicKey, randomBytes })),
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKeys.publicKey) }],
+            }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
+            const actionId = 'session.spawn_new';
+            const envelope = sealExternalActionRequestV2({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, randomBytes,
+                binding: { serverIdentityId: homeId, accountId: requester.id, authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                    actionId, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId } },
+                input: { directory: { kind: 'path', path: '/workspace' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+            });
+            const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ sessionSpawnInstallation: { installationId, custodianRecipient: {
+                signedXWingRecipient: { binding: { v: 2, homeId, accountId: custodian.accountId,
+                    xWingDraft11Pk: Buffer.from(custodian.currentRecipient.publicKey).toString('base64url') } },
+            } } });
+            const { custodianRecipient } = response.json().sessionSpawnInstallation;
+            await expect(verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
+                homeId, accountId: custodian.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
+            })).resolves.toMatchObject({ binding: { accountId: custodian.accountId } });
+        } finally {
+            restrictedGrantWriter.enabled = false;
+            await app.close();
+        }
+    });
+
     it('admits a Restricted installation only for its signed foreign Session spawn', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });

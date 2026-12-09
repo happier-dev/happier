@@ -3,7 +3,7 @@ import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resource
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
-import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
+import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMachinePresetStructureV1.js';
 import { ApiTokenSessionPresetAcquisitionV1Schema } from '../auth/apiTokenGrant.js';
@@ -2069,6 +2069,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
         installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
+        custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
@@ -2097,6 +2098,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     /** Account-signed binding of these keys; the sealer verifies it before sealing. */
     installationBinding: z.optional(MachineInstallationBindingV1Schema),
+    custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
