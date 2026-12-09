@@ -305,6 +305,7 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
     const storedSource = {
       id: 'source-stored-1',
       name: 'Hosted Notes',
+      audience: [],
       owner: { kind: 'account' as const, accountId: 'acc-1' },
       createdByAccountId: 'acc-1',
       revision: 1,
