@@ -174,6 +174,13 @@ export const MachineKind = {
 
 export type MachineKind = (typeof MachineKind)[keyof typeof MachineKind];
 
+export const MachineAccessClass = {
+    full: "full",
+    restricted: "restricted",
+} as const;
+
+export type MachineAccessClass = (typeof MachineAccessClass)[keyof typeof MachineAccessClass];
+
 export const MachineShareAccessLevel = {
     view: "view",
     admin: "admin",

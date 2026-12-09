@@ -3,8 +3,10 @@ import type { Tx } from "@/storage/inTx";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 
+/** Restricted installations cannot receive the Account root or hold up its cutover. */
 export const ownPersistentMachineContentReaderWhere = {
     kind: "persistent",
+    accessClass: "full",
     revokedAt: null,
     replacedByMachineId: null,
     deploymentAppDeploymentId: null,

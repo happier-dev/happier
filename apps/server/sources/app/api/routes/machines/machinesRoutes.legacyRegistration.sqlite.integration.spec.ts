@@ -169,8 +169,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             .toEqual([403, 403, 403]);
     });
 
-    it.each(["acknowledgement", "revocation", "signOutEverywhere", "replacement"] as const)(
-        "disposes the exact admitted capsule on %s and refuses a replay after withdrawal",
+    it.each(["acknowledgement", "revocation", "signOutEverywhere", "replacement", "restriction"] as const)(
+        "enforces access to the exact admitted capsule after %s",
         async outcome => {
             const recoverySecret = randomBytes(32);
             const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
@@ -233,15 +233,18 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             expect(delivery.statusCode, delivery.body).toBe(200);
             expect(delivery.json()).toEqual({ phase: "delivered" });
 
-            const proof = {
-                v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
-                machineId: f.id, installationId, issuedAt: Date.now(), nonce: randomUUID(), method: "GET" as const, path,
-                bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
+            const createReadProof = () => {
+                const proof = {
+                    v: 1 as const, alg: "ed25519-machine-installation-v1" as const,
+                    machineId: f.id, installationId, issuedAt: Date.now(), nonce: randomUUID(), method: "GET" as const, path,
+                    bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
+                };
+                return encode(Buffer.from(JSON.stringify({ proof: {
+                    ...proof, signatureBase64Url: encode(tweetnacl.sign.detached(
+                        createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.installation.secretKey)),
+                } })));
             };
-            const proofHeader = encode(Buffer.from(JSON.stringify({ proof: {
-                ...proof, signatureBase64Url: encode(tweetnacl.sign.detached(
-                    createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.installation.secretKey)),
-            } })));
+            const proofHeader = createReadProof();
             const get = (bearer: string, header?: string) => app.inject({
                 method: "GET", url: path, headers: { authorization: `Bearer ${bearer}`,
                     ...(header ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: header } : {}) },
@@ -252,7 +255,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 headers: { authorization: `Bearer ${holder}` },
                 payload: {},
             });
-            if (outcome === "acknowledgement") {
+            if (outcome === "acknowledgement" || outcome === "restriction") {
                 const ordinary = await readSignIns();
                 expect(ordinary.statusCode, ordinary.body).toBe(200);
                 expect(ordinary.json()).not.toHaveProperty("upgradeBlockingMachineIds");
@@ -271,6 +274,23 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             const ack = { op: "acknowledge", delivery: sealed.delivery,
                 installationSignature: encode(tweetnacl.sign.detached(
                     createMachineContentRootAcknowledgementInputV1(sealed.delivery), f.installation.secretKey)) };
+            if (outcome === "restriction") {
+                // Seed a retained slot across the class change so the delivery boundary
+                // proves its own refusal independently of conversion clearing the slot.
+                await db.machine.update({ where: { id: f.id }, data: { accessClass: "restricted" } });
+                const blockers = await readSignIns("?includeUpgradeBlockers=1");
+                expect(blockers.statusCode, blockers.body).toBe(200);
+                expect.soft(blockers.json().upgradeBlockingMachineIds).toEqual([]);
+                expect.soft(await inTx(tx => readMachinePredecessorInstallationsInTx(tx, accountId))).toEqual([]);
+                const holderRead = await get(holder);
+                expect.soft(holderRead.statusCode).toBe(403);
+                expect.soft(holderRead.json()).toEqual({ error: "machine_upgrade_forbidden" });
+                expect.soft((await get(f.legacyBearer, createReadProof())).statusCode).toBe(403);
+                expect.soft((await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder)).statusCode).toBe(403);
+                expect.soft((await post(operation)).statusCode).toBe(403);
+                expect.soft((await post(ack)).statusCode).toBe(403);
+                return;
+            }
             const readSwitch = async () => (await db.account.findUniqueOrThrow({
                 where: { id: accountId }, select: { accountScopedWriteV2At: true },
             })).accountScopedWriteV2At;

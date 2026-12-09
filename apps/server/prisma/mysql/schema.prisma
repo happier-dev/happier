@@ -3144,6 +3144,11 @@ enum MachineKind {
     ephemeral_session_runner
 }
 
+enum MachineAccessClass {
+    full
+    restricted
+}
+
 model Machine {
     deploymentAppDeploymentId String?
     /// Bound interactive sign-in selector. Pairing-request retention and App redeploy leave the binding intact.
@@ -3165,6 +3170,7 @@ model Machine {
     brokeredTeamCredentialResources TeamCredentialResource[]
     id                 String      @id
     kind               MachineKind @default(persistent)
+    accessClass        MachineAccessClass @default(full)
     accountId          String
     account            Account     @relation(fields: [accountId], references: [id])
     metadata           String @db.LongText // Encrypted - contains static machine info

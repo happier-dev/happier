@@ -3351,6 +3351,11 @@ daemon skips the upgrade route on reconnect. When this upgrade is available,
 Account Settings → Devices names the Machines whose content readers still
 hold up the switch, including offline readers.
 
+The server admits only Full installations to the Account content-root slot,
+the predecessor enrollment cohort, and the write-switch readiness census.
+Existing Machine rows default to Full. A Restricted row cannot read or update
+an upgrade slot even if an old capsule is still stored.
+
 The installed Ed25519 registration proof also binds the X-Wing public key
 derived from the existing per-installation seed. Registration stores the
 recipient independently of the optional upgrade request. Exact prepared birth
