@@ -172,7 +172,13 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
     const readFact = async (signal?: AbortSignal) => {
         if (signal?.aborted) throw abortReason(signal);
         if (disposed) throw options.unavailable();
-        if (connected && !fact) refresh();
+        if (connected && !fact && !pending) {
+            // Let a socket witness already queued during acquisition satisfy
+            // this demand before starting the shared HTTP fallback.
+            await Promise.resolve();
+            if (signal?.aborted) throw abortReason(signal);
+            refresh();
+        }
         // A reconnect can replace initialization while its retired read settles.
         // Borrow the replacement read rather than declaring its pending fact unavailable.
         while (pending) {

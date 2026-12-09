@@ -20,8 +20,8 @@ describe('portable Account encryption observation', () => {
         try {
             observation.connected({ refresh: false });
             reading = observation.readWitness();
-            expect(readFresh).toHaveBeenCalledTimes(1);
             await expect(reading).resolves.toEqual(plain);
+            expect(readFresh).toHaveBeenCalledTimes(1);
         } finally { observation.dispose(); await reading?.catch(() => {}); }
     });
     it('settles a demanded read when its socket disconnects', async () => {
