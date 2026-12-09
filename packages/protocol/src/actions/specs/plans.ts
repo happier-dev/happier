@@ -259,6 +259,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'billing_manage_open' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'manage', 'open'], visibility: 'canonical' }] },
+    outputSchema: OpenedSchema,
     inputSchema: BillingManageOpenInputSchema,
     inputHints: {
       title: 'Manage billing',
@@ -278,6 +279,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'billing_restore' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'restore'], visibility: 'canonical' }] },
+    outputSchema: z.strictObject({ restored: z.literal(true) }),
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Restore purchases', fields: [] },
   },

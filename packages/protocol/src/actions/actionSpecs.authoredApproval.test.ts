@@ -38,6 +38,13 @@ describe('Usage and visual Action approval parity', () => {
 });
 
 describe('Plans and Support checkout', () => {
+  it('projects the existing billing management and restore success payloads', async () => {
+    const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('./actionSpecs.js');
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['billing.manage.open']?.safeParse({ opened: true }).success).toBe(true);
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['billing.restore']?.safeParse({ restored: true }).success).toBe(true);
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['billing.manage.open']?.safeParse({ opened: true, url: 'https://example.test/portal' }).success).toBe(false);
+  }, 60_000);
+
   it('lets a requester approve opening an offer in their connected app from CLI and MCP', async () => {
     const [{ getActionSpec }, { resolveActionSurfaceAvailability }, { isApprovalRequiredByActionsSettings },
       { ActionsSettingsV1Schema }] = await Promise.all([
