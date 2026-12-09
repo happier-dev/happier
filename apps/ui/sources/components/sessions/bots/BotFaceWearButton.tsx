@@ -7,7 +7,8 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { t } from '@/text';
 
-import { BOTS_ROSTER_WIDTH_PX, BotsPopoverContent } from './BotsPopoverContent';
+import { BOTS_ROSTER_WIDTH_PX } from './botsPopoverGeometry';
+import { BotsPopoverContent } from './BotsPopoverContent';
 
 const ROSTER_MAX_HEIGHT_PX = 520;
 
