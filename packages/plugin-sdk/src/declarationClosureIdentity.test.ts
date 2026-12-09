@@ -17,6 +17,7 @@ import type {
     AgentSessionProviderBinding as CanonicalAgentSessionProviderBinding,
     AgentSessionStartupInstructionsV1 as CanonicalAgentSessionStartupInstructions,
 } from '@happier-dev/protocol';
+import type { SessionRollbackEffects, SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 
 import type {
     ConnectedAccountCredentialStore,
@@ -1335,6 +1336,7 @@ describe('normal SDK declaration closure identities', () => {
         type ExpectedRollbackRequest = Readonly<{
             operationId: string;
             target: Readonly<{ kind: 'beforeTurn'; turnId: string }>;
+            mode?: SessionRollbackMode;
             affectedTurns: readonly [
                 ExpectedRollbackAffectedTurn,
                 ...ExpectedRollbackAffectedTurn[],
@@ -1350,12 +1352,15 @@ describe('normal SDK declaration closure identities', () => {
                 retryable: boolean;
             }>
             | Readonly<{ status: 'unsupported'; diagnostic: PluginDiagnosticData }>;
+        // Legacy callers may omit mode and effects. Only a confirmed apply carries effects.
+        type ExpectedRollbackApplied = Readonly<{ status: 'applied'; effects?: SessionRollbackEffects }>;
         type ExpectedRollbackResult =
-            | Readonly<{ status: 'applied' }>
+            | ExpectedRollbackApplied
             | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>
             | ExpectedRollbackControlFailure;
         type ExpectedRollbackReconciliationResult =
-            | Readonly<{ status: 'applied' | 'notApplied' }>
+            | ExpectedRollbackApplied
+            | Readonly<{ status: 'notApplied' }>
             | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>
             | Readonly<{
                 status: 'unavailable';
