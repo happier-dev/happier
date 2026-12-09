@@ -342,3 +342,41 @@ test('rejects stale visibility behavior independently in every consumed source a
         fs.rmSync(fixtureDir, { recursive: true, force: true });
     }
 });
+
+test('UI dependency preflight checks a version-pinned patch only against copies of that version', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-versioned-patch-preflight-'));
+    const fixture = createPatchedPackageFixture();
+    const uiPackageDir = path.join(root, 'apps', 'ui');
+    const patchedFile = 'lib/parsers/sql_charset.js';
+    const writePackage = (dir, version, contents) => {
+        fs.mkdirSync(path.join(dir, path.dirname(patchedFile)), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'mysql2', version }));
+        if (contents !== null) fs.writeFileSync(path.join(dir, patchedFile), contents);
+    };
+    try {
+        fs.cpSync(fixture, path.join(uiPackageDir, 'node_modules', 'react-native-enriched-markdown'), { recursive: true });
+        fs.mkdirSync(path.join(root, 'patches'));
+        fs.writeFileSync(path.join(root, 'patches', 'mysql2@3.26.1.patch'), [
+            `diff --git a/${patchedFile} b/${patchedFile}`,
+            `--- a/${patchedFile}`,
+            `+++ b/${patchedFile}`,
+            '@@ -1 +1 @@',
+            '-const NON_ASCII = 1;',
+            '+const NON_ASCII = 2;',
+            '',
+        ].join('\n'));
+        fs.writeFileSync(path.join(root, 'pnpm-workspace.yaml'),
+            "patchedDependencies:\n  mysql2@3.26.1: patches/mysql2@3.26.1.patch\n");
+        // An unpatched older copy that lacks the patched file is outside the patch's version.
+        writePackage(path.join(uiPackageDir, 'node_modules', 'mysql2'), '3.24.4', null);
+        assert.doesNotThrow(() => verifyUiPatchedDependencies({ uiPackageDir }));
+        // A copy of the patched version without the patch applied still fails.
+        writePackage(path.join(root, 'node_modules', 'mysql2'), '3.26.1', 'const NON_ASCII = 1;\n');
+        assert.throws(() => verifyUiPatchedDependencies({ uiPackageDir }), /Incorrect patched contents/);
+        writePackage(path.join(root, 'node_modules', 'mysql2'), '3.26.1', 'const NON_ASCII = 2;\n');
+        assert.doesNotThrow(() => verifyUiPatchedDependencies({ uiPackageDir }));
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(fixture, { recursive: true, force: true });
+    }
+});

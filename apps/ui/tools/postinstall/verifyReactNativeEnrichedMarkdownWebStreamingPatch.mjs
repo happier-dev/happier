@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyPatch, parsePatch, reversePatch } from 'diff';
-import { readPnpmPatches } from './pnpmPatches.mjs';
+import { pnpmPatchAppliesToVersion, readPnpmPatches } from './pnpmPatches.mjs';
 import { findUiInstalledPackageDirs } from './installedPackageDirs.mjs';
 
 export function verifyUiPatchedDependencies({
@@ -22,8 +22,11 @@ export function verifyUiPatchedDependencies({
         return result.status === 'ok' ? [] : [`${packageDir}\n${formatReactNativeEnrichedMarkdownWebStreamingPatchFailure(result)}`];
     });
     const patches = readPnpmPatches(path.resolve(uiPackageDir, '../..'));
-    for (const { packageName, patchFile } of patches) {
+    for (const patch of patches) {
+        const { packageName, patchFile } = patch;
         for (const packageDir of findUiInstalledPackageDirs(packageName, { uiPackageDir })) {
+            const { version } = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+            if (!pnpmPatchAppliesToVersion(patch, version)) continue;
             try {
                 for (const effect of parsePatch(fs.readFileSync(patchFile, 'utf8'))) {
                     const name = effect.newFileName === '/dev/null' ? effect.oldFileName : effect.newFileName;
