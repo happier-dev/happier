@@ -50,7 +50,7 @@ import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happ
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { renderSurface as renderPage } from '../WorkbenchPage.js';
 import { renderSurface as renderRail } from '../DatabaseRailTab.js';
-import { databaseTargetKey, workbenchDetailsInstanceKey } from '../mount.js';
+import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, workbenchDetailsInstanceKey } from '../mount.js';
 import { WORKBENCH_PAGE_VIEW_ID } from '../views.js';
 import { formatMoment } from './format.js';
 import { statementByKey } from './statements.js';
@@ -636,18 +636,26 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it.each(['complete', 'instrumentation_disabled', 'visibility_restricted'] as const)(
-    'renders the Activity waiter and blocker while the schema rail wait is pending (%s)', async coverage => {
+  it.each(['complete', 'page', 'instrumentation_disabled', 'visibility_restricted'] as const)(
+    'renders the Activity waiter and blocker while the schema rail wait is pending (%s)', async condition => {
+    const isPage = condition === 'page';
+    const coverage = isPage ? 'complete' : condition;
     const activity = (): DatabaseStatsObservationV1 => ({
       v: 1, engineId: coverage === 'complete' ? 'postgresql' : 'mysql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
-      status: 'available', group: 'activity', coverage: coverage === 'complete' ? { status: 'complete' } : { status: 'partial', reasons: [coverage] }, completeness: { complete: true },
+      status: 'available', group: 'activity', coverage: coverage === 'complete' ? { status: 'complete' } : { status: 'partial', reasons: [coverage] },
+      completeness: isPage
+        ? { complete: false, reason: 'page', continuation: { kind: 'stats', offset: WORKBENCH_DISPLAY_PAGE_ROWS } }
+        : { complete: true },
       data: [
         { key: 'holder', state: 'idle in transaction', shape: 'UPDATE invoices SET status = $1 WHERE id = $2',
           transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
         { key: 'waiter', state: 'active', shape: 'UPDATE invoices SET paid_at = now() WHERE id = $1', waitClass: 'Lock',
           queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: ['holder'],
           locks: [{ mode: 'AccessShareLock', granted: false, relation: 'public.invoices' }] },
+        ...Array.from({ length: isPage ? WORKBENCH_DISPLAY_PAGE_ROWS - 2 : 0 }, (_, index) => ({
+          key: `idle-${index}`, state: 'idle', blockingKeys: [],
+        })),
       ],
     });
     const nativeRead = daemon(statements);
@@ -719,9 +727,15 @@ describe('Database Insights surfaces', () => {
         // The phone row keeps how long each session has run as its trailing fact (lab dbInsights/activityp: 6:12, 4:40).
         expect(await page.queryByText('4:40')).toBeTruthy();
       }
-      // The Connections split classifies the waiter the way its row does, not as working.
-      expect((await page.queryAllByRole('group')).map(group => group.name))
-        .toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
+      const summary = (await page.queryAllByRole('group')).map(group => group.name);
+      if (isPage) {
+        expect(summary).toContain(`Connections sampled: ${WORKBENCH_DISPLAY_PAGE_ROWS}, 1 waiting · ${WORKBENCH_DISPLAY_PAGE_ROWS - 2} idle · 1 idle in a transaction`);
+        expect(summary).toContain('Waiting on others in this sample: 1');
+        expect(summary).toContain('Longest running in this sample: 6:12, Idle in a transaction');
+      } else {
+        expect(summary).toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
+        expect(summary).toContain('Waiting on others: 1');
+      }
     } finally {
       width.mockRestore();
       resolveCatalogue({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
@@ -906,7 +920,7 @@ describe('Database Insights surfaces', () => {
     const observation = {
       v: 1, sourceRef, sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
       evidenceIdentity: 'source-observation', kind: 'suspected_n_plus_one', observedWindow: { fromMs: 1, toMs: 2 },
-      coverage: { status: 'complete' }, summary: { records: 1 },
+      coverage: { status: 'complete' }, summary: { records: 1, calls: '17', totalTimeMs: 230 },
     };
     let findingTitle = 'Repeated query';
     let exercise = 'Open the project reports page once.';
@@ -1061,6 +1075,7 @@ describe('Database Insights surfaces', () => {
       expect(pick).toHaveBeenCalledTimes(selectionsOnOpen);
       expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
       expect(prepare.mock.lastCall?.[0].input).toEqual({ target: descriptor.target, recordKey: 'n-plus-one-17',
+        baseline: { summary: observation.summary, coverage: observation.coverage, observedWindow: observation.observedWindow },
         sourceSelection: { target: { pluginId, sourceCustody: target.sourceCustody }, point: { pointId, protocol }, contributor: {
           pluginId: contributorPluginId, contributionId: sourceRef.localId, sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
         } } });

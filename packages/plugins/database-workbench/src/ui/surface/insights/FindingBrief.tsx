@@ -11,6 +11,7 @@ import {
   DatabaseFindingReadResultV1Schema,
   type DatabaseFindingBaselineV1,
   type DatabaseFindingV1,
+  type DatabaseInsightBriefBuildInputV1,
   type DatabaseStatsReadV1,
   type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
@@ -32,8 +33,9 @@ const readAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTIO
  * The Session Composer reviews the prepared brief. The finding keeps the
  * destination choices beside its Console and Workflow actions.
  */
-export function FindingBrief({ target, recordKey, sourceSelection, request, finding, lead }: Readonly<{
+export function FindingBrief({ target, recordKey, sourceSelection, sourceBaseline, request, finding, lead }: Readonly<{
   target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
+  sourceBaseline?: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>['baseline'];
   finding?: DatabaseFindingV1; lead?: React.ReactNode;
 }>) {
   const t = usePluginTranslation();
@@ -45,7 +47,8 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
   const [error, setError] = React.useState<{ title: string; details?: string } | PluginActionExecution | null>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
   const prepareInput = async (baseline?: DatabaseFindingBaselineV1) => {
-    if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection });
+    if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection,
+      ...(sourceBaseline === undefined ? {} : { baseline: sourceBaseline }) });
     const subscriptionId = await client.readDemandSubscriptionId?.(target);
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
       ...(subscriptionId === undefined ? {} : { subscriptionId }), ...(baseline === undefined ? {} : { baseline }) });

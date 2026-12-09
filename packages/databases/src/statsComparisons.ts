@@ -3,8 +3,8 @@ import type { DatabaseStatsCounterSampleV1, DatabaseStatsCounterComparisonV1, Da
 
 /** Compares only displayed keys. Page disappearance is never negative workload. */
 export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSampleV1 | undefined, current: DatabaseStatsCounterSampleV1): DatabaseStatsCounterComparisonV1 {
+    if (current.coverage.status !== 'complete' || previous && previous.coverage.status !== 'complete') return { status: 'unavailable', reason: 'partial_observation' };
     if (!previous) return { status: 'unavailable', reason: 'previous_sample_required' };
-    if (previous.coverage.status !== 'complete' || current.coverage.status !== 'complete') return { status: 'unavailable', reason: 'partial_observation' };
     const before = previous.intervalBasis;
     const after = current.intervalBasis;
     if (previous.engineId !== current.engineId || previous.observedAtMs >= current.observedAtMs

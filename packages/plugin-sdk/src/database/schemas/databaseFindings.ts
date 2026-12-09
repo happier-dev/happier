@@ -163,9 +163,16 @@ export type DatabaseTaskEvidenceV1 = z.infer<typeof DatabaseTaskEvidenceV1Schema
 export const DatabaseTaskBriefBuildInputV1Schema = z.strictObject({ task: DatabaseTaskEvidenceV1Schema });
 export type DatabaseTaskBriefBuildInputV1 = z.infer<typeof DatabaseTaskBriefBuildInputV1Schema>;
 const sourceSelection = asProtocolZod(PluginTargetedContributionSelectionV1Schema);
-const sourceBriefInput = z.extend(sourceDetailInput, { sourceSelection });
+const selectedSourceDetailInput = z.extend(sourceDetailInput, { sourceSelection });
+const sourceBriefBaseline = z.strictObject({
+    observedWindow: observation.observedWindow,
+    coverage: observation.coverage,
+    summary: z.pick(DatabaseFindingSummaryV1Schema, { records: true, calls: true, totalTimeMs: true }),
+});
 export const DatabaseInsightBriefBuildInputV1Schema = z.union([
-    DatabaseFindingBriefBuildInputV1Schema, DatabaseTaskBriefBuildInputV1Schema, sourceBriefInput,
+    DatabaseFindingBriefBuildInputV1Schema, DatabaseTaskBriefBuildInputV1Schema, z.extend(selectedSourceDetailInput, {
+        baseline: z.optional(sourceBriefBaseline),
+    }),
 ]);
 export type DatabaseInsightBriefBuildInputV1 = z.infer<typeof DatabaseInsightBriefBuildInputV1Schema>;
 
@@ -218,7 +225,7 @@ export const DatabaseInsightSourceOperationSchemasV1 = {
 
 const sourceReadInput = z.union([
     z.extend(sourceListInput, { role: z.literal('list'), sourceSelection }),
-    z.extend(sourceBriefInput, { role: z.literal('detail') }),
+    z.extend(selectedSourceDetailInput, { role: z.literal('detail') }),
 ]);
 const sourceReadResult = z.union([sourceListResult, sourceDetailResult]);
 export const DatabaseInsightSourceReadSchemasV1 = {

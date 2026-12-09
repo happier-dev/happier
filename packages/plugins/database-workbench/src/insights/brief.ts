@@ -14,9 +14,11 @@ import type { SessionInputDeliveryPlanV1, SessionInputForgeEvidenceV1 } from '@h
 
 type SourceFinding = Extract<ReturnType<typeof DatabaseInsightSourceOperationSchemasV1.detailResult.parse>, { ok: true }>['finding'];
 type CaptureFinding = NonNullable<Extract<DatabaseCaptureTraceGetResultV1, { ok: true }>['findings']>[number];
+type SourceBriefInput = Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>;
 type SelectedFinding = Readonly<{
-    sourceInput: Extract<DatabaseInsightBriefBuildInputV1, { sourceSelection: unknown }>;
+    sourceInput: Omit<SourceBriefInput, 'baseline'>;
     finding: SourceFinding;
+    baseline: SourceBriefInput['baseline'];
 }>;
 type Brief = Readonly<{ text: string; evidence: SessionInputForgeEvidenceV1 }>;
 
@@ -82,16 +84,21 @@ export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | Databas
     if (selectedSource || 'title' in finding) {
         const detail = selectedSource ? finding.finding : finding;
         const verification = selectedSource ? undefined : finding.verification;
+        const before = selectedSource ? finding.baseline : undefined;
         return findingBrief([
             `Investigate the ${verification ? 'capture' : 'database'} finding “${detail.title}” and propose the smallest justified improvement.`,
-            describeObservation(detail),
+            describeObservation(before ?? detail),
             ...(verification ? [`Inspect the retained baseline using ${verification.readBefore.action} and its exact input in the evidence.`] : []),
             ...(detail.exercise ? ['Repeat the source’s verification exercise. ' + detail.exercise] : []),
             verification
                 ? `After the agreed change, use ${verification.findAfter.action} with its verification input in the evidence and inspect the resulting evidence. Compare observations for the same scope and report incomplete coverage or expired evidence.`
                 : `After the agreed change, repeat ${DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1} with the exact verification input in the evidence. Compare observations for the same scope and report incomplete coverage or source evidence that expired.`,
-        ], detail.title, { currentDetail: detail, verification: verification ?? (selectedSource
-            ? { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input: finding.sourceInput } : undefined) });
+        ], detail.title, {
+            ...(before ? { baseline: before } : {}),
+            currentDetail: detail,
+            verification: verification ?? (selectedSource
+                ? { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input: finding.sourceInput } : undefined),
+        });
     }
     if (!('evidenceIdentity' in finding)) {
         const genericRequest = {

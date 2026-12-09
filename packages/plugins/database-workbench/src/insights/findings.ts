@@ -292,9 +292,10 @@ export function createDatabaseInsightProducers(options: Readonly<{
         async buildInsightBrief(input, context) {
             if ('task' in input) return { ok: true, brief: buildDatabaseFindingBriefV1(input.task) };
             if ('sourceSelection' in input) {
-                const result = await readInsightSource({ ...input, role: 'detail' }, context);
+                const { baseline, ...sourceInput } = input;
+                const result = await readInsightSource({ ...sourceInput, role: 'detail' }, context);
                 if (!result.ok) return result;
-                return { ok: true, brief: buildDatabaseFindingBriefV1({ sourceInput: input, finding: result.finding }) };
+                return { ok: true, brief: buildDatabaseFindingBriefV1({ sourceInput, finding: result.finding, baseline }) };
             }
             const result = await readFinding(input, context);
             if (!result.ok) return result;

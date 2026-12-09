@@ -69,7 +69,7 @@ import { useDatabaseConsoleEditor, useDatabasePaneState, useWorkbenchDraft, Work
 import type { WorkbenchChange } from '../models.js';
 import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
-import { databaseTargetKey, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
+import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
 import { TableDirectory } from './TableDirectory.js';
 import { InsightsPane } from './insights/InsightsPane.js';
@@ -2502,7 +2502,11 @@ describe('Database workbench surfaces', () => {
               data: { bytes: '412000000', measurement: 'database_bytes' } }
           : group === 'activity'
             ? { v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' }, intervalBasis: basis,
-                status: 'available', group: 'activity', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }
+                status: 'available', group: 'activity', coverage: { status: 'complete' },
+                completeness: { complete: false, reason: 'page', continuation: { kind: 'stats', offset: WORKBENCH_DISPLAY_PAGE_ROWS } },
+                data: Array.from({ length: WORKBENCH_DISPLAY_PAGE_ROWS }, (_, index) => ({
+                  key: `idle-${index}`, state: 'idle', blockingKeys: [],
+                })) }
             : { v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'billing_dev' }, intervalBasis: basis,
               status: 'unavailable', group: group ?? 'statements', reason: 'extension_missing' },
       });
@@ -2537,7 +2541,8 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('group', { name: 'Size: 412 MB' })).toBeTruthy();
       expect(await fixture.getByRole('group', { name: 'Statement statistics: Off, Needs pg_stat_statements' })).toBeTruthy();
       expect(retainAutoRefresh.mock.calls).toEqual([[{ intervalMs: 0 }]]);
-      expect(await fixture.getByRole('group', { name: 'Connections: 0' })).toBeTruthy();
+      const sampleName = `Connections sampled: ${WORKBENCH_DISPLAY_PAGE_ROWS}, ${WORKBENCH_DISPLAY_PAGE_ROWS} idle`;
+      expect(await fixture.getByRole('group', { name: sampleName })).toBeTruthy();
       const statementSample = executeAction.mock.calls.map(([call]) => call.input)
         .find(input => typeof input === 'object' && input !== null && 'request' in input
           && typeof input.request === 'object' && input.request !== null && 'group' in input.request
@@ -2551,7 +2556,7 @@ describe('Database workbench surfaces', () => {
       active = true;
       await act(async () => { await fixture.updateSurface(surfaceContext); });
       expect(activityReads()).toHaveLength(1);
-      expect(await fixture.getByRole('group', { name: 'Connections: 0' })).toBeTruthy();
+      expect(await fixture.getByRole('group', { name: sampleName })).toBeTruthy();
       expect(statementSample).toMatchObject({ request: { selection: { page: { rows: 1 } } } });
       await fixture.updatePageLocation('insights');
       retainAutoRefresh.mockClear();

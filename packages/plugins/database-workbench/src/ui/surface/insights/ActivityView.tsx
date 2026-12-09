@@ -147,10 +147,11 @@ function waitText(view: SessionView, translate: PluginTranslate): string {
  * The Connections metric: how many sessions, and how they split (working, waiting, idle, idle in a transaction). Activity and
  * the database Overview draw this one metric.
  */
-export function ConnectionsMetric(props: Readonly<{ sessions: readonly Session[] }>) {
+export function ConnectionsMetric({ observation }: Readonly<{ observation: ActivityObservation }>) {
   const translate = usePluginTranslation();
+  const sessions = observation.data;
   const counts = { working: 0, waiting: 0, idle: 0, transaction: 0 };
-  for (const session of props.sessions) {
+  for (const session of sessions) {
     if (isWaiting(session)) counts.waiting += 1;
     else if (session.state === 'active') counts.working += 1;
     else if (session.state?.startsWith('idle in transaction'))
@@ -187,19 +188,18 @@ export function ConnectionsMetric(props: Readonly<{ sessions: readonly Session[]
     <Metric
       size="stat"
       showLabel
-      label={translate(
-        'plugins.database.activity.connections',
-        'Connections',
-      )}
-      value={String(props.sessions.length)}
+      label={observation.completeness.complete
+        ? translate('plugins.database.activity.connections', 'Connections')
+        : translate('plugins.database.activity.connectionsSampled', 'Connections sampled')}
+      value={String(sessions.length)}
       {...(breakdown ? { caption: breakdown } : {})}
     />
   );
 }
 
-function Summary(props: Readonly<{ views: readonly SessionView[] }>) {
+function Summary(props: Readonly<{ views: readonly SessionView[]; observation: ActivityObservation }>) {
   const translate = usePluginTranslation();
-  const sessions = React.useMemo(() => props.views.map((view) => view.session), [props.views]);
+  const { complete } = props.observation.completeness;
   const longest = props.views.reduce<SessionView | null>(
     (held, view) =>
       view.runningMs !== null && view.runningMs > (held?.runningMs ?? -1)
@@ -210,26 +210,24 @@ function Summary(props: Readonly<{ views: readonly SessionView[] }>) {
   const waiting = props.views.filter((view) => view.waiting).length;
   return (
     <Row gap="large" wrap>
-      <ConnectionsMetric sessions={sessions} />
+      <ConnectionsMetric observation={props.observation} />
       {longest && longest.runningMs !== null ? (
         <Metric
           size="stat"
-      showLabel
-          label={translate(
-            'plugins.database.activity.longest',
-            'Longest running',
-          )}
+          showLabel
+          label={complete
+            ? translate('plugins.database.activity.longest', 'Longest running')
+            : translate('plugins.database.activity.longestSampled', 'Longest running in this sample')}
           value={formatElapsed(longest.runningMs)}
           caption={stateWord(longest, translate)}
         />
       ) : null}
       <Metric
         size="stat"
-      showLabel
-        label={translate(
-          'plugins.database.activity.waitingOnLocks',
-          'Waiting on others',
-        )}
+        showLabel
+        label={complete
+          ? translate('plugins.database.activity.waitingOnLocks', 'Waiting on others')
+          : translate('plugins.database.activity.waitingOnLocksSampled', 'Waiting on others in this sample')}
         value={String(waiting)}
       />
     </Row>
@@ -452,7 +450,7 @@ export function ActivityView(props: Readonly<{
       {metadataUnavailable ? <ErrorState kind="unavailable"
         title={translate('plugins.database.activity.metadataUnavailable', 'Metadata lock activity is unavailable')}
         details={metadataUnavailable} /> : null}
-      {available ? <ContentInset><Summary views={views} /></ContentInset> : null}
+      {available ? <ContentInset><Summary views={views} observation={available} /></ContentInset> : null}
       <Collection
         accessibilityLabel={translate(
           'plugins.database.activity.runningNow',

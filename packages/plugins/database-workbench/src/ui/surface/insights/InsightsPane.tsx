@@ -111,7 +111,8 @@ export function statementsFacts(
           'statistics restarted since your last look',
         ),
       });
-    } else if (comparison?.status === 'unavailable' && comparison.reason === 'comparison_unavailable') {
+    } else if (comparison?.status === 'unavailable'
+      && (comparison.reason === 'comparison_unavailable' || comparison.reason === 'partial_observation')) {
       facts.push({
         key: 'compared',
         text: translate(

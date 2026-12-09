@@ -34,9 +34,14 @@ it('admits selected source reads and briefs before invoking the provider and pre
     const finding = {
         v: 1, sourceRef: source, sourceScope: { serverId: workspace.serverId, machineId: workspace.machineId },
         evidenceIdentity: 'observation-1', kind: 'suspected_n_plus_one', title: 'Repeated reports queries',
-        observedWindow: { fromMs: 10, toMs: 20 }, coverage: { status: 'complete' }, summary: { records: 17 },
+        observedWindow: { fromMs: 10, toMs: 20 }, coverage: { status: 'complete' }, summary: { records: 1, calls: '17', totalTimeMs: 230 },
         exercise: 'Open the project reports page once.',
     } as const;
+    const currentFinding = { ...finding, evidenceIdentity: 'observation-2',
+        observedWindow: { fromMs: 30, toMs: 50 },
+        coverage: { status: 'partial' as const, reasons: ['partial_observation' as const] },
+        summary: { records: 1, calls: '29', totalTimeMs: 420 },
+    };
     const refusal = { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' } as const;
     let expired = false;
     let detailReads = 0;
@@ -59,7 +64,7 @@ it('admits selected source reads and briefs before invoking the provider and pre
                 run: async input => {
                     expect(input).toEqual({ target, recordKey });
                     detailReads++;
-                    return expired ? refusal : { ok: true as const, finding };
+                    return expired ? refusal : { ok: true as const, finding: detailReads === 1 ? finding : currentFinding };
                 } },
         },
         contributesTo: { [pluginId]: { [pointId]: { [source.localId]: sourceProtocol.contribute({
@@ -122,16 +127,23 @@ it('admits selected source reads and briefs before invoking the provider and pre
         await expect(kit.invokeAction(read, detailInput, agent)).resolves.toEqual({ ok: true, finding });
         expect(policyReads - beforeDetail).toBe(1);
         await expect(kit.invokeAction(read, { ...listInput, recordKey }, invocation)).rejects.toThrow();
+        const { summary, coverage, observedWindow } = finding;
+        const baseline = { summary, coverage, observedWindow };
+        await expect(kit.invokeAction(action, { ...input, baseline: { ...baseline, normalizedShape: 'private' } }, agent)).rejects.toThrow();
+        expect(detailReads).toBe(1);
         const beforeBrief = policyReads;
-        const reply = DatabaseFindingBriefBuildResultV1Schema.parse(await kit.invokeAction(action, input, agent));
+        const reply = DatabaseFindingBriefBuildResultV1Schema.parse(await kit.invokeAction(action, { ...input, baseline }, agent));
         expect(policyReads - beforeBrief).toBe(1);
+        expect(detailReads).toBe(2);
         expect(reply).toMatchObject({ ok: true, brief: { text: expect.stringContaining(finding.exercise), evidence: { items: [
             expect.objectContaining({ source: { kind: 'databaseFinding', label: finding.title },
-                text: expect.stringContaining(finding.evidenceIdentity) }),
+                text: expect.stringContaining(currentFinding.evidenceIdentity) }),
         ] } } });
         if (!reply.ok) throw new Error('Expected a finding brief');
-        expect(JSON.parse(reply.brief.evidence.items[0].text)).toMatchObject({
-            currentDetail: finding, verification: { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input },
+        expect(reply.brief.text).toContain('17 calls');
+        expect(reply.brief.text).not.toContain('29 calls');
+        expect(JSON.parse(reply.brief.evidence.items[0].text)).toEqual({
+            baseline, currentDetail: currentFinding, verification: { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input },
         });
         const otherAgent = { ...agent, requesterAccount: { accountId: 'other-account' } };
         const authorizedLookups = contributorLookups;

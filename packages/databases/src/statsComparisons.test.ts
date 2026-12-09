@@ -46,6 +46,8 @@ describe('database stats comparisons', () => {
             .toEqual({ status: 'unavailable', reason: 'comparison_unavailable' });
         expect(compareDatabaseStatsCountersV1(before, { ...after, coverage: { status: 'partial', reasons: ['visibility_restricted'] } }))
             .toEqual({ status: 'unavailable', reason: 'partial_observation' });
+        expect(compareDatabaseStatsCountersV1(undefined, { ...after, coverage: { status: 'partial', reasons: ['visibility_restricted'] } }))
+            .toEqual({ status: 'unavailable', reason: 'partial_observation' });
     });
     it('does not manufacture a mean without calls, or a first interval without a baseline', () => {
         const before = sample([{ key: 'a', calls: '10', totalTimeMs: 50, rows: '30' }], 1000);

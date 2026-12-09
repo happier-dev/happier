@@ -52,7 +52,7 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         }
         await connection.query(`USE ${quoteMysqlIdentifier(database)}`);
         await connection.execute('INSERT INTO items VALUES (?,?,?)', [1, 'private-stats-value', 'visible']);
-        await connection.execute('SELECT id FROM items WHERE first_col=?', ['private-stats-value']);
+        await connection.query("SELECT id FROM items WHERE first_col='private-stats-value'");
         await connection.query(`SELECT id FROM ${quoteMysqlIdentifier(neighbor)}.items`);
     });
     afterAll(async () => {
@@ -67,7 +67,10 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         if (observation.status === 'available' && observation.group === 'statements') {
             expect(observation.data.length).toBeGreaterThan(0);
             expect(observation.data.every(row => row.database === database && row.key.startsWith(`${database}:`))).toBe(true);
-            expect(observation.data.every(row => row.nativeTimeUnit === 'picoseconds' && row.shape === undefined && row.omittedTextReason)).toBe(true);
+            expect(observation.data.every(row => row.nativeTimeUnit === 'picoseconds')).toBe(true);
+            expect(observation.data).toEqual(expect.arrayContaining([
+                expect.objectContaining({ shape: expect.stringMatching(/^select `?id`? from `?items`? where `?first_col`? = \?$/u) }),
+            ]));
         }
         expect(JSON.stringify(observation)).not.toContain('private-stats-value');
         expect(await read({ kind: 'stats.read', group: 'statements', selection: { statementKey: 'missing-digest', page: { rows: 10 }, order: 'calls' } }))

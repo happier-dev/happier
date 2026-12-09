@@ -224,13 +224,16 @@ function SourceFinding({ source, target, recordKey, invalidateDetail }: Readonly
   const { finding } = read.state.result;
   const dismissal = 'verification' in finding ? buildProductionCaptureFindingDismissalInputV1(finding) : undefined;
   const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : undefined;
+  const { records, calls, totalTimeMs } = finding.summary;
+  const brief = <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} sourceBaseline={{
+    observedWindow: finding.observedWindow, coverage: finding.coverage,
+    summary: { records, ...(calls === undefined ? {} : { calls }), ...(totalTimeMs === undefined ? {} : { totalTimeMs }) },
+  }} />;
   return <ContentInset>
     <Stack gap="small">
       {shape || finding.omittedTextReason ? <Text>{shape ?? finding.omittedTextReason}</Text> : null}
       {finding.exercise ? <Text tone="secondary">{finding.exercise}</Text> : null}
-      {dismissal ? <ProductionFindingActions key={JSON.stringify(dismissal)} input={dismissal}>
-        <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />
-      </ProductionFindingActions> : <FindingBrief target={target} recordKey={recordKey} sourceSelection={read.state.selection} />}
+      {dismissal ? <ProductionFindingActions key={JSON.stringify(dismissal)} input={dismissal}>{brief}</ProductionFindingActions> : brief}
     </Stack>
   </ContentInset>;
 }

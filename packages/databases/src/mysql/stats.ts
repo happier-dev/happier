@@ -1,5 +1,6 @@
 import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { compileMysqlActivityStatsV1 } from './activity.js';
+import { normalizeMysqlStatement } from './statement.js';
 import type { DatabaseStatsNativeRowV1, DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonObject } from '../stats.js';
 const mysqlTableTotalBytes = 't.DATA_LENGTH+t.INDEX_LENGTH';
@@ -56,7 +57,7 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1): DatabaseSta
             EXISTS(SELECT 1 FROM performance_schema.events_statements_summary_by_digest overflow_row WHERE overflow_row.DIGEST IS NULL AND overflow_row.COUNT_STAR > 0) AS digest_overflow,
             EXISTS(SELECT 1 FROM performance_schema.setup_consumers WHERE NAME='statements_digest' AND ENABLED='YES') AS instrumentation_enabled
             FROM (SELECT 1) metadata LEFT JOIN requested r ON TRUE`,parameters},rows=>rows.map(row=>({
-            key:statsText(row,'key'),database:statsText(row,'database'),...statsShape(undefined),calls:statsCounter(row,'calls'),
+            key:statsText(row,'key'),database:statsText(row,'database'),...statsShape(statsText(row,'query'), normalizeMysqlStatement),calls:statsCounter(row,'calls'),
             totalTimeMs: statsNumber(row,'total_time_ps')===undefined?undefined:statsNumber(row,'total_time_ps')!/1_000_000_000,rows:statsCounter(row,'rows'),nativeTimeUnit:'picoseconds',
             ...statsOptional('rowsExamined',statsCounter(row,'rows_examined')),
         })),['reset_marker_unavailable']);

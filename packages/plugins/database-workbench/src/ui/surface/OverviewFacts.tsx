@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DatabaseStatsObservationV1, DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { ContentInset, Metric, Row, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseActivitySnapshot, useDatabaseInsights, useWorkbenchInstance } from '../hooks.js';
@@ -19,11 +19,6 @@ const STATEMENT_AVAILABILITY_READ: typeof STATEMENTS_BY_TOTAL_TIME = {
   ...STATEMENTS_BY_TOTAL_TIME,
   selection: { ...STATEMENTS_BY_TOTAL_TIME.selection, page: { rows: 1, offset: 0 } },
 };
-
-type Activity = Extract<
-  DatabaseStatsObservationV1,
-  { status: 'available'; group: 'activity' }
->;
 
 /**
  * The database at a glance (lab directory header): its size, its connections and whether statement statistics are
@@ -48,12 +43,7 @@ export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
     instance.stats(targetKey, STATEMENTS_BY_TOTAL_TIME).get().status === 'ready'
       ? STATEMENTS_BY_TOTAL_TIME : STATEMENT_AVAILABILITY_READ, [instance, targetKey]);
   const statements = useDatabaseInsights(targetKey, statementsRequest, catalogueSettled).observation;
-  const activity = useDatabaseActivitySnapshot(props.targetKey, ACTIVITY_READ, usePluginSurfaceActivity().active);
-  const sessions =
-    (activity.observation as DatabaseStatsObservationV1 | undefined)?.status ===
-    'available'
-      ? (activity.observation as Activity).data
-      : null;
+  const activity = useDatabaseActivitySnapshot(targetKey, ACTIVITY_READ, usePluginSurfaceActivity().active).observation;
   const bytes =
     size?.status === 'available' && size.group === 'size'
       ? bytesLabel(size.data.bytes)
@@ -81,8 +71,8 @@ export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
           label={translate('plugins.database.overview.size', 'Size')}
           value={bytes ?? unknown}
         />
-        {sessions ? (
-          <ConnectionsMetric sessions={sessions} />
+        {activity?.status === 'available' && activity.group === 'activity' ? (
+          <ConnectionsMetric observation={activity} />
         ) : (
           <Metric
             size="stat"

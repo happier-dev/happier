@@ -11949,6 +11949,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Database Workbench Brief Action accepts an optional
+`baseline` on its contributed finding input. It carries the selected
+observation's window, coverage, count and timing. The Workbench still reads the
+current detail once through the contributor's existing Action. The contributor
+input and persisted formats keep their shapes. Older callers can omit the
+baseline. Earlier strict Brief readers require a matching Workbench SDK and
+bundled declaration when the field is supplied.
+
 In unreleased 0.3, the native rollback boundary event accepts an optional
 `inputId` for a checkpoint tied to a host-admitted prompt. Native adapters
 that supply it require the matching strict runtime event reader. The Session
