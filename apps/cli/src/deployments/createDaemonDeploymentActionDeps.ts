@@ -49,7 +49,7 @@ import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
 import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
-import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { createDeploymentPreparationContentArtifactIdV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { z } from 'zod/mini';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { isDeepStrictEqual } from 'node:util';
@@ -96,6 +96,7 @@ import { createExternalActionAuthorizedRequestHeaders, createExternalActionMachi
     ExternalActionInstalledMachineUnavailableSchema, isReviewedDeploymentChild, readExternalActionInstalledMachineResult,
     readReviewedActionOperationCancelAddress } from '@/api/externalActionExecutionAuthorization';
 import { retainLocalDeploymentChildContext } from '@/api/deploymentChildExecutionAuthorization';
+import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -127,7 +128,8 @@ import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHo
 import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
     DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+    DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { admitStoredComposeDefinition } from '@/workspaces/projectSetup/nativeComposeSource';
 import { createPrepareDeploymentBindingsForHost } from './secrets/prepareDeploymentBindingsForHost';
@@ -346,7 +348,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 && deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission) === 'deploy';
     };
     const candidateArtifactAuthorization = (context: ActionExecutorContext): ArtifactRequestAuthorizationHeaders => request => headers(context,
-        isTemplateDeploymentRoot(context)
+        readHostAdmittedReviewedChildV1(context)?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
+            ? DEPLOYMENT_ROLLBACK_ACTION_ID_V1 : isTemplateDeploymentRoot(context)
             ? 'deployments.deploy' : context.externalActionExecutionAuthorization?.binding.actionId ?? 'deployments.deploy', request);
     const publicationSources = createCliProjectSourceActionDeps({ serverHttpBaseUrl: host.serverHttpBaseUrl,
         admitAccount: async (serverId, context) => { await assertHttpAuthority(context); return serverId === host.serverId ? null : failure('server_scope_mismatch'); },
@@ -357,7 +360,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!binding) return {};
         const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
         if (operation === undefined) return {};
-        let scope = binding.deploymentCandidatePublication;
+        let scope = readHostAdmittedReviewedChildV1(context)?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
+            ? createDeploymentRolloutRecoveryPublicationV1(binding, environmentId) : binding.deploymentCandidatePublication;
         if (isTemplateDeploymentRoot(context)) {
             const current = environment ?? (await readEnvironmentMetadata({ environmentId, context })).environment;
             // The finite template invocation retains the Source fact its admission read.
@@ -532,7 +536,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             && job.machineId === host.machineId && job.machineId === authorization.binding.machineId
             && job.installationId === identity.installationId && job.installationId === authorization.binding.installationId) {
             if (!await isReviewedDeploymentChild({ authorization, envelope: originalActionEnvelope, actionId: job.actionId,
-                machineId: job.machineId, params: job, signal: context.signal })) {
+                machineId: job.machineId, params: job, signal: context.signal,
+                reviewedChild: readHostAdmittedReviewedChildHttpProofV1(context) })) {
                 context.signal?.throwIfAborted();
                 return refuseDeploymentAuthorization('child_root_derivation_refused');
             }
@@ -890,8 +895,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const path = `/v1/deployments/environments/${encodeURIComponent(request.environmentId)}/deployments/${encodeURIComponent(request.deploymentId)}/transitions`;
                 if (prepared) await atHome(() => prepared.assertCurrent());
                 const rootOperation = binding && deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
+                const recovery = readHostAdmittedReviewedChildV1(request.context)?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
                 const effectActionId = restoring || binding?.actionId === 'deployments.receipts.observe' || binding?.actionId === 'deployments.cancel'
-                    ? binding.actionId : `deployments.${rootOperation ?? receipt.operation}`;
+                    ? binding.actionId : `deployments.${recovery ? receipt.operation : rootOperation ?? receipt.operation}`;
                 const admittedHeaders = await headers(request.context, effectActionId,
                     { method: 'POST', path, body: wire });
                 issued = true;
@@ -2762,8 +2768,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         async prepareDeploymentAction(originalRequest: DaemonDeploymentPreparationRequest): Promise<DaemonDeploymentPreparationResult> {
             try {
                 const originalInput = originalRequest.input;
-                const reviewedReentry = originalRequest.context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication?.reviewed;
-                if (!reviewedReentry) {
+                const recoveryChild = readHostAdmittedReviewedChildV1(originalRequest.context)?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+                const reviewedReentry = recoveryChild ? undefined
+                    : originalRequest.context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication?.reviewed;
+                if (!reviewedReentry && !recoveryChild) {
                     const recovery = await recoverInterruptedReceipt(originalRequest.actionId, originalInput, originalRequest.context);
                     if (recovery) return recovery;
                 }
@@ -2781,7 +2789,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     || parent?.actionId === 'deployments.environments.create'
                         && isTemplateDeploymentRoot(originalRequest.context)
                         && parent.input.requestKey === originalInput.requestKey;
-                const replayingDeployment = originalRequest.context.approvedActionReplay && !templateDeployment && !forkDeployment;
+                const replayingDeployment = originalRequest.context.approvedActionReplay && !templateDeployment && !forkDeployment && !recoveryChild;
                 const authorsCandidate = !('contentArtifactId' in originalInput);
                 if (reviewedReentry && authorsCandidate) return failure('approval_stale');
                 let preparationEnvironment: DeploymentEnvironmentDetailV1 | undefined;
@@ -2953,6 +2961,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         preparedCandidate !== undefined || Boolean(reviewedReentry), retainedSource);
                 }
                 const nativeCandidate = DeploymentOwnServerContentV1Schema.parse(candidate.content);
+                const reviewedRecovery = (basis: OwnServerDeploymentReview['inputBasis']) =>
+                    isDeploymentRolloutActionIdV1(request.actionId) && request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                    && basis.ownServer?.migration && basis.ownServer.migrationFailurePolicy === 'restoreBackupAndRollbackCode'
+                        ? { hostReviewedChildren: { children: [{ action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+                            role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 }] } }
+                        : {};
                 if (reviewedReentry && !nativeCandidate.ownServer) return failure('approval_stale');
                 if (request.actionId === 'deployments.deploy') {
                     assertReviewedDeploymentSource({ intent: request.input, content: nativeCandidate });
@@ -3083,7 +3097,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (typeof replay?.artifactId === 'string' && replay.artifactId.length > 0
                         && (replay.deploymentRolloutIdentity === undefined || replay.deploymentRolloutIdentity.actionId === request.actionId)
                         && matchesCarriedReview && matchesBasis) {
-                        return { input: effectInput, preview: carriedReview };
+                        return { input: effectInput, preview: carriedReview, ...reviewedRecovery(basis) };
                     }
                 }
                 const reviewed = await target.review({ ...request, input: effectInput, content, environment,
@@ -3094,7 +3108,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             rollbackData: 'restoreBackupId' in request.input && request.input.restoreBackupId ? 'restoreBackup' : 'keep' })
                         : reviewed.reviewedEffect;
                 if (nativeCandidate.ownServer) {
-                    return { input: effectInput, preview };
+                    return { input: effectInput, preview, ...reviewedRecovery(reviewed.inputBasis) };
                 }
                 const reviewedContent = stripDurableDeploymentReceiptTextExcerpts({ ...content, ownServer: { approvedInputBasis: reviewed.inputBasis,
                     ...(sourceImageArchives === undefined ? {} : { imageArchives: sourceImageArchives }) } });
@@ -3110,7 +3124,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         authorizationHeaders: candidateArtifactAuthorization(request.context) }));
                     if (!updated.ok) return failure(updated.errorCode);
                     return { input: { ...effectInput, contentHeaderVersion: updated.revision.headerVersion,
-                        contentBodyVersion: updated.revision.bodyVersion }, preview };
+                        contentBodyVersion: updated.revision.bodyVersion }, preview, ...reviewedRecovery(reviewed.inputBasis) };
                 }
                 const owner = await readContentOwner();
                 const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner,
@@ -3121,7 +3135,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     authorizationHeaders: candidateArtifactAuthorization(request.context) } }));
                 return { input: { ...effectInput, contentArtifactId: created.artifactId,
                     contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion },
-                    preview };
+                    preview, ...reviewedRecovery(reviewed.inputBasis) };
             } catch (error) { return failure(originalRequest.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         },
     };

@@ -96,7 +96,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     readAdmittedDeploymentCandidatePublicationInTx,
     readReviewedDeploymentCandidateArtifactPurpose,
     isDeploymentCandidatePublicationEffect,
-    isSetupDeploymentPreparationReadEffect } from '@/app/deployments/deploymentPreparationAuthorization';
+    isSetupDeploymentPreparationReadEffect, readFailedDeploymentRolloutForRecoveryInTx } from '@/app/deployments/deploymentPreparationAuthorization';
 import { isScmRefineInputRpcPurposeV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectCheckoutRemovalActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -124,7 +124,8 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -2165,7 +2166,11 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const membershipDomainContinuation = isDeploymentMembershipActionIdV1(binding.actionId, binding.deploymentPreparationAdmission)
         && effectActionId === 'deployments.domains.add' && domainPurpose !== null;
     const setupPreparationRead = isSetupDeploymentPreparationReadEffect(binding, effectActionId);
-    const candidatePublication = isDeploymentCandidatePublicationEffect(binding, effectActionId);
+    const recoveryEnvironment = effectActionId === 'deployments.rollback'
+        ? readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild
+            ?? proof.deploymentChildExecution?.externalActionExecution.reviewedChild) : undefined;
+    const rolloutRecovery = recoveryEnvironment && createDeploymentRolloutRecoveryPublicationV1(binding, recoveryEnvironment);
+    const candidatePublication = isDeploymentCandidatePublicationEffect(binding, effectActionId, proof.reviewedChild);
     const templateDeployEffect = binding.actionId === 'deployments.templates.instantiate' && candidatePublication
         && (proof.reviewedChild === undefined
             || readDeploymentReviewedChildV1(binding, proof.reviewedChild, DEPLOYMENT_DEPLOY_ACTION_ID_V1) !== undefined);
@@ -2249,7 +2254,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
     const databaseReadAccessBindings = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && effectActionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
         && readDeploymentDatabaseReadAccessBindingChildV1(binding, proof.reviewedChild) !== undefined;
-    const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings
+    const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || Boolean(rolloutRecovery)
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
@@ -2258,13 +2263,13 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
+    const usesRootCredential = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || Boolean(rolloutRecovery) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.personalUsage || sibling.personalSavedSecret || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead;
     return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, managedExecWake, databaseReadAccessBindings,
         createPreparationEffect, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
-        reviewedSetupRead, candidatePublication, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
+        reviewedSetupRead, candidatePublication, rolloutRecovery, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof),
         domainPurpose };
 }
@@ -2658,6 +2663,7 @@ async function verifyCommon(
             || binding.actionId === 'deployments.receipts.observe' || binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1) && verifyBoundMachineKey() ? {
         deploymentId: nativeTransition.deploymentId, actionOperationId: nativeTransition.actionOperationId,
         environmentId: nativeTransition.environmentId, installationId: binding.installationId,
+        ...(childPurpose.rolloutRecovery ? { recoveryContentArtifactId: childPurpose.rolloutRecovery.contentArtifactId } : {}),
         ...((binding.actionId === 'deployments.receipts.observe' || binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1) && nativeTransition.kind === 'settle'
             ? { observedSettlementState: nativeTransition.state } : {}),
         // Unknown-outcome recovery records its private reason atomically. The
@@ -4330,14 +4336,17 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
 function readDeploymentNativeTransition(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, proof: ExternalActionExecutionRequestProof) {
     const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
+    const recoveryEnvironment = effectActionId === 'deployments.rollback'
+        ? readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild) : undefined;
     const effect = binding.actionId === 'deployments.receipts.observe' || binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
         || binding.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
-        ? binding.actionId : operation ? `deployments.${operation}` : null;
+        ? binding.actionId : recoveryEnvironment ? 'deployments.rollback' : operation ? `deployments.${operation}` : null;
     if (!effect || effectActionId !== effect
         || proof.method.toUpperCase() !== 'POST') return null;
     const transition = DeploymentTransitionInputV1Schema.safeParse(proof.body);
     if (!transition.success || transition.data.serverId !== binding.serverIdentityId
         || transition.data.machineId !== binding.machineId || transition.data.installationId !== binding.installationId) return null;
+    if (recoveryEnvironment && transition.data.environmentId !== recoveryEnvironment) return null;
     if (binding.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && (!binding.deploymentStopReceipt
         || transition.data.deploymentId !== binding.deploymentStopReceipt.deploymentId
         || transition.data.environmentId !== binding.environmentId
@@ -4381,16 +4390,19 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
     if (isDeploymentDomainChildActionIdV1(verified.binding.actionId)) {
         return verified.effectActionId === verified.binding.actionId && isReadOnlyArtifactHttpPurpose(proof);
     }
-    const root = (verified.binding.actionId === 'deployments.templates.instantiate' || verified.binding.actionId === 'deployments.environments.create')
+    const recoveryEnvironment = verified.effectActionId === 'deployments.rollback'
+        ? readDeploymentRolloutRecoveryChildV1(verified.binding, proof.reviewedChild) : undefined;
+    const root = recoveryEnvironment ? 'deployments.rollback'
+        : (verified.binding.actionId === 'deployments.templates.instantiate' || verified.binding.actionId === 'deployments.environments.create')
         && deploymentOperationForRootActionV1(verified.binding.actionId, verified.binding.deploymentPreparationAdmission) === 'deploy'
         ? 'deployments.deploy' : verified.binding.actionId;
     const schema = deploymentNativeAdmissionInputSchema(root);
     if (!schema || !isDeploymentActionIdV1(root) || verified.effectActionId !== root) return false;
-    if (isReadOnlyArtifactHttpPurpose(proof)) return true;
+    if (isReadOnlyArtifactHttpPurpose(proof)) return !recoveryEnvironment;
     const url = new URL(proof.path, 'http://home.invalid');
     if (url.hash !== '') return false;
     const method = proof.method.toUpperCase();
-    if (method === 'GET' && proof.body === undefined && proof.path === '/v1/features/authenticated') return root !== 'deployments.teardown';
+    if (method === 'GET' && proof.body === undefined && proof.path === '/v1/features/authenticated') return !recoveryEnvironment && root !== 'deployments.teardown';
     if (method !== 'POST' || url.search !== '') return false;
     if (url.pathname === '/v1/artifacts') {
         // Native publication is admitted against its exact shared-mint scope
@@ -4398,10 +4410,11 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
         return false;
     }
     if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
-        return root !== 'deployments.teardown' && isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof);
+        return !recoveryEnvironment && root !== 'deployments.teardown' && isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof);
     }
     const admission = schema.safeParse(proof.body);
     if (admission.success && admission.data.serverId === verified.binding.serverIdentityId) {
+        if (recoveryEnvironment && admission.data.environmentId !== recoveryEnvironment) return false;
         const transport = getActionSpec(root).serverTransport;
         if (!transport) return false;
         const bound = bindHomeDomainHttpRequestV1({ transport, inputSchema: schema, input: admission.data });
@@ -4417,17 +4430,20 @@ async function readDeploymentNativeReviewHttpPurpose(verified: Pick<VerifiedExte
     if (proof.deploymentChildExecution || proof.method.toUpperCase() !== 'POST'
         || !/^\/v1\/deployments\/environments\/[^/?#]+\/secret-launch-admission$/u.test(proof.path)) return null;
     const { binding, effectActionId } = verified;
+    const recoveryEnvironment = effectActionId === 'deployments.rollback'
+        ? readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild) : undefined;
     const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
     if (!operation) return null;
     const review = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
     if (!review.success || review.data.materialization.kind !== 'review') return null;
-    if (effectActionId !== binding.actionId || review.data.serverId !== binding.serverIdentityId
+    if (effectActionId !== binding.actionId && !recoveryEnvironment || review.data.serverId !== binding.serverIdentityId
         || review.data.machineId !== binding.machineId || review.data.installationId !== binding.installationId
         || proof.path !== `/v1/deployments/environments/${encodeURIComponent(review.data.environmentId)}/secret-launch-admission`
         || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, review.data)) return false;
     // Native roots carry their minted candidate. Create and Template can only
     // project it once their already-admitted Environment has been allocated.
-    const candidate = binding.deploymentCandidatePublication
+    const candidate = recoveryEnvironment ? (await readFailedDeploymentRolloutForRecoveryInTx(db, binding, proof.reviewedChild))?.scope
+        : binding.deploymentCandidatePublication
         ?? (operation === 'deploy' ? (await readAdmittedDeploymentCandidatePublicationInTx(db, binding))?.scope : undefined);
     return candidate !== undefined && review.data.environmentId === candidate.environmentId
         && review.data.materialization.contentArtifactId === candidate.contentArtifactId;
@@ -5451,7 +5467,8 @@ export async function verifyExternalActionDomainExecutionRequest(
     const nativePublication = verified.signedChildPurpose.candidatePublication
         && (proof.path === '/v1/artifacts'
             || /^\/v1\/artifacts\/[^/?#]+(?:\/access\/(?:grants|recipients|key-envelopes))?$/u.test(proof.path)
-                && (proof.method.toUpperCase() !== 'GET' || proof.path.includes('/access/')));
+                && (proof.method.toUpperCase() !== 'GET' || proof.path.includes('/access/')
+                    || verified.signedChildPurpose.rolloutRecovery !== undefined));
     // An admitted receipt retains the candidate ID as its stages advance.
     // Its child reads use the receipt's custody.
     const reviewedCandidateArtifact = verified.acceptedDeploymentReceipt || verified.deploymentChildAdmission?.acceptedReceipt ? undefined
@@ -5553,6 +5570,8 @@ export async function verifyExternalActionDomainExecutionRequest(
             && !await isDeploymentCandidatePublicationHttpPurposeInTx(db, verified.binding, verified.effectActionId, proof)) {
             return refuse('deployment_publication_purpose');
         }
+    } else if (verified.signedChildPurpose.rolloutRecovery && !verified.deploymentChildRouting) {
+        if (!isDeploymentNativeHttpPurpose(verified, proof)) return refuse('deployment_preparation');
     } else if (verified.deploymentChildRouting) {
         const machinePath = /^\/v1\/machines\/([^/?#]+)$/u.exec(proof.path);
         const routing = verified.deploymentChildRouting;
@@ -7028,7 +7047,7 @@ export async function verifyExternalActionMachineRpcExecution(
             if (envelope.success && envelope.data.v === 1 && job.kind !== 'domainDiscover'
                 && (binding.actionId !== 'deployments.environments.create' || job.actionId === 'deployments.deploy')
                 && !doesDeploymentChildInputMatchRootV1({ rootInput: envelope.data.v === 1 ? envelope.data.input : undefined, rootActionId: binding.actionId, child: job,
-                    rootRequestId: binding.requestId, rootReviewedChildPlan: binding.deploymentReviewedChildPlan,
+                    rootRequestId: binding.requestId, rootBinding: binding, rootReviewedChildPlan: binding.deploymentReviewedChildPlan,
                     rootPreparationAdmission: binding.deploymentPreparationAdmission, reviewedChild: execution.reviewedChild })) return refuseExternalActionExecutionRequest('deployment_child_root_input', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
         }
         const machine = await db.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent);
@@ -7044,7 +7063,7 @@ export async function verifyExternalActionMachineRpcExecution(
                 deploymentChildRouting: routing.data, publicKey: machine.installationPublicKey, signature: execution.machineSignature })) return refuseExternalActionExecutionRequest('deployment_child_signature', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
         let deploymentChildAdmission = await readDeploymentChildAdmissionInTx(db, binding, routing.data, {
             authenticationAuthority: principal.authority, authenticationEvidence: principal.authenticationEvidence },
-        request.admittedReadContinuation);
+        request.admittedReadContinuation, execution.reviewedChild);
         if (!deploymentChildAdmission || 'ok' in deploymentChildAdmission) {
             return refuseExternalActionExecutionRequest('deployment_child_admission', {
                 rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, onRefusal: request.onRefusal,

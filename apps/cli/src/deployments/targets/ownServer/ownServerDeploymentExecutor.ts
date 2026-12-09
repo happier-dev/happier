@@ -6,6 +6,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { hasDeploymentReceiptContentV1, type DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, isDeploymentSettledV1 } from '@happier-dev/deployments/contracts/v1';
@@ -24,7 +26,7 @@ import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets
 import { attachDeploymentServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
@@ -1560,17 +1562,25 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         } else {
                             // A running native phase is never replayed after a lost response.
                             if (existing) refuse('outcome_unknown');
-                            if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
+                            const reviewedChild = readHostAdmittedReviewedChildHttpProofV1(request.context)
+                                ?? readRequesterAccountActionContext(request.context.externalActionExecutionAuthorization)
+                                    ?.deploymentChildExecution?.externalActionExecution.reviewedChild;
                             let current: OwnServerDeploymentReceipt | undefined;
-                            // Home's canonical history is newest-first. Select the
-                            // Environment's current receipt before this recovery,
-                            // never search history for a matching/latest backup.
-                            for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
-                                targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
-                                skip: header => header.id === receipt.deployment.id,
-                                stopAfter: header => header.id !== receipt.deployment.id && hasDeploymentReceiptContentV1(header) })) {
-                                if (value.deployment.id === receipt.deployment.id) continue;
-                                current = value; break;
+                            if (reviewedChild?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1) {
+                                // Home bound the recovery's request key to the failed receipt at admission.
+                                const captureDeploymentId = receipt.deployment.requestKey.slice(reviewedChild.role.length + 1);
+                                current = await host.readReceipt({ environmentId: receipt.deployment.environmentId,
+                                    deploymentId: captureDeploymentId, context: request.context });
+                            } else {
+                                if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
+                                // An explicit rollback selects the Environment's latest attempt before this operation.
+                                for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
+                                    targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
+                                    skip: header => header.id === receipt.deployment.id,
+                                    stopAfter: header => header.id !== receipt.deployment.id && hasDeploymentReceiptContentV1(header) })) {
+                                    if (value.deployment.id === receipt.deployment.id) continue;
+                                    current = value; break;
+                                }
                             }
                             const backup = current?.content.ownServer?.preMigrationBackup;
                             if (!current || !backup) refuse('backup_required');

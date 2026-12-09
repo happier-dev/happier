@@ -11,6 +11,8 @@ import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_BINDINGS_ROLE_V1
   MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1 } from '../../local/services/actionIdsV1.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { DeploymentRollbackIntentInputV1Schema } from '../../deployments/deploymentDeployIntentV1.js';
+import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 
 /** Contributed teardown preview: a read-only provider child of the teardown root (runtime target). */
 export const DEPLOYMENT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'teardownPreview';
@@ -19,6 +21,15 @@ export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'projects.
 export const DEPLOYMENT_PREVIEW_SETUP_CHILD_ROLE_V1 = 'preview.setup';
 export const DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 = 'worker.builds.settings';
 export const DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 = 'backup.bindings';
+
+/** Storage and review may fill candidate versions after the issuer binds the rollback selection. */
+export function readDeploymentRolloutRecoveryInputDigestV1(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const { serverId, environmentId, deploymentId, restoreBackupId, requestKey } = input as Record<string, unknown>;
+  const intent = DeploymentRollbackIntentInputV1Schema.safeParse({ serverId, environmentId, deploymentId, restoreBackupId, requestKey });
+  return intent.success && intent.data.restoreBackupId && intent.data.requestKey
+    ? computeActionInputApprovalDigestV1(ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, intent.data) : undefined;
+}
 /** A role ending in ':' names a family; the child's role carries a non-empty operand after it. */
 const TEMPLATE_DOMAIN_CHILD_ROLE_FAMILY_V1 = 'template.domain:';
 const TARGET_RETENTION_CHILD_ROLE_FAMILY_V1 = 'target-retention:';
@@ -84,6 +95,8 @@ export function readDeploymentReviewedChildPlanV1(): readonly DeploymentReviewed
       action: ids.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, access: 'write' },
     { root: ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, when: previewCreate, role: 'preview.deploy',
       action: ids.DEPLOYMENT_DEPLOY_ACTION_ID_V1, access: 'write' },
+    ...[ids.DEPLOYMENT_DEPLOY_ACTION_ID_V1, ids.DEPLOYMENT_PROMOTE_ACTION_ID_V1].map(root => ({ root,
+      role: ids.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1, action: ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, access: 'write' as const })),
     { root: ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, when: previewCreate, role: `${TEMPLATE_DOMAIN_CHILD_ROLE_FAMILY_V1}preview`,
       action: ids.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, access: 'write' },
     { root: ids.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, when: catalogCreate, role: 'template.deploy',
@@ -158,6 +171,17 @@ export function readDeploymentReviewedChildV1(root: ReviewedChildRootV1 | undefi
     return { entry, ...(family ? { roleOperand: child.role.slice(entry.role.length) } : {}) };
   }
   return undefined;
+}
+
+/** Recovery consumes the admitted rollout's own Environment, never a referenced Environment. */
+export function readDeploymentRolloutRecoveryChildV1(
+  binding: ReviewedChildRootV1 & Readonly<{ environmentId?: string }>,
+  child: Pick<ReviewedActionChildHttpProofV1, 'actionId' | 'role' | 'environmentId'> | undefined,
+): string | undefined {
+  if (!binding.environmentId || child?.environmentId !== binding.environmentId
+    || child.role !== ids.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
+    || !readDeploymentReviewedChildV1(binding, child, ids.DEPLOYMENT_ROLLBACK_ACTION_ID_V1)) return undefined;
+  return binding.environmentId;
 }
 
 /** The reviewed Deploy may read inventory for its saved-reference Environment. */

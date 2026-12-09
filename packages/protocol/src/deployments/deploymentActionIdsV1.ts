@@ -56,6 +56,7 @@ export const DEPLOYMENT_PREPARE_ACTION_ID_V1 = 'deployments.prepare';
 export const DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1 = 'prepare-session';
 export const DEPLOYMENT_DEPLOY_ACTION_ID_V1 = 'deployments.deploy' as const;
 export const DEPLOYMENT_ROLLBACK_ACTION_ID_V1 = 'deployments.rollback';
+export const DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 = 'rollout.recovery';
 export function isDeploymentRolloutActionIdV1(value: string): value is
   typeof DEPLOYMENT_DEPLOY_ACTION_ID_V1 | typeof DEPLOYMENT_ROLLBACK_ACTION_ID_V1 | 'deployments.promote' {
   return value === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || value === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || isDeploymentPromoteActionIdV1(value);
@@ -234,6 +235,8 @@ export function deploymentChildEffectActionIdForRootV1(value: string, admission?
   if (value === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return value;
   if (value === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1) return value;
   if (isDeploymentDomainChildActionIdV1(value)) return value;
+  if ((value === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || isDeploymentPromoteActionIdV1(value))
+    && requestedEffectActionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) return requestedEffectActionId;
   if (isDeploymentMembershipActionIdV1(value, admission)
     && (requestedEffectActionId === DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1
       || requestedEffectActionId === DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1)) return requestedEffectActionId;

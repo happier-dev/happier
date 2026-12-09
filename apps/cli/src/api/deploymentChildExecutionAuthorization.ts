@@ -87,7 +87,8 @@ export async function assertDeploymentArchiveChildCurrentForHost(input: Readonly
         || !sameStrictJsonValue(execution.externalActionExecution.authorization.binding, authorization.binding)
         || !sameStrictJsonValue(execution.externalActionExecution.deploymentChildRouting, projectDeploymentChildRoutingV1(job))
         || !await isReviewedDeploymentChild({ authorization, envelope: execution.originalActionEnvelope,
-            actionId: job.actionId, machineId: job.machineId, params: job, signal: input.context.signal }))) return refuse();
+            actionId: job.actionId, machineId: job.machineId, params: job, signal: input.context.signal,
+            reviewedChild: execution.externalActionExecution.reviewedChild }))) return refuse();
     input.context.signal?.throwIfAborted();
     return { job, execution, placement: local ? 'local' : 'rpc' };
 }

@@ -24,7 +24,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -49,6 +49,7 @@ import { createOwnServerDeploymentTargetForHost, type OwnServerDeploymentTargetF
     type OwnServerDeploymentTargetHostInput, type OwnServerDeploymentRequest, type OwnServerDeploymentReceipt,
     type OwnServerDeploymentMemberRouteEnrollmentForHost } from './ownServerDeploymentTarget';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { database, sourceManifest } from './nativeRestore.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -78,6 +79,7 @@ it.each([
     { autoRestore: true, members: 2, baseline: true, editBindings: true, failure: 'machine_unavailable', restores: 2, state: 'failed' },
     { autoRestore: true, members: 1, baseline: true, retryAfterEnvironmentEdit: true, failure: 'machine_unavailable', restores: 1, state: 'failed' },
     { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'rollbackCodeOnly', failure: 'machine_unavailable', restores: 1, state: 'failed' },
+    { autoRestore: false, members: 1, baseline: true, migrationPolicy: 'restoreBackupAndRollbackCode', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, migrationPolicy: 'ask', failure: 'machine_unavailable', restores: 0, state: 'failed' },
     { autoRestore: true, members: 2, baseline: true, restoreBackupId: 'recorded-backup', failure: 'backup_required', restores: 0, state: 'failed' },
 ] as const)('honors automatic restore=$autoRestore for $members member(s) after $failure (baseline=$baseline, server=$serverCancellation, unknownAck=$childUnknownAck, placement=$advancePlacement, bindings=$editBindings, retry=$retryAfterEnvironmentEdit, migration=$migrationPolicy, expected=$expectedDown)', async scenario => {
@@ -99,10 +101,11 @@ it.each([
     const editBindings = 'editBindings' in scenario && scenario.editBindings;
     const retryAfterEnvironmentEdit = 'retryAfterEnvironmentEdit' in scenario && scenario.retryAfterEnvironmentEdit;
     const migrationPolicy = 'migrationPolicy' in scenario ? scenario.migrationPolicy : undefined;
+    const recoverData = migrationPolicy === 'restoreBackupAndRollbackCode';
     const environment = createDeploymentEnvironmentDetailV1();
     environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({ ...environment.content.ownServer,
         autoRestorePreviousRelease: autoRestore,
-        ...(migrationPolicy ? { migrationFailurePolicy: migrationPolicy, backupBeforeMigration: false,
+        ...(migrationPolicy ? { migrationFailurePolicy: migrationPolicy, backupBeforeMigration: recoverData,
             migration: { service: 'app', argv: ['migrate'] } } : {}) });
     const link = environment.targetLinks[0].targetLink;
     link.machines = ['machine-a', 'machine-b'].slice(0, members);
@@ -125,6 +128,18 @@ it.each([
             members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })) }) } };
     const uniform = structuredClone(receipt);
     uniform.deployment = { ...uniform.deployment, id: 'uniform', state: 'succeeded' };
+    const environmentId = environment.environment.id;
+    const snapshotId = sourceManifest.snapshot.snapshotId;
+    if (recoverData) receipt.content.ownServer!.preMigrationBackup = {
+        source: { ...sourceManifest, environmentId, snapshot: { ...sourceManifest.snapshot,
+            hostname: `happier-env-${environmentId}`, tags: ['happier', `env:${environmentId}`, 'kind:dump', 'src:database'] } },
+        sourceFormat: 'postgresCustom', target: { service: 'app', adapter: 'postgres-v1', database },
+        configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'directory' },
+            occurrenceId: 'local', config: {}, credentialBindings: [],
+            sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' }],
+            ownership: { environmentId, prefix: environmentId }, retention: { kind: 'keepEverything' } },
+        repository: { repository: '/fixture/recorded-repository' },
+    };
     if ('serverCancellation' in scenario && scenario.serverCancellation === 'initial') {
         receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: 6, cancelRequestedAtMs: 1794181907621 };
     }
@@ -237,7 +252,19 @@ it.each([
     };
     const requestReceipt = { ok: true as const, environmentId: environment.environment.id, revision: environment.environment.revision,
         deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'queued' as const };
-    const requestContext = { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } };
+    const recoveryRequests: unknown[] = [];
+    const context = { surface: 'cli' as const, runtimeAccountId: 'requester',
+        operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } };
+    const requestContext = recoverData ? { ...context, hostReviewedChild: createHostReviewedChildPortV1({
+        actionId: 'deployments.deploy', input: baseInput, context, reviewAdmitted: true,
+        plan: { children: [{ action: 'deployments.rollback', role: 'rollout.recovery', scopeInput: { environmentId } }] },
+        async execute(input, childContext, actionId) {
+            expect(receipt.deployment.state).toBe('failed');
+            expect(childContext.runtimeAccountId).toBe('requester');
+            recoveryRequests.push({ actionId, input });
+            return { ok: true, result: { deploymentId: 'recovery', state: 'succeeded' } };
+        },
+    }) } : context;
     const request: OwnServerDeploymentRequest = 'restoreBackupId' in scenario
         ? { actionId: 'deployments.rollback', input: { ...baseInput, deploymentId: uniform.deployment.id, restoreBackupId: scenario.restoreBackupId },
             receipt: requestReceipt, context: requestContext }
@@ -311,6 +338,9 @@ it.each([
         }
     }
     expect(phases.filter(phase => phase === 'restore')).toHaveLength(restores);
+    expect(recoveryRequests).toEqual(recoverData ? [{ actionId: 'deployments.rollback', input: expect.objectContaining({
+        serverId: request.input.serverId, environmentId, deploymentId: uniform.deployment.id, restoreBackupId: snapshotId,
+    }) }] : []);
     expect(phases.filter(phase => phase === 'cleanup')).toHaveLength(baseline ? 0 : 1);
     expect(link.activeDeploymentId).toBe(baseline ? 'uniform' : undefined);
     expect(receipt.deployment.state).toBe(state);

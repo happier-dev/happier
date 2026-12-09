@@ -9,7 +9,10 @@ import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deploy
 import { matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { isDeploymentDomainDnsNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isDeploymentDomainDnsNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
+    type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -29,7 +32,7 @@ import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx, hasCurrentTemporaryDeploymentDomainInTx, readDeploymentDomainCollectorPlacementInTx,
     type DeploymentDomainJobAdmission } from './deploymentDomainService';
 import { readTemplateDeploymentEnvironmentIdInTx, readAdmittedCreateDeploymentEnvironmentCustodyInTx,
-    readDeploymentPreparationEnvironmentIdInTx } from './deploymentPreparationAuthorization';
+    readDeploymentPreparationEnvironmentIdInTx, readFailedDeploymentRolloutForRecoveryInTx } from './deploymentPreparationAuthorization';
 import { readDeploymentMembershipAdmissionInTx } from './deploymentMembershipService';
 import { readDeploymentTargetAuthorizationInTx, readAdmittedDeploymentReadScopeInTx } from './deploymentReadAuthorization';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -56,13 +59,25 @@ export { isDeploymentPreparationMachineReadHttpPurposeInTx } from './deploymentP
 /** Consumers retain this request's admission instead of repeating the job lookup. */
 export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     routing: DeploymentChildRoutingV1, authentication: DeploymentAuthentication = {},
-    admittedReadContinuation?: true,
+    admittedReadContinuation?: true, reviewedChild?: ReviewedActionChildHttpProofV1,
 ): Promise<DeploymentChildAdmission | ActionExecuteFailure | null> {
     if (deploymentChildEffectActionIdForRootV1(binding.actionId, binding.deploymentPreparationAdmission, routing.actionId) !== routing.actionId
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
         || routing.input.serverId !== binding.serverIdentityId
         || binding.environmentId !== undefined && binding.environmentId !== (routing.kind === 'domain' && routing.observeTopology
             ? routing.observeTopology.environmentId : routing.input.environmentId)) return null;
+    const recovery = routing.actionId === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+        && binding.actionId !== routing.actionId;
+    const recoveryEnvironment = recovery ? readDeploymentRolloutRecoveryChildV1(binding, reviewedChild) : undefined;
+    const recoveryScope = recoveryEnvironment && createDeploymentRolloutRecoveryPublicationV1(binding, recoveryEnvironment);
+    if (recovery && (!recoveryScope || !('contentArtifactId' in routing.input)
+        || routing.input.contentArtifactId !== recoveryScope.contentArtifactId)) return null;
+    if (recovery && routing.kind === 'review') {
+        const origin = await readFailedDeploymentRolloutForRecoveryInTx(tx, binding, reviewedChild);
+        if (!origin || origin.rollout.targetLinkId !== routing.input.targetLinkId
+            || origin.rollout.predecessorDeploymentId !== routing.input.deploymentId
+            || routing.input.requestKey !== `${deploymentActionIds.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${origin.rollout.id}`) return null;
+    }
     if (routing.kind === 'domain' && routing.observeTopology) {
         if (routing.actionId !== deploymentActionIds.DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1 || !routing.capture.desired
             || routing.input.environmentId !== routing.observeTopology.environmentId) return null;
@@ -172,7 +187,8 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
         return await hasCurrentTemporaryDeploymentDomainInTx(tx, binding, routing) ? { binding, routing } : null;
     }
     const retainedReview = routing.kind === 'review' && admittedReadContinuation === true;
-    const current = await isCurrentDeploymentChildRoutingInTx(tx, binding, routing, authentication, retainedReview);
+    const current = await isCurrentDeploymentChildRoutingInTx(tx, binding, routing, authentication, retainedReview,
+        recoveryScope ? recoveryScope.contentArtifactId : undefined);
     if (current === null || current === false) return null;
     if (typeof current !== 'boolean') {
         return 'ok' in current ? current : { binding, routing, acceptedReceipt: current };
@@ -391,7 +407,7 @@ export async function readAcceptedLaunchCollectorInTx(tx: Tx, admitted: Deployme
 async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, routing: Exclude<DeploymentChildRoutingV1, { kind: 'dataRole' | 'snapshot' }>,
     authentication: DeploymentAuthentication,
-    retainedReview: boolean,
+    retainedReview: boolean, recoveryContentArtifactId?: string,
 ): Promise<boolean | ActionExecuteFailure | Awaited<ReturnType<typeof readAcceptedDeploymentReceiptInTx>>> {
     if (routing.kind === 'domainTemporary') {
         const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, routing.input.serverId,
@@ -462,7 +478,8 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
         ]);
         return placements.ok;
     }
-    if (routing.kind !== 'prepare' && routing.kind !== 'review') return readAcceptedDeploymentChildInTx(tx, binding, routing);
+    if (routing.kind !== 'prepare' && routing.kind !== 'review')
+        return readAcceptedDeploymentChildInTx(tx, binding, routing, recoveryContentArtifactId);
     if (preparationScope?.environment === 'template'
         && await readTemplateDeploymentEnvironmentIdInTx(tx, binding) !== routing.input.environmentId) return false;
     if (preparationScope?.environment === 'create' && routing.kind === 'review'
@@ -532,6 +549,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
 /** One relational lookup retains captured placements without reevaluating requester, Team or Source permission. */
 async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     routing: Exclude<DeploymentChildRoutingV1, { kind: 'prepare' | 'review' | 'domain' | 'domainTemporary' | 'domainDiscover' | 'domainReview' | 'domainDns' | 'dataRole' | 'snapshot' }>,
+    recoveryContentArtifactId?: string,
 ): ReturnType<typeof readAcceptedDeploymentReceiptInTx> {
     const member: Prisma.DeploymentTargetLinkWhereInput = { machines: { some: {
         machineId: routing.machineId, installationId: routing.installationId,
@@ -562,7 +580,7 @@ async function readAcceptedDeploymentChildInTx(tx: Tx, binding: ExternalActionEx
         : routing.kind === 'build' ? builder : { OR: [builder, { targetLink: member }] };
     return readAcceptedDeploymentReceiptInTx(tx, binding, { deploymentId: routing.deploymentId,
         environmentId: routing.input.environmentId, actionOperationId: routing.actionOperationId,
-        installationId: binding.installationId }, {
+        installationId: binding.installationId, ...(recoveryContentArtifactId ? { recoveryContentArtifactId } : {}) }, {
         targetLinkId: routing.input.targetLinkId, requestKey: routing.input.requestKey,
         cancelRequestedAt: null,
         contentArtifactId: routing.input.contentArtifactId,

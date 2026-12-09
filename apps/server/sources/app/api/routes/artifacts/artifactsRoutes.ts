@@ -76,11 +76,12 @@ const artifactMutationUnavailableResponse = z.union([
 /** Only the authentication decorator's verified binding can carry native publication custody. */
 function candidateMutationGuard(request: FastifyRequest, artifactId: string) {
     const binding = request.externalActionExecutionAuthorizationBinding;
+    const reviewedChild = request.externalActionReviewedChildAdmission;
     if (request.externalActionExecutionAuthorized !== true || !binding
-        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '')) return undefined;
+        || !isDeploymentCandidatePublicationEffect(binding, request.externalActionEffectActionId ?? '', reviewedChild)) return undefined;
     return createDeploymentCandidateArtifactMutationGuard({ binding, artifactId,
         effectActionId: request.externalActionEffectActionId ?? '',
-        proof: { method: request.method, path: request.url, body: request.body },
+        proof: { method: request.method, path: request.url, body: request.body, reviewedChild },
     });
 }
 

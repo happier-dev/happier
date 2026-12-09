@@ -364,3 +364,13 @@ export function createDeploymentCandidatePublicationV1(input: Readonly<{
     ...(input.actionId === 'deployments.promote' ? { environmentContentArtifactId: artifactId('environment') } : {}),
   });
 }
+
+/** A reviewed recovery has one fresh receipt candidate under the original request's custody. */
+export function createDeploymentRolloutRecoveryPublicationV1(binding: Readonly<{
+  accountId: string; serverIdentityId: string; requestId: string; requestEnvelopeDigest: string;
+  deploymentCandidatePublication?: Pick<z.infer<typeof DeploymentCandidatePublicationV1Schema>, 'source' | 'environmentId'>;
+}>, environmentId: string) {
+  const parent = binding.deploymentCandidatePublication;
+  if (!parent || parent.environmentId !== environmentId) return undefined;
+  return createDeploymentCandidatePublicationV1({ ...binding, actionId: 'deployments.rollback', environmentId, source: parent.source });
+}

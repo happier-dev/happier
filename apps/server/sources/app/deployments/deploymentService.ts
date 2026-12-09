@@ -47,6 +47,9 @@ import { projectDeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plug
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { readFailedDeploymentRolloutForRecoveryInTx } from './deploymentPreparationAuthorization';
+import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readDeploymentRolloutRecoveryInputDigestV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 
 type Receipt = NonNullable<Awaited<ReturnType<Tx['deployment']['findUnique']>>>;
 /** Detach and Environment removal retire the association while retaining native resource custody. */
@@ -287,7 +290,18 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const restoreBackupId = 'restoreBackupId' in input ? input.restoreBackupId ?? null : null;
     const promotedFromDeploymentId = 'sourceDeploymentId' in input ? input.sourceDeploymentId : null;
     const approvalProfileId = operation === 'deploy' && 'approvalProfileId' in input ? input.approvalProfileId ?? null : null;
-    const reviewed = executionBinding?.deploymentCandidatePublication?.reviewed;
+    const recoveryChild = reviewedChild?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+    if (recoveryChild) {
+        const capture = executionBinding && operation === 'rollback' && !hosted && prepared && restoreBackupId
+            ? await readFailedDeploymentRolloutForRecoveryInTx(tx, executionBinding, reviewedChild) : null;
+        if (!capture || capture.scope.environmentId !== input.environmentId || capture.scope.contentArtifactId !== prepared?.contentArtifactId
+            || capture.rollout.predecessorDeploymentId !== rollbackOfDeploymentId || capture.rollout.targetLinkId !== input.targetLinkId
+            || requestKey !== `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${capture.rollout.id}`
+            || reviewedChild.inputDigest !== readDeploymentRolloutRecoveryInputDigestV1(input)) {
+            return deploymentFailure('deployment_access_denied');
+        }
+    }
+    const reviewed = recoveryChild ? undefined : executionBinding?.deploymentCandidatePublication?.reviewed;
     if (reviewed && (!prepared || !isDeepStrictEqual(projectDeploymentReviewedCandidateV1(prepared), reviewed))) {
         return deploymentFailure('deployment_conflict');
     }
@@ -340,7 +354,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const buildMachineId = requiresBuilder ? loaded.row.buildMachineId : null;
     const accepted = executionBinding && !hosted ? await admitDeploymentAcceptedControllerInTx(tx, {
         binding: executionBinding, actorAccountId, serverId: input.serverId, operation,
-        environment: loaded.row,
+        environment: loaded.row, reviewedChild,
     }) : null;
     if (accepted && !accepted.ok) return accepted;
     if (accepted && requiresBuilder && !buildMachineId) return deploymentFailure('deployment_access_denied');

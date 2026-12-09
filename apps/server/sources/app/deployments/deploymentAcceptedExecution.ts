@@ -7,7 +7,7 @@ import type { Prisma } from '@prisma/client';
 import { deploymentFailure } from './deploymentAdmission';
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { readTemplateDeploymentEnvironmentIdInTx } from './deploymentPreparationAuthorization';
-import { readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { isDeploymentDomainAddActionIdV1, isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -25,6 +25,7 @@ export type DeploymentReceiptContinuation = Readonly<{
     interruptedSettlement?: true;
     /** An observer's submitted settlement: a receipt already settled to exactly this state replays it. */
     observedSettlementState?: string;
+    recoveryContentArtifactId?: string;
 }>;
 type AcceptedReceiptBinding = Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'machineId' | 'actionId' | 'requestId' | 'target'>
     & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'requestEnvelopeDigest' | 'installationId' | 'environmentId'
@@ -53,6 +54,7 @@ export function readDeploymentExecutionEffectFromRequest(request: FastifyRequest
             && actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && readDeploymentReviewedChildV1(binding, reviewed, actionId) !== undefined
         || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
             && readDeploymentDatabaseReadAccessBindingChildV1(binding, reviewed) !== undefined
+        || actionId === 'deployments.rollback' && readDeploymentRolloutRecoveryChildV1(binding, reviewed) !== undefined
         || reviewed !== undefined && isDeploymentDomainAddActionIdV1(reviewed.actionId) && actionId === reviewed.actionId
             && deploymentChildEffectActionIdForRootV1(binding.actionId, binding.deploymentPreparationAdmission, actionId) === actionId
         ? { binding, actionId, ...(reviewed?.actionId === actionId ? { reviewedChild: reviewed } : {}) } : null;
@@ -67,11 +69,14 @@ export function readDeploymentExecutionBindingFromRequest(request: FastifyReques
 export async function admitDeploymentAcceptedControllerInTx(tx: Tx, input: Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; actorAccountId: string; serverId: string;
     operation: 'deploy' | 'rollback' | 'promote' | 'teardown';
+    reviewedChild?: DeploymentReviewedChildAdmission;
     environment: Readonly<{ id: string; controllerMachineId: string | null }>;
 }>) {
     const { binding, environment } = input;
+    const operation = input.operation === 'rollback' && readDeploymentRolloutRecoveryChildV1(binding, input.reviewedChild) === environment.id
+        ? 'rollback' : deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
     if (binding.accountId !== input.actorAccountId || binding.serverIdentityId !== input.serverId
-        || deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission) !== input.operation || binding.target.kind !== 'machine'
+        || operation !== input.operation || binding.target.kind !== 'machine'
         || binding.target.machineId !== binding.machineId || binding.machineId !== environment.controllerMachineId
         || binding.environmentId !== undefined && binding.environmentId !== environment.id) {
         return deploymentFailure('deployment_access_denied');
@@ -131,7 +136,9 @@ export async function readAcceptedDeploymentReceiptInTx(tx: Tx, binding: Accepte
     if (!operation && !receiptControl || receiptControl && (!continuation
         || selectedReceipt !== continuation.deploymentId)) return null;
     const observedState = continuation?.observedSettlementState;
-    const originalRequest = operation ? { operation, acceptedRequestEnvelopeDigest: binding.requestEnvelopeDigest } : {};
+    const originalRequest = continuation?.recoveryContentArtifactId
+        ? { operation: 'rollback', acceptedRequestEnvelopeDigest: binding.requestEnvelopeDigest, contentArtifactId: continuation.recoveryContentArtifactId }
+        : operation ? { operation, acceptedRequestEnvelopeDigest: binding.requestEnvelopeDigest } : {};
     if (binding.workflowActionOrigin && binding.workflowActionOrigin.requestId !== binding.requestId) return null;
     const workflowRun = binding.workflowActionOrigin ? {
         id: binding.workflowActionOrigin.runId, accountId: binding.accountId,
@@ -154,7 +161,7 @@ export async function readAcceptedDeploymentReceiptInTx(tx: Tx, binding: Accepte
                 ...(observedState && observedState !== 'outcome_unknown' ? [observedState] : [])] } },
             { state: 'outcome_unknown', targetLink: { sourceKind: 'plugin' } },
         ] }
-            : continuation?.interruptedSettlement ? { OR: [
+            : continuation?.interruptedSettlement && !continuation.recoveryContentArtifactId ? { OR: [
             originalRequest,
             { state: { in: deploymentInProgressStates() } },
         ] } : originalRequest),

@@ -5,6 +5,7 @@ import { PluginContributionIdentityV1Schema } from '../../plugins/contributionId
 import { isDeploymentChildEffectActionIdV1, isDeploymentDomainAddActionIdV1, deploymentOperationForRootActionV1,
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
   DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1,
+  DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
   DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentBindingsPatchInputV1Schema } from '../../deployments/deploymentBindingPatchV1.js';
 import { projectDeploymentReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '../../deployments/deploymentReadAdmissionV1.js';
@@ -16,6 +17,7 @@ import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprova
 import { matchesApprovedOperationStepV1, type WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { readDeploymentRolloutRecoveryInputDigestV1 } from '../specs/deploymentPreparationScope.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
@@ -328,9 +330,10 @@ function createReviewedChildProof(actionId: string, role: string, input: JsonVal
     : actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && role === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1
       && isDeploymentTelemetryNativeAdmissionV1(parentAdmission) ? parentAdmission : undefined;
   return Object.freeze({ actionId, role,
-    inputDigest: computeActionInputApprovalDigestV1(actionId as ActionId, input),
-    ...(actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && role === DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1
-      && environmentId ? { environmentId } : {}),
+    inputDigest: (role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 ? readDeploymentRolloutRecoveryInputDigestV1(input) : undefined)
+      ?? computeActionInputApprovalDigestV1(actionId as ActionId, input),
+    ...(environmentId && (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && role === DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1
+      || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1) ? { environmentId } : {}),
     ...(isDeploymentDomainNativeAdmissionV1(native) || isDeploymentBackupConfigureNativeAdmissionV1(native) || isDeploymentTelemetryNativeAdmissionV1(native)
       ? { deploymentNativeAdmission: native } : {}) });
 }
@@ -353,6 +356,7 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
     && (reviewedChild.role === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1
       || reviewedChild.role === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1);
   const dataTeardownPreview = reviewedChild.role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
+  const rolloutRecovery = reviewedChild.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
   const childAuthorization: ExternalActionExecutionAuthorizationV1 = { ...authorization };
   Object.defineProperties(proof, {
     originalAuthorization: { value: originalAuthorization },
@@ -371,7 +375,7 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
           && /^\/v1\/(?:deployments\/environments\/[^/?#]+(?:\?[^#]*)?|artifacts\/[^/?#]+)$/u.test(request.path))
           return http.createRequestHeaders({ ...parentRequest, effectActionId: reviewedChild.actionId, reviewedChild });
         // Codec and content reads consume the same selected read operand as metadata.
-        if (reviewedChild.environmentId !== undefined)
+        if (reviewedChild.environmentId !== undefined && !rolloutRecovery)
           return http.createRequestHeaders({ ...parentRequest, effectActionId: reviewedChild.actionId, reviewedChild });
         // A writer's Artifact/currentness GET prepares its effect under the
         // admitted root; the exact child mutation retains its review proof.
@@ -380,7 +384,7 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
         // spending its deploy intent) keeps its effect: Home binds the root's
         // candidate publication to that operation and its reviewed role, never to the root.
         // The telemetry bindings child reads the private runtime Link it is changing.
-        if (!proof.envelope && !spendsRootOperation && !readsUnderBindingsChild && request.effectActionId === proof.qualifiedActionId
+        if (!proof.envelope && !spendsRootOperation && !rolloutRecovery && !readsUnderBindingsChild && request.effectActionId === proof.qualifiedActionId
           && request.method.toUpperCase() === 'GET'
           && (await import('../actionSpecs.js')).getActionSpec(proof.qualifiedActionId as ActionId).sideEffectClass === 'write')
           return http.createRequestHeaders({ ...parentRequest, effectActionId: rootActionId });
@@ -523,6 +527,10 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
   if (!envelope && (!childInput || typeof childInput !== 'object' || Array.isArray(childInput))) return reviewedChildScopeDenied('child_mismatch');
   const qualifiedActionId = envelope ? formatQualifiedPluginActionId(envelope.action) : action as ActionId;
   const proofInput = envelope ? envelope.input ?? null : childInput;
+  if (child.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
+    && (qualifiedActionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || !params.environmentId
+      || readRecord(proofInput).environmentId !== params.environmentId
+      || typeof readRecord(proofInput).restoreBackupId !== 'string')) return reviewedChildScopeDenied('child_mismatch');
   const callerProof = readProof(context, parent.actionId, parentInput);
   const parentProof = callerProof?.operation?.[deploymentRoleChild] === true
     && (!binding || binding.actionId === callerProof.rootActionId) ? callerProof : undefined;

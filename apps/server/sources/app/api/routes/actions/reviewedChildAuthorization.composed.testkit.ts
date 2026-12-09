@@ -67,8 +67,8 @@ export async function prepareReviewedChildAuthorization(params: Readonly<{
 }
 
 /** Public Home issuance and the production private child/header/packet issuers; no synthetic binding or proof. */
-export async function createReviewedChildAuthorizationFixture(options?: Parameters<typeof createSignedDiscussionHttpFixture>[4]) {
-    const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, undefined, { ...options, actionAutomationIndex: true });
+export async function createReviewedChildAuthorizationFixture(options?: Parameters<typeof createSignedDiscussionHttpFixture>[4], machineCustodianAccountId?: string) {
+    const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, machineCustodianAccountId, { ...options, actionAutomationIndex: true });
     const actionAutomations = createActionAutomationHttpPortV1({
         accountId: fixture.account.id,
         request: async (url, { method, body }) => {

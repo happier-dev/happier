@@ -29,6 +29,9 @@ import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequ
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { assertMachineConnectorSecretInvocationCurrent, type InstalledSecretContext } from './secretInvocationCurrentness';
+import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 export { assertDeploymentSecretInvocationCurrent, assertMachineConnectorSecretInvocationCurrent } from './secretInvocationCurrentness';
 
 const refuse = (code: string, cause?: ActionExecuteFailure): never => {
@@ -142,8 +145,12 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
         }
         const requester = context.externalActionExecutionAuthorization;
         const projection = requester?.requesterHttpProjection;
-        const requesterEffect = 'materialization' in body && body.materialization.kind === 'review'
-            ? requester?.binding.actionId
+        const child = readHostAdmittedReviewedChildHttpProofV1(context)
+            ?? readRequesterAccountActionContext(requester)?.deploymentChildExecution?.externalActionExecution.reviewedChild;
+        const recoveryEffect = requester && child && readDeploymentRolloutRecoveryChildV1(requester.binding, child)
+            ? child.actionId : undefined;
+        const requesterEffect = 'materialization' in body && (body.materialization.kind === 'review' || body.materialization.kind === 'deployment')
+            ? recoveryEffect ?? (body.materialization.kind === 'review' ? requester?.binding.actionId : projection ? effectActionId : undefined)
             : projection ? effectActionId : undefined;
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
             installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,

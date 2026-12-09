@@ -15,6 +15,7 @@ import { MIGRATION_STEP } from './migration';
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
+import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 export const OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID = 'own-server-candidate-cleanup';
 export function recordOwnServerCandidateCleanup(row: DeploymentMachineResultV1, state: 'succeeded' | 'failed' | 'outcome_unknown'): DeploymentMachineResultV1 {
@@ -362,7 +363,26 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     ...(nativeCleanup.failureCause ? { failureCause: nativeCleanup.failureCause } : {}),
                 } : undefined;
                 const migrationRan = receipt.content.steps.some(step => step.id === MIGRATION_STEP && step.state !== 'skipped');
-                const migrationPolicy = initial.environment.content.ownServer?.migrationFailurePolicy;
+                const migrationSettled = receipt.content.steps.some(step => step.id === MIGRATION_STEP
+                    && (step.state === 'succeeded' || step.state === 'failed'));
+                const migrationPolicy = receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
+                const restoreBackupId = receipt.content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId;
+                if (request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && migrationSettled
+                    && migrationPolicy === 'restoreBackupAndRollbackCode' && restoreBackupId) {
+                    const recovery = await readRecovery();
+                    const settled = await write('failed');
+                    if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
+                    if (!context.hostReviewedChild) {
+                        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+                    }
+                    const restored = await context.hostReviewedChild.invoke({
+                        action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+                        input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
+                            deploymentId: recovery.selected.deployment.id, restoreBackupId,
+                            requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
+                    });
+                    return restored.ok ? settled : restored;
+                }
                 // Post-migration policy is independent of the no-migration
                 // auto-restore setting. Ask/restore+code never become code-only.
                 if (!backupRecovery && (migrationRan ? migrationPolicy === 'rollbackCodeOnly' : receipt.content.onFailure === 'rollbackAll')) {

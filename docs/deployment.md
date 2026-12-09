@@ -1735,8 +1735,11 @@ Other completed exits record a failed pending check and stop before either
 backup or migration. An `outcome_unknown` result refuses the deployment and is
 never replayed or treated as pending work. With no check, migration runs under
 the same backup and failure policy. New configurations default to backup before
-migration and Ask after a failure. Backup recovery uses the existing public
-restore flow and requires a verified restore before code rollback. An unavailable
+migration and Ask after a failure. With `restoreBackupAndRollbackCode`, the failed
+rollout issues the existing rollback Action as a reviewed child, bound to the
+Environment, its recorded snapshot and the retained deployment. The rollback
+verifies the restored database before checking the retained application during
+activation. An unavailable
 backup destination or tool returns a typed refusal; it does not silently switch
 to code-only recovery. Forward startFirst now consumes P30's healthy physical candidate,
 the complete Domain leg reader and the existing Caddy switch adapter; only an

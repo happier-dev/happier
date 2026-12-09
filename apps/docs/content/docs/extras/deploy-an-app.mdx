@@ -305,6 +305,11 @@ active while the new member is installed.
 
 ### Return to an earlier version
 
+If the reviewed rollout uses **Restore Backup & Roll Back Code**, a failure
+after migration starts recovery with the backup and retained deployment recorded
+for that rollout. Happier verifies the restored database before starting the
+retained application and checking its health.
+
 In unreleased 0.3, choose **Roll back** on a retained deployment. Check the
 version you’re returning to, the version it replaces, and where it will run
 before confirming. A code rollback keeps current data. If you select a

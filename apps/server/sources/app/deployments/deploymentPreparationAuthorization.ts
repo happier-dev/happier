@@ -21,7 +21,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceScopesInTx, canManageProjectSourceOwnerInTx, canManageProjectSourceOwnersInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, readDeploymentReferenceServiceListEnvironmentIdV1,
-    readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+    readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, readCreatedDeploymentEnvironmentIdInTx,
     readCreatedDeploymentEnvironmentIdsInTx,
     type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
@@ -82,7 +82,7 @@ import { redactManagedMachineCredentialReferences, type ManagedMachineV1 } from 
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { z as Zod } from '@happier-dev/protocol/zodRuntimePolicy';
-import { createDeploymentPreparationContentArtifactIdV1, type DeploymentPreparationContentSlotV1,
+import { createDeploymentPreparationContentArtifactIdV1, createDeploymentRolloutRecoveryPublicationV1, type DeploymentPreparationContentSlotV1,
     type DeploymentReviewedCandidateV1Schema } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 
 function readBodyRecord(value: unknown): Record<string, unknown> | null {
@@ -695,8 +695,26 @@ function isNativeDeploymentPreparationRead(method: string, path: string): boolea
 }
 
 /** Candidate mutation is native preparation, including the explicitly requested template deploy. */
-export function isDeploymentCandidatePublicationEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
-    return readDeclaredPreparationScope(binding)?.candidateEffects.includes(effectActionId) === true;
+export function isDeploymentCandidatePublicationEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    child?: ReviewedActionChildHttpProofV1): boolean {
+    return readDeclaredPreparationScope(binding)?.candidateEffects.includes(effectActionId) === true
+        || effectActionId === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && readDeploymentRolloutRecoveryChildV1(binding, child) !== undefined;
+}
+
+export async function readFailedDeploymentRolloutForRecoveryInTx(tx: Tx,
+    binding: ExternalActionExecutionAuthorizationBindingV1, child: ReviewedActionChildHttpProofV1 | undefined,
+) {
+    const environmentId = readDeploymentRolloutRecoveryChildV1(binding, child);
+    const scope = environmentId && createDeploymentRolloutRecoveryPublicationV1(binding, environmentId);
+    const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
+    if (!scope || operation !== 'deploy' && operation !== 'promote') return null;
+    const rollout = await tx.deployment.findFirst({ where: { environmentId, state: 'failed',
+        operation,
+        acceptedRequestEnvelopeDigest: binding.requestEnvelopeDigest, requestedByAccountId: binding.accountId,
+        acceptedControllerMachineId: binding.machineId, acceptedControllerInstallationId: binding.installationId,
+        targetLink: { sourceKind: 'host', targetKind: 'ownServer' }, predecessorDeploymentId: { not: null },
+    }, select: { id: true, predecessorDeploymentId: true, targetLinkId: true } });
+    return rollout ? { rollout, scope } : null;
 }
 
 /** A new request may read the old candidate only after Home binds its original publication and current pins. */
@@ -758,10 +776,11 @@ export function readReviewedDeploymentCandidateArtifactPurpose(binding: External
 export function isDeploymentCandidateMutationGuardRoute(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string,
-    proof: Readonly<{ method: string; path: string; body?: unknown }>,
+    proof: Readonly<{ method: string; path: string; body?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
 ): 'admit_in_route_guard' | 'check_db' | 'refuse' {
-    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId)) return 'refuse';
-    const minted = binding.deploymentCandidatePublication;
+    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId, proof.reviewedChild)) return 'refuse';
+    const recovery = readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild);
+    const minted = recovery ? createDeploymentRolloutRecoveryPublicationV1(binding, recovery) : binding.deploymentCandidatePublication;
     if (!minted || minted.reviewed) return 'check_db';
     const method = proof.method.toUpperCase();
     const matchesMinted = (id: string) => id === minted.contentArtifactId
@@ -790,7 +809,7 @@ export function isDeploymentCandidateMutationGuardRoute(
 /** Native preparation spends only canonical candidate identities for this signed root. */
 export async function isDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
-    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
+    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
 ): Promise<boolean> {
     return await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof) !== null;
 }
@@ -859,17 +878,21 @@ export async function readAdmittedDeploymentCandidatePublicationInTx(tx: Tx,
 
 async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
-    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
+    proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
     options?: Readonly<{ includeSourceReaders?: boolean }>,
 ) {
-    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId)) return null;
-    const minted = binding.deploymentCandidatePublication;
+    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId, proof.reviewedChild)) return null;
+    const isRecovery = readDeploymentRolloutRecoveryChildV1(binding, proof.reviewedChild) !== undefined;
+    const recovery = isRecovery ? await readFailedDeploymentRolloutForRecoveryInTx(tx, binding, proof.reviewedChild) : null;
+    if (isRecovery && !recovery) return null;
+    const minted = recovery?.scope ?? binding.deploymentCandidatePublication;
     if (minted?.reviewed) {
         return readReviewedDeploymentCandidateArtifactPurpose(binding, effectActionId, proof) ? { publicationGrants: [] } : null;
     }
     const projected = await readAdmittedDeploymentCandidatePublicationInTx(tx, binding);
     if (!projected) return null;
-    const { scope, row, custody } = projected;
+    const { row, custody } = projected;
+    const scope = recovery?.scope ?? projected.scope;
     const preparation = binding.deploymentPreparationAdmission;
     const candidateReceiptTargetLinkId = (
         preparation?.operation === 'template'
@@ -960,7 +983,7 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
 /** Preparation and receipt admission take the same Environment lock before the Artifact parent. */
 export function createDeploymentCandidateArtifactMutationGuard(input: Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; effectActionId: string; artifactId: string;
-    proof: Readonly<{ method: string; path: string; body?: unknown }>;
+    proof: Readonly<{ method: string; path: string; body?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>;
 }>): ArtifactMutationTransactionGuard {
     return {
         async admitInTx(tx, actual) {
@@ -2360,6 +2383,7 @@ export async function readDeploymentReferenceHttpPurpose(tx: Tx,
     signerAccountId: string, referenceReceiverMachineId?: string,
 ): Promise<boolean | null> {
     const child = proof.reviewedChild;
+    if (readDeploymentRolloutRecoveryChildV1(binding, child) !== undefined) return null;
     if (child?.role !== deploymentActionIds.DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1 && child?.environmentId === undefined) return null;
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
     if (readDeploymentReferenceServiceListEnvironmentIdV1(binding, effectActionId, child)) {

@@ -1,7 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
-import { readDeploymentReviewedChildV1 } from '../actions/specs/deploymentPreparationScope.js';
+import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1,
+    readDeploymentRolloutRecoveryInputDigestV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -16,7 +17,8 @@ import { DeploymentPreviewDomainFactV1Schema } from './deploymentPreviewTemplate
 import { deploymentChildEffectActionIdForRootV1, isDeploymentDomainRemoveActionIdV1, isDeploymentDomainAddActionIdV1,
     isDeploymentMembershipActionIdV1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
-    DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+    DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
+    DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentDomainAddInputV1Schema, DeploymentDomainAddPreparedInputV1Schema, DeploymentDomainRemoveInputV1Schema, DeploymentDomainAttachedVerifyInputV1Schema, DeploymentDomainPreviewInputV1Schema,
     DeploymentDomainPlacementV1Schema, DeploymentDomainProviderPlacementV1Schema, DeploymentDomainTopologyV1Schema, DeploymentDomainTelemetryAppV1Schema } from './deploymentDomainV1.js';
 import { DeploymentDomainNativeTargetV1Schema, readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
@@ -186,6 +188,13 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
     rootReviewedChildPlan?: ExternalActionExecutionAuthorizationBindingV1['deploymentReviewedChildPlan'];
 }>): boolean {
     const child = input.child;
+    if (child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && input.rootActionId !== child.actionId) {
+        return input.rootBinding !== undefined && child.input.serverId === input.rootBinding.serverIdentityId
+            && readDeploymentRolloutRecoveryChildV1(input.rootBinding, input.reviewedChild) === child.input.environmentId
+            && child.input.restoreBackupId !== undefined
+            && input.reviewedChild !== undefined
+            && input.reviewedChild.inputDigest === readDeploymentRolloutRecoveryInputDigestV1(child.input);
+    }
     if (child.kind === 'domainReview') {
         if (input.rootActionId !== child.actionId) return false;
         const binding = input.rootBinding;
@@ -427,5 +436,11 @@ export function readDeploymentChildRpcV1(input: Readonly<{
     if (input.deploymentChildRoot !== true || input.effectActionId !== effect
         || input.method !== RPC_METHODS.DAEMON_DEPLOYMENT_CHILD) return null;
     const parsed = DeploymentChildRpcV1Schema.safeParse(input.params);
-    return parsed.success && parsed.data.actionId === input.effectActionId ? parsed.data : null;
+    if (!parsed.success || parsed.data.actionId !== input.effectActionId) return null;
+    const child = parsed.data;
+    if (child.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && input.rootActionId !== child.actionId
+        && (input.reviewedChild?.role !== DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
+            || input.reviewedChild.environmentId !== child.input.environmentId
+            || child.input.restoreBackupId === undefined)) return null;
+    return child;
 }

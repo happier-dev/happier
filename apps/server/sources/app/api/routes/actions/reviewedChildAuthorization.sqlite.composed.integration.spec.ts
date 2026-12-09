@@ -10,6 +10,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePl
     DeploymentTransitionInputV1Schema, DeploymentBindingsSetResultV1Schema,
     computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof } from '@happier-dev/protocol';
 import { createActionExecutor, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentPlatformContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetRoleInputProtocolSchemasV1,
@@ -112,8 +115,8 @@ describe('public roots through real reviewed-child packet producers', () => {
     registerWorkflowChildAuthorizationCharacterization();
     registerAccountChildAuthorizationComposedTests();
 
-    async function deploymentFixture(options?: Readonly<{ sockets?: true }>) {
-        const f = await createReviewedChildAuthorizationFixture();
+    async function deploymentFixture(options?: Readonly<{ sockets?: true; machineCustodianAccountId?: string }>) {
+        const f = await createReviewedChildAuthorizationFixture(undefined, options?.machineCustodianAccountId);
         const serverId = await getOrCreateServerIdentityId();
         const source = await inTx(tx => createProjectSourceInTx(tx, f.account.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Reviewed child', audience: [] }));
@@ -400,6 +403,95 @@ describe('public roots through real reviewed-child packet producers', () => {
                 { method: 'POST', path: bindExternalActionExecutionAuthorizationVerifyHttpPathV1('deployments.deploy'), status: 200 },
             ]));
         } finally { await foreign.close(); await f.close(); }
+    });
+
+    it('admits only the exact reviewed recovery of a failed Own Server rollout', async () => {
+        const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const f = await deploymentFixture({ machineCustodianAccountId: holder.id });
+        try {
+            const root = await f.root('deployments.deploy', f.deployInput);
+            const receiptData = { environmentId: f.environment.id, targetLinkId: f.link.id,
+                operation: 'deploy', requestedByAccountId: f.account.id };
+            const retained = await db.deployment.create({ data: { ...receiptData, state: 'succeeded',
+                requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                ...await f.artifact('deployment-receipt.v1') } });
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+            const failed = await db.deployment.create({ data: { ...receiptData, state: 'failed',
+                predecessorDeploymentId: retained.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                acceptedRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                acceptedControllerMachineId: f.machine.id, acceptedControllerInstallationId: f.machine.installationId!,
+                ...await f.artifact('deployment-receipt.v1') } });
+            const publication = createDeploymentRolloutRecoveryPublicationV1(root.binding, f.environment.id);
+            if (!publication) throw new Error('Public mint must bind the deployment candidate');
+            const action = 'deployments.rollback';
+            const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+            const input = { serverId: f.serverId, environmentId: f.environment.id, deploymentId: retained.id,
+                restoreBackupId: crypto.randomUUID(), requestKey: `${role}:${failed.id}` };
+            const prepared = { ...f.deployInput, ...input, ...await f.artifact('deployment-receipt.v1',
+                    createDeploymentReceiptDetailV1().content, { kind: 'deployment-receipt.v1' }, publication.contentArtifactId) };
+            const body = { ...prepared, actionOperationId: crypto.randomUUID() };
+            const path = `/v1/deployments/environments/${f.environment.id}/rollback`;
+            const submit = async (context: ActionExecutorContext, payload: typeof body, selectedPath = path) => {
+                const headers = await f.headers(context.externalActionExecutionAuthorization!, {
+                    effectActionId: action, method: 'POST', path: selectedPath, body: payload });
+                return f.resourceApp.inject({ method: 'POST', url: selectedPath, payload, headers });
+            };
+            expect((await submit(f.context(root), body)).statusCode).toBe(401);
+            const child = createHostReviewedChildPortV1({ actionId: 'deployments.deploy', input: f.deployInput,
+                context: f.context(root), reviewAdmitted: true, plan: { children: [{ action, role }] },
+                policies: [{ action, role, surface: 'cli' }],
+                execute: async (_input, context) => {
+                    for (const payload of [{ ...body, restoreBackupId: crypto.randomUUID() },
+                        { ...body, requestKey: `${role}:${retained.id}` },
+                        { ...body, deploymentId: failed.id }]) {
+                        const refused = await submit(context, payload);
+                        expect(refused.statusCode, refused.body).toBe(403);
+                        expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                    }
+                    const wrongEnvironment = crypto.randomUUID();
+                    expect((await submit(context, { ...body, environmentId: wrongEnvironment },
+                        `/v1/deployments/environments/${wrongEnvironment}/rollback`)).statusCode).toBe(401);
+                    const response = await submit(context, body);
+                    expect(response.statusCode, response.body).toBe(200);
+                    const receipt = await db.deployment.findUniqueOrThrow({ where: {
+                        environmentId_requestKey: { environmentId: f.environment.id, requestKey: input.requestKey },
+                    } });
+                    const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: action,
+                        input: prepared, machineId: f.machine.id, installationId: f.machine.installationId!,
+                        deploymentId: receipt.id, selectedDeploymentId: receipt.id, actionOperationId: body.actionOperationId,
+                        phase: 'activate' });
+                    const method = `${job.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+                    const envelope = { v: 1 as const, requestId: root.binding.requestId, target: root.binding.target,
+                        input: f.deployInput };
+                    const packet = (selected: typeof job) => {
+                        const requestId = crypto.randomUUID();
+                        const externalActionExecution = createExternalActionSourceMachineRpcExecution({ context,
+                            authorization: root, target: root.binding.target, sourceMachineId: f.machine.id,
+                            sourceInstallationId: job.installationId, effectActionId: action, method, requestId,
+                            params: selected, deploymentChildRouting: projectDeploymentChildRoutingV1(selected),
+                            privateKey: f.keyPair.secretKey });
+                        if (!externalActionExecution) throw new Error('Expected the reviewed recovery packet');
+                        return { method, requestId, params: selected, originalActionEnvelope: envelope, externalActionExecution };
+                    };
+                    const source = packet(job);
+                    expect(await verifyExternalActionMachineRpcExecution(source.externalActionExecution, source))
+                        .toMatchObject({ deploymentChildAdmission: { acceptedReceipt: { id: receipt.id } } });
+                    const other = packet({ ...job, deploymentId: retained.id, selectedDeploymentId: retained.id });
+                    expect(await verifyExternalActionMachineRpcExecution(other.externalActionExecution, other)).toBeNull();
+                    const readPath = `/v1/deployments/environments/${f.environment.id}?serverId=${f.serverId}`;
+                    const read = await f.resourceApp.inject({ method: 'GET', url: readPath,
+                        headers: createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: action,
+                            target: root.binding.target, installationId: job.installationId, method: 'GET', path: readPath,
+                            deploymentChildExecution: source, privateKey: f.keyPair.secretKey }) });
+                    expect(read.statusCode, read.body).toBe(200);
+                    return { ok: true, result: response.json() };
+                } });
+            expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
+            expect(await db.deployment.findMany({ where: { environmentId: f.environment.id, operation: 'rollback' },
+                select: { rollbackOfDeploymentId: true, restoreBackupId: true, requestedByAccountId: true } }))
+                .toEqual([{ rollbackOfDeploymentId: retained.id, restoreBackupId: input.restoreBackupId,
+                    requestedByAccountId: f.account.id }]);
+        } finally { await f.close(); }
     });
 
     it('forwards a real accepted member packet through RPC and Environment HTTP and constrains fresh observers', async () => {
