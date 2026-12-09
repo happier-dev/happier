@@ -8,6 +8,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
@@ -40,6 +41,8 @@ describe('Workspace foreground Session acquisition', () => {
     it.each(['plain', 'e2ee', 'http-failure'] as const)('prioritizes the routed Session before Account inventory and resumes background work (%s)', async mode => {
         let phase = 'network-boundary';
         onTestFinished(() => console.info(`route-acquisition ${mode} phase=${phase}`));
+        const browser = await installBrowserRuntimeForTests({ url: `https://route-priority-${mode}.example.test/session/opened` });
+        onTestFinished(() => browser.restore());
         const network = await installSessionOpsNetworkBoundary();
         const exactFailure = mode === 'http-failure';
         const { Encryption } = await import('./encryption/encryption');
@@ -69,20 +72,9 @@ describe('Workspace foreground Session acquisition', () => {
             });
         }
         route.serverId = home.id;
-        // Window identity and browser History are platform boundaries. The
-        // workspace's real restoration/admission and route owner run below them.
-        const events = new EventTarget();
-        const history = { state: null as unknown,
-            replaceState: (state: unknown) => { history.state = state; },
-            pushState: (state: unknown) => { history.state = state; }, go() {},
-        };
-        vi.stubGlobal('window', { history,
-            location: { pathname: '/session/opened', search: `?serverId=${home.id}`, hash: '' },
-            sessionStorage: { getItem: () => 'route-priority-window' },
-            addEventListener: events.addEventListener.bind(events),
-            removeEventListener: events.removeEventListener.bind(events),
-            dispatchEvent: events.dispatchEvent.bind(events),
-        });
+        // The canonical browser boundary supplies Location, History and Window
+        // storage while the real workspace restoration/admission runs below it.
+        browser.reconfigureUrl(`${home.serverUrl}/session/opened?serverId=${home.id}`);
         const profile = createDeferred<void>();
         const profileStarted = createDeferred<void>();
         const exact = createDeferred<void>();
@@ -114,7 +106,7 @@ describe('Workspace foreground Session acquisition', () => {
                 return Response.json({ ...profileDefaults, id: home.accountId });
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-            if (path === '/v2/cursor') return Response.json({ cursor: 0 });
+            if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
             if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
             if (path === '/v2/sessions' || path === '/v2/sessions/active') {
                 if (writer) expect(sync.encryption?.getSessionEncryption('opened')).toBeTruthy();
