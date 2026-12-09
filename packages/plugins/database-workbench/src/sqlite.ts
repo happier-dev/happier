@@ -35,7 +35,7 @@ export async function openSqliteConnection(filePath: string, options: { readOnly
     const worker = new Worker(workerUrl, {
         workerData: { kind: 'happier.database-workbench.sqlite', filePath, readOnly: options.readOnly } satisfies SqliteWorkerData,
     });
-    let closed = false; let exited = false; let failure: Error | undefined;
+    let closed = false; let exited = false; let failure: unknown;
     let activeCancellation: Int32Array | undefined;
     let sequence = Promise.resolve(); let closePromise: Promise<void> | undefined;
     worker.on('error', error => { failure = error; closed = true; });
@@ -44,7 +44,7 @@ export async function openSqliteConnection(filePath: string, options: { readOnly
         if (failure || exited) { reject(failure ?? new Error('SQLite worker closed')); return; }
         const cleanup = () => { worker.off('message', message); worker.off('error', error); worker.off('exit', ended); };
         const message = (response: SqliteWorkerResponse) => { cleanup(); resolve(response); };
-        const error = (cause: Error) => { cleanup(); reject(cause); };
+        const error = (cause: unknown) => { cleanup(); reject(cause); };
         const ended = () => { cleanup(); reject(new Error('SQLite worker closed')); };
         worker.once('message', message); worker.once('error', error); worker.once('exit', ended);
         try { if (request) worker.postMessage(request); } catch (cause) { cleanup(); reject(cause); }
