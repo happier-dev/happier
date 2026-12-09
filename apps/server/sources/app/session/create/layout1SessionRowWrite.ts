@@ -15,6 +15,8 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
+import { writeSessionRuntimeMachineTargetInTx } from "@/app/session/messages/sessionInputAdmission";
+import { ApiTokenOperationError } from "@/app/auth/auth";
 import type { SessionArchiveTransitionPublication } from "@/app/session/archive/publishSessionArchiveTransition";
 import type { Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
@@ -306,6 +308,20 @@ export async function insertLayout1SessionRowInTx(
             ...(prepared.primaryTeamId !== undefined ? { primaryTeamId: prepared.primaryTeamId } : {}),
         }),
     }).then(decodeSessionStoredContent);
+    if (prepared.restrictedSpawnBirth) {
+        // The native birth ingress admitted this exact installation under the signed spawn.
+        if (!authorization || 'binding' in authorization) throw new ApiTokenOperationError('invalid_token');
+        const runtimeMachineTarget = {
+            homeId: authorization.serverIdentityId,
+            accountId: session.accountId,
+            sessionId: session.id,
+            machineId: authorization.machineId,
+            installationId: authorization.installationId,
+        };
+        const placed = await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id }, runtimeMachineTarget);
+        if (!placed) throw new Error('Could not commit the Restricted Session birth placement');
+        session.runtimeMachineTarget = runtimeMachineTarget;
+    }
     // The Account-local birth fence already covers binding an owned installation.
     // Shared or unproven targets keep the independently admitted binding request.
     const signedOwnedMachineId = authorization && !('binding' in authorization)

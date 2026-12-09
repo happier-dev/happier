@@ -15,11 +15,11 @@ import {
     type SessionActivityBadgeInputs,
 } from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
-import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readSessionPlacementLifecycleReason, readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readSessionPlacementLifecycleReason, readStoredCommittedSessionInputMachineTarget, writeSessionRuntimeMachineTargetInTx } from "@/app/session/messages/sessionInputAdmission";
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/db";
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { sessionRecipientPublicationResult, type SessionRecipientPublicationResult } from "@/app/session/changeTracking/sessionRecipientPublicationResult";
@@ -830,22 +830,17 @@ export function createSessionPublisherPresence(options: Readonly<{
         const committedFence = new Date(Math.max((observedAt ?? now()).getTime(), session.lastActiveAt.getTime() + 1));
         const runtimeMachineTarget = await readCurrentSessionInputMachineTargetInTx(tx, binding);
         const publisherGeneration = session.publisherGeneration + 1n;
-        const updated = await tx.session.updateMany({
-            where: {
-                id: binding.sessionId,
-                archivedAt: null,
-                lastActiveAt: session.lastActiveAt,
-                publisherGeneration: session.publisherGeneration,
-            },
-            data: {
-                active: true,
-                lastActiveAt: committedFence,
-                publisherGeneration,
-                publisherGenerationLastActiveAt: committedFence,
-                runtimeMachineTarget: runtimeMachineTarget ?? getActivePrismaRuntime().DbNull,
-            },
+        const updated = await writeSessionRuntimeMachineTargetInTx(tx, {
+            id: binding.sessionId,
+            lastActiveAt: session.lastActiveAt,
+            publisherGeneration: session.publisherGeneration,
+        }, runtimeMachineTarget, {
+            active: true,
+            lastActiveAt: committedFence,
+            publisherGeneration,
+            publisherGenerationLastActiveAt: committedFence,
         });
-        if (updated.count !== 1) throw new RegistrationContentionError();
+        if (!updated) throw new RegistrationContentionError();
         afterTx(tx, () => {
             const observation = { kind: 'session' as const, accountId: binding.accountId,
                 id: binding.sessionId, activeAt: committedFence.getTime() };

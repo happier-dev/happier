@@ -4519,18 +4519,20 @@ that presents the installation bearer alongside the signed Action proof.
 For the first foreign native Session, the same signed spawn authorizes one
 originless layout-1 birth. The Session's creation tag is derived from the exact
 signed spawn. Home uses that tag and the requester Account to bind the
-Home-assigned Session ID to the invocation. A replay returns the same active
-Session. The trusted requester writes the placement and issues any selected
-grants. The enrolled installation can then read only that Session's placement
+Home-assigned Session ID to the invocation. The birth transaction commits that
+installation as the Session's runtime placement using the publisher's placement
+writer. A replay returns the same active Session. The trusted requester then
+writes the AccessKey and issues any selected grants. The enrolled installation
+can then read only that Session's placement
 key envelope or selected grants. The grant read also proves the exact request
 body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data
 nor grant writes. The daemon must present both authorities for all three calls.
 
 An enrolled Restricted installation can read an existing Session at
-`GET /v2/sessions/:sessionId` when the committed placement matches the same
-Home, Machine and installation. This read uses the installed bearer and the
-persisted placement. It returns Session runtime detail with
+`GET /v2/sessions/:sessionId` after publisher registration when the committed
+placement matches the same Home, Machine and installation. This read uses the
+installed bearer and the persisted placement. It returns Session runtime detail with
 `session.dataEncryptionKey` set to null and a top-level
 `accessKey.machineEnvelope` containing the Session key sealed to the installation,
 or null when no installation envelope exists. Another placement receives

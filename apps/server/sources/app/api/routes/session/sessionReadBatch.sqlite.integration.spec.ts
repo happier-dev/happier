@@ -331,7 +331,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 { id: otherSessionId, runtimeMachineTarget: { ...placement, sessionId: otherSessionId,
                     machineId: other.id, installationId: other.installationId } },
                 { id: keylessSessionId, runtimeMachineTarget: { ...placement, sessionId: keylessSessionId } },
-            ].map(row => ({ ...row, accountId: owner.id, tag: row.id, encryptionMode: 'e2ee',
+            ].map(row => ({ ...row, accountId: owner.id, tag: row.id, encryptionMode: 'e2ee', publisherGeneration: 1n,
                 metadataLayoutVersion: 1, metadata, ownerMetadata })) });
             await db.sessionDataKeyEnvelope.create({ data: { sessionId, recipientAccountId: owner.id, encryptedDataKey: Buffer.from(accountEnvelope) } });
             // A retained grant to the previous placement must not survive as read authority.

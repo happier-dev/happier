@@ -7,13 +7,14 @@ import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTok
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import type { Tx } from '@/storage/inTx';
+import type { Prisma } from '@prisma/client';
 import { projectSessionMachineAccessWithdrawal } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
-import { getDbProviderFromEnv } from '@/storage/db';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 
 let resolvedReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
@@ -81,6 +82,21 @@ type PlacementTuple = Readonly<{ accountId: string; sessionId: string; machineId
 type PlacementResolutionOptions = PlacementOptions | Readonly<{ discloseToSessionOwner: true }>;
 type PlacementResolution = SessionInputMachineTargetV1 | 'access_removed' | undefined;
 type SessionPlacementRow = Readonly<{ id: string; accountId: string; runtimeMachineTarget: unknown }>;
+
+/** Record an admitted placement with the row update that establishes it. */
+export async function writeSessionRuntimeMachineTargetInTx(
+    tx: Tx,
+    where: Readonly<{ id: string }> & Pick<Prisma.SessionWhereInput, 'lastActiveAt' | 'publisherGeneration'>,
+    target: SessionInputMachineTargetV1 | undefined,
+    publisher?: Pick<Prisma.SessionUpdateManyMutationInput,
+        'active' | 'lastActiveAt' | 'publisherGeneration' | 'publisherGenerationLastActiveAt'>,
+): Promise<boolean> {
+    const updated = await tx.session.updateMany({
+        where: { ...where, archivedAt: null },
+        data: { ...publisher, runtimeMachineTarget: target ?? getActivePrismaRuntime().DbNull },
+    });
+    return updated.count === 1;
+}
 
 /** Exact placement uses the requester tuple; new work also passes current C41 admission. */
 export async function readCurrentSessionInputMachineTargetInTx(tx: Tx, input: PlacementTuple,
@@ -214,7 +230,7 @@ export function readStoredCommittedSessionInputMachineTarget(session: Readonly<{
     return session.archivedAt !== null ? undefined : readRetainedCommittedSessionInputMachineTarget(session);
 }
 
-/** Only an actual publisher commit establishes cold placement; keys alone never select it. */
+/** Read the placement committed by native Restricted birth or publisher registration. Keys alone never select it. */
 export async function readCurrentCommittedSessionInputMachineTargetInTx(tx: Tx, sessionId: string,
     options?: Readonly<{ admittedWork: true }> | Readonly<{ admitted: AdmittedMachine }>): Promise<SessionInputMachineTargetV1 | undefined> {
     const session = await tx.session.findUnique({ where: { id: sessionId },

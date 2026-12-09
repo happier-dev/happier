@@ -283,9 +283,11 @@ export async function resolveRestrictedMachineSessionResumeAdmissionInTx(
 
     const session = await tx.session.findUnique({
         where: { id: sessionId },
-        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, publisherGeneration: true },
     });
-    const target = session && readStoredCommittedSessionInputMachineTarget(session);
+    // Bearer-only resume follows a registered publisher. The birth placement is for the signed launch path.
+    if (!session || session.publisherGeneration === 0n) return undefined;
+    const target = readStoredCommittedSessionInputMachineTarget(session);
     if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
         || target.installationId !== scope.installationId) return undefined;
 

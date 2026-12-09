@@ -3199,6 +3199,12 @@ describe("external Action execution authorization", () => {
             expect(born.statusCode, born.body).toBe(200);
             expect(born.json()).toMatchObject({ created: true });
             const sessionId: string = born.json().session.id;
+            expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } }))
+                .toEqual({ runtimeMachineTarget: { homeId, accountId: requester.id, sessionId, machineId, installationId } });
+            const bareDetail = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}`,
+                headers: { authorization: `Bearer ${installedBearer}`, ...currentAccountStoredContentCompatibilityHeaders } });
+            expect(bareDetail.statusCode).toBe(403);
+            expect(bareDetail.json()).toEqual({ error: 'credential_scope_denied' });
             const replay = await installed('POST', '/v1/sessions', birth);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toMatchObject({ created: false, session: { id: sessionId } });
