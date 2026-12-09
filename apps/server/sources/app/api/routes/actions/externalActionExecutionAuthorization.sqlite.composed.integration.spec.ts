@@ -1960,6 +1960,49 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('applies Machine reach to a v1 Session open without intent, as for Resume and v2 (SECREVIEW-3 F1)', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const terminal = await auth.createToken(fixture.account.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        const device = await auth.createToken(fixture.account.id, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user',
+        });
+        const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId, driveReach: { kind: 'own_machine' } as never } });
+        const other = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
+            installationPublicKey: fixture.machine.installationPublicKey, metadata: fixture.machine.metadata,
+            dataEncryptionKey: fixture.machine.dataEncryptionKey,
+        } });
+        const sessionOn = async (machineId: string) => {
+            const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: { token: device, encryption: null },
+                accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: createTestMetadata({ machineId }), agentState: null });
+            return await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+                metadata: fields.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
+        };
+        const foreignSession = await sessionOn(other.id);
+        const ownSession = await sessionOn(fixture.machine.id);
+        const machineBySession = new Map([[foreignSession.id, other.id], [ownSession.id, fixture.machine.id]]);
+        const { app } = await createApp(fixture.team.id, false, async ({ sessionId }) => machineBySession.get(sessionId) ?? null);
+        try {
+            const open = (token: string, machineId: string, sessionId: string) => app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.open'),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope: {
+                    v: 1, requestId: crypto.randomUUID(), target: { kind: 'session', sessionId }, input: { sessionId } } },
+            });
+            const refused = await open(terminal, other.id, foreignSession.id);
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } });
+            // The limited Machine's own Session and a person's unbound sign-in are not reach-limited.
+            const own = await open(terminal, fixture.machine.id, ownSession.id);
+            expect(own.json().code, own.body).not.toBe('machine_reach_denied');
+            const person = await open(device, other.id, foreignSession.id);
+            expect(person.json().code, person.body).not.toBe('machine_reach_denied');
+        } finally { await app.close(); }
+    });
+
     it('admits only Home Session defaults for a signed no-Project terminal spawn', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const installationXWingPublicKey = new Uint8Array(1216).fill(76);
