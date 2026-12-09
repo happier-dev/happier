@@ -29,7 +29,7 @@ import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor
 import { PopoverScrollSourceProvider } from '@/components/ui/popover';
 import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollViewWheelScrollTo';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
-import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 
 import {
@@ -111,7 +111,8 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   const paintColor = useHappierMaterialColorResolver();
   const isInsideModalBoundary = useIsInsideModalBoundary();
   // When the floating tab bar (and the docked Voice Island above it) overlays this screen, the page's bottom clears it. 0 when no bar is present.
-  const bottomChromeHeight = useSessionCockpitPageBottomClearance();
+  const chromeClearance = useSessionCockpitPageBottomClearance();
+  const floatingCover = useSessionCockpitPageFloatingCover();
   const contained = useContainedPageScope();
   const isWeb = Platform.OS === 'web';
 
@@ -125,6 +126,11 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   );
   // A list standing on the navigation plane (a navigation column, a side panel on the canvas) draws no ground.
   const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
+  // A card floating over the page (the docked New session composer) covers its bottom from the page's own edge, bar
+  // included, so a page clears whichever reaches higher. A navigation column, a dialog or a menu's list is never under it.
+  const bottomChromeHeight = presentation !== 'page' || onNavigationPlane || isInsideModalBoundary
+    ? chromeClearance
+    : Math.max(chromeClearance, floatingCover);
   const ground = onNavigationPlane
     ? 'transparent'
     : materialRole === undefined

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, TextInput, View, useWindowDimensions } from 'react-native';
+import { Platform, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import type { Href } from 'expo-router';
 import Animated, { type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -33,7 +33,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import { SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } from '@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useActiveServerAccountScope, useSession, useSetting } from '@/sync/store/hooks';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -136,7 +136,9 @@ function useDockSeat(presented = true) {
     const pillBottom = height - pane.bottom + Math.max(0, (bandBelowComposer - OVERLAY_CAPSULE_BUTTON_SIZE) / 2);
     // What stands above the dock (a Session composer) ends this far above it: its own gap and bottom padding.
     const clearanceAbove = sessionComposerGap + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
-    return { phone, pane, observer, reach, pillBottom, clearedChrome, clearanceAbove, composerWidth, columnWidth };
+    // Where the resting dock's bottom edge stands above its pane's bottom (the bar under a phone dock included).
+    const seatAbovePane = Math.max(0, reach.bottom - (height - pane.bottom));
+    return { phone, pane, observer, reach, pillBottom, clearedChrome, clearanceAbove, composerWidth, columnWidth, seatAbovePane };
 }
 
 /** The folded dock: a capsule in the card's seat that names it and marks a draft with text. Pressing it is New again. */
@@ -256,7 +258,7 @@ const DockedFocusReturnObserver = React.memo(function DockedFocusReturnObserver(
 const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
-    const { phone, pane, observer, reach, clearedChrome, clearanceAbove, composerWidth, columnWidth } = useDockSeat(shown);
+    const { phone, pane, observer, reach, clearedChrome, clearanceAbove, composerWidth, columnWidth, seatAbovePane } = useDockSeat(shown);
     const composerRef = React.useRef<View | null>(null);
     // Native Back belongs to the expanded card while its input has focus.
     const [nativeFocused, setNativeFocused] = React.useState(false);
@@ -272,7 +274,16 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     // rises from there, so page rows never show through that text (owner 2026-11-11, New bot 02).
     const topContentRef = React.useRef<View | null>(null);
     const [cardTop, setCardTop] = React.useState(0);
-    const onDockLayout = React.useCallback(() => {
+    // The page under the open dock keeps room after its last row up to the dock's top, so nothing stays hidden
+    // under the card (Home's last row, a Settings page's end); a Session's transcript keeps its place.
+    const [dockHeight, setDockHeight] = React.useState(0);
+    const reportPageCover = useReportSessionCockpitPageFloatingCover(shown);
+    React.useEffect(() => {
+        if (dockHeight > 0) reportPageCover(seatAbovePane + dockHeight);
+    }, [dockHeight, reportPageCover, seatAbovePane]);
+    const onDockLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const measured = event.nativeEvent.layout.height;
+        setDockHeight((previous) => Math.abs(previous - measured) < 0.5 ? previous : measured);
         const dockNode = composerRef.current;
         const seat = topContentRef.current ?? panelRef.current;
         if (!phone || !seat || !dockNode) return;

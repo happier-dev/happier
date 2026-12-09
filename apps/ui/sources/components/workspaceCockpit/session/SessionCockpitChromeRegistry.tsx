@@ -134,6 +134,14 @@ const SessionCockpitFloatingBottomChromeReporterContext = React.createContext<Se
 const SessionCockpitTranscriptBottomClearanceContext = React.createContext(0);
 const SessionCockpitTranscriptBottomClearanceReporterContext = React.createContext<SessionCockpitFloatingBottomChromeReporter>(() => {});
 /**
+ * What a card floating over a scrolling page covers of its last rows (the docked New session composer), as a
+ * distance up from the page's bottom edge, the bar beneath it included. Only page scrollers reserve it, as room
+ * after their last row; a Session's transcript and composer keep their place under the dock, so it never joins
+ * the floating band above the bar.
+ */
+const SessionCockpitPageFloatingCoverContext = React.createContext(0);
+const SessionCockpitPageFloatingCoverReporterContext = React.createContext<SessionCockpitFloatingBottomChromeReporter>(() => {});
+/**
  * The composer band that floats **above** the bottom chrome, published separately from it.
  *
  * The tab bar and the composer are two different obstacles: the bar reserves nothing and each
@@ -236,6 +244,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
     const [bottomChromeHeight, setBottomChromeHeightState] = React.useState(0);
     const floatingBottomChrome = useProducerBand();
     const transcriptBottomClearance = useProducerBand();
+    const pageFloatingCover = useProducerBand();
     const [composerChromeById, setComposerChromeById] = React.useState<Readonly<Record<string, SessionCockpitComposerChromeMeasurement>>>({});
     const [registrationStore] = React.useState(() => {
         let current: SessionCockpitChromeRegistration | null = null;
@@ -385,6 +394,8 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                         <SessionCockpitFloatingBottomChromeHeightContext.Provider value={floatingBottomChrome.height}>
                         <SessionCockpitTranscriptBottomClearanceReporterContext.Provider value={transcriptBottomClearance.report}>
                         <SessionCockpitTranscriptBottomClearanceContext.Provider value={transcriptBottomClearance.height}>
+                        <SessionCockpitPageFloatingCoverReporterContext.Provider value={pageFloatingCover.report}>
+                        <SessionCockpitPageFloatingCoverContext.Provider value={pageFloatingCover.height}>
                         <SessionCockpitShellBarHeightContext.Provider value={bottomChromeHeight}>
                             <SessionCockpitComposerChromeReporterContext.Provider value={reportComposerChromeHeight}>
                                 <SessionCockpitComposerChromeHeightContext.Provider value={composerChromeHeight}>
@@ -410,6 +421,8 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                                 </SessionCockpitComposerChromeHeightContext.Provider>
                             </SessionCockpitComposerChromeReporterContext.Provider>
                         </SessionCockpitShellBarHeightContext.Provider>
+                        </SessionCockpitPageFloatingCoverContext.Provider>
+                        </SessionCockpitPageFloatingCoverReporterContext.Provider>
                         </SessionCockpitTranscriptBottomClearanceContext.Provider>
                         </SessionCockpitTranscriptBottomClearanceReporterContext.Provider>
                         </SessionCockpitFloatingBottomChromeHeightContext.Provider>
@@ -512,6 +525,16 @@ export function useSessionCockpitTranscriptBottomClearance(): number {
 /** A floating companion reports what it covers above the composer; withdrawn on suppression or unmount. */
 export function useReportSessionCockpitTranscriptBottomClearance(enabled: boolean): (height: number) => void {
     return useProducerBandReporter(React.useContext(SessionCockpitTranscriptBottomClearanceReporterContext), enabled);
+}
+
+/** How far a floating card covers the bottom of a scrolling page; only page scrollers reserve it. */
+export function useSessionCockpitPageFloatingCover(): number {
+    return React.useContext(SessionCockpitPageFloatingCoverContext);
+}
+
+/** A card floating over pages reports what it covers from the page's bottom edge; withdrawn on suppression or unmount. */
+export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number) => void {
+    return useProducerBandReporter(React.useContext(SessionCockpitPageFloatingCoverReporterContext), enabled);
 }
 
 /**

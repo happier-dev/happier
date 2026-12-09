@@ -1,0 +1,181 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+const WINDOW_HEIGHT = 900;
+const DOCK_HEIGHT = 184;
+
+// jsdom has no layout engine: the browser boundary answers how tall the docked stack is, through the
+// ResizeObserver react-native-web reports onLayout from and the box height it then reads.
+vi.hoisted(() => {
+  class ImmediateResizeObserver {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      queueMicrotask(() =>
+        this.callback(
+          [{ target } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        ),
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  (globalThis as { ResizeObserver?: unknown }).ResizeObserver =
+    ImmediateResizeObserver;
+});
+
+vi.mock('react-native', async () => ({
+  ...(await vi.importActual<typeof import('react-native-web')>(
+    'react-native-web',
+  )),
+  useWindowDimensions: () => ({
+    width: 1440,
+    height: WINDOW_HEIGHT,
+    scale: 1,
+    fontScale: 1,
+  }),
+}));
+vi.mock(
+  '@/components/ui/forms/MultiTextInput',
+  async () => await import('@/components/ui/forms/MultiTextInput.web'),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('react-native-reanimated', async () => {
+  const { createReanimatedModuleMock } =
+    await import('@/dev/testkit/mocks/reanimated');
+  const { View, Text, ScrollView } =
+    await vi.importActual<typeof import('react-native-web')>(
+      'react-native-web',
+    );
+  const mock = createReanimatedModuleMock({ settleTimingCallbacks: true });
+  const animated = { ...mock.default, View, Text, ScrollView };
+  return { ...mock, ...animated, default: animated };
+});
+vi.mock('react-native-safe-area-context', async () =>
+  (
+    await import('@/dev/testkit/mocks/safeAreaContext')
+  ).createSafeAreaContextMock(),
+);
+vi.mock(
+  'expo-router',
+  async () =>
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+      pathname: '/',
+    }).module,
+);
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'div' }));
+vi.mock('@react-native-masked-view/masked-view', () => ({ default: 'div' }));
+vi.mock('expo-glass-effect', () => ({ isLiquidGlassAvailable: () => false }));
+vi.mock('expo-blur', () => ({ BlurView: 'div' }));
+vi.mock('@expo/vector-icons', async () =>
+  (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
+);
+
+const account = createProviderSettingsAccountHarness();
+await loadSyncSingletonForTests();
+const { NewSessionDockedHost } = await import('./NewSessionDockedHost');
+const {
+  NewSessionShellHostProvider,
+  useNewSessionShellHost,
+  useOpenNewSession,
+} = await import('../navigation/newSessionEntry');
+const { NavigationContext } = await import('@react-navigation/native');
+const { HeaderHeightContext } = await import('@react-navigation/elements');
+const { Text } = await import('react-native');
+const { SessionCockpitChromeRegistryProvider } =
+  await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+const { KeyboardShortcutProvider } =
+  await import('@/keyboard/KeyboardShortcutProvider');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
+await import('../NewSessionScreen');
+
+afterEach(async () => {
+  await account.reset();
+});
+
+let shell: ReturnType<typeof useNewSessionShellHost> = null;
+function HomeLikePage() {
+  const open = useOpenNewSession();
+  shell = useNewSessionShellHost();
+  return (
+    <>
+      <button type="button" data-testid="open-dock" onClick={() => open()}>
+        New session
+      </button>
+      <ItemList testID="home-page">
+        <Text testID="home-last-row">Show QR</Text>
+      </ItemList>
+    </>
+  );
+}
+
+function bottomPadding(host: HTMLElement): number {
+  const scroller = host.querySelector<HTMLElement>(
+    '[data-testid="home-page"]',
+  )!;
+  const content = scroller.firstElementChild as HTMLElement;
+  return Number.parseFloat(content.style.paddingBottom || '0');
+}
+
+it('lets a scrolling page under the open dock scroll its last row clear of the docked stack, and gives it back on close', async () => {
+  await account.restore({
+    settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' },
+  });
+  const offsetHeight = vi
+    .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === 'new-session-docked-host' ? DOCK_HEIGHT : 0;
+    });
+  const host = document.createElement('div');
+  host.style.cssText = `display: flex; flex-direction: column; width: 1440px; height: ${WINDOW_HEIGHT}px;`;
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () =>
+      root.render(
+        <NavigationContext.Provider value={createNavigationPropMock()}>
+          <HeaderHeightContext.Provider value={0}>
+            <KeyboardShortcutProvider handlers={{}}>
+              <NewSessionShellHostProvider>
+                <SessionCockpitChromeRegistryProvider>
+                  <NewSessionDockedHost>
+                    <HomeLikePage />
+                  </NewSessionDockedHost>
+                </SessionCockpitChromeRegistryProvider>
+              </NewSessionShellHostProvider>
+            </KeyboardShortcutProvider>
+          </HeaderHeightContext.Provider>
+        </NavigationContext.Provider>,
+      ),
+    );
+    const closedPadding = bottomPadding(host);
+
+    await React.act(async () =>
+      host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        host.querySelector('[data-testid="new-session-docked-host"]'),
+      ).not.toBeNull(),
+    );
+    // The page keeps room after its last row for the whole docked stack above its seat.
+    await vi.waitFor(() =>
+      expect(bottomPadding(host)).toBeGreaterThanOrEqual(DOCK_HEIGHT),
+    );
+
+    await React.act(async () => shell!.close());
+    await vi.waitFor(() => expect(bottomPadding(host)).toBe(closedPadding));
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    offsetHeight.mockRestore();
+    shell = null;
+  }
+});
