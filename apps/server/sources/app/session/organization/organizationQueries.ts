@@ -814,13 +814,25 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
             // Only the viewer's own organizer is readable. The complete read keeps the URL independent of library size.
             const entityIds = params.request.assignmentEntityIds ?? [];
             const includeAll = params.request.includeAllFolderAssignments;
+            const uniqueEntityIds = includeAll ? [] : [...new Set(entityIds)];
             const [checkpoint, folders, assignments] = await Promise.all([
                 tx.sessionOrganizationCheckpoint.findUnique({ where: { accountId: params.accountId }, select: { version: true } }),
                 params.request.includeFolders ? readOrganizationFolders(tx, params.accountId) : [],
-                includeAll || entityIds.length > 0 ? tx.organizationFolderAssignment.findMany({
-                    where: { accountId: params.accountId, entityKind: 'workflow', ...(includeAll ? {} : { entityId: { in: entityIds } }) },
-                    select: { entityId: true, folderId: true },
-                }) : [],
+                includeAll
+                    ? tx.organizationFolderAssignment.findMany({
+                        where: { accountId: params.accountId, entityKind: 'workflow' },
+                        select: { entityId: true, folderId: true },
+                    })
+                    : (async () => {
+                        const rows: Array<{ entityId: string; folderId: string }> = [];
+                        for (const chunk of portableQueryChunks({ values: uniqueEntityIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                            rows.push(...await tx.organizationFolderAssignment.findMany({
+                                where: { accountId: params.accountId, entityKind: 'workflow', entityId: { in: [...chunk] } },
+                                select: { entityId: true, folderId: true },
+                            }));
+                        }
+                        return rows;
+                    })(),
             ]);
             return createSessionOrganizationSnapshot({ version: checkpoint?.version ?? 0,
                 folders: projectOrganizationFolders(folders, accountMode),

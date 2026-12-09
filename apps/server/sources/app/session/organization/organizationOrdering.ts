@@ -166,18 +166,14 @@ export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, 
     // The existing Account mutation fence owns the complete replacement. Row IDs
     // are internal and readers address entries by the scope and item keys.
     await tx.sessionOrganizationOrderEntry.deleteMany({ where });
-    if (replacement.size > 0) {
-        await tx.sessionOrganizationOrderEntry.createMany({ data: [...replacement.values()] });
+    const replacementValues = [...replacement.values()];
+    if (replacementValues.length > 0) {
+        await tx.sessionOrganizationOrderEntry.createMany({ data: replacementValues });
     }
 
-    const orderEntries = await tx.sessionOrganizationOrderEntry.findMany({
-        where,
-        orderBy: { sortKey: "asc" },
-        select: { scopeKind: true, scopeKey: true, itemKind: true, itemKey: true, sortKey: true },
-    });
-    if (orderEntries.some((entry) => entry.scopeKey !== params.request.scopeKey)) {
-        return { error: "invalid-session-organization-order" };
-    }
+    const orderEntries = replacementValues.sort((left, right) =>
+        left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0,
+    );
 
     await markSessionOrganizationChanged(tx, {
         accountId: params.accountId,

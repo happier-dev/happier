@@ -9,7 +9,7 @@ import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 
 import {
     decodeAccountScopedKvJson,
@@ -343,23 +343,16 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     let scope: Extract<AccountScope, { status: "ready" }>;
     let storedRows: readonly Readonly<{ key: string; version: number; value: Uint8Array | null; createdAt: Date }>[];
     let validator: string | undefined;
-    let query:
-        | {
-            where: {
-                accountId: string;
-                OR?: { key: { gte: string; lt: string } | { startsWith: string } }[];
-                key: Record<string, unknown>;
-            };
-            orderBy: { key: "asc" };
-            take?: number;
-        }
-        | undefined;
-    const singleStatementKeys = input.physicalKeys !== undefined
+    let hasMore = false;
+    const uniquePhysicalKeys = input.physicalKeys === undefined ? undefined : [...new Set(input.physicalKeys)];
+    const singleStatementKeys = uniquePhysicalKeys !== undefined
+        && uniquePhysicalKeys.length > 0
+        && uniquePhysicalKeys.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 })
         && input.conditional === undefined
         && input.limit === undefined
         && input.cursor === undefined
         && input.excludedPhysicalKeySuffix === undefined;
-    if (singleStatementKeys && input.physicalKeys.length > 0) {
+    if (singleStatementKeys) {
         const prisma = getActivePrismaRuntime();
         const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
         const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
@@ -376,7 +369,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
             FROM ${identifier("Account")} a
             LEFT JOIN ${identifier("UserKVStore")} kv
                 ON kv.${identifier("accountId")} = a.${identifier("id")}
-                AND kv.${identifier("key")} IN (${prisma.join([...input.physicalKeys])})
+                AND kv.${identifier("key")} IN (${prisma.join([...uniquePhysicalKeys])})
             WHERE a.${identifier("id")} = ${input.accountId}
             ORDER BY kv.${identifier("key")} ASC
         `);
@@ -390,14 +383,67 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
                 : new Date(typeof row.createdAt === "bigint" ? Number(row.createdAt) : row.createdAt);
             return [{ key: row.kvKey, version: Number(row.version), value: row.value, createdAt }];
         });
+    } else if (uniquePhysicalKeys !== undefined) {
+        const resolved = await resolveAccountScopeInTx(tx, input.accountId);
+        if (resolved.status !== "ready") return resolved;
+        scope = resolved;
+        const candidateKeys = uniquePhysicalKeys
+            .filter((key) =>
+                (input.cursor === undefined || key > input.cursor)
+                && (input.excludedPhysicalKeySuffix === undefined || !key.endsWith(input.excludedPhysicalKeySuffix)),
+            )
+            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+        const revisionSelect = { id: true, key: true, version: true, updatedAt: true } as const;
+        const contentSelect = { key: true, version: true, value: true, createdAt: true } as const;
+        const conditional = input.conditional;
+        if (conditional?.current !== undefined) {
+            const revisions: Array<{ id: string; key: string; version: number; updatedAt: Date }> = [];
+            for (const keyChunk of portableQueryChunks({ values: candidateKeys, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const remainingTake = input.limit === undefined ? undefined : input.limit - revisions.length;
+                if (remainingTake !== undefined && remainingTake <= 0) break;
+                const chunkRows = await tx.userKVStore.findMany({
+                    where: { accountId: input.accountId, key: { in: [...keyChunk] } },
+                    orderBy: { key: "asc" as const },
+                    ...(remainingTake !== undefined ? { take: remainingTake } : {}),
+                    select: revisionSelect,
+                });
+                revisions.push(...chunkRows);
+            }
+            const currentValidator = conditional.validator(scope.mode, revisions);
+            if (currentValidator === conditional.current) return conditional.unchanged(currentValidator);
+        }
+        const collected: Array<{ key: string; version: number; value: Uint8Array | null; createdAt: Date; id?: string; updatedAt?: Date }> = [];
+        const fetchLimit = input.limit === undefined ? undefined : input.limit + 1;
+        for (const keyChunk of portableQueryChunks({ values: candidateKeys, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const remainingTake = fetchLimit === undefined ? undefined : fetchLimit - collected.length;
+            if (remainingTake !== undefined && remainingTake <= 0) break;
+            const chunkRows = conditional
+                ? await tx.userKVStore.findMany({
+                    where: { accountId: input.accountId, key: { in: [...keyChunk] } },
+                    orderBy: { key: "asc" as const },
+                    ...(remainingTake !== undefined ? { take: remainingTake } : {}),
+                    select: { ...contentSelect, ...revisionSelect },
+                })
+                : await tx.userKVStore.findMany({
+                    where: { accountId: input.accountId, key: { in: [...keyChunk] } },
+                    orderBy: { key: "asc" as const },
+                    ...(remainingTake !== undefined ? { take: remainingTake } : {}),
+                    select: contentSelect,
+                });
+            collected.push(...chunkRows);
+        }
+        hasMore = input.limit !== undefined && collected.length > input.limit;
+        const pageRows = hasMore ? collected.slice(0, input.limit) : collected;
+        storedRows = pageRows;
+        validator = conditional
+            ? conditional.validator(scope.mode, pageRows as Array<{ id: string; key: string; version: number; updatedAt: Date }>)
+            : undefined;
     } else {
         const resolved = await resolveAccountScopeInTx(tx, input.accountId);
         if (resolved.status !== "ready") return resolved;
         scope = resolved;
         const keyScope = input.physicalKey !== undefined
             ? { equals: input.physicalKey }
-            : input.physicalKeys !== undefined
-            ? { in: [...input.physicalKeys] }
             : { startsWith: input.physicalPrefix };
         const prefixes = input.physicalPrefixes === undefined ? {} : {
             OR: input.physicalPrefixes.map(prefix => ({ key: getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
@@ -406,27 +452,39 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
                 ? { gte: prefix, lt: prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1) }
                 : { startsWith: prefix.replace(/[\\%_]/g, '\\$&') } })),
         };
-        query = {
+        const baseQuery = {
             where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
                 ...(input.excludedPhysicalKeySuffix === undefined ? {} : { not: { endsWith: input.excludedPhysicalKeySuffix } }),
                 ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
             orderBy: { key: "asc" as const },
-            ...(input.limit !== undefined ? { take: input.limit } : {}),
         };
         const revisionSelect = { id: true, key: true, version: true, updatedAt: true } as const;
         if (input.conditional?.current !== undefined) {
-            const revisions = await tx.userKVStore.findMany({ ...query, select: revisionSelect });
+            const revisions = await tx.userKVStore.findMany({
+                ...baseQuery,
+                ...(input.limit !== undefined ? { take: input.limit } : {}),
+                select: revisionSelect,
+            });
             const currentValidator = input.conditional.validator(scope.mode, revisions);
             if (currentValidator === input.conditional.current) return input.conditional.unchanged(currentValidator);
         }
         const contentSelect = { key: true, version: true, value: true, createdAt: true } as const;
         const conditional = input.conditional;
-        const fetched = conditional
-            ? await tx.userKVStore.findMany({ ...query, select: { ...contentSelect, ...revisionSelect } })
-                .then(rows => ({ rows, validator: conditional.validator(scope.mode, rows) }))
-            : { rows: await tx.userKVStore.findMany({ ...query, select: contentSelect }), validator: undefined };
-        storedRows = fetched.rows;
-        validator = fetched.validator;
+        const pageQuery = {
+            ...baseQuery,
+            ...(input.limit !== undefined ? { take: input.limit + 1 } : {}),
+        };
+        if (conditional) {
+            const rawRows = await tx.userKVStore.findMany({ ...pageQuery, select: { ...contentSelect, ...revisionSelect } });
+            hasMore = input.limit !== undefined && rawRows.length > input.limit;
+            const pageRows = hasMore ? rawRows.slice(0, input.limit) : rawRows;
+            storedRows = pageRows;
+            validator = conditional.validator(scope.mode, pageRows);
+        } else {
+            const rawRows = await tx.userKVStore.findMany({ ...pageQuery, select: contentSelect });
+            hasMore = input.limit !== undefined && rawRows.length > input.limit;
+            storedRows = hasMore ? rawRows.slice(0, input.limit) : rawRows;
+        }
     }
     const rows: Array<{ physicalKey: string; revision: number; envelope: TEnvelope | null }> = [];
     const diagnostics: Array<{ physicalKey: string; revision: number; reason: "invalid-stored-content" }> = [];
@@ -444,13 +502,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     }
     if (!input.diagnostics && diagnostics.length > 0) return { status: "invalid-stored-content" };
     const lastPhysicalKey = storedRows.at(-1)?.key;
-    const remaining = query && input.limit !== undefined && storedRows.length === input.limit && lastPhysicalKey !== undefined
-        ? await tx.userKVStore.findFirst({
-            where: { ...query.where, key: { ...query.where.key, gt: lastPhysicalKey } },
-            select: { key: true },
-            orderBy: { key: "asc" },
-        }) : null;
-    return { status: "listed", mode: scope.mode, rows, nextCursor: remaining ? lastPhysicalKey! : null,
+    return { status: "listed", mode: scope.mode, rows, nextCursor: hasMore && lastPhysicalKey !== undefined ? lastPhysicalKey : null,
         complete: diagnostics.length === 0, diagnostics,
         ...(validator !== undefined ? { validator } : {}) };
 }

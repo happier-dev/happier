@@ -7,6 +7,7 @@ import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, re
 import { parseStoredSessionTurns } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveSessionAccessForRowsInTx, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 type TurnsInput = Readonly<{
     userId: string;
@@ -79,7 +80,15 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     });
     const turns: Awaited<ReturnType<typeof readTurns>> = [];
     if (allowedIds.length) {
-        if (input.recentCommittedTurns === undefined) turns.push(...await readTurns());
+        if (input.recentCommittedTurns === undefined) {
+            for (const chunk of portableQueryChunks({ values: allowedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                turns.push(...await tx.sessionTurn.findMany({
+                    where: { sessionId: { in: [...chunk] } },
+                    orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                    select: SESSION_TURN_READ_SELECT,
+                }));
+            }
+        }
         else if (isSessionTranscriptShareable(input.access.rows!.get(allowedIds[0])!)) {
             // Select visible committed rows before limiting. A published
             // snapshot may have private rows beyond its publication frontier.

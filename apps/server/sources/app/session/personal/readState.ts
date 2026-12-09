@@ -382,12 +382,21 @@ export async function beginViewerReadTrackingOnFollowEntriesInTx(params: Readonl
             await params.tx.accountSessionReadState.createMany({ data: [...chunk] });
         }
     }
-    for (const [sessionId, lastViewedSessionSeq] of toUpdate) {
-        await params.tx.accountSessionReadState.update({
-            where: { accountId_sessionId: { accountId: params.accountId, sessionId } },
-            data: { lastViewedSessionSeq, unreadSince: null },
-            select: { sessionId: true },
-        });
+    if (toUpdate.length > 0) {
+        const sessionIdsBySeq = new Map<number, string[]>();
+        for (const [sessionId, lastViewedSessionSeq] of toUpdate) {
+            const list = sessionIdsBySeq.get(lastViewedSessionSeq);
+            if (list) list.push(sessionId);
+            else sessionIdsBySeq.set(lastViewedSessionSeq, [sessionId]);
+        }
+        for (const [lastViewedSessionSeq, sessionIds] of sessionIdsBySeq) {
+            for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                await params.tx.accountSessionReadState.updateMany({
+                    where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
+                    data: { lastViewedSessionSeq, unreadSince: null },
+                });
+            }
+        }
     }
 }
 

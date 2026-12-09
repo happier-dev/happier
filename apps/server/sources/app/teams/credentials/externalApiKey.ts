@@ -135,12 +135,14 @@ async function captureExternalApiKeyListAuthReadsInTx(
     const installationIds = [...new Set(providers.flatMap(provider =>
         provider.githubAppInstallationId ? [provider.githubAppInstallationId] : [],
     ))];
-    const installations = installationIds.length === 0
-        ? []
-        : await tx.gitHubAppInstallation.findMany({
-            where: { id: { in: installationIds } },
-            include: { registration: true },
-        });
+    const readInstallations = (ids: readonly string[]) => tx.gitHubAppInstallation.findMany({
+        where: { id: { in: [...ids] } },
+        include: { registration: true },
+    });
+    const installations: Awaited<ReturnType<typeof readInstallations>> = [];
+    for (const chunk of portableQueryChunks({ values: installationIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        installations.push(...await readInstallations(chunk));
+    }
     const accountsById = new Map<string, NonNullable<TeamAuthenticationReadCapture["account"]>>();
     const passwordAccountIds = new Set<string>();
     const identitiesByAccountId = new Map<string, TeamAuthenticationReadCapture["identities"][number][]>();

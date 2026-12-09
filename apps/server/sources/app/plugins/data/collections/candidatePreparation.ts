@@ -18,6 +18,7 @@ import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import {
     PluginCollectionContractMaterializationError,
@@ -1733,19 +1734,23 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
             );
         }
 
-        const sourceRows: CandidatePreparationSourceRevisionRow[] = await tx.pluginCollectionRow.findMany({
-            where: {
-                accountId: input.accountId,
-                pluginId: resolved.source.ref.pluginId,
-                collectionId: resolved.source.ref.collectionId,
-                contractId: resolved.source.id,
-                schemaVersion: resolved.source.ref.schemaVersion,
-                contractDigest: resolved.source.ref.contractDigest,
-                rowId: { in: [...new Set(request.items.map((item) => item.source.rowId))] },
-                deletedAt: null,
-            },
-            select: { id: true, rowId: true, revision: true, contentEnvelope: true },
-        });
+        const uniqueSourceRowIds = [...new Set(request.items.map((item) => item.source.rowId))];
+        const sourceRows: CandidatePreparationSourceRevisionRow[] = [];
+        for (const chunk of portableQueryChunks({ values: uniqueSourceRowIds, bindingsPerValue: 1, fixedBindings: 8 })) {
+            sourceRows.push(...await tx.pluginCollectionRow.findMany({
+                where: {
+                    accountId: input.accountId,
+                    pluginId: resolved.source.ref.pluginId,
+                    collectionId: resolved.source.ref.collectionId,
+                    contractId: resolved.source.id,
+                    schemaVersion: resolved.source.ref.schemaVersion,
+                    contractDigest: resolved.source.ref.contractDigest,
+                    rowId: { in: [...chunk] },
+                    deletedAt: null,
+                },
+                select: { id: true, rowId: true, revision: true, contentEnvelope: true },
+            }));
+        }
         const sourceByRowId = new Map(sourceRows.map((row) => [row.rowId, row]));
         const prepared = request.items.map((item, index) => {
             const currentSource = sourceByRowId.get(item.source.rowId);
@@ -1777,14 +1782,17 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
             target: resolved.target,
         });
 
-        const stages = await tx.pluginCollectionCandidatePreparationStage.findMany({
-            where: { accountId: input.accountId, candidateIdentity: resolved.candidateIdentity,
-                targetContractId: resolved.target.id, sourceRowDbId: { in: sourceRows.map(row => row.id) } },
-            select: { id: true, accountId: true, pluginId: true, collectionId: true, rowId: true,
-                candidateIdentity: true, sourceRowDbId: true, sourceContractId: true, sourceSchemaVersion: true,
-                sourceContractDigest: true, sourceRevision: true, targetContractId: true, targetSchemaVersion: true,
-                targetContractDigest: true, candidateReleaseVersion: true, candidateArtifactDigest: true },
-        });
+        const stages: CandidatePreparationStageBindingRecord[] = [];
+        for (const chunk of portableQueryChunks({ values: sourceRows.map(row => row.id), bindingsPerValue: 1, fixedBindings: 4 })) {
+            stages.push(...await tx.pluginCollectionCandidatePreparationStage.findMany({
+                where: { accountId: input.accountId, candidateIdentity: resolved.candidateIdentity,
+                    targetContractId: resolved.target.id, sourceRowDbId: { in: [...chunk] } },
+                select: { id: true, accountId: true, pluginId: true, collectionId: true, rowId: true,
+                    candidateIdentity: true, sourceRowDbId: true, sourceContractId: true, sourceSchemaVersion: true,
+                    sourceContractDigest: true, sourceRevision: true, targetContractId: true, targetSchemaVersion: true,
+                    targetContractDigest: true, candidateReleaseVersion: true, candidateArtifactDigest: true },
+            }));
+        }
         const existingBySourceRowDbId = new Map<string, CandidatePreparationStageBindingRecord>();
         for (const stage of stages) {
             if (

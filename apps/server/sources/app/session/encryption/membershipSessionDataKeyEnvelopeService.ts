@@ -15,6 +15,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { getTeamGroupForActorInTx } from "@/app/teams/groups/groupService";
 import { getTeamMemberForActorInTx } from "@/app/teams/memberships/memberAdministration";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import {
     isStructurallyValidSessionDataKeyEnvelope,
@@ -478,14 +479,17 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
                 !isStructurallyValid(new Uint8Array(row.encryptedDataKey))
             ));
             if (invalidTargets.length > 0) {
-                const invalidTargetSessionIds = invalidTargets.map(row => row.sessionId);
-                const callerRows = await tx.sessionDataKeyEnvelope.findMany({
-                    where: {
-                        sessionId: { in: invalidTargetSessionIds },
-                        recipientAccountId: input.actorAccountId,
-                    },
-                    select: { sessionId: true, encryptedDataKey: true },
-                });
+                const invalidTargetSessionIds = [...new Set(invalidTargets.map(row => row.sessionId))];
+                const callerRows: Array<{ sessionId: string; encryptedDataKey: Uint8Array }> = [];
+                for (const chunk of portableQueryChunks({ values: invalidTargetSessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    callerRows.push(...await tx.sessionDataKeyEnvelope.findMany({
+                        where: {
+                            sessionId: { in: [...chunk] },
+                            recipientAccountId: input.actorAccountId,
+                        },
+                        select: { sessionId: true, encryptedDataKey: true },
+                    }));
+                }
                 const callers = new Map(callerRows.map(row => [
                     row.sessionId,
                     new Uint8Array(row.encryptedDataKey),
@@ -601,18 +605,24 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             return { ok: false, error: "recipient_key_unavailable" };
         }
 
-        const authorized = await tx.session.findMany({
-            where: { AND: [eligibleSessionWhere(subject.where, null), { id: { in: sessionIds } }] },
-            select: { id: true, accountId: true },
-        });
+        const authorized: Array<{ id: string; accountId: string }> = [];
+        for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 32 })) {
+            authorized.push(...await tx.session.findMany({
+                where: { AND: [eligibleSessionWhere(subject.where, null), { id: { in: [...chunk] } }] },
+                select: { id: true, accountId: true },
+            }));
+        }
         // Access loss and a Session that was never eligible are one answer: the
         // caller may not disclose this Session's key now, whichever it is.
         if (authorized.length !== sessionIds.length) return { ok: false, error: "forbidden" };
 
-        const callerEnvelopes = await tx.sessionDataKeyEnvelope.findMany({
-            where: { sessionId: { in: sessionIds }, recipientAccountId: input.actorAccountId },
-            select: { sessionId: true, encryptedDataKey: true },
-        });
+        const callerEnvelopes: Array<{ sessionId: string; encryptedDataKey: Uint8Array }> = [];
+        for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            callerEnvelopes.push(...await tx.sessionDataKeyEnvelope.findMany({
+                where: { sessionId: { in: [...chunk] }, recipientAccountId: input.actorAccountId },
+                select: { sessionId: true, encryptedDataKey: true },
+            }));
+        }
         const callerBySessionId = new Map(
             callerEnvelopes.map(row => [row.sessionId, new Uint8Array(row.encryptedDataKey)] as const),
         );

@@ -208,9 +208,23 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
 }>) {
     if (!input.rowIds.length) return new Map<string, string>();
-    const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { recipientAccountId: input.actorAccountId,
-        row: { accountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId, rowId: { in: [...input.rowIds] } } },
-        include: { row: { select: { rowId: true } } } });
+    const uniqueRowIds = [...new Set(input.rowIds)];
+    const envelopes = (await Promise.all(
+        portableQueryChunks({ values: uniqueRowIds, bindingsPerValue: 1, fixedBindings: 5 }).map(chunk =>
+            tx.pluginCollectionKeyEnvelope.findMany({
+                where: {
+                    recipientAccountId: input.actorAccountId,
+                    row: {
+                        accountId: input.ownerAccountId,
+                        pluginId: input.pluginId,
+                        collectionId: input.collectionId,
+                        rowId: { in: [...chunk] },
+                    },
+                },
+                include: { row: { select: { rowId: true } } },
+            }),
+        ),
+    )).flat();
     if (!envelopes.length) return new Map<string, string>();
     const account = input.recipient?.account ?? await tx.account.findUnique({
         where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT,

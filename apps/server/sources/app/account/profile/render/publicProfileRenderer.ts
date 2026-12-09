@@ -195,8 +195,10 @@ function renderReportChartsSvg(charts: readonly ReportChart[]): string {
         })));
 }
 
+const PUBLIC_PROFILE_REPORT_NUMBER_FORMAT = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 });
+
 function formatReportValue(value: string | number | boolean): string {
-    return typeof value === 'number' ? new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 }).format(value) : String(value);
+    return typeof value === 'number' ? PUBLIC_PROFILE_REPORT_NUMBER_FORMAT.format(value) : String(value);
 }
 
 /**

@@ -168,7 +168,7 @@ export function resolveConfiguredWebAppOAuthReturnUrlFromEnv(env: NodeJS.Process
         const oauthBase = oauthBaseRaw.replace(/\/+$/, "");
         const suffix = `/${encodedProvider}`;
         let candidate: string;
-        if (new RegExp(`${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\/?$`).test(oauthBase)) {
+        if (oauthBase.endsWith(suffix) || oauthBase.endsWith(`${suffix}/`)) {
             candidate = oauthBase;
         } else if (/^[a-z][a-z0-9+.-]*:\/\/$/i.test(oauthBase)) {
             candidate = `${oauthBase}${encodedProvider}`;
@@ -184,7 +184,7 @@ export function resolveConfiguredWebAppOAuthReturnUrlFromEnv(env: NodeJS.Process
     if (!base) return null;
     const suffix = `/oauth/${encodedProvider}`;
     let candidate: string;
-    if (new RegExp(`${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\/?$`).test(base)) {
+    if (base.endsWith(suffix) || base.endsWith(`${suffix}/`)) {
         candidate = base;
     } else if (/^[a-z][a-z0-9+.-]*:\/\/$/i.test(base)) {
         candidate = `${base}oauth/${encodedProvider}`;

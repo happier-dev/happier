@@ -128,13 +128,21 @@ async function readTeamMembershipEffectMachinesInTx(
         change.kind !== "teamGroupMembership"
             ? tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: change.teamId }, select: { machineId: true } })
             : Promise.resolve([]),
-        tx.teamGroup.findMany({
-            where: {
-                teamId: change.teamId,
-                ...(change.kind === "teamGroupMembership" ? { id: { in: [...change.teamGroupIds] } } : {}),
-            },
-            select: { id: true },
-        }),
+        change.kind === "teamGroupMembership"
+            ? (async () => {
+                const rows: Array<{ id: string }> = [];
+                for (const chunk of portableQueryChunks({ values: [...new Set(change.teamGroupIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+                    rows.push(...await tx.teamGroup.findMany({
+                        where: { teamId: change.teamId, id: { in: [...chunk] } },
+                        select: { id: true },
+                    }));
+                }
+                return rows;
+            })()
+            : tx.teamGroup.findMany({
+                where: { teamId: change.teamId },
+                select: { id: true },
+            }),
     ]);
     for (const grant of teamGrants) machineIds.add(grant.machineId);
     const groupIds = groups.map(group => group.id);
@@ -161,11 +169,22 @@ export async function readTeamMutationAdmissionAccountIdsInTx(tx: Tx, input: Tea
         }),
         input.affectedAccountIds !== undefined
             ? Promise.resolve(input.affectedAccountIds)
-            : tx.teamMembership.findMany({
-                where: { teamId: input.teamId, ...(change.kind === "teamGroupMembership"
-                    ? { groupMemberships: { some: { teamGroupId: { in: [...change.teamGroupIds] } } } } : {}) },
-                select: { accountId: true },
-            }).then(members => members.map(member => member.accountId)),
+            : change.kind === "teamGroupMembership"
+                ? (async () => {
+                    const memberAccountIds = new Set<string>();
+                    for (const chunk of portableQueryChunks({ values: [...new Set(change.teamGroupIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+                        const members = await tx.teamMembership.findMany({
+                            where: { teamId: input.teamId, groupMemberships: { some: { teamGroupId: { in: [...chunk] } } } },
+                            select: { accountId: true },
+                        });
+                        for (const member of members) memberAccountIds.add(member.accountId);
+                    }
+                    return [...memberAccountIds];
+                })()
+                : tx.teamMembership.findMany({
+                    where: { teamId: input.teamId },
+                    select: { accountId: true },
+                }).then(members => members.map(member => member.accountId)),
     ]);
     if (affectedAccountIds.length === 0) {
         return [...new Set([...input.accountIds, ...teamPublicationAccountIds])].sort();

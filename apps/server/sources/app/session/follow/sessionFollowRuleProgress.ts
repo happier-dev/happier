@@ -775,18 +775,30 @@ export async function settleAcceptedSessionFollowInputInTx(tx: Tx, input: Readon
             const currentness = account?.status === 'active' ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
             if (currentness?.status === 'ready') {
                 const mode = currentness.currentness.encryptionMode;
+                const pairSessionIds = [...new Set([...byPair.values()].flatMap(witnesses => {
+                    const first = witnesses[0]!;
+                    return [first.sourceSessionId, first.destinationSessionId];
+                }))];
+                const sessionsById = new Map<string, {
+                    id: string;
+                    accountId: string;
+                    archivedAt: Date | null;
+                    publisherGeneration: bigint;
+                    encryptionMode: string;
+                    seq: number;
+                    agentStateVersion: number;
+                }>();
+                for (const chunk of portableQueryChunks({ values: pairSessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const loaded = await tx.session.findMany({
+                        where: { id: { in: [...chunk] } },
+                        select: { id: true, accountId: true, archivedAt: true, publisherGeneration: true, encryptionMode: true, seq: true, agentStateVersion: true },
+                    });
+                    for (const row of loaded) sessionsById.set(row.id, row);
+                }
                 for (const witnesses of byPair.values()) {
                     const first = witnesses[0]!;
-                    const [source, destination] = await Promise.all([
-                        tx.session.findUnique({
-                            where: { id: first.sourceSessionId },
-                            select: { id: true, accountId: true, archivedAt: true, publisherGeneration: true, encryptionMode: true, seq: true, agentStateVersion: true },
-                        }),
-                        tx.session.findUnique({
-                            where: { id: first.destinationSessionId },
-                            select: { id: true, accountId: true, archivedAt: true, publisherGeneration: true },
-                        }),
-                    ]);
+                    const source = sessionsById.get(first.sourceSessionId) ?? null;
+                    const destination = sessionsById.get(first.destinationSessionId) ?? null;
                     if (!source || !destination || destination.accountId !== accountId
                         || source.archivedAt !== null || destination.archivedAt !== null) continue;
                     const pair = { sourceSessionId: source.id, destinationSessionId: destination.id };

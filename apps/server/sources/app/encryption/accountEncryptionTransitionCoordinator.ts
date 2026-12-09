@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Prisma } from "@prisma/client";
 import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionInventoryItem, type AccountEncryptionMigrateCollectionStageItem, type AccountEncryptionMigrateTransitionPrepareRequest, type AccountEncryptionMigrateTransitionPrepareResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -1240,9 +1241,9 @@ async function closeAccountEncryptionTransitionInTx(params: Readonly<{
         if (progress.count !== 1) {
             return { closed: false, removedStageCount: 0 };
         }
-        if (collectionCleanupIds.length > 0) {
+        for (const chunk of portableQueryChunks({ values: collectionCleanupIds, bindingsPerValue: 1 })) {
             await params.tx.accountEncryptionTransitionCollectionStage.deleteMany({
-                where: { id: { in: collectionCleanupIds } },
+                where: { id: { in: [...chunk] } },
             });
         }
         await deleteAccountEncryptionTransitionAutomationStagesByIdsInTx(
@@ -1271,9 +1272,9 @@ async function closeAccountEncryptionTransitionInTx(params: Readonly<{
     if (mutation.count !== 1) {
         return { closed: false, removedStageCount: 0 };
     }
-    if (collectionCleanupIds.length > 0) {
+    for (const chunk of portableQueryChunks({ values: collectionCleanupIds, bindingsPerValue: 1 })) {
         await params.tx.accountEncryptionTransitionCollectionStage.deleteMany({
-            where: { id: { in: collectionCleanupIds } },
+            where: { id: { in: [...chunk] } },
         });
     }
     await deleteAccountEncryptionTransitionAutomationStagesByIdsInTx(

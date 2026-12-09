@@ -1,4 +1,5 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from "@prisma/client";
 import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
@@ -1266,10 +1267,20 @@ export async function readActorSessionSystemRecordsV1(
                         }
                         return [{ session, transcriptDecision: decision }];
                     });
-                    const records = admitted.length && targets.length ? await tx.sessionSystemRecord.findMany({ where: {
-                        accountId: params.actorUserId, sessionId: { in: admitted.map(row => row.session.id) },
-                        recordAddressKey: { in: targets.map(target => target.keys.recordAddressKey) },
-                    }, select: SESSION_SYSTEM_RECORD_SELECT }) : [];
+                    const records: Array<Prisma.SessionSystemRecordGetPayload<{ select: typeof SESSION_SYSTEM_RECORD_SELECT }>> = [];
+                    if (admitted.length && targets.length) {
+                        const admittedSessionIds = admitted.map(row => row.session.id);
+                        const addressKeys = targets.map(target => target.keys.recordAddressKey);
+                        for (const sessionChunk of portableQueryChunks({ values: admittedSessionIds, bindingsPerValue: 2, fixedBindings: 3 })) {
+                            for (const addressChunk of portableQueryChunks({ values: addressKeys, bindingsPerValue: 1, fixedBindings: sessionChunk.length + 3 })) {
+                                records.push(...await tx.sessionSystemRecord.findMany({ where: {
+                                    accountId: params.actorUserId,
+                                    sessionId: { in: [...sessionChunk] },
+                                    recordAddressKey: { in: [...addressChunk] },
+                                }, select: SESSION_SYSTEM_RECORD_SELECT }));
+                            }
+                        }
+                    }
                     return { admitted, records };
                 });
                 const bySession = new Map<string, Map<string, typeof records[number]>>();

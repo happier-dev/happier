@@ -882,9 +882,11 @@ export async function replaceIndexEntriesForRowTx(input: Readonly<{
         stateIds.push(state.id);
     }
     if (!input.skipDelete && stateIds.length > 0) {
-        await input.tx.pluginCollectionIndexEntry.deleteMany({
-            where: { indexStateId: { in: stateIds }, rowId: input.rowId },
-        });
+        for (const chunk of portableQueryChunks({ values: stateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            await input.tx.pluginCollectionIndexEntry.deleteMany({
+                where: { indexStateId: { in: [...chunk] }, rowId: input.rowId },
+            });
+        }
     }
     if (entries.length > 0) {
         await input.tx.pluginCollectionIndexEntry.createMany({ data: [...entries] });
@@ -1744,29 +1746,36 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             rowIds.push(operation.rowId);
         }
     }
-    const existingRows = await input.tx.pluginCollectionRow.findMany({
-        where: {
-            accountId: input.accountId,
-            pluginId: resolved.contract.pluginId,
-            collectionId: resolved.contract.collectionId,
-            rowId: { in: rowIds },
-        },
-        select: { id: true, rowId: true, revision: true, deletedAt: true, contentEnvelope: true },
-    });
+    const uniqueRowIds = [...new Set(rowIds)];
+    const existingRows: Array<{ id: string; rowId: string; revision: number; deletedAt: Date | null; contentEnvelope: Prisma.JsonValue }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueRowIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        existingRows.push(...await input.tx.pluginCollectionRow.findMany({
+            where: {
+                accountId: input.accountId,
+                pluginId: resolved.contract.pluginId,
+                collectionId: resolved.contract.collectionId,
+                rowId: { in: [...chunk] },
+            },
+            select: { id: true, rowId: true, revision: true, deletedAt: true, contentEnvelope: true },
+        }));
+    }
     const existingByRowId = new Map(existingRows.map((row) => [row.rowId, row]));
     // Sibling assertions use the same Account mutation fence as the write.
-    // Read only their revision metadata in one set lookup under that fence.
-    const siblingRows = siblingRowsByCollection.size === 0 ? [] : await input.tx.pluginCollectionRow.findMany({
-        where: {
-            accountId: input.accountId,
-            pluginId: resolved.contract.pluginId,
-            OR: Array.from(siblingRowsByCollection, ([collectionId, rowIds]) => ({
-                collectionId,
-                rowId: { in: rowIds },
-            })),
-        },
-        select: { collectionId: true, rowId: true, revision: true, deletedAt: true },
-    });
+    // Read only their revision metadata in chunked set lookups under that fence.
+    const siblingRows: Array<{ collectionId: string; rowId: string; revision: number; deletedAt: Date | null }> = [];
+    for (const [collectionId, collectionRowIds] of siblingRowsByCollection) {
+        for (const chunk of portableQueryChunks({ values: [...new Set(collectionRowIds)], bindingsPerValue: 1, fixedBindings: 4 })) {
+            siblingRows.push(...await input.tx.pluginCollectionRow.findMany({
+                where: {
+                    accountId: input.accountId,
+                    pluginId: resolved.contract.pluginId,
+                    collectionId,
+                    rowId: { in: [...chunk] },
+                },
+                select: { collectionId: true, rowId: true, revision: true, deletedAt: true },
+            }));
+        }
+    }
     const siblingByRow = new Map(siblingRows.map(row => [JSON.stringify([row.collectionId, row.rowId]), row]));
     const absenceEpoch = await input.tx.pluginCollectionAbsenceEpoch.findUnique({
         where: { accountId_pluginId_collectionId: {

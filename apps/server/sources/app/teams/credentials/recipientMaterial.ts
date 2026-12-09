@@ -161,20 +161,32 @@ async function readTeamCredentialCensusPageInTx(
     });
     const page = membershipRows.slice(0, 100);
     const memberKeys = Array.from(sourceVersions.keys());
-    const rows = memberKeys.length === 0 ? [] : await tx.teamCredentialRecipientMaterial.findMany({
-        where: {
-            resourceId: resource.id,
-            recipientAccountId: { in: page.map(row => row.accountId) },
-            sourceMemberKey: { in: memberKeys },
-        },
-        select: {
-            recipientAccountId: true,
-            sourceMemberKey: true,
-            sourceVersion: true,
-            recipientMode: true,
-            recipientContentPublicKeyFingerprint: true,
-        },
-    });
+    const pageAccountIds = page.map(row => row.accountId);
+    const rows: Array<{
+        recipientAccountId: string;
+        sourceMemberKey: string;
+        sourceVersion: string;
+        recipientMode: string;
+        recipientContentPublicKeyFingerprint: string | null;
+    }> = [];
+    if (memberKeys.length > 0 && pageAccountIds.length > 0) {
+        for (const memberChunk of portableQueryChunks({ values: memberKeys, bindingsPerValue: 1, fixedBindings: pageAccountIds.length + 2 })) {
+            rows.push(...await tx.teamCredentialRecipientMaterial.findMany({
+                where: {
+                    resourceId: resource.id,
+                    recipientAccountId: { in: pageAccountIds },
+                    sourceMemberKey: { in: [...memberChunk] },
+                },
+                select: {
+                    recipientAccountId: true,
+                    sourceMemberKey: true,
+                    sourceVersion: true,
+                    recipientMode: true,
+                    recipientContentPublicKeyFingerprint: true,
+                },
+            }));
+        }
+    }
     const rowsByRecipientMember = new Map(rows.map(row => [`${row.recipientAccountId}\u0000${row.sourceMemberKey}`, row] as const));
     const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
         resource, accountIds: page.map(membership => membership.accountId),
