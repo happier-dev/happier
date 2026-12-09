@@ -455,6 +455,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 });
                 expect((await claim({ ...grant, runId: run.run.id, automationRunId: run.run.id })).run).toBeNull();
                 expect((await claim({ ...grant, sealedContent: nextGrant.sealedContent })).run).toBeNull();
+                const grantWithUnverifiedScope = { ...grant, presetId: 'another-preset' };
+                expect((await claim(grantWithUnverifiedScope)).run).toBeNull();
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id }, select: { state: true, attempt: true } }))
                     .toEqual({ state: 'queued', attempt: 0 });
                 const issued = await auth.createToken(account.accountId, {

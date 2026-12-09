@@ -9,11 +9,10 @@ import {
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { verifyHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
@@ -227,10 +226,10 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
                 creationState: 'active', allocation: 'bound', archivedAt: null, enrolledMachineId: grant.machineId,
             } },
         },
-        select: { state: true, managedCreation: { select: { presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
+        select: { id: true, state: true, managedCreation: { select: { id: true, presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
     });
     const allocation = run?.managedCreation;
-    if (!allocation?.presetId || !allocation.controllerMachineId || !allocation.controllerInstallationId) return false;
+    if (!run || !allocation?.presetId || !allocation.controllerMachineId || !allocation.controllerInstallationId) return false;
     const arm = await readCurrentArmedWorkflowGrantForRunInTx(tx, {
         homeId: grant.homeId, accountId: grant.accountId, automationId: grant.automationId,
         templateVersion: grant.templateVersion, runId: grant.runId, automationRunId: grant.automationRunId,
@@ -251,12 +250,9 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
     const installation = { homeId: grant.homeId, accountId: grant.accountId, machineId: grant.machineId,
         installationId: grant.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
         installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
-    const accountMlDsa65Pk = accountSigning.binding.mlDsa65Pk;
-    if (!await verifyMachineInstallationBindingV1({ binding: guest.installationBinding, accountMlDsa65Pk,
-        expected: { v: 1, ...installation } })) return false;
-    return await verifyHostedRestrictedRunGrantOriginV1({
-        scope: { ...installation, automationId: grant.automationId, templateVersion: grant.templateVersion,
-            armingGrantId: grant.armingGrantId, runId: grant.runId, automationRunId: grant.automationRunId, managedId: grant.managedId },
-        sealedContent: grant.sealedContent, proof: grant.originProof, accountMlDsa65Pk,
-    });
+    return await verifyRestrictedMachineProof({ binding: guest.installationBinding,
+        expected: { v: 1, ...installation }, accountMlDsa65Pk: accountSigning.binding.mlDsa65Pk,
+        run: { grant, scope: { automationId: arm.grant.automationId, templateVersion: arm.grant.templateVersion,
+            armingGrantId: arm.grant.armingGrantId, runId: run.id, managedId: allocation.id } },
+    }) !== null;
 }
