@@ -4289,6 +4289,13 @@ over `J({domain:"happier:machine-installation-binding:v1",binding})`. It extends
 Runner's creator-signed binding to persistent Machines, so a Home that substitutes its
 own receiving key cannot pass a sealer's check.
 
+For a newly acquired hosted guest, native bootstrap can read the same persistent public
+installation facts with `happier machine installation-public-key --format=installation`.
+The response contains the installation ID and the Ed25519 and X-Wing public keys.
+Restricted bootstrap rejects a guest that returns only its Ed25519 key. The Home gets
+these facts from the exact resource admitted by the provider. Account authorization
+still requires a verified Account-signed installation binding.
+
 - **Transcript.** The terminal sends its installation facts with `POST /v1/auth/request`
   as `installationBindingCandidate`, tagged with HMAC-SHA256 under the out-of-band pairing
   secret and bound to the terminal's ephemeral key. The Home stores the candidate and

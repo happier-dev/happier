@@ -17,10 +17,23 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'installation-public-key') {
   // The hosted bootstrap reads the same installation identity the daemon uses.
   void (async () => {
-    if (readCliProcessArgs().length !== 2) throw new Error('installation_public_key_arguments_invalid');
+    const args = readCliProcessArgs();
+    const fullInstallation = args.length === 3 && args[2] === '--format=installation';
+    if (args.length !== 2 && !fullInstallation) throw new Error('installation_public_key_arguments_invalid');
     const { readOrCreateInstallationIdentity } = await import('./daemon/identity/store');
-    const { publicKey } = await readOrCreateInstallationIdentity();
-    process.stdout.write(`${publicKey}\n`);
+    const installation = await readOrCreateInstallationIdentity();
+    if (fullInstallation) {
+      const { readInstallationXWingPublicKey } = await import('./daemon/identity/readInstallationXWingPublicKey');
+      const { MachineInstallationPublicFactsV1Schema } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+      const facts = MachineInstallationPublicFactsV1Schema.parse({
+        installationId: installation.installationId,
+        installationEd25519Pk: installation.publicKey,
+        installationXWingPk: await readInstallationXWingPublicKey(installation),
+      });
+      process.stdout.write(`${JSON.stringify(facts)}\n`);
+    } else {
+      process.stdout.write(`${installation.publicKey}\n`);
+    }
   })().catch(() => { process.stderr.write('installation_public_key_unavailable\n'); process.exitCode = 1; });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'effect-internal') {
   // The already admitted root process consumes only its closed stdin plan. It

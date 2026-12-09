@@ -231,6 +231,45 @@ describe('managed provider effect host', () => {
         expect(acquire).toHaveBeenCalledWith({ managedId: 'managed-1', launch: {}, finiteRun: true }, expect.anything());
     });
 
+    it.each([true, false])('requires both guest receiving keys on the admitted resource (complete=%s)', async (complete) => {
+        const { default: tweetnacl } = await import('tweetnacl');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const seed = new Uint8Array(32).fill(17);
+        const recipient = await createXWingDraft11Recipient(seed);
+        recipient.secretKey.fill(0);
+        const installationEd25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(seed).publicKey, 'base64url');
+        const installationXWingPk = encodeBase64(recipient.publicKey, 'base64url');
+        const identity = { installationId: 'guest-installation', installationEd25519Pk, installationXWingPk };
+        const pinnedResource = { sandboxId: 'admitted-instance' };
+        const exec = vi.fn(async (input: { argv: string[]; resource: typeof pinnedResource }) => {
+            const output = input.argv.includes('--format=installation') && complete
+                ? JSON.stringify(identity) : installationEd25519Pk;
+            return { stdoutBase64: encodeBase64(new TextEncoder().encode(output), 'base64'),
+                termination: { observed: { exitCode: 0 } } };
+        });
+        const provision = runManagedMachineProviderSandboxProvision({
+            ...policy, reportResult, bindMaterializer: () => policy.materialize,
+            fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
+            requireRestrictedInstallation: true,
+            plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
+                id: policy.localId, actions: { acquire: 'acquire' },
+                bootstrapTransport: { kind: 'native', exec: 'exec' },
+            }] } }, activateAccount(api) {
+                api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef(pinnedResource) }));
+                api.actions.register('exec', exec);
+            } },
+        });
+        if (complete) {
+            await expect(provision).resolves.toMatchObject({ nativeResource: pinnedResource, installation: identity });
+        } else {
+            await expect(provision).rejects.toMatchObject({ code: 'provider_unavailable' });
+        }
+        expect(exec).toHaveBeenCalledWith(
+            { resource: pinnedResource, argv: ['happier', 'machine', 'installation-public-key', '--format=installation'], allowWake: false },
+            expect.anything(),
+        );
+    });
+
     it('does not destroy a resource shared with another worker when bootstrap fails', async () => {
         const destroy = vi.fn(async () => ({ kind: 'confirmed' }));
         const key = new Uint8Array(32).fill(11);

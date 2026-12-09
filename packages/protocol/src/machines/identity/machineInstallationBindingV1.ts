@@ -47,6 +47,9 @@ const InstallationFactsV1Shape = {
     installationXWingPk: canonicalKey(XWING_DRAFT11_PUBLIC_KEY_BYTES),
 };
 
+export const MachineInstallationPublicFactsV1Schema = lazyZodSchema(() => z.strictObject(InstallationFactsV1Shape));
+export type MachineInstallationPublicFactsV1 = z.infer<typeof MachineInstallationPublicFactsV1Schema>;
+
 export const MachineInstallationBindingPayloadV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
