@@ -18,6 +18,8 @@ import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
+// Settle the real lazy Action graph before measuring inventory demand and publication.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { useManagedInventory, summarizeInstalledFamilies } = await import('./useManagedInventory');
 const { storage } = await import('@/sync/domains/state/storage');
 const { refreshMcpServerCatalog } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
@@ -147,7 +149,7 @@ it('admits the exact Machine from the real Installed URL before native detail ac
 
 afterEach(async () => { standardCleanup(); clearPluginAccountAvailabilityProjection(); await account.reset(); rpc.reset(); });
 
-it('mounts Updates with only MCP, Skill, Agent and Plugin acquisition, preserving the native rows', async () => {
+it('mounts Updates with its supported families, preserving native rows without unrelated acquisition', async () => {
     const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
     const origin = { kind: 'registry', provenance: { sourceId: 'registry:updates', sourceUrl: 'https://updates-registry.test',
         format: 'git', itemId: 'docs', importedAt: 1, ref: { kind: 'version', version: '1' } },
@@ -160,17 +162,20 @@ it('mounts Updates with only MCP, Skill, Agent and Plugin acquisition, preservin
                 content: { t: 'plain', v: { v: 1, definitions: [{ id: 'docs', name: 'docs', title: 'Docs agent',
                     launch: { kind: 'command', command: 'docs', args: [] }, origin, createdAt: 1, updatedAt: 1 }] } } }) : null });
     const { storeKinds } = await import('../catalog/storeKinds');
+    const { STORE_UPDATE_KINDS } = await import('../updates/storeUpdatesModel');
     const watched = await import('./managedOperationalInventory');
     const attention = await import('./useManagedInventoryAttention');
     // Call-through instrumentation measures mounted demand; every internal hook still runs unchanged.
     const families = {
         app: vi.spyOn(storeKinds.app, 'useInstalled'),
+        browserExtension: vi.spyOn(storeKinds.browserExtension, 'useInstalled'),
         mcpServer: vi.spyOn(storeKinds.mcpServer, 'useInstalled'),
         skill: vi.spyOn(storeKinds.skill, 'useInstalled'),
         agent: vi.spyOn(storeKinds.agent, 'useInstalled'),
         provider: vi.spyOn(storeKinds.provider, 'useInstalled'),
         plugin: vi.spyOn(storeKinds.plugin, 'useInstalled'),
         software: vi.spyOn(storeKinds.software, 'useInstalled'),
+        theme: vi.spyOn(storeKinds.theme, 'useInstalled'),
     };
     const watch = vi.spyOn(watched, 'useManagedWatchedServices');
     const notices = vi.spyOn(attention, 'useManagedInventoryAttention');
@@ -182,10 +187,10 @@ it('mounts Updates with only MCP, Skill, Agent and Plugin acquisition, preservin
         await vi.waitFor(() => expect(families.skill.mock.results.some(result => result.type === 'return'
             && result.value.rows.some(row => row.native.skillId === 'review-changes'))).toBe(true));
         expect(screen.findAllByTestId('store.updates').length).toBeGreaterThan(0);
-        for (const kind of ['app', 'provider', 'software'] as const) expect(families[kind]).not.toHaveBeenCalled();
+        for (const kind of ['provider', 'software'] as const) expect(families[kind]).not.toHaveBeenCalled();
         expect(watch).not.toHaveBeenCalled();
         expect(notices).not.toHaveBeenCalled();
-        for (const kind of ['mcpServer', 'skill', 'agent', 'plugin'] as const) {
+        for (const kind of STORE_UPDATE_KINDS) {
             expect(families[kind]).toHaveBeenCalled();
             expect(families[kind]!.mock.results.every(result => result.type === 'return' && Array.isArray(result.value.rows))).toBe(true);
         }
@@ -550,8 +555,8 @@ it('reuses the held Skill inventory when opening a Machine after Account invento
         endpoints: [{ kind: 'https', url: origin }],
     } });
     await setActiveServerId(profile.id);
-    const scope = { ...storage.getState().settingsScope!, serverId: identity };
-    storage.setState({ settingsScope: scope, profileScope: scope });
+    await home.hydrateAccountSettings();
+    const scope = storage.getState().settingsScope!;
     await publishMachineInventoryForTest(scope, [createMachineFixture({
         id: 'nl2', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
             agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
@@ -592,8 +597,8 @@ it('lists a Machine\'s first-party Skills that reach it by default, as the capab
         endpoints: [{ kind: 'https', url: origin }],
     } });
     await setActiveServerId(profile.id);
-    const scope = { ...storage.getState().settingsScope!, serverId: identity };
-    storage.setState({ settingsScope: scope, profileScope: scope });
+    await home.hydrateAccountSettings();
+    const scope = storage.getState().settingsScope!;
     await publishMachineInventoryForTest(scope, [createMachineFixture({
         id: 'nl2', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
             agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
@@ -633,7 +638,7 @@ it('consumes real Skill library membership and keeps unrelated Artifact arrivals
         await act(async () => { storage.getState().updateArtifact({ ...unrelated[0]!, updatedAt: 2 }); });
         expect(hook.getCurrent().families.skill.rows.find(current => current.key === row.key)).toBe(row);
         expect(hook.getCurrent().rows).toBe(rows);
-        expect(home.requests.length).toBe(beforeReads);
+        expect(home.requests.slice(beforeReads).map(({ path }) => path)).toEqual([]);
         expect(rpc.state.requests).toHaveLength(0);
     } finally { await hook.unmount(); await home.dispose(); }
 });

@@ -16,6 +16,8 @@ vi.mock('expo-router', () => routerMock.module);
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
+// Settle the real lazy Action graph before measuring inventory demand and publication.
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { useManagedInventory } = await import('./useManagedInventory');
 const { presentInventoryRow } = await import('./inventoryRows');
