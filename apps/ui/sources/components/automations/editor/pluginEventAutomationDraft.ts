@@ -43,6 +43,7 @@ export type PluginEventAutomationAuthoringDraft = Readonly<{
     observation: PluginEventAutomationObservationDraft;
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
+    defaultApprovalProfileId?: string | null;
 }>;
 
 /**
@@ -159,6 +160,7 @@ export function createPluginEventAutomationAuthoringDraft(params: Readonly<{
     observation: PluginEventAutomationObservationDraft;
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
+    defaultApprovalProfileId?: string | null;
 }>): PluginEventAutomationAuthoringDraft | null {
     const observation = normalizeObservationDraft(params.observation);
     if (
@@ -207,6 +209,9 @@ export function createPluginEventAutomationAuthoringDraft(params: Readonly<{
         observation,
         filter: filter.data,
         maximumObservationAgeMs,
+        ...(params.defaultApprovalProfileId === undefined
+            ? {}
+            : { defaultApprovalProfileId: params.defaultApprovalProfileId }),
     });
 }
 
@@ -262,6 +267,9 @@ export function buildPluginEventAutomationTriggerInput(params: Readonly<{
             observationTransport,
             filter: params.draft.filter,
             maximumObservationAgeMs: params.draft.maximumObservationAgeMs,
+            ...(params.draft.defaultApprovalProfileId === undefined
+                ? {}
+                : { defaultApprovalProfileId: params.draft.defaultApprovalProfileId }),
     });
     return trigger.success && trigger.data.kind === 'pluginEvent' && 'sourceInstanceId' in trigger.data ? trigger.data : null;
 }

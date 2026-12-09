@@ -12,6 +12,7 @@ import {
   isExternalRestrictedApprovalProfileIdV1,
   resolveDefaultSessionApprovalProfileIdForSource,
 } from './approvalProfiles.js';
+import { buildSessionSpawnNewArgs } from './executor/sessionSpawn.js';
 import {
   AutomationAuthoredPullRequestTriggerSchema,
   AutomationPluginEventDefinitionTriggerSchema,
@@ -221,5 +222,108 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
     if (pluginEventParsed.success) {
       expect(pluginEventParsed.data.defaultApprovalProfileId).toBe('custom:issues-profile');
     }
+  });
+
+  it('resolves defaultApprovalProfileId in buildSessionSpawnNewArgs for verified external channel and event session births', () => {
+    const baseData = {
+      creationKey: 'ext-birth-1',
+    };
+
+    // Verified external channel (plugin caller) defaults to External / Restricted.
+    const pluginBirth = buildSessionSpawnNewArgs(baseData, {
+      surface: 'plugin',
+      authority: 'account_automation',
+      actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
+    });
+    expect(pluginBirth?.approvalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+
+    // Explicit override on data or context is respected.
+    const pluginOverride = buildSessionSpawnNewArgs(
+      { ...baseData, approvalProfileId: 'custom:slack-triage' },
+      {
+        surface: 'plugin',
+        authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
+      },
+    );
+    expect(pluginOverride?.approvalProfileId).toBe('custom:slack-triage');
+
+    // Explicit null opt-out on data or context is respected (not replaced by builtin:external_restricted).
+    const pluginOptOutData = buildSessionSpawnNewArgs(
+      { ...baseData, approvalProfileId: null },
+      {
+        surface: 'plugin',
+        authority: 'account_automation',
+        actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
+      },
+    );
+    expect(pluginOptOutData?.approvalProfileId).toBeNull();
+
+    const pluginOptOutContext = buildSessionSpawnNewArgs(baseData, {
+      surface: 'plugin',
+      authority: 'account_automation',
+      actionCaller: { kind: 'plugin', pluginId: 'com.acme.slack' },
+      approvalProfileId: null,
+    });
+    expect(pluginOptOutContext?.approvalProfileId).toBeNull();
+
+    // Verified external event automation run defaults to External / Restricted.
+    const eventRunCaller = {
+      kind: 'automationRun' as const,
+      runId: 'run-evt-1',
+      automationId: 'auto-1',
+      cause: {
+        kind: 'trigger' as const,
+        triggerId: 'trig-1',
+        triggerRevision: 1,
+        triggerKind: 'pluginEvent' as const,
+        occurrenceKey: 'occ-1',
+        occurredAt: 1_700_000_000_000,
+        evidence: {
+          eventRef: { pluginId: 'com.acme.github', localId: 'issues-opened' },
+          sourceSelectorId: 'sel-1',
+        },
+      },
+    };
+    const eventBirth = buildSessionSpawnNewArgs(
+      { creationKey: 'automation-run:run-evt-1' },
+      { authority: 'account_automation', actionCaller: eventRunCaller },
+    );
+    expect(eventBirth?.approvalProfileId).toBe(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+
+    const eventOptOut = buildSessionSpawnNewArgs(
+      { creationKey: 'automation-run:run-evt-1' },
+      { authority: 'account_automation', actionCaller: eventRunCaller, approvalProfileId: null },
+    );
+    expect(eventOptOut?.approvalProfileId).toBeNull();
+
+    // Scheduled automation run and interactive user births stay undefined when omitted.
+    const scheduleBirth = buildSessionSpawnNewArgs(
+      { creationKey: 'automation-run:run-sched-1' },
+      {
+        authority: 'account_automation',
+        actionCaller: {
+          kind: 'automationRun',
+          runId: 'run-sched-1',
+          automationId: 'auto-2',
+          cause: {
+            kind: 'trigger',
+            triggerId: 'trig-2',
+            triggerRevision: 1,
+            triggerKind: 'schedule',
+            occurrenceKey: 'occ-2',
+            occurredAt: 1_700_000_000_000,
+            evidence: { scheduledFor: 1_700_000_000_000 },
+          },
+        },
+      },
+    );
+    expect(scheduleBirth?.approvalProfileId).toBeUndefined();
+
+    const interactiveBirth = buildSessionSpawnNewArgs(baseData, {
+      surface: 'ui',
+      authority: 'present_user',
+    });
+    expect(interactiveBirth?.approvalProfileId).toBeUndefined();
   });
 });

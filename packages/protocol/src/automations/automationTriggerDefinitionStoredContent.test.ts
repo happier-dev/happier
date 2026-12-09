@@ -87,6 +87,29 @@ describe('Automation trigger-definition stored content', () => {
     if (opened.kind !== 'available') throw new Error(opened.kind);
     expect(AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(opened.definition).subject).toEqual(subject);
   });
+  it.each([
+    ['plain', 'custom:github-triage'],
+    ['e2ee', 'custom:github-triage'],
+    ['plain', null],
+    ['e2ee', null],
+  ] as const)('preserves defaultApprovalProfileId (%s, %s) when creating and sealing pluginEvent definitions', (mode, defaultApprovalProfileId) => {
+    const authored = AutomationPluginEventDefinitionTriggerSchema.parse({
+      kind: 'pluginEvent', eventRef: binding.eventRef, sourceInstanceId: definition.sourceInstanceId,
+      sourceContractVersion: 1, sourceConfig: definition.sourceConfig, displayLabel: definition.displayLabel,
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        machineId: 'observer-1', pluginId: binding.eventRef.pluginId, materializationId: 'observer-materialization',
+      } }, filter: null, maximumObservationAgeMs: null, defaultApprovalProfileId,
+    });
+    const stored = createAutomationPluginEventTriggerDefinitionV1(authored);
+    expect(stored.defaultApprovalProfileId).toBe(defaultApprovalProfileId);
+    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, definition: stored,
+      mode, material, randomBytes: length => new Uint8Array(length).fill(8) });
+    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode, binding, envelope, material });
+    expect(opened.kind).toBe('available');
+    if (opened.kind !== 'available') throw new Error(opened.kind);
+    expect(AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(opened.definition).defaultApprovalProfileId)
+      .toBe(defaultApprovalProfileId);
+  });
   it('opens unknown stored binding fields without giving them routing authority', () => {
     const envelope = { t: 'plain', extra: true, v: { v: 1, extra: true,
       binding: { ...binding, extra: true, eventRef: { ...binding.eventRef, extra: true } }, definition } };

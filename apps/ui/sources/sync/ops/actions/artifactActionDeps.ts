@@ -39,7 +39,7 @@ import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/sh
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
-import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
+import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { decryptBox } from '@/encryption/libsodium';
 import { decodeBase64 } from '@/encryption/base64';
 
@@ -53,6 +53,7 @@ export type ArtifactViewCapture = Readonly<{
 export function createUiArtifactAction(account: LazyActionAccountContext, options?: Readonly<{
     onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
     resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
+    reviewLinkMaterialRegistry?: ReviewLinkMaterialRegistryV1;
     consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
     onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
     artifactView?: ArtifactViewCapture;
@@ -161,7 +162,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         return { bytes: file.bytes, mime: input.mime ?? (isArtifactHtmlHeaderV1(input.header)
             ? typeof input.header.mime === 'string' ? input.header.mime : 'text/html' : 'application/octet-stream') };
     };
-    const reviewLinkMaterial = createReviewLinkMaterialRegistry();
+    const reviewLinkMaterial = options?.reviewLinkMaterialRegistry ?? createReviewLinkMaterialRegistry();
     let pendingIssuedArtifactId: string | null = null;
     const publicLinks = createArtifactPublicLinkActionsV1({
         read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
@@ -172,7 +173,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             account.assertCurrent();
             return encryption?.contentDataKey ?? null;
         },
-        resolveReviewLinkMaterial: resolveReviewLinkMaterialWithFallback(options?.resolveReviewLinkMaterial, reviewLinkMaterial),
+        resolveReviewLinkMaterial: async (link, signal) => {
+            account.assertCurrent();
+            const resolved = await resolveReviewLinkMaterialWithFallback(options?.resolveReviewLinkMaterial, reviewLinkMaterial)(link, signal);
+            account.assertCurrent();
+            return resolved;
+        },
         onPublicLinkIssued: async link => {
             if (pendingIssuedArtifactId) reviewLinkMaterial.remember(pendingIssuedArtifactId, link);
             await options?.onPublicLinkIssued?.(link);

@@ -21,7 +21,7 @@ import {
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -73,8 +73,9 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     const home = await upsertAndActivateServer({ serverUrl: `https://document-sharing-${mode}.test`, scope: 'tab' });
     await upsertAndActivateServer({ serverUrl: `https://focused-sharing-${mode}.test`, scope: 'tab' });
     const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'owner' })), 'base64url')}.signature`;
-    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain'
-        ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+    const credentials = mode === 'plain'
+        ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
+    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
     getStorage().setState({ settingsScope: { serverId: home.id, accountId: 'owner' } });
     let stored: Artifact | undefined;
     let access: 'owner' | 'edit' = 'owner';
@@ -89,6 +90,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     const artifactUpdateAuthorities: Array<string | null> = [];
     const artifactBatches: { artifactIds: string[]; projection?: string }[] = [];
     let publicLinkBody: Record<string, unknown> | undefined;
+    const publicLinkUpdateBodies: Record<string, unknown>[] = [];
     const issuedPublicLinks: ArtifactPublicLinkIssuedV1[] = [];
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: 'document' }, expiresAt: null, maxUses: null,
         useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -126,6 +128,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         requests.push(`${init?.method ?? 'GET'} ${target.pathname}`);
         if (target.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
         if (target.pathname === '/v1/public-shares') {
             if (init?.method === 'POST') {
                 publicLinkBody = JSON.parse(String(init.body));
@@ -134,6 +137,14 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
             expect(target.searchParams.get('subjectKind')).toBe('artifact');
             expect(target.searchParams.get('subjectId')).toBe('document');
             return Response.json({ publicShares: [publicShare] });
+        }
+        if (target.pathname === '/v1/public-shares/share-1' && init?.method === 'PATCH') {
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+            publicLinkUpdateBodies.push(body);
+            if (!('activation' in body)) {
+                return Response.json({ error: 'public_share_review_key_required' }, { status: 409 });
+            }
+            return Response.json({ publicShare: { ...publicShare, commentMode: body.commentMode ?? 'open', commentVisibility: body.commentVisibility ?? 'everyone' } });
         }
         if (target.pathname === '/v1/public-shares/share-1' && init?.method === 'DELETE') return Response.json({ success: true });
         if (target.pathname === '/v1/artifacts/storage/usage' && target.searchParams.get('inventory') === 'true')
@@ -224,6 +235,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     return { account, context, executor: createDefaultActionExecutor({ presentUserActionConfirmation: async () => true,
         onPublicLinkIssued: link => { issuedPublicLinks.push(link); } }), requests, artifactBatches, artifactUpdateAuthorities, envelopes, recipientSecret, fingerprint, issuedPublicLinks,
         publicLinkBody: () => publicLinkBody,
+        publicLinkUpdateBodies,
         stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
         setGrantStatus: (value: number) => { grantStatus = value; }, setCensusCallerEnvelope: (value: string) => { censusCallerEnvelope = value; },
         failEnvelopePublications: (count: number) => { envelopeFailures = count; },
@@ -279,6 +291,7 @@ describe('UI mounted and retained Artifact package custody', () => {
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
             if (target.pathname === '/v1/account/encryption/currentness') return Response.json(mode === 'plain'
                 ? createPlainAccountEncryptionCurrentnessFixture()
                 : createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: recipientSecret, publicKey: recipientPublicKey }));
@@ -761,6 +774,42 @@ describe('UI Artifact sharing Action front door', () => {
                 artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
             }, f.context)).resolves.toMatchObject({ ok: true, result: { changed: true, preparation: { status: 'pending' } } });
             expect(f.envelopes).toEqual([]);
+        } finally { f.account.dispose(); }
+    });
+
+    it('preserves Account-scoped issued-link material when creating an E2EE link and enabling comments in the same share sheet', async () => {
+        const f = await fixture('e2ee');
+        try {
+            const created = await f.executor.execute('artifact.public_link.create', {
+                artifactId: 'document',
+                commentMode: 'off',
+            }, f.context);
+            expect(created).toMatchObject({ ok: true, result: { publicShare: { id: 'share-1' } } });
+            expect(f.issuedPublicLinks).toHaveLength(1);
+            const issued = f.issuedPublicLinks[0]!;
+            // Bearer material must never appear in the Action result.
+            expect(JSON.stringify(created)).not.toContain(issued.secret);
+
+            // Enabling comments on the same link triggers public_share_review_key_required and retries with sealed review keys.
+            const updated = await f.executor.execute('artifact.public_link.update', {
+                artifactId: 'document',
+                shareId: 'share-1',
+                commentMode: 'open',
+                commentVisibility: 'everyone',
+            }, f.context);
+            expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true, result: { publicShare: { id: 'share-1', commentMode: 'open' } } });
+            expect(JSON.stringify(updated)).not.toContain(issued.secret);
+            expect(f.publicLinkUpdateBodies).toHaveLength(2);
+            expect(f.publicLinkUpdateBodies[0]).not.toHaveProperty('activation');
+            expect(f.publicLinkUpdateBodies[1]).toMatchObject({
+                activation: {
+                    lookupId: issued.lookupId,
+                    keys: {
+                        sealedDiscussionKey: expect.any(String),
+                        dataEncryptionKey: expect.any(String),
+                    },
+                },
+            });
         } finally { f.account.dispose(); }
     });
 });

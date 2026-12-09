@@ -5,16 +5,23 @@ import { parsePublicProfileRecord, type PublicProfileServerDependencies } from '
 import { readPublicProfilePicture } from './publicProfilePicture';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { createHash } from 'node:crypto';
+import { matchesHttpIfNoneMatch as matchesPublicProfileEtag } from '@/app/api/utils/httpEntityTag';
 import { publicProfileSyncedAge } from './render/publicProfileLabels';
+
+export type PublicProfileStorePublished = Readonly<{
+    items: ReadonlyArray<Readonly<{ slug: string; title: string; kind: string; summary?: string; href: string }>>;
+}>;
 
 export interface PublicProfileDelivery {
     result: PublicProfileReadResultV1;
     picture?: Readonly<{ bytes: Buffer; mimeType: 'image/png'; width: number; height: number }>;
+    storePublished?: PublicProfileStorePublished;
 }
 
 interface ResolvedPublicProfile {
     result: PublicProfileReadResultV1;
     accountId?: string;
+    storePublished?: PublicProfileStorePublished;
 }
 
 interface ResolvedPublicProfileDelivery extends ResolvedPublicProfile {
@@ -37,14 +44,11 @@ type PublicProfileRepresentation<T> =
     | { kind: 'not_modified'; result: PublicProfileReadResultV1; etag: string }
     | { kind: 'rendered'; result: PublicProfileReadResultV1; representation: T; etag?: string };
 
-export function matchesPublicProfileEtag(value: string | string[] | undefined, etag: string): boolean {
-    const values = Array.isArray(value) ? value : [value ?? ''];
-    return values.flatMap(value => value.split(',')).some(value => value.trim() === '*'
-        || value.trim().replace(/^W\//, '') === etag.replace(/^W\//, ''));
-}
+export { matchesPublicProfileEtag };
 
 /** Bump the rendering revision for semantic renderer/font/copy changes, including the generated HTML body. */
-function representationEtag(result: PublicProfileReadResultV1, variant: PublicProfileRepresentationVariant): string | undefined {
+function representationEtag(result: PublicProfileReadResultV1, variant: PublicProfileRepresentationVariant,
+    storePublished?: PublicProfileStorePublished): string | undefined {
     if (result.kind === 'unavailable') return undefined;
     if (variant.kind === 'background' && (result.kind !== 'published'
         || result.view.appearance.atmosphere.source === 'none'
@@ -53,7 +57,8 @@ function representationEtag(result: PublicProfileReadResultV1, variant: PublicPr
     const rendered = variant.kind === 'html' ? { kind: variant.kind, service: variant.service } : variant;
     const age = variant.kind === 'html' && variant.nowMs !== undefined && result.kind === 'published'
         ? [publicProfileSyncedAge(result.view.snapshot.computedAtMs, variant.nowMs)] : [];
-    return `W/"public-profile-render-2-${createHash('sha256').update(JSON.stringify([rendered, result, ...age])).digest('hex')}"`;
+    const extra = variant.kind === 'html' && storePublished !== undefined ? [storePublished] : [];
+    return `W/"public-profile-render-2-${createHash('sha256').update(JSON.stringify([rendered, result, ...age, ...extra])).digest('hex')}"`;
 }
 
 /** Owner recovery remains reachable even when public capability is unavailable. */
@@ -90,8 +95,8 @@ export async function readPublicProfileDelivery(handle: string, env: NodeJS.Proc
 
 /** Admit each finite representation once; matching validators avoid media IO and painting. */
 export async function readPublicProfileRepresentation<T>(handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies,
-    materialize: (result: PublicProfileReadResultV1) => Promise<T>, condition: PublicProfileRepresentationCondition): Promise<PublicProfileRepresentation<T>> {
-    return readCurrentRepresentation(handle, env, deps, delivery => materialize(delivery.result), condition, false);
+    materialize: (result: PublicProfileReadResultV1, storePublished?: PublicProfileStorePublished) => Promise<T>, condition: PublicProfileRepresentationCondition): Promise<PublicProfileRepresentation<T>> {
+    return readCurrentRepresentation(handle, env, deps, delivery => materialize(delivery.result, delivery.storePublished), condition, false);
 }
 
 export async function readPublicProfileDeliveryRepresentation<T>(handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies,
@@ -102,13 +107,14 @@ export async function readPublicProfileDeliveryRepresentation<T>(handle: string,
 async function readCurrentRepresentation<T>(handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies,
     materialize: (delivery: PublicProfileDelivery) => Promise<T>, condition: PublicProfileRepresentationCondition,
     includePicture: boolean): Promise<PublicProfileRepresentation<T>> {
-    const captured = await resolvePublicProfile(handle, env, deps);
-    const etag = representationEtag(captured.result, condition.variant);
+    const captured = await resolvePublicProfile(handle, env, deps, condition.variant.kind === 'html');
+    const etag = representationEtag(captured.result, condition.variant, captured.storePublished);
     if (etag && matchesPublicProfileEtag(condition.ifNoneMatch, etag)) return { kind: 'not_modified', result: captured.result, etag };
     const delivery: ResolvedPublicProfileDelivery = includePicture ? await materializePublicProfileDelivery(captured) : captured;
-    const representation = await materialize({ result: delivery.result, ...(delivery.picture ? { picture: delivery.picture } : {}) });
+    const representation = await materialize({ result: delivery.result, ...(delivery.picture ? { picture: delivery.picture } : {}),
+        ...(delivery.storePublished ? { storePublished: delivery.storePublished } : {}) });
     return { kind: 'rendered', result: delivery.result, representation,
-        etag: delivery.result === captured.result ? etag : representationEtag(delivery.result, condition.variant) };
+        etag: delivery.result === captured.result ? etag : representationEtag(delivery.result, condition.variant, delivery.storePublished) };
 }
 
 /** Post-feature admission owns the current publication and its private media custody. */
@@ -134,15 +140,36 @@ async function materializePublicProfileDelivery(captured: ResolvedPublicProfile)
         width: media.width, height: media.height } };
 }
 
-async function resolvePublicProfile(handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<ResolvedPublicProfile> {
+async function resolvePublicProfile(handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies,
+    includeStorePublished = false): Promise<ResolvedPublicProfile> {
     if (!isServerFeatureEnabledForRequest('account.publicProfiles', env)) return { result: { kind: 'unavailable' } };
-    return inReadSnapshot(tx => resolvePublicProfileInTx(tx, handle, env, deps));
+    return inReadSnapshot(tx => resolvePublicProfileInTx(tx, handle, env, deps, includeStorePublished));
 }
 
-async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<ResolvedPublicProfile> {
+async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies,
+    includeStorePublished = false): Promise<ResolvedPublicProfile> {
     const account = await tx.account.findUnique({ where: { username: handle }, select: { id: true } });
     if (!account) return { result: { kind: 'unavailable' } };
-    return { result: await readAdmittedPublicProfileInTx(tx, account.id, handle, env, deps), accountId: account.id };
+    const result = await readAdmittedPublicProfileInTx(tx, account.id, handle, env, deps);
+    if (!includeStorePublished || result.kind !== 'published'
+        || !result.view.layout.items.some(item => item.kind === 'widget' && item.presentation.kind === 'store_published')) {
+        return { result, accountId: account.id };
+    }
+    const rows = await tx.communityIndexListing.findMany({
+        where: { status: 'live', publisherAccountId: account.id },
+        orderBy: { slug: 'asc' },
+        select: { slug: true, title: true, kind: true, summary: true },
+    });
+    const storePublished: PublicProfileStorePublished = {
+        items: rows.map(row => ({
+            slug: row.slug,
+            title: row.title,
+            kind: row.kind,
+            ...(row.summary ? { summary: row.summary } : {}),
+            href: new URL(`store/${encodeURIComponent(row.slug)}`, new URL('./', result.view.urls.page)).toString(),
+        })),
+    };
+    return { result, accountId: account.id, storePublished };
 }
 
 /** Captured Account consumers cannot follow a recycled handle to another Account. */

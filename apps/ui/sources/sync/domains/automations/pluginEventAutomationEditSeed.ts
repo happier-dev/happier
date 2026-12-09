@@ -61,6 +61,7 @@ export type PluginEventAutomationEditSeed = Readonly<{
     observation: PluginEventAutomationEditSeedObservation;
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
+    defaultApprovalProfileId?: string | null;
 }>;
 
 export type HealthCheckMonitorPlacementEditSeed = Readonly<{
@@ -258,6 +259,9 @@ export function readPluginEventAutomationEditSeed(
         observation,
         filter: storedDefinition.filter,
         maximumObservationAgeMs: storedDefinition.maximumObservationAgeMs,
+        ...(storedDefinition.defaultApprovalProfileId === undefined
+            ? {}
+            : { defaultApprovalProfileId: storedDefinition.defaultApprovalProfileId }),
     });
 }
 
@@ -296,6 +300,9 @@ export function pluginEventAutomationEditSeedFromCurrentInput(
             }),
         filter: value.filter,
         maximumObservationAgeMs: value.maximumObservationAgeMs,
+        ...(value.defaultApprovalProfileId === undefined
+            ? {}
+            : { defaultApprovalProfileId: value.defaultApprovalProfileId }),
     });
 }
 
@@ -342,5 +349,8 @@ export function pluginEventAutomationEditSeedFromDraftInput(params: Readonly<{
             }),
         filter: params.value.filter,
         maximumObservationAgeMs: params.value.maximumObservationAgeMs,
+        ...(params.value.defaultApprovalProfileId === undefined
+            ? {}
+            : { defaultApprovalProfileId: params.value.defaultApprovalProfileId }),
     }), params.value);
 }

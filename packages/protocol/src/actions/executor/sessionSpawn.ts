@@ -10,7 +10,11 @@ import { normalizeId, assignIfDefined } from './inputReading.js';
 import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { SessionCreationDirectoryApprovalV1Schema, type SessionCreationDirectoryApprovalV1 } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
-import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import {
+  resolveDefaultSessionApprovalProfileIdForSource,
+  resolveInheritedApprovalProfileIdV1,
+  type SessionOriginSourceKindV1,
+} from '../approvalProfiles.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { deriveDeploymentPrepareSessionCreationIdentityV1 } from '../../sessions/creation/sessionCreationAuthorizationV1.js';
@@ -120,6 +124,21 @@ export function materializeSessionCreationActionInput(
   return { ...data, creation: materializeSessionSpawnApprovalInput(data.creation, ctx) };
 }
 
+function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOriginSourceKindV1 {
+  const cause = ctx.actionCaller?.kind === 'automationRun'
+    ? ctx.actionCaller.cause
+    : ctx.actionCaller?.kind === 'workflowRun'
+      ? ctx.actionCaller.automation?.cause ?? ctx.workflowAutomationCause
+      : ctx.workflowAutomationCause;
+  if (cause?.kind === 'trigger') {
+    if (cause.triggerKind === 'pluginEvent') return 'plugin_event';
+    if (cause.triggerKind === 'schedule') return 'schedule';
+  }
+  if (cause?.kind === 'conversation') return 'external_channel';
+  if (ctx.surface === 'plugin' && ctx.actionCaller?.kind === 'plugin') return 'external_channel';
+  return 'interactive';
+}
+
 export function buildSessionSpawnNewArgs(
   data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
     'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
@@ -180,14 +199,25 @@ export function buildSessionSpawnNewArgs(
     ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
   if (!sessionCreationTag) return null;
   const selectsNewProject = selectsNewSessionProject(data);
+  const sourceKind = resolveSessionSpawnSourceKind(ctx);
+  const isUntrustedExternalSource = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind }) !== undefined;
   const args: Record<string, unknown> = {
     ...data,
-    // A new Project launch selects its own defaults. Ordinary attached or
-    // retained launches inherit their Session's choice, including no profile.
-    approvalProfileId: data.approvalProfileId === undefined
-        && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId == null))
-      ? undefined
-      : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
+    // Verified external Channel / Event births resolve through the source-kind
+    // default owner (External / Restricted unless explicitly overridden, including
+    // explicit null). A new interactive Project launch selects its own defaults;
+    // ordinary attached or retained launches inherit their Session's choice.
+    approvalProfileId: isUntrustedExternalSource
+      ? resolveDefaultSessionApprovalProfileIdForSource({
+        sourceKind,
+        defaultApprovalProfileId: data.approvalProfileId !== undefined
+          ? data.approvalProfileId
+          : ctx.approvalProfileId,
+      })
+      : data.approvalProfileId === undefined
+          && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId == null))
+        ? undefined
+        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,

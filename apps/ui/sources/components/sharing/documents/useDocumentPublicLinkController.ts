@@ -38,6 +38,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const scopeKey = JSON.stringify([scope.serverId, scope.accountId, artifactId, audience]);
     const router = useDestinationRouter();
     const mounted = React.useRef(true);
+    const artifactIdRef = React.useRef(artifactId);
+    artifactIdRef.current = artifactId;
     const permitted = React.useRef(canManage);
     permitted.current = canManage;
     const readable = React.useRef(enabled);
@@ -52,6 +54,15 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const visual = input.kind === 'html' || input.kind === 'widget-definition.v1';
     const [execute] = React.useState(() => createFrontDoorActionExecute(undefined, {
         onPublicLinkIssued: (value) => { if (mounted.current && permitted.current) issued.current = value; },
+        resolveReviewLinkMaterial: async ({ artifactId: targetArtifactId, shareId }, signal) => {
+            signal?.throwIfAborted();
+            const current = issued.current;
+            if (!mounted.current || !permitted.current || !current) return null;
+            if (current.audience !== 'anonymous' || targetArtifactId !== artifactIdRef.current || current.shareId !== shareId) {
+                return null;
+            }
+            return { lookupId: current.lookupId, secret: current.secret };
+        },
     }));
     const approval = useActionApprovalContinuation({ scopeKey, serverId: scope.serverId, onExecuted: () => {} });
     const isCurrent = React.useCallback(() => mounted.current && permitted.current, []);
@@ -61,6 +72,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         return () => { mounted.current = false; issued.current = null; publication.current = null; };
     }, []);
     React.useEffect(() => { if (!canManage) issued.current = null; }, [canManage]);
+    React.useEffect(() => { issued.current = null; }, [scopeKey]);
 
     const apply = React.useCallback((value: StoredContentPublicShareV1 | null) => {
         if (!isReadCurrent()) return;

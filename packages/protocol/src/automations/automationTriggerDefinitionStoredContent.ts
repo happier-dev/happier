@@ -86,6 +86,7 @@ export function createAutomationPluginEventTriggerDefinitionV1(
     displayLabel: definition.displayLabel,
     filter: definition.filter,
     maximumObservationAgeMs: definition.maximumObservationAgeMs,
+    ...(definition.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: definition.defaultApprovalProfileId }),
   };
 }
 

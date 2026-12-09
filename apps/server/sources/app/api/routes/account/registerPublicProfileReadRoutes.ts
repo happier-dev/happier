@@ -1,5 +1,5 @@
 import type { Fastify } from '../../types';
-import { createHash } from 'node:crypto';
+import { makeHttpEntityTag as publicProfileRepresentationEtag } from '@/app/api/utils/httpEntityTag';
 import { z } from 'zod/mini';
 import { PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -132,31 +132,9 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
             const env = await readRequestHomeEnv(request);
             service = resolvePublicProfileServiceName(env);
             const nowMs = Date.now();
-            const rendered = await readPublicProfileRepresentation(request.params.handle, env, deps, async result => {
+            const rendered = await readPublicProfileRepresentation(request.params.handle, env, deps, async (result, storePublished) => {
                 const hero = result.kind === 'published' ? createPublicProfileHero(result.view) : undefined;
-                const hasStorePublished = result.kind === 'published'
-                    && result.view.layout.items.some(item => item.kind === 'widget' && item.presentation.kind === 'store_published');
-                const [storePublishedRows, { renderPublicProfileHtml }] = await Promise.all([
-                    hasStorePublished
-                        ? inReadSnapshot(tx => tx.communityIndexListing.findMany({
-                            where: { status: 'live', publisher: { username: result.view.handle } },
-                            orderBy: { slug: 'asc' },
-                            select: { slug: true, title: true, kind: true, summary: true },
-                        }))
-                        : Promise.resolve(undefined),
-                    loadPublicProfileHtml(),
-                ]);
-                const storePublished = storePublishedRows && result.kind === 'published'
-                    ? {
-                        items: storePublishedRows.map(row => ({
-                            slug: row.slug,
-                            title: row.title,
-                            kind: row.kind,
-                            ...(row.summary ? { summary: row.summary } : {}),
-                            href: new URL(`store/${encodeURIComponent(row.slug)}`, new URL('./', result.view.urls.page)).toString(),
-                        })),
-                    }
-                    : undefined;
+                const { renderPublicProfileHtml } = await loadPublicProfileHtml();
                 return renderPublicProfileHtml(result, hero, { service, nowMs, ...(storePublished ? { storePublished } : {}) });
             }, { ifNoneMatch: request.headers['if-none-match'], variant: { kind: 'html', service, nowMs } });
             const { result } = rendered;

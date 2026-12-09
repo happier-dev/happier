@@ -184,11 +184,10 @@ function scoreOccurrence(fullText: string, index: number, exactLength: number, q
     return score;
 }
 
-function locateQuoteInContainer(
-    container: HTMLElement,
+function locateQuoteRangeInText(
+    fullText: string,
     quote: MarkdownTextQuoteAnchorV1,
-): Readonly<{ start: number; end: number; segments: readonly TextSegment[] }> | null {
-    const { fullText, segments } = collectTextSegments(container);
+): Readonly<{ start: number; end: number }> | null {
     if (!quote.exact || !fullText) return null;
     const candidates: number[] = [];
     for (let cursor = fullText.indexOf(quote.exact); cursor !== -1; cursor = fullText.indexOf(quote.exact, cursor + 1)) {
@@ -204,7 +203,16 @@ function locateQuoteInContainer(
             bestIndex = candidate;
         }
     }
-    return { start: bestIndex, end: bestIndex + quote.exact.length, segments };
+    return { start: bestIndex, end: bestIndex + quote.exact.length };
+}
+
+function locateQuoteInContainer(
+    container: HTMLElement,
+    quote: MarkdownTextQuoteAnchorV1,
+): Readonly<{ start: number; end: number; segments: readonly TextSegment[] }> | null {
+    const { fullText, segments } = collectTextSegments(container);
+    const range = locateQuoteRangeInText(fullText, quote);
+    return range ? { ...range, segments } : null;
 }
 
 function clearHighlightsInContainer(container: HTMLElement): void {
@@ -265,6 +273,9 @@ export function createMarkdownReviewAnchorsV1(
 
     let pendingPick: CapturedMarkdownSelectionV1 | null = null;
     let pickButton: HTMLButtonElement | null = null;
+    let cachedFullText: string | null = null;
+    const descriptionCache = new Map<string, string | null>();
+    const readFullText = (): string => (cachedFullText ??= collectTextSegments(container).fullText);
 
     if (options?.onPick) {
         pickButton = document.createElement('button');
@@ -300,6 +311,8 @@ export function createMarkdownReviewAnchorsV1(
         if (!lifecycle.signal.aborted) lifecycle.abort();
         options?.signal?.removeEventListener('abort', onAbort);
         pendingPick = null;
+        cachedFullText = null;
+        descriptionCache.clear();
         if (pickButton) {
             pickButton.remove();
             pickButton = null;
@@ -311,8 +324,13 @@ export function createMarkdownReviewAnchorsV1(
         describe(anchor) {
             const quote = decodeMarkdownTextQuoteAnchor(anchor);
             if (!quote) return null;
-            const located = locateQuoteInContainer(container, quote);
-            return located ? formatQuoteLabel(quote.exact) : null;
+            const cacheKey = JSON.stringify([quote.exact, quote.prefix ?? '', quote.suffix ?? '']);
+            const cached = descriptionCache.get(cacheKey);
+            if (cached !== undefined) return cached;
+            const located = locateQuoteRangeInText(readFullText(), quote);
+            const label = located ? formatQuoteLabel(quote.exact) : null;
+            descriptionCache.set(cacheKey, label);
+            return label;
         },
         reveal(anchor) {
             clearHighlight();

@@ -148,6 +148,35 @@ describe('markdownReviewAnchors', () => {
         anchors.dispose();
     });
 
+    it('caches normalized document text and resolved anchor descriptions across panel redraws', () => {
+        const article = createArticle(
+            '<h1>Architecture</h1><p>First paragraph with alpha.</p><p>Second paragraph with beta.</p>',
+        );
+        const walkerSpy = vi.spyOn(document, 'createTreeWalker');
+        const anchors = createMarkdownReviewAnchorsV1(article);
+
+        const alphaPin = encodeMarkdownTextQuoteAnchor({ kind: 'text_quote', exact: 'alpha' });
+        const betaPin = encodeMarkdownTextQuoteAnchor({ kind: 'text_quote', exact: 'beta' });
+        const missingPin = encodeMarkdownTextQuoteAnchor({ kind: 'text_quote', exact: 'removed' });
+
+        // First pass populates cached text once and caches each anchor description.
+        expect(anchors.describe(alphaPin)).toBe('On "alpha"');
+        expect(anchors.describe(betaPin)).toBe('On "beta"');
+        expect(anchors.describe(missingPin)).toBeNull();
+        expect(walkerSpy).toHaveBeenCalledTimes(1);
+
+        // Subsequent redraws reuse cached descriptions without re-walking the DOM.
+        for (let redraw = 0; redraw < 5; redraw += 1) {
+            expect(anchors.describe(alphaPin)).toBe('On "alpha"');
+            expect(anchors.describe(betaPin)).toBe('On "beta"');
+            expect(anchors.describe(missingPin)).toBeNull();
+        }
+        expect(walkerSpy).toHaveBeenCalledTimes(1);
+
+        anchors.dispose();
+        walkerSpy.mockRestore();
+    });
+
     it('ignores selections outside the Markdown container', () => {
         const article = createArticle('<p>Inside article.</p>');
         const outside = document.createElement('p');

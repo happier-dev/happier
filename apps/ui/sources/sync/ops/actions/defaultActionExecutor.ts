@@ -274,6 +274,7 @@ import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { createUiArtifactAction, type ArtifactViewCapture } from './artifactActionDeps';
+import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { createUiArtifactPublicLinkDelivery } from './artifactPublicLinkDelivery';
@@ -951,6 +952,10 @@ function deferActionPort<T>(create: () => T): () => T {
   projectWorkerAction?: NonNullable<ActionExecutorDeps['projectWorkerAction']>;
   /** Local keyholding-host delivery; never enters Action input, approval or result. */
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+  /** Mounted, Account-scoped issued-link material resolver; never enters Action input or result. */
+  resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
+  /** Internal per-executor Account-scoped registry for links issued in this session. */
+  resolveAccountReviewLinkMaterialRegistry?: (account: LazyActionAccountContext) => ReviewLinkMaterialRegistryV1;
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   artifactView?: ArtifactViewCapture;
@@ -1765,6 +1770,8 @@ function deferActionPort<T>(create: () => T): () => T {
     : undefined);
   const readArtifactAction = deferActionPort(() => accountContext
     ? createUiArtifactAction(accountContext, { onPublicLinkIssued,
+      resolveReviewLinkMaterial: opts?.resolveReviewLinkMaterial,
+      reviewLinkMaterialRegistry: opts?.resolveAccountReviewLinkMaterialRegistry?.(accountContext),
       consumeArtifactSignedInLinkSecret: opts?.consumeArtifactSignedInLinkSecret,
       onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView,
       hostedArtifactBinary: opts?.hostedArtifactBinary })
@@ -6734,8 +6741,22 @@ function executeManagedNativeActionWithApprovalObservation(params: Readonly<{
 export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions): DefaultActionExecutor {
   const local = readPreCaptureDemoExecutor(opts);
   if (local) return local;
+  const reviewLinkRegistries = new Map<string, ReviewLinkMaterialRegistryV1>();
+  const resolveAccountReviewLinkMaterialRegistry = (account: LazyActionAccountContext) => {
+    const scopeKey = `${account.serverId}\0${account.accountId}`;
+    let registry = reviewLinkRegistries.get(scopeKey);
+    if (!registry) {
+      registry = createReviewLinkMaterialRegistry();
+      reviewLinkRegistries.set(scopeKey, registry);
+    }
+    return registry;
+  };
+  const executorOpts: DefaultActionExecutorOptions = {
+    ...opts,
+    resolveAccountReviewLinkMaterialRegistry: opts?.resolveAccountReviewLinkMaterialRegistry ?? resolveAccountReviewLinkMaterialRegistry,
+  };
   let unscoped: ReturnType<typeof buildDefaultActionExecutor> | undefined;
-  const ordinary = () => unscoped ?? (unscoped = buildDefaultActionExecutor(opts));
+  const ordinary = () => unscoped ?? (unscoped = buildDefaultActionExecutor(executorOpts));
   const apiTokenTransport = async (context?: ActionExecutorContext) => {
     if (!opts?.apiTokenAction && getCurrentAuth()?.credentialAuthorityKind !== 'api_token') return null;
     const presentation = captureAppActionAutomationPresentation(context);
@@ -6792,7 +6813,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
     }
     try {
-      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(opts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, managedMachineGetBatchMember, archiveInput: input, serverId }, async (executor, account, settings) => {
+      const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource, managedMachineGetBatchMember, archiveInput: input, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);
           if (!prepared.ok) return prepared;
@@ -6856,7 +6877,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         account.assertCurrent();
         throwIfAborted(context?.signal);
         const listContributedActionDefinitions = actionContext.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
-        const executor = buildDefaultActionExecutor({ ...opts, archiveInvocation,
+        const executor = buildDefaultActionExecutor({ ...executorOpts, archiveInvocation,
           ...(voiceSpeechSource ? { voiceSpeechSource } : {}),
           ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
           ...(openRoute ? { openRoute } : {}) }, { ...account, settings });

@@ -1,4 +1,5 @@
 import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
@@ -695,6 +696,7 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   filter: zMini.nullable(AutomationEventFilterV1Schema),
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
+  defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),
 }));
 export type AutomationEventTriggerDefinitionStoredPayloadV1 = z.infer<
   typeof AutomationEventTriggerDefinitionStoredPayloadV1Schema

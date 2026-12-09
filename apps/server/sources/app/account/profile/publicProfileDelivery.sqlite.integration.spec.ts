@@ -333,6 +333,33 @@ describe('anonymous public-profile delivery', () => {
             expect(page.body).toContain('Triages open session questions.');
             expect(page.body).toContain('https://profiles.example/prefix/store/triage-bot');
             expect(page.body).not.toContain('Restricted Listing');
+            const etag1 = String(page.headers.etag);
+            expect(etag1.length).toBeGreaterThan(0);
+
+            const unchanged = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag1 } });
+            expect(unchanged.statusCode).toBe(304);
+
+            await db.communityIndexListing.update({
+                where: { slug: 'triage-bot' },
+                data: { title: 'Triage Bot Workflow v2' },
+            });
+            const updated = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag1 } });
+            expect(updated.statusCode).toBe(200);
+            expect(updated.headers.etag).not.toBe(etag1);
+            expect(updated.body).toContain('Triage Bot Workflow v2');
+            const etag2 = String(updated.headers.etag);
+
+            const unchangedAfterUpdate = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag2 } });
+            expect(unchangedAfterUpdate.statusCode).toBe(304);
+
+            await db.communityIndexListing.update({
+                where: { slug: 'triage-bot' },
+                data: { status: 'restricted' },
+            });
+            const restricted = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag2 } });
+            expect(restricted.statusCode).toBe(200);
+            expect(restricted.headers.etag).not.toBe(etag2);
+            expect(restricted.body).not.toContain('Triage Bot Workflow v2');
         });
     });
 });
