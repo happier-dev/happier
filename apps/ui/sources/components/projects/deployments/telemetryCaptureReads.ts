@@ -48,18 +48,19 @@ import {
 } from '@happier-dev/database-protocol';
 import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { projectCapturedLogBody, regressionCompareResultSchema } from '@happier-dev/plugins-telemetry/capture-views';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { compareProductRegression, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression } from '@happier-dev/plugins-telemetry/capture-views';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsQueryResultV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { decodeDeploymentReceiptHistoryPageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { decodeDeploymentReceiptHistoryPageV1, DeploymentReceiptGetResultV1Schema, type DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
@@ -121,9 +122,9 @@ export type TelemetryCaptureInvoke = (
 export type TelemetryUsagePricesRead = (
   request: Readonly<{ scope: ServerAccountScope; modelIds: readonly string[]; signal?: AbortSignal }>,
 ) => Promise<unknown>;
-type TelemetryReceiptsRead = (input: Readonly<{ serverId: string; environmentId: string; state: 'succeeded' }>, signal?: AbortSignal) => Promise<unknown>;
+type TelemetryReceiptsRead = (input: DeploymentReceiptListInputV1, signal?: AbortSignal) => Promise<unknown>;
 
-async function readProductDeploymentReceipts(
+async function readProductDeploymentReceiptPage(
   readReceipts: TelemetryReceiptsRead,
   input: Parameters<TelemetryReceiptsRead>[0],
   signal?: AbortSignal,
@@ -133,7 +134,7 @@ async function readProductDeploymentReceipts(
   if (failure) throw createActionExecuteFailureError(failure);
   const page = decodeDeploymentReceiptHistoryPageV1(raw, input.environmentId);
   if (!page.ok) throw new HappyError(page.error, false, { code: page.error });
-  return page.items;
+  return page;
 }
 
 /** Both reads use the same front door scoped to the mounted caller. */
@@ -373,9 +374,9 @@ export function createTelemetryCaptureReads(
     },
     async productReceipts(signal?: AbortSignal) {
       if (!readReceipts || environment.worktree) return [];
-      return readProductDeploymentReceipts(readReceipts, {
+      return (await readProductDeploymentReceiptPage(readReceipts, {
         serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
-      }, signal);
+      }, signal)).items;
     },
     /** `funnelId` compares that named funnel's conversion; null compares the Environment's first funnel. */
     async compareProduct(windowMs: number, funnelId: string | null, signal?: AbortSignal) {
@@ -671,6 +672,19 @@ export function createHostedAnalyticsReads(
       throw error;
     }
   }
+  type FunnelRead = TelemetryAnalyticsInput<'funnelRead'>;
+  type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];
+  async function readFunnel(active: Funnel, input: Omit<FunnelRead, 'funnelId'>, signal?: AbortSignal) {
+    const steps = active.steps.map(step => (
+      step.propertyFilter
+        ? { event: step.event, propertyFilter: { key: step.propertyFilter.key, value: step.propertyFilter.value } }
+        : { event: step.event }
+    ));
+    const raw = await executeQuery('funnel', { ...input, steps }, signal);
+    const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.safeParse(raw);
+    if (!parsed.success) throw unreadableCapture();
+    return parsed.data;
+  }
   return {
     targetMachineId: '',
     statusReference: () => null,
@@ -684,10 +698,38 @@ export function createHostedAnalyticsReads(
     list: unsupported,
     costs: unsupported,
     metrics: unsupported,
-    productReceipts: signal => readProductDeploymentReceipts(readReceipts, {
-      serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
-    }, signal),
-    compareProduct: unsupported,
+    async productReceipts(signal) {
+      return (await readProductDeploymentReceiptPage(readReceipts, {
+        serverId: environment.scope.serverId, environmentId: environment.environmentId, state: 'succeeded',
+      }, signal)).items;
+    },
+    async compareProduct(windowMs, funnelId, signal) {
+      const invokedAtMs = Date.now();
+      const address = { serverId: environment.scope.serverId, environmentId: environment.environmentId };
+      const execute = scopedHomeActionExecutor(environment.scope);
+      const resolved = await resolveDeploymentRegression({
+        invokedAtMs, windowMs,
+        readPage: cursor => readProductDeploymentReceiptPage(readReceipts, {
+          ...address, state: 'succeeded', orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
+        }, signal),
+        async readSourceLabel(deploymentId) {
+          const result = await execute(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { ...address, deploymentId, projection: 'investigation' },
+            { surface: 'ui', authority: 'present_user', signal });
+          requireActionSuccess(result);
+          const receipt = DeploymentReceiptGetResultV1Schema.parse(result.result);
+          if (!receipt.ok) throw new HappyError(receipt.error, false, { code: receipt.error });
+          return receipt.investigation?.sourceLabel;
+        },
+      });
+      if ('status' in resolved) return resolved;
+      const funnels = resolveDeploymentTelemetryFunnelsV1(environment.telemetryFunnel);
+      const active = funnelId === null ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
+      return compareProductRegression({
+        resolved, kind: 'product', invokedAtMs, funnelRequested: funnelId !== null,
+        readTrend: async window => TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse(await executeQuery('trend', window, signal)),
+        readFunnel: active && (window => readFunnel(active, window, signal)),
+      });
+    },
     async productOverview(input, signal) {
       return HostedAnalyticsOverviewResultV1Schema.parse(await executeQuery('overview', input, signal));
     },
@@ -715,15 +757,8 @@ export function createHostedAnalyticsReads(
         if (!active) {
           return { definition, funnels, steps: [] } as TelemetryAnalyticsResult<K>;
         }
-        const steps = active.steps.map(step => (
-          step.propertyFilter
-            ? { event: step.event, propertyFilter: { key: step.propertyFilter.key, value: step.propertyFilter.value } }
-            : { event: step.event }
-        ));
-        const raw = await executeQuery(operation, { ...rest, steps }, signal);
-        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.safeParse(raw);
-        if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
-        return { ...parsed.data, definition, activeFunnelId: active.id, funnels } as TelemetryAnalyticsResult<K>;
+        const result = await readFunnel(active, rest, signal);
+        return { ...result, definition, activeFunnelId: active.id, funnels } as TelemetryAnalyticsResult<K>;
       }
       const raw = await executeQuery(operation, input, signal);
       const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);

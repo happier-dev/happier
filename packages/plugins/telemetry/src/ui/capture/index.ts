@@ -13,6 +13,7 @@ export {
 } from './CapturedRequest.js';
 export { captureSummaryFailed } from './model.js';
 export { regressionCompareResultSchema } from '../../regressionSchemas.js';
+export { compareProductRegression, resolveDeploymentRegression } from '../../regressionComparison.js';
 export { countCapturedQueryExecutions } from '../../analysis/requests.js';
 export { projectWaterfall, slowestSteps } from '../traceWaterfall.js';
 export { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } from '../../exceptions/serviceFactIds.js';

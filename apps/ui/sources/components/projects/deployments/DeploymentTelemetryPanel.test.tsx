@@ -2009,17 +2009,21 @@ describe('Environment Telemetry capability views', () => {
       content: { ...detail.content, eventsPublicKey: 'pub_hosted_123' },
     };
     const hostedCalls: ReturnType<typeof HostedAnalyticsQueryInputV1Schema.parse>[] = [];
+    const releaseStart = now - 120_000;
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: rawInput => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
       const trend = { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] };
+      const comparisonTrend = request.operation === 'trend'
+        ? { ...trend, totalEvents: request.input.until === releaseStart ? 12 : 24 }
+        : trend;
       const breakdown = (key: string) => ({ rows: [{ key, events: 12, uniqueActors: 5 }], hasMore: false });
       const initial = {
         device: breakdown('desktop'), service: breakdown('website'), path: breakdown('/pricing'),
         referrer: breakdown('example.com'), event: breakdown('signup'), browser: breakdown('Firefox'),
       };
       const answers = {
-        trend,
+        trend: comparisonTrend,
         breakdown: 'dimension' in request.input
           ? initial[request.input.dimension.kind as keyof typeof initial] ?? breakdown('other')
           : undefined,
