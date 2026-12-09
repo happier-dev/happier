@@ -1007,6 +1007,11 @@ encryption-currentness admission. Missing or malformed readiness remains unknown
 not inferred from key presence. This endpoint is development-only; it is absent
 from the inspected 0.2.11 stable/preview and current 0.2 predecessor contracts.
 
+An unrestricted API token may read currentness for its own Account. The response
+contains mode, versions, public fingerprints, and recipient readiness. It excludes
+Account key material and encrypted content. Restricted API tokens receive HTTP 403
+with `present_user_required`. Revoked tokens receive HTTP 401.
+
 Session birth in 0.3 development preserves a failed currentness observation as
 `currentness_unavailable`, with a bounded timeout, network, HTTP-status or invalid-response
 cause. The same detail reaches daemon startup refusal and the public spawn Action;

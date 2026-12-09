@@ -99,6 +99,8 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         "/v1/account/encryption/currentness",
         {
             preHandler: app.authenticate,
+            // Mode, versions and public fingerprints only: an unrestricted API token admits its own seal rule here.
+            config: { allowApiToken: true },
             schema: {
                 response: {
                     200: AccountEncryptionCurrentnessResponseSchema,

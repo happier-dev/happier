@@ -337,4 +337,36 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             await app.close();
         }
     });
+
+    it("admits an unrestricted PAT to the Account encryption currentness read while restricted and revoked tokens keep their refusal", async () => {
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "SDK currentness") });
+        const restricted = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Session-only currentness"),
+            grant: { v: 1, actions: { families: [], ids: ["session.message.send"] }, targets: null, approve: false,
+                origins: [], models: null, permissionModes: null, create: null } });
+        const app = createTestApp();
+        await app.ready();
+        const read = (token: string) => app.inject({ method: "GET", url: "/v1/account/encryption/currentness",
+            headers: { authorization: `Bearer ${token}` } });
+
+        try {
+            const admitted = await read(pat.token);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toMatchObject({
+                mode: "plain",
+                signingKeyFingerprint: null,
+                contentKeyFingerprint: null,
+                recipientEnvelopeReadiness: { status: "unavailable", reason: "plain_account" },
+            });
+            const scoped = await read(restricted.token);
+            expect({ status: scoped.statusCode, body: scoped.json() }).toEqual({ status: 403, body: { error: "present_user_required" } });
+
+            await auth.revokeApiToken({ accountId: account.id, tokenId: pat.tokenId });
+            expect((await read(pat.token)).statusCode).toBe(401);
+        } finally {
+            await app.close();
+        }
+    });
 });
