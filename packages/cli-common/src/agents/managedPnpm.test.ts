@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as tar from 'tar';
 import * as releaseRuntime from '@happier-dev/release-runtime';
-import { AgentCliDownloadError } from './downloadGitHubReleaseAsset.js';
+import { AgentCliDownloadError, type downloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
 import {
   buildManagedPnpmEnvironment,
   ensureManagedPnpmCommand,
@@ -209,7 +209,7 @@ describe('managedPnpm bootstrap race protection', () => {
 
   it('bootstraps the pinned pnpm artifact with zero release discovery requests', async () => {
     const discovery = vi.spyOn(releaseRuntime, 'fetchGitHubLatestRelease').mockRejectedValue(new Error('release discovery forbidden'));
-    const download = vi.fn(async (params: Readonly<{ destinationPath: string; url: string; digest?: string | null }>) => {
+    const download = vi.fn(async (params: Parameters<typeof downloadGitHubReleaseAsset>[0]) => {
       expect(params.url).toContain('/pnpm/pnpm/releases/download/v12.28.0/');
       expect(params.url.endsWith(`/${currentPnpmReleaseAssetName()}`)).toBe(true);
       expect(params.digest).toMatch(/^sha256:[a-f0-9]{64}$/);

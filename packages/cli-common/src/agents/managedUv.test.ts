@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { downloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
 import { ensureManagedUvCommand, managedUvBinPath } from './managedUv.js';
 
 const network = vi.hoisted(() => ({ origin: '' }));
@@ -29,7 +30,7 @@ describe('managed uv acquisition', () => {
     try {
       // Fixture the actual external downloader boundary. Archive extraction,
       // executable admission, lock/reuse and promotion remain real.
-      const deps = { downloadGitHubReleaseAsset: async (params: { url: string; destinationPath: string; digest?: string | null }) => {
+      const deps = { downloadGitHubReleaseAsset: async (params: Parameters<typeof downloadGitHubReleaseAsset>[0]) => {
         downloads++;
         expect(params.url).toContain('/releases/download/0.13.0/uv-');
         expect(params.url).not.toContain('api.github.com');
