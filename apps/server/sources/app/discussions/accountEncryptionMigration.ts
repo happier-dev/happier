@@ -14,6 +14,7 @@ import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAcces
 import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMigration';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveDiscussionAudienceInTx } from './access';
 import { readDiscussionRecipientCensusInTx } from './accessService';
 import { markDiscussionReadersChangedInTx } from './changes';
@@ -48,7 +49,7 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
         const mode = row.encryptionMode;
         if (mode !== 'plain' && mode !== 'e2ee') throw new Error('Discussion content mode unavailable');
         const taskRowId = taskRowIdForDiscussion(row.id);
-        const common = { discussionId: row.id, dataEncryptionKey: privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)),
+        const common = { discussionId: row.id, dataEncryptionKey: privacyKit.encodeBase64(row.dataEncryptionKey),
             titleContent: StrictSessionStoredMessageContentEnvelopeSchema.parse(row.titleContent),
             messages: row.messages.map(message => {
                 const reactions = reactionsByTarget.get(message.id);
@@ -146,7 +147,7 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
     for (const row of rows) {
         const item = items.get(row.id);
         if (!item || row.encryptionMode !== input.toMode || !isDeepStrictEqual(row.titleContent, item.titleContent)
-            || privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== item.dataEncryptionKey) return { status: 'mismatch' };
+            || privacyKit.encodeBase64(row.dataEncryptionKey) !== item.dataEncryptionKey) return { status: 'mismatch' };
         const taskRowId = taskRowIdForDiscussion(row.id);
         if (taskRowId !== null && (!input.managedTasks?.has(taskRowId) || row._count.grants !== 0 || row.keyEnvelopes.length !== 0
             || item.recipientKeyEnvelopes.length !== 0 || !keyMatchesMode(item.dataEncryptionKey, input.toMode, true, 'stored'))) return { status: 'mismatch' };
@@ -173,7 +174,7 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
         const envelopes = new Map(item.recipientKeyEnvelopes.map(envelope => [envelope.recipientAccountId, envelope]));
         if (envelopes.size !== row.keyEnvelopes.length || row.keyEnvelopes.some(envelope => {
             const expected = envelopes.get(envelope.recipientAccountId);
-            return !expected || expected.encryptedDataKey !== privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey))
+            return !expected || expected.encryptedDataKey !== privacyKit.encodeBase64(envelope.encryptedDataKey)
                 || expected.recipientContentPublicKeyFingerprint !== envelope.recipientContentPublicKeyFingerprint;
         })) return { status: 'mismatch' };
     }
@@ -190,13 +191,14 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
     const audiences = new Map<string, readonly string[]>();
+    const expectedTargetCustody: Array<Readonly<{ storageKey: string; reuseKey: string }>> = [];
     // Validate the entire source and target census before changing any resource.
     for (const row of rows) {
         const item = items.get(row.id);
         const taskRowId = taskRowIdForDiscussion(row.id);
         const taskOwned = taskRowId !== null;
         if (!item || row.encryptionMode !== input.fromMode || !isDeepStrictEqual(row.titleContent, item.expectedTitleContent)
-            || privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== item.expectedDataEncryptionKey
+            || privacyKit.encodeBase64(row.dataEncryptionKey) !== item.expectedDataEncryptionKey
             || !keyMatchesMode(item.expectedDataEncryptionKey, input.fromMode, taskOwned, 'stored')
             || !keyMatchesMode(item.dataEncryptionKey, input.toMode, taskOwned, 'write')
             || !matchesMode(row.titleContent, input.fromMode, true) || !matchesMode(item.titleContent, input.toMode, true)) return { status: 'migration_incomplete' };
@@ -239,9 +241,11 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
                     || candidate.target.row.blobId !== source.blobId || !candidate.target.candidate
                     || candidate.target.row.encryptionMode !== input.toMode || attachment.content.t !== (input.toMode === 'plain' ? 'plain' : 'encrypted')
                     || candidate.target.row.storageKey !== discussionAttachmentCandidateStorageKey(source.blobId, attachment.content.uploadId)
-                    || candidate.target.contentSha256 !== attachment.content.contentSha256
-                    || !await tx.uploadedFile.findFirst({ where: { accountId: input.accountId, path: candidate.target.row.storageKey,
-                        reuseKey: discussionConversionAttachmentCustody(candidate.target.row) } })) return { status: 'migration_incomplete' };
+                    || candidate.target.contentSha256 !== attachment.content.contentSha256) return { status: 'migration_incomplete' };
+                expectedTargetCustody.push({
+                    storageKey: candidate.target.row.storageKey,
+                    reuseKey: discussionConversionAttachmentCustody(candidate.target.row),
+                });
                 const targetReference = targetByBlobId.get(source.blobId);
                 const sourceReference = sourceReferenceByBlobId.get(source.blobId);
                 if (sourceReference && (sourceReference.sha256 !== candidate.expectedContentSha256
@@ -271,6 +275,20 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             return { status: 'migration_incomplete' };
         }
     }
+    if (expectedTargetCustody.length > 0) {
+        const reuseKeyByPath = new Map<string, string | null>();
+        for (const paths of portableQueryChunks({ values: expectedTargetCustody.map(entry => entry.storageKey), bindingsPerValue: 1, fixedBindings: 1 })) {
+            const uploaded = await tx.uploadedFile.findMany({
+                where: { accountId: input.accountId, path: { in: [...paths] } },
+                select: { path: true, reuseKey: true },
+            });
+            for (const row of uploaded) reuseKeyByPath.set(row.path, row.reuseKey);
+        }
+        for (const entry of expectedTargetCustody) {
+            if (reuseKeyByPath.get(entry.storageKey) !== entry.reuseKey) return { status: 'migration_incomplete' };
+        }
+    }
+    const targetCustodyToConsume: Array<Readonly<{ path: string; reuseKey: string }>> = [];
     for (const row of rows) {
         const item = items.get(row.id)!;
         await tx.discussion.update({ where: { id: row.id }, data: { encryptionMode: input.toMode,
@@ -292,16 +310,39 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             const migrated = await tx.discussionAttachment.updateMany({ where: { blobId: attachment.blobId, messageId: message.id,
                 storageKey: prepared.source.storageKey, encryptionMode: input.fromMode, storedSizeBytes: prepared.source.storedSizeBytes },
                 data: { storageKey: prepared.target.row.storageKey, encryptionMode: input.toMode, storedSizeBytes: prepared.target.row.storedSizeBytes } });
-            const consumed = await tx.uploadedFile.deleteMany({ where: { accountId: input.accountId, path: prepared.target.row.storageKey,
-                reuseKey: discussionConversionAttachmentCustody(prepared.target.row) } });
-            if (migrated.count !== 1 || consumed.count !== 1) throw new Error('Discussion attachment migration source changed');
+            if (migrated.count !== 1) throw new Error('Discussion attachment migration source changed');
+            targetCustodyToConsume.push({
+                path: prepared.target.row.storageKey,
+                reuseKey: discussionConversionAttachmentCustody(prepared.target.row),
+            });
         }
         if (taskRowIdForDiscussion(row.id) === null) {
             await tx.discussionKeyEnvelope.deleteMany({ where: { discussionId: row.id } });
-            for (const envelope of item.recipientKeyEnvelopes) await tx.discussionKeyEnvelope.create({ data: { discussionId: row.id,
-                ...envelope, encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey) } });
+            if (item.recipientKeyEnvelopes.length > 0) {
+                await tx.discussionKeyEnvelope.createMany({
+                    data: item.recipientKeyEnvelopes.map(envelope => ({
+                        discussionId: row.id,
+                        ...envelope,
+                        encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+                    })),
+                });
+            }
         }
         await markDiscussionReadersChangedInTx({ tx, discussionId: row.id, additionalAccountIds: audiences.get(row.id), accessChanged: true });
+    }
+    if (targetCustodyToConsume.length > 0) {
+        const uniquePaths = new Set(targetCustodyToConsume.map(entry => entry.path));
+        if (uniquePaths.size !== targetCustodyToConsume.length) throw new Error('Discussion attachment migration source changed');
+        for (const chunk of portableQueryChunks({ values: targetCustodyToConsume, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const consumed = await tx.uploadedFile.deleteMany({
+                where: {
+                    accountId: input.accountId,
+                    path: { in: chunk.map(entry => entry.path) },
+                    OR: chunk.map(entry => ({ path: entry.path, reuseKey: entry.reuseKey })),
+                },
+            });
+            if (consumed.count !== chunk.length) throw new Error('Discussion attachment migration source changed');
+        }
     }
     return { status: 'applied' };
 }

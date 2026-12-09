@@ -105,14 +105,17 @@ export async function deleteAccountPrivateFileUploads(
     let nextIndex = 0;
     let firstError: unknown;
     let hasError = false;
+    const deleted: Array<Readonly<{ accountId: string; id: string; path: string; reuseKey?: string | null }>> = [];
     const workerCount = Math.min(concurrency, uploads.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
         for (;;) {
             const index = nextIndex;
             nextIndex += 1;
             if (index >= uploads.length) return;
+            const upload = uploads[index]!;
             try {
-                await deleteAccountPrivateFileUpload(uploads[index]!);
+                await deletePrivateFile(upload.path);
+                deleted.push(upload);
             } catch (error) {
                 if (!hasError) {
                     hasError = true;
@@ -121,6 +124,32 @@ export async function deleteAccountPrivateFileUploads(
             }
         }
     }));
+    if (deleted.length > 0) {
+        const byAccount = new Map<string, Array<Readonly<{ id: string; path: string; reuseKey?: string | null }>>>();
+        for (const item of deleted) {
+            let group = byAccount.get(item.accountId);
+            if (!group) {
+                group = [];
+                byAccount.set(item.accountId, group);
+            }
+            group.push({ id: item.id, path: item.path, ...(item.reuseKey === undefined ? {} : { reuseKey: item.reuseKey }) });
+        }
+        for (const [accountId, items] of byAccount) {
+            for (const chunk of portableQueryChunks({ values: items, bindingsPerValue: 4, fixedBindings: 1 })) {
+                await db.uploadedFile.deleteMany({
+                    where: {
+                        accountId,
+                        id: { in: chunk.map(item => item.id) },
+                        OR: chunk.map(item => ({
+                            id: item.id,
+                            path: item.path,
+                            ...(item.reuseKey === undefined ? {} : { reuseKey: item.reuseKey }),
+                        })),
+                    },
+                });
+            }
+        }
+    }
     if (hasError) throw firstError;
 }
 

@@ -16,7 +16,7 @@ import {
 import { resolveWorkspaceFileUploadTarget } from '@/transfers/targets/resolveWorkspaceFileUploadTarget';
 
 import type { SessionMediaIngestionSource, SessionMediaItemV1, SessionMediaOrigin } from './_types';
-import { checkSessionMediaBudgets } from './budget';
+import { checkSessionMediaBudgets, type SessionMediaBudgetTracker } from './budget';
 import { readSessionMediaImageDimensions } from './imageInspection';
 import {
   extensionForSessionMediaMimeType,
@@ -37,7 +37,12 @@ import {
   type SessionMediaProviderFileDownloadResult,
 } from './source';
 
-export { garbageCollectSessionMedia, type GarbageCollectSessionMediaResult } from './budget';
+export {
+  createSessionMediaBudgetTracker,
+  garbageCollectSessionMedia,
+  type GarbageCollectSessionMediaResult,
+  type SessionMediaBudgetTracker,
+} from './budget';
 export type { SessionMediaProviderFileDownloadResult } from './source';
 
 export type PersistSessionMediaInput = Readonly<{
@@ -92,13 +97,6 @@ async function hashFile(path: string): Promise<string> {
     }
   } finally { await file.close(); }
   return hash.digest('hex');
-}
-
-async function fileExistsWithHash(path: string, sha256: string): Promise<boolean> {
-  const existingStat = await currentWorkspaceSource().stat(path).catch(() => null);
-  if (!existingStat?.isFile()) return false;
-  const existingSha256 = await hashFile(path).catch(() => null);
-  return existingSha256 === sha256;
 }
 
 type WritePreparedSourceAtomicResult = 'written' | 'exists-same-hash' | 'exists-different-hash';
@@ -165,6 +163,8 @@ export async function persistSessionMedia(params: Readonly<{
    * as a no-op.
    */
   onIntendedWorkspacePath?: (candidateWorkspaceRelativePath: string) => void | Promise<void>;
+  /** Optional batch-scoped tracker to avoid re-walking workspace media dirs per item in a multi-media batch. */
+  budgetTracker?: SessionMediaBudgetTracker;
   input: PersistSessionMediaInput;
 }>): Promise<PersistSessionMediaResult> {
   const messageLocalId = normalizeSessionMediaPathId(params.input.messageLocalId);
@@ -246,24 +246,31 @@ export async function persistSessionMedia(params: Readonly<{
 
     await params.onIntendedWorkspacePath?.(candidateMediaPath);
 
-    if (await fileExistsWithHash(uploadTarget.target.destPath, sha256)) {
-      storedFileName = candidateFileName;
-      mediaPath = candidateMediaPath;
-      created = false;
-      break;
+    const existingStat = await currentWorkspaceSource().stat(uploadTarget.target.destPath).catch(() => null);
+    if (existingStat) {
+      if (existingStat.isFile() && existingStat.size === sizeBytes) {
+        const existingSha256 = await hashFile(uploadTarget.target.destPath).catch(() => null);
+        if (existingSha256 === sha256) {
+          storedFileName = candidateFileName;
+          mediaPath = candidateMediaPath;
+          created = false;
+          break;
+        }
+      }
+      continue;
     }
 
-    const existingStat = await currentWorkspaceSource().stat(uploadTarget.target.destPath).catch(() => null);
-    if (existingStat) continue;
-
-    const budgetFailure = await checkSessionMediaBudgets({
+    const budgetInput = {
       workingDirectory: params.workingDirectory,
       config,
       sessionId,
       additionalBytes: sizeBytes,
       sessionBudgetMaxBytes: params.sessionBudgetMaxBytes ?? configuration.sessionMediaMaxBytesPerSession,
       workspaceBudgetMaxBytes: params.workspaceBudgetMaxBytes ?? configuration.sessionMediaMaxBytesPerWorkspace,
-    });
+    };
+    const budgetFailure = params.budgetTracker
+      ? await params.budgetTracker.check(budgetInput)
+      : await checkSessionMediaBudgets(budgetInput);
     if (budgetFailure) {
       return failure(budgetFailure.code, budgetFailure.error);
     }
@@ -278,6 +285,14 @@ export async function persistSessionMedia(params: Readonly<{
     storedFileName = candidateFileName;
     mediaPath = candidateMediaPath;
     created = writeResult === 'written';
+    if (created) {
+      params.budgetTracker?.recordCreatedBytes({
+        workingDirectory: params.workingDirectory,
+        config,
+        sessionId,
+        bytes: sizeBytes,
+      });
+    }
     break;
   }
 
@@ -289,13 +304,16 @@ export async function persistSessionMedia(params: Readonly<{
     ? await readSessionMediaImageDimensions(prepared.bytes)
     : null;
 
-  try {
-    await ensureSessionMediaIgnoreRule({
-      workingDirectory: params.workingDirectory,
-      config,
-    });
-  } catch {
-    // Ignore-rule writes are best effort and must not prevent media persistence.
+  if (!params.budgetTracker?.hasEnsuredIgnoreRule(params.workingDirectory, config)) {
+    try {
+      await ensureSessionMediaIgnoreRule({
+        workingDirectory: params.workingDirectory,
+        config,
+      });
+      params.budgetTracker?.markIgnoreRuleEnsured(params.workingDirectory, config);
+    } catch {
+      // Ignore-rule writes are best effort and must not prevent media persistence.
+    }
   }
 
   params.pathAllowanceRegistry.setAdditionalAllowedReadDirs(resolvedTarget.target.additionalAllowedReadDirs);

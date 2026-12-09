@@ -176,7 +176,7 @@ export async function readDiscussionAttachment(input: Reader): Promise<Discussio
         if (!captured.ok) return captured;
         if (captured.value.removed) return discussionSuccess(captured.value.removed);
         try {
-            const bytes = privacyKit.encodeBase64(new Uint8Array(await openDiscussionAttachmentBytes(captured.value.row)));
+            const bytes = privacyKit.encodeBase64(await openDiscussionAttachmentBytes(captured.value.row));
             const content: BinaryBlobStoredContentV1 = captured.value.mode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };
             return discussionSuccess({ blobId: input.blobId, content });
         } catch { return discussionFailure('discussion_content_unavailable'); }

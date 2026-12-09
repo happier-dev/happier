@@ -64,6 +64,12 @@ export class ImagePreviewCache {
         this.maxTotalBytes = Number.isFinite(options.maxTotalBytes) ? Math.max(0, options.maxTotalBytes) : 0;
     }
 
+    /** Pure read without mutating LRU order; safe to call during render. */
+    peek(key: ImagePreviewCacheKey): ImagePreviewCacheValue | null {
+        const storageKey = this.toStorageKey(key);
+        return this.entries.get(storageKey)?.value ?? null;
+    }
+
     get(key: ImagePreviewCacheKey): ImagePreviewCacheValue | null {
         const storageKey = this.toStorageKey(key);
         const existing = this.entries.get(storageKey) ?? null;
@@ -167,8 +173,11 @@ export class ImagePreviewCache {
     }
 
     setLimits(limits: Readonly<{ maxEntries: number; maxTotalBytes: number }>): void {
-        this.maxEntries = Number.isFinite(limits.maxEntries) ? Math.max(0, limits.maxEntries) : 0;
-        this.maxTotalBytes = Number.isFinite(limits.maxTotalBytes) ? Math.max(0, limits.maxTotalBytes) : 0;
+        const nextMaxEntries = Number.isFinite(limits.maxEntries) ? Math.max(0, limits.maxEntries) : 0;
+        const nextMaxTotalBytes = Number.isFinite(limits.maxTotalBytes) ? Math.max(0, limits.maxTotalBytes) : 0;
+        if (nextMaxEntries === this.maxEntries && nextMaxTotalBytes === this.maxTotalBytes) return;
+        this.maxEntries = nextMaxEntries;
+        this.maxTotalBytes = nextMaxTotalBytes;
         this.evictIfNeeded();
     }
 
@@ -247,7 +256,13 @@ export class ImagePreviewCache {
         const maxTotalBytes = this.maxTotalBytes;
 
         while (this.entries.size > maxEntries || (maxTotalBytes > 0 && this.totalBytes > maxTotalBytes)) {
-            const oldestKey = [...this.entries.keys()].find(key => !this.retained.has(key));
+            let oldestKey: string | undefined;
+            for (const key of this.entries.keys()) {
+                if (!this.retained.has(key)) {
+                    oldestKey = key;
+                    break;
+                }
+            }
             if (!oldestKey) break;
             const oldest = this.entries.get(oldestKey);
             this.entries.delete(oldestKey);

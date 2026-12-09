@@ -35,6 +35,7 @@ import {
 } from '@/hooks/workspaces/files/gallery/galleryModel';
 import { formatCalendarDate, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 export type GalleryFolder = Readonly<{ name: string; path: string }>;
@@ -54,26 +55,150 @@ export function formatGalleryDay(day: string | null, nowMs: number): string {
 
 /** A poster's decoded width: one still per video, large enough for the widest tile at 2x. */
 const POSTER_WIDTH_PX = 320;
+const MAX_VIDEO_POSTER_CACHE_ENTRIES = 64;
 type VideoPoster = Readonly<{ source: string; uri: string; durationSeconds?: number }>;
 
-/** The video's first frame and its length, decoded once through the shared frame owner while the tile is mounted. */
+const videoPosterCache = new Map<string, VideoPoster>();
+const pendingVideoPosters = new Map<string, Promise<VideoPoster | null>>();
+
+function readCachedVideoPoster(uri: string | null): VideoPoster | null {
+  if (!uri) return null;
+  const hit = videoPosterCache.get(uri);
+  if (!hit) return null;
+  // Refresh LRU order.
+  videoPosterCache.delete(uri);
+  videoPosterCache.set(uri, hit);
+  return hit;
+}
+
+function writeCachedVideoPoster(uri: string, poster: VideoPoster): void {
+  videoPosterCache.delete(uri);
+  videoPosterCache.set(uri, poster);
+  while (videoPosterCache.size > MAX_VIDEO_POSTER_CACHE_ENTRIES) {
+    const oldest = videoPosterCache.keys().next().value;
+    if (oldest === undefined) break;
+    videoPosterCache.delete(oldest);
+  }
+}
+
+function loadVideoPoster(uri: string): Promise<VideoPoster | null> {
+  const cached = readCachedVideoPoster(uri);
+  if (cached) return Promise.resolve(cached);
+  const existing = pendingVideoPosters.get(uri);
+  if (existing) return existing;
+  const promise = withVideoFrameSource(uri, (player) =>
+    player.readFrame({ timeSeconds: 0, width: POSTER_WIDTH_PX }),
+  )
+    .then((frame): VideoPoster => {
+      const poster: VideoPoster = {
+        source: uri,
+        uri: frame.uri,
+        ...(frame.durationSeconds === undefined ? {} : { durationSeconds: frame.durationSeconds }),
+      };
+      writeCachedVideoPoster(uri, poster);
+      return poster;
+    })
+    // An undecodable video keeps its name as the stand-in.
+    .catch(() => null)
+    .finally(() => {
+      if (pendingVideoPosters.get(uri) === promise) pendingVideoPosters.delete(uri);
+    });
+  pendingVideoPosters.set(uri, promise);
+  return promise;
+}
+
+/** The video's first frame and its length, decoded once per URI and reused across virtualized remounts. */
 function useVideoPoster(uri: string | null): VideoPoster | null {
-  const [poster, setPoster] = React.useState<VideoPoster | null>(null);
+  const cached = uri ? videoPosterCache.get(uri) ?? null : null;
+  const [poster, setPoster] = React.useState<VideoPoster | null>(cached);
   React.useEffect(() => {
     if (!uri) return;
-    const lifetime = new AbortController();
-    void withVideoFrameSource(uri, (player) => player.readFrame({ timeSeconds: 0, width: POSTER_WIDTH_PX }), lifetime.signal)
-      .then((frame) => {
-        if (lifetime.signal.aborted) return;
-        setPoster({ source: uri, uri: frame.uri,
-          ...(frame.durationSeconds === undefined ? {} : { durationSeconds: frame.durationSeconds }) });
-      })
-      // An undecodable video keeps its name as the stand-in.
-      .catch(() => undefined);
-    return () => lifetime.abort();
+    const hit = readCachedVideoPoster(uri);
+    if (hit) {
+      setPoster((current) => (current === hit ? current : hit));
+      return;
+    }
+    let active = true;
+    void loadVideoPoster(uri).then((loaded) => {
+      if (!active || !loaded) return;
+      setPoster((current) => (current === loaded ? current : loaded));
+    });
+    return () => {
+      active = false;
+    };
   }, [uri]);
+  if (cached) return cached;
   return poster?.source === uri ? poster : null;
 }
+
+/** Row-local selection store: toggling one tile notifies only the previous and next tile, never the whole list. */
+type GallerySelectionStore = Readonly<{
+  isSelected: (itemId: string) => boolean;
+  subscribe: (itemId: string, listener: () => void) => () => void;
+  setSelectedItemId: (next: string | null) => void;
+}>;
+
+function createGallerySelectionStore(initial: string | null): GallerySelectionStore {
+  let current = initial;
+  const listenersByItemId = new Map<string, Set<() => void>>();
+  return {
+    isSelected: (itemId) => current === itemId,
+    subscribe: (itemId, listener) => {
+      let listeners = listenersByItemId.get(itemId);
+      if (!listeners) {
+        listeners = new Set();
+        listenersByItemId.set(itemId, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) listenersByItemId.delete(itemId);
+      };
+    },
+    setSelectedItemId: (next) => {
+      if (current === next) return;
+      const previous = current;
+      current = next;
+      if (previous !== null) {
+        for (const listener of listenersByItemId.get(previous) ?? []) listener();
+      }
+      if (next !== null) {
+        for (const listener of listenersByItemId.get(next) ?? []) listener();
+      }
+    },
+  };
+}
+
+/** Isolates parent-recreated footer JSX so VirtualizedList extraData never invalidates mounted tile rows. */
+type GalleryFootStore = Readonly<{
+  getFoot: () => React.ReactNode;
+  subscribe: (listener: () => void) => () => void;
+  setFoot: (next: React.ReactNode) => void;
+}>;
+
+function createGalleryFootStore(initial: React.ReactNode): GalleryFootStore {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getFoot: () => current,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setFoot: (next) => {
+      if (Object.is(current, next)) return;
+      current = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const GalleryFootSlot = React.memo(function GalleryFootSlot(props: Readonly<{ store: GalleryFootStore }>) {
+  const foot = React.useSyncExternalStore(props.store.subscribe, props.store.getFoot, props.store.getFoot);
+  return <View>{foot}</View>;
+});
 
 /** When an item was made, for the stage caption: its day heading's words and the local time ("Today 13:51"). */
 export function formatGalleryMoment(modifiedMs: number, nowMs: number): string {
@@ -86,12 +211,21 @@ const GalleryTile = React.memo(function GalleryTile(
     index: number;
     sizePx: number;
     cacheOnly: boolean;
-    selected: boolean;
+    selectionStore: GallerySelectionStore;
     onOpen: (index: number) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { item } = props;
+  const { item, selectionStore } = props;
+  const subscribeSelection = React.useCallback(
+    (listener: () => void) => selectionStore.subscribe(item.id, listener),
+    [item.id, selectionStore],
+  );
+  const readSelection = React.useCallback(
+    () => selectionStore.isSelected(item.id),
+    [item.id, selectionStore],
+  );
+  const selected = React.useSyncExternalStore(subscribeSelection, readSelection, readSelection);
   const video = item.kind === 'video';
   // A video reads under the pictures' own preview budget; a longer one keeps its name as the stand-in.
   const previewLimit = useSetting('filesImagePreviewMaxBytes');
@@ -111,7 +245,7 @@ const GalleryTile = React.memo(function GalleryTile(
       sizePx={props.sizePx}
       accessibilityLabel={item.name}
       onPress={() => props.onOpen(props.index)}
-      selected={props.selected}
+      selected={selected}
       testID={`gallery-tile-${item.name}`}
       badge={
         video ? (
@@ -194,6 +328,9 @@ export type GalleryGridProps = Readonly<{
  * The gallery body every host draws (Files pane, Details tab, Session Media): the shared media grid's lines through
  * the app's virtualized list, so a folder of hundreds mounts only the rows near the window.
  */
+const extractGalleryLineKey = (line: HappierMediaGridLine<GalleryMediaItem, GalleryFolder>) => line.key;
+const getGalleryLineType = (line: HappierMediaGridLine<GalleryMediaItem, GalleryFolder>) => line.kind;
+
 export function GalleryGrid(props: GalleryGridProps) {
   const { theme } = useUnistyles();
   const touch = useHappierTouchPrimaryPointer(Platform.OS);
@@ -230,8 +367,28 @@ export function GalleryGrid(props: GalleryGridProps) {
     (Math.max(0, (width ?? 0) - props.insetPx * 2) -
       HAPPIER_MEDIA_GRID_METRICS.gapPx * (folderColumns - 1)) /
     folderColumns;
-  const { onOpenFolder, onOpenItem, stale } = props;
+  const { stale } = props;
   const selectedItemId = props.selectedItemId ?? null;
+  const selectionStore = React.useRef<GallerySelectionStore | null>(null);
+  if (selectionStore.current === null) selectionStore.current = createGallerySelectionStore(selectedItemId);
+  const activeSelectionStore = selectionStore.current;
+  React.useLayoutEffect(() => {
+    activeSelectionStore.setSelectedItemId(selectedItemId);
+  }, [activeSelectionStore, selectedItemId]);
+
+  const footStore = React.useRef<GalleryFootStore | null>(null);
+  if (footStore.current === null) footStore.current = createGalleryFootStore(props.foot);
+  const activeFootStore = footStore.current;
+  React.useLayoutEffect(() => {
+    activeFootStore.setFoot(props.foot);
+  }, [activeFootStore, props.foot]);
+
+  const handleOpenFolder = useEventCallback((folder: GalleryFolder, event?: unknown) => {
+    props.onOpenFolder?.(folder, event);
+  });
+  const handleOpenItem = useEventCallback((index: number) => {
+    props.onOpenItem(index);
+  });
   const foot = props.foot;
   const renderLine = React.useCallback<
     VirtualizedListRenderItem<
@@ -256,7 +413,7 @@ export function GalleryGrid(props: GalleryGridProps) {
                       color={theme.colors.text.secondary}
                     />
                   }
-                  onPress={(event) => onOpenFolder?.(folder, event)}
+                  onPress={(event) => handleOpenFolder(folder, event)}
                   testID={`gallery-folder-${folder.name}`}
                 />
               ))}
@@ -279,22 +436,22 @@ export function GalleryGrid(props: GalleryGridProps) {
                   index={line.first + offset}
                   sizePx={tilePx}
                   cacheOnly={stale}
-                  selected={item.id === selectedItemId}
-                  onOpen={onOpenItem}
+                  selectionStore={activeSelectionStore}
+                  onOpen={handleOpenItem}
                 />
               ))}
             </HappierMediaGridRow>
           );
         case 'foot':
-          return <View>{foot}</View>;
+          return <GalleryFootSlot store={activeFootStore} />;
       }
     },
     [
+      activeFootStore,
+      activeSelectionStore,
       folderWidth,
-      foot,
-      onOpenFolder,
-      onOpenItem,
-      selectedItemId,
+      handleOpenFolder,
+      handleOpenItem,
       stale,
       theme.colors.text.secondary,
       tilePx,
@@ -339,10 +496,10 @@ export function GalleryGrid(props: GalleryGridProps) {
         <VirtualizedList
           testID={props.testID}
           data={lines}
-          keyExtractor={(line) => line.key}
+          keyExtractor={extractGalleryLineKey}
           renderItem={renderLine}
           extraData={renderLine}
-          getItemType={(line) => line.kind}
+          getItemType={getGalleryLineType}
           estimatedItemSize={tilePx + HAPPIER_MEDIA_GRID_METRICS.gapPx}
           ListHeaderComponent={props.header ?? null}
           contentContainerStyle={contentStyle}

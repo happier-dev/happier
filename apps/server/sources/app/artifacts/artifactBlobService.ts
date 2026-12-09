@@ -84,7 +84,7 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     artifactId: string; mode: 'plain' | 'e2ee'; body: Uint8Array; blob?: ArtifactBlobWriteInput;
     prepared?: PreparedArtifactBlobWrite; currentBlobId?: string | null;
 }>): Promise<boolean> {
-    const decoded = input.mode === 'plain' ? decodePlainArtifactStoredContent(privacyKit.encodeBase64(new Uint8Array(input.body))) : null;
+    const decoded = input.mode === 'plain' ? decodePlainArtifactStoredContent(privacyKit.encodeBase64(input.body)) : null;
     const value = decoded && typeof decoded === 'object' && 'body' in decoded ? decoded.body : null;
     const reference = ArtifactBlobReferenceV1Schema.safeParse(value);
     if (!input.blob) return !reference.success;
@@ -109,13 +109,21 @@ type ArtifactBlobReadAddress = Readonly<{ actorAccountId: string; artifactId: st
 
 async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
     return captureReadSnapshot({ capture: async tx => {
-        const read = await readArtifactForCallerInTx(tx, input);
-        if (!read.ok) return read;
-        // A revision-only address is for typed Plain content. An opaque Artifact
-        // keeps its caller-provided blob address and client-opened envelope.
-        if (input.plainKind !== undefined && (read.artifact.id !== input.artifactId
-            || projectPlainArtifactSharingResourceV1(read.artifact)?.header.kind !== input.plainKind)) {
-            return { ok: false as const, error: 'artifact_not_found' as const };
+        let artifact: Readonly<{ id: string; encryptionMode: 'plain' | 'e2ee'; ownerAccountId: string }>;
+        if (input.plainKind !== undefined) {
+            const read = await readArtifactForCallerInTx(tx, input);
+            if (!read.ok) return read;
+            // A revision-only address is for typed Plain content. An opaque Artifact
+            // keeps its caller-provided blob address and client-opened envelope.
+            if (read.artifact.id !== input.artifactId
+                || projectPlainArtifactSharingResourceV1(read.artifact)?.header.kind !== input.plainKind) {
+                return { ok: false as const, error: 'artifact_not_found' as const };
+            }
+            artifact = read.artifact;
+        } else {
+            const read = await readArtifactForCallerInTx(tx, { ...input, projection: 'headers' });
+            if (!read.ok) return read;
+            artifact = read.artifact;
         }
         const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true, bodyVersion: true } });
         const headMatches = head?.currentBlobId != null
@@ -128,8 +136,8 @@ async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
         if (!blobId) return { ok: false as const, error: 'artifact_not_found' as const };
         const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId } });
         if (!row) return { ok: false as const, error: 'artifact_not_found' as const };
-        if (row.encryptionMode !== read.artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };
-        return { ok: true as const, row, ownerAccountId: read.artifact.ownerAccountId };
+        if (row.encryptionMode !== artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };
+        return { ok: true as const, row, ownerAccountId: artifact.ownerAccountId };
     }, materialize: async captured => {
         if (!captured.ok) return captured;
         // Private IO may be large/remote and must finish outside the database lock.
@@ -141,7 +149,7 @@ async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
 export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string; bodyVersion?: number }>) {
     const admitted = await readAdmittedArtifactBlob(input);
     if (!admitted.ok) return admitted;
-    const bytes = privacyKit.encodeBase64(new Uint8Array(admitted.bytes));
+    const bytes = privacyKit.encodeBase64(admitted.bytes);
     const content: ArtifactBlobStoredContentV1 = admitted.row.encryptionMode === 'plain' ? { t: 'plain', v: bytes } : { t: 'encrypted', c: bytes };
     return { ok: true as const, value: { blobId: admitted.row.id, content } };
 }

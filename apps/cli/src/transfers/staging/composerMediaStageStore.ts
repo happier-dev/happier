@@ -32,6 +32,9 @@ import {
   type SupportedSessionMediaMimeType,
 } from '@/session/media/mime';
 import { sanitizeSessionMediaFileName } from '@/session/media/names';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const STAGE_FS_CONCURRENCY = 16;
 
 const MANIFEST_VERSION = 1 as const;
 const ComposerRefV1StoredSchema = createProtocolStoredReadSchema(ComposerRefV1Schema);
@@ -137,7 +140,14 @@ export type ComposerMediaStageStore = Readonly<{
     sourceClaimant: ComposerMediaStageClaimant;
     destinationClaimant: ComposerMediaStageClaimant;
     messageLocalId: string;
-  }>) => Promise<ComposerMediaStageClaimResult & Readonly<{ handle?: ComposerContentHandleV1 }>>;
+  }>) => Promise<
+    ComposerMediaStageClaimResult &
+      Readonly<{
+        handle?: ComposerContentHandleV1;
+        filePath?: string;
+        sourceIsSubmissionSnapshot?: true;
+      }>
+  >;
 }>;
 
 function unavailable(reason: Extract<ComposerMediaStageInspection, { status: 'unavailable' }>['reason']): Extract<ComposerMediaStageInspection, { status: 'unavailable' }> {
@@ -423,8 +433,8 @@ export async function readStorageComposerMediaStageFacts(input: Readonly<{ activ
     const namespace = await resolveStageNamespace(rootDirectory, name);
     if (!namespace) continue;
     const entries = await readdir(namespace, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink() || !isStageId(entry.name)) continue;
+    const stageEntries = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && isStageId(entry.name));
+    const batch = await mapWithConcurrency(stageEntries, STAGE_FS_CONCURRENCY, async (entry) => {
       const path = join(namespace, entry.name);
       let state: 'closed' | 'in_use' | 'unknown' = 'unknown';
       if (name === COMPLETED_DIRECTORY_NAME) {
@@ -435,8 +445,9 @@ export async function readStorageComposerMediaStageFacts(input: Readonly<{ activ
           else if (claim !== null && claim !== 'corrupt') state = 'in_use';
         }
       }
-      facts.push({ path, state });
-    }
+      return { path, state };
+    });
+    facts.push(...batch);
   }
   return facts;
 }
@@ -463,13 +474,12 @@ async function sweepCompletedStages(input: Readonly<{
   if (!completedDirectory) return;
 
   const entries = await readdir(completedDirectory, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || !isStageId(entry.name)) continue;
-
+  const candidates = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && isStageId(entry.name));
+  await mapWithConcurrency(candidates, STAGE_FS_CONCURRENCY, async (entry) => {
     const entryPath = join(completedDirectory, entry.name);
     const entryStat = await lstat(entryPath).catch(() => null);
     if (!entryStat?.isDirectory() || entryStat.isSymbolicLink() || !Number.isFinite(entryStat.mtimeMs)) {
-      continue;
+      return;
     }
 
     const manifest = await readBoundedManifest(join(entryPath, MANIFEST_FILE_NAME));
@@ -477,13 +487,13 @@ async function sweepCompletedStages(input: Readonly<{
       ? manifest.createdAtMs
       : entryStat.mtimeMs;
     if (!isExpired(createdAtMs, input.now, input.orphanTtlMs)) {
-      continue;
+      return;
     }
     const claim = await readStageClaim(entryPath);
-    if (claim === 'corrupt') continue;
-    if (claim !== null && claim !== 'unattachedRelease') continue;
+    if (claim === 'corrupt') return;
+    if (claim !== null && claim !== 'unattachedRelease') return;
     await removeStageEntryFromNamespace(completedDirectory, entry.name);
-  }
+  });
 }
 
 async function sweepPendingStages(input: Readonly<{
@@ -495,9 +505,8 @@ async function sweepPendingStages(input: Readonly<{
   if (!pendingDirectory) return;
 
   const entries = await readdir(pendingDirectory, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || !isStageId(entry.name)) continue;
-
+  const candidates = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && isStageId(entry.name));
+  await mapWithConcurrency(candidates, STAGE_FS_CONCURRENCY, async (entry) => {
     const entryPath = join(pendingDirectory, entry.name);
     const entryStat = await lstat(entryPath).catch(() => null);
     if (
@@ -506,10 +515,10 @@ async function sweepPendingStages(input: Readonly<{
       || !Number.isFinite(entryStat.mtimeMs)
       || !isExpired(entryStat.mtimeMs, input.now, input.orphanTtlMs)
     ) {
-      continue;
+      return;
     }
     await removeStageEntryFromNamespace(pendingDirectory, entry.name);
-  }
+  });
 }
 
 async function sweepExpiredOrphanedStages(input: Readonly<{
@@ -602,6 +611,7 @@ export function createComposerMediaStageStore(input: Readonly<{
     executionTarget: SessionExecutionTargetV1;
     owner: PluginContributionIdentityV1;
     claimant?: ComposerMediaStageClaimant;
+    verifyContent?: boolean;
   }>): Promise<ComposerMediaStageInspection> => {
     const handle = ComposerContentHandleV1Schema.safeParse(request.handle);
     if (!handle.success) return unavailable('corrupt');
@@ -644,7 +654,7 @@ export function createComposerMediaStageStore(input: Readonly<{
     if (JSON.stringify(manifest.handle) !== JSON.stringify(handle.data)) return unavailable('corrupt');
 
     const filePath = join(directory, CONTENT_FILE_NAME);
-    if (!await verifyContentFile({ path: filePath, handle: manifest.handle })) {
+    if (request.verifyContent !== false && !await verifyContentFile({ path: filePath, handle: manifest.handle })) {
       await removeStage(handle.data.id);
       return unavailable('corrupt');
     }
@@ -667,6 +677,7 @@ export function createComposerMediaStageStore(input: Readonly<{
     executionTarget: SessionExecutionTargetV1;
     owner: PluginContributionIdentityV1;
     claimant: ComposerMediaStageClaimant;
+    verifyContent?: boolean;
   }>): Promise<
     | Readonly<{ status: 'claimed'; newlyAcquired: boolean; inspected: ReadyInspection }>
     | Extract<ComposerMediaStageInspection, { status: 'unavailable' }>
@@ -767,21 +778,35 @@ export function createComposerMediaStageStore(input: Readonly<{
       if (!existingClaim || existingClaim === 'unattachedRelease' || !sameClaimant(existingClaim, destinationClaimant)) {
         return unavailable('claimedElsewhere');
       }
-      return { status: 'claimed', newlyAcquired: false, handle: existingFork.handle };
+      const sourceManifest = await readBoundedManifest(join(stageDirectory(input.rootDirectory, sourceHandle.data.id), MANIFEST_FILE_NAME));
+      const sourceIsSubmissionSnapshot = sourceManifest?.handle.id === sourceHandle.data.id && sourceManifest.custody === 'submission';
+      return {
+        status: 'claimed',
+        newlyAcquired: false,
+        handle: existingFork.handle,
+        filePath: existingFork.filePath,
+        ...(sourceIsSubmissionSnapshot ? { sourceIsSubmissionSnapshot: true as const } : {}),
+      };
     }
     if (existingFork.reason !== 'notFound') return existingFork;
 
     // A retry rejoins the verified deterministic fork above even after the
     // mutable draft releases its original. Only a first capture needs source custody.
+    // Skip redundant pre-copy full-file hashing: copyAndVerifyContentFile streams,
+    // hashes, and MIME-sniffs the exact copied source bytes in a single pass below.
     let sourceInspection: ComposerMediaStageInspection;
     if (sameClaimant(sourceClaimant, destinationClaimant)) {
       const claimed = await claimWithInspection({
-        handle: sourceHandle.data, executionTarget: request.executionTarget, owner: request.owner, claimant: sourceClaimant,
+        handle: sourceHandle.data,
+        executionTarget: request.executionTarget,
+        owner: request.owner,
+        claimant: sourceClaimant,
+        verifyContent: false,
       });
       if (claimed.status !== 'claimed') return claimed;
       sourceInspection = claimed.inspected;
     } else {
-      sourceInspection = await inspectStage({ ...request, claimant: sourceClaimant });
+      sourceInspection = await inspectStage({ ...request, claimant: sourceClaimant, verifyContent: false });
     }
     if (sourceInspection.status !== 'ready') return sourceInspection;
     const sourceClaim = await readStageClaim(stageDirectory(input.rootDirectory, sourceInspection.handle.id));
@@ -791,6 +816,9 @@ export function createComposerMediaStageStore(input: Readonly<{
     }
 
     const pendingStageDirectory = join(pendingDirectory, randomUUID());
+    const sourceSnapshotFlag = sourceInspection.isSubmissionSnapshot === true
+      ? { sourceIsSubmissionSnapshot: true as const }
+      : {};
     try {
       await mkdir(pendingDirectory, { recursive: true });
       await mkdir(completedDirectory, { recursive: true });
@@ -803,6 +831,7 @@ export function createComposerMediaStageStore(input: Readonly<{
       });
       if (copied !== 'ok') {
         await rm(pendingStageDirectory, { recursive: true, force: true });
+        if (copied === 'source_corrupt') await removeStage(sourceInspection.handle.id);
         return unavailable('corrupt');
       }
       const manifest: ComposerMediaStageManifest = {
@@ -834,9 +863,9 @@ export function createComposerMediaStageStore(input: Readonly<{
       if (!retryClaim || retryClaim === 'unattachedRelease' || !sameClaimant(retryClaim, destinationClaimant)) {
         return unavailable('claimedElsewhere');
       }
-      return { status: 'claimed', newlyAcquired: false, handle: retry.handle };
+      return { status: 'claimed', newlyAcquired: false, handle: retry.handle, filePath: retry.filePath, ...sourceSnapshotFlag };
     }
-    return { status: 'claimed', newlyAcquired: true, handle: forkHandle };
+    return { status: 'claimed', newlyAcquired: true, handle: forkHandle, filePath: join(forkDirectory, CONTENT_FILE_NAME), ...sourceSnapshotFlag };
   };
 
   return {

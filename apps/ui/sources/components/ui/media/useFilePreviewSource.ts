@@ -129,8 +129,19 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const identity = enabled ? JSON.stringify([kind, cacheScopeId, cacheKey, retryCount, filePath, mimeType, sizeBytes, normalizedMaxBytes, stageIdentity, attachmentIdentity]) : '';
     const [resource, setResource] = React.useState<Readonly<{ identity: string; bytes: Uint8Array | null; state: FilePreviewSourceState }> | null>(null);
     const [progress, setProgress] = React.useState<Readonly<{ identity: string; value: FilePreviewProgress }> | null>(null);
+    const [, bumpCacheSync] = React.useReducer((value: number) => value + 1, 0);
     const sourceRef = React.useRef(source);
     sourceRef.current = source;
+
+    const canServeFromCache = enabled && directUri === null && resourceLifetime?.isCurrent() !== false
+        && cacheKey !== null && !((kind === 'workspace' || kind === 'session') && !scope);
+    const peekedCacheValue = canServeFromCache
+        ? imagePreviewCache.peek({ sessionId: cacheScopeId, signature: cacheKey, filePath })
+        : null;
+    const peekedPreviewState = React.useMemo(
+        () => (peekedCacheValue ? previewState(peekedCacheValue) : null),
+        [peekedCacheValue],
+    );
 
     React.useEffect(() => {
         imagePreviewCache.setLimits({
@@ -156,7 +167,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             retired = true;
             controller.abort();
             imagePreviewCache.invalidateSession(cacheScopeId);
-            if (active) { setResource(null); setProgress(null); }
+            if (active) { setResource(null); setProgress(null); bumpCacheSync(); }
         });
         if (retired) {
             imagePreviewCache.invalidateSession(cacheScopeId);
@@ -166,11 +177,30 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         if (cacheOnly) {
             if (!key) { setResource(null); retirement?.dispose(); return; }
             imagePreviewCache.retain(key);
+            let initialSync = true;
             const stop = imagePreviewCache.observeValue(key, value => {
+                if (initialSync) {
+                    initialSync = false;
+                    // Render already served the peeked state (hit or miss) synchronously; skip redundant commit.
+                    if (value === peekedCacheValue) return;
+                }
                 if (value) publish(value);
-                else if (active) setResource(null);
+                else if (active) { setResource(null); bumpCacheSync(); }
             });
             return () => { active = false; retirement?.dispose(); stop(); imagePreviewCache.release(key); };
+        }
+        if (key) {
+            imagePreviewCache.retain(key);
+            const cachedHit = imagePreviewCache.get(key);
+            if (cachedHit) {
+                // Already rendered synchronously via peek; refresh LRU and hold retention without a second commit.
+                if (cachedHit !== peekedCacheValue) publish(cachedHit);
+                return () => {
+                    active = false;
+                    retirement?.dispose();
+                    imagePreviewCache.release(key);
+                };
+            }
         }
         const report = (value: ImagePreviewCacheProgress) => {
             if (!active) return;
@@ -197,7 +227,6 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     ...(error instanceof Error && 'code' in error && typeof error.code === 'string' ? { errorCode: error.code } : {}) };
             }
         };
-        if (key) imagePreviewCache.retain(key);
         const stopObserving = key ? imagePreviewCache.observeProgress(key, report) : null;
         const tooLarge = viewer.previewable && normalizedMaxBytes !== null && sizeBytes !== null && sizeBytes > normalizedMaxBytes;
         const pending = tooLarge ? Promise.resolve<ImagePreviewCacheValue>({ status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' }) : key ? imagePreviewCache.load(key, load, resourceLifetime ?? undefined) : load(controller.signal, report).then(value => {
@@ -220,6 +249,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     if (resourceLifetime?.isCurrent() === false) return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'resource_unavailable' };
     if (directUri !== null) return { status: 'loaded', uri: directUri, error: null };
     if (resource?.identity === identity && resource.bytes === bytes) return resource.state;
+    if (peekedPreviewState) return peekedPreviewState;
     if (cacheOnly) return { status: 'disabled', uri: null, error: null };
     return progress?.identity === identity
         ? { status: 'loading', uri: null, error: null, progress: progress.value }

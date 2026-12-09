@@ -20,6 +20,9 @@ import {
   resolveSessionMediaMimeType,
   sessionMediaKindForMimeType,
 } from './mime';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const STAGED_MEDIA_FORK_CONCURRENCY = 4;
 
 type MetadataRecord = Record<string, unknown>;
 
@@ -147,7 +150,12 @@ async function inspectReadyStagedMedia(params: Readonly<{
   executionTarget: SessionExecutionTargetV1;
   stageStore: ComposerMediaStageStore;
 }>): Promise<readonly ReadyStagedMedia[]> {
-  const staged: ReadyStagedMedia[] = [];
+  const candidates: Array<Readonly<{
+    attachment: ComposerAttachmentDraftV1;
+    handle: ComposerContentHandleV1;
+    sourceClaimant: ComposerMediaStageClaimant;
+    claimant: ComposerMediaStageClaimant;
+  }>> = [];
   const stageIds = new Set<string>();
   for (const rawAttachment of params.attachments) {
     const attachment = ComposerAttachmentDraftV1Schema.safeParse(rawAttachment);
@@ -161,67 +169,99 @@ async function inspectReadyStagedMedia(params: Readonly<{
     );
     if (stageIds.has(handle.id)) fail('composer_staged_media_attachment_invalid');
     stageIds.add(handle.id);
-    const sourceClaimant: ComposerMediaStageClaimant = {
-      composer: params.sourceComposerRef,
-      attachmentInstanceId: attachment.data.instanceId,
-    };
-    const claimant: ComposerMediaStageClaimant = {
-      composer: params.destinationComposerRef,
-      attachmentInstanceId: attachment.data.instanceId,
-    };
-    const sourceInspection = await params.stageStore.inspectForFinalization({
-      handle,
-      executionTarget: params.executionTarget,
-      owner: attachment.data.attachment,
-      claimant: sourceClaimant,
-    });
-    // Every captured submission snapshot submits against its own fork copy, even
-    // when the source and destination Composer refs are equal. Persisting the
-    // mutable draft original would let a concurrent draft removal delete the
-    // exact bytes between this inspection and Session persistence.
-    const submissionHandle = (await params.stageStore.forkClaimForSubmission({
-      handle,
-      executionTarget: params.executionTarget,
-      owner: attachment.data.attachment,
-      sourceClaimant,
-      destinationClaimant: claimant,
-      messageLocalId: params.messageLocalId,
-    })).handle;
-    if (!submissionHandle) fail('composer_staged_media_stage_unavailable');
-    const inspection = await params.stageStore.inspectForFinalization({
-      handle: submissionHandle,
-      executionTarget: params.executionTarget,
-      owner: attachment.data.attachment,
-      claimant,
-    });
-    if (inspection.status !== 'ready') fail('composer_staged_media_stage_unavailable');
-    if (
-      !sameHandle(inspection.handle, submissionHandle)
-      || inspection.mediaKind !== handle.mediaKind
-      || inspection.mimeType !== handle.mimeType
-      || inspection.name !== handle.name
-      || inspection.sizeBytes !== handle.sizeBytes
-      || inspection.sha256.toLowerCase() !== handle.sha256.toLowerCase()
-    ) {
-      fail('composer_staged_media_stage_unavailable');
-    }
-    staged.push({
+    candidates.push({
       attachment: attachment.data,
-      handle: submissionHandle,
-      inspection,
-      claimant,
-      ...(sourceInspection.status === 'ready' && sourceInspection.isSubmissionSnapshot === true ? {
-        // Only the store's persisted custody fact makes this an immutable
-        // submission copy. Mutable Composer originals survive settlement.
-        sourceSnapshotReleaseIntent: {
-          handle,
-          executionTarget: params.executionTarget,
-          owner: attachment.data.attachment,
-          claimant: sourceClaimant,
-        },
-      } : {}),
+      handle,
+      sourceClaimant: {
+        composer: params.sourceComposerRef,
+        attachmentInstanceId: attachment.data.instanceId,
+      },
+      claimant: {
+        composer: params.destinationComposerRef,
+        attachmentInstanceId: attachment.data.instanceId,
+      },
     });
   }
+  if (candidates.length === 0) return Object.freeze([]);
+
+  const staged = await mapWithConcurrency(
+    candidates,
+    STAGED_MEDIA_FORK_CONCURRENCY,
+    async ({ attachment, handle, sourceClaimant, claimant }): Promise<ReadyStagedMedia> => {
+      // Every captured submission snapshot submits against its own fork copy, even
+      // when the source and destination Composer refs are equal. Persisting the
+      // mutable draft original would let a concurrent draft removal delete the
+      // exact bytes between this inspection and Session persistence.
+      const forked = await params.stageStore.forkClaimForSubmission({
+        handle,
+        executionTarget: params.executionTarget,
+        owner: attachment.attachment,
+        sourceClaimant,
+        destinationClaimant: claimant,
+        messageLocalId: params.messageLocalId,
+      });
+      if (forked.status !== 'claimed' || !forked.handle) fail('composer_staged_media_stage_unavailable');
+      const submissionHandle = forked.handle;
+      let inspection: Extract<ComposerMediaStageInspection, { status: 'ready' }>;
+      let sourceIsSubmissionSnapshot = forked.sourceIsSubmissionSnapshot === true;
+      if (typeof forked.filePath === 'string' && forked.filePath.length > 0) {
+        // Canonical stage store already verified content bytes + custody during forkClaimForSubmission.
+        inspection = {
+          status: 'ready',
+          handle: submissionHandle,
+          filePath: forked.filePath,
+          mediaKind: submissionHandle.mediaKind,
+          mimeType: submissionHandle.mimeType,
+          name: submissionHandle.name,
+          sizeBytes: submissionHandle.sizeBytes,
+          sha256: submissionHandle.sha256,
+          isSubmissionSnapshot: true,
+        };
+      } else {
+        const sourceInspection = await params.stageStore.inspectForFinalization({
+          handle,
+          executionTarget: params.executionTarget,
+          owner: attachment.attachment,
+          claimant: sourceClaimant,
+        });
+        sourceIsSubmissionSnapshot = sourceInspection.status === 'ready' && sourceInspection.isSubmissionSnapshot === true;
+        const verified = await params.stageStore.inspectForFinalization({
+          handle: submissionHandle,
+          executionTarget: params.executionTarget,
+          owner: attachment.attachment,
+          claimant,
+        });
+        if (verified.status !== 'ready') fail('composer_staged_media_stage_unavailable');
+        inspection = verified;
+      }
+      if (
+        !sameHandle(inspection.handle, submissionHandle)
+        || inspection.mediaKind !== handle.mediaKind
+        || inspection.mimeType !== handle.mimeType
+        || inspection.name !== handle.name
+        || inspection.sizeBytes !== handle.sizeBytes
+        || inspection.sha256.toLowerCase() !== handle.sha256.toLowerCase()
+      ) {
+        fail('composer_staged_media_stage_unavailable');
+      }
+      return {
+        attachment,
+        handle: submissionHandle,
+        inspection,
+        claimant,
+        ...(sourceIsSubmissionSnapshot ? {
+          // Only the store's persisted custody fact makes this an immutable
+          // submission copy. Mutable Composer originals survive settlement.
+          sourceSnapshotReleaseIntent: {
+            handle,
+            executionTarget: params.executionTarget,
+            owner: attachment.attachment,
+            claimant: sourceClaimant,
+          },
+        } : {}),
+      };
+    },
+  );
   return Object.freeze(staged);
 }
 

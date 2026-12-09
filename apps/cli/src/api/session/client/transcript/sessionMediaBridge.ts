@@ -4,6 +4,7 @@ import { SessionAttachmentsMessageMetaV1Schema } from '@happier-dev/protocol/mes
 
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import {
+    createSessionMediaBudgetTracker,
     persistSessionMedia,
     type PersistSessionMediaResult,
     type SessionMediaProviderFileDownloadResult,
@@ -320,6 +321,7 @@ export async function persistSessionMediaForTranscript(
         ? deps.workingDirectory
         : null;
 
+    const budgetTracker = deps.request.media.length > 1 ? createSessionMediaBudgetTracker() : undefined;
     try {
         for (let index = 0; index < deps.request.media.length; index += 1) {
             const entry = deps.request.media[index]!;
@@ -335,6 +337,7 @@ export async function persistSessionMediaForTranscript(
                 workingDirectory,
                 pathAllowanceRegistry,
                 providerFileDownloader: deps.providerFileDownloader,
+                ...(budgetTracker ? { budgetTracker } : {}),
                 ...(entry.accessPolicy ? { accessPolicy: entry.accessPolicy } : {}),
                 ...(entry.sourceAccessPolicy ? { sourceAccessPolicy: entry.sourceAccessPolicy } : {}),
                 input: {
