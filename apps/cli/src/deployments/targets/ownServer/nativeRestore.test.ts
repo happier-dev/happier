@@ -46,7 +46,7 @@ describe('native restore adapter', () => {
             { signal: new AbortController().signal }, async () => { throw failure; })).rejects.toBe(failure);
     });
 
-    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore'] as const)(
+    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore'] as const)(
         'settles the real restore and releases its one backup preparation: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -63,7 +63,7 @@ describe('native restore adapter', () => {
                     keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
                 await source.commit();
                 const copying = mode === 'copySafety' || mode === 'copySafetyFailure';
-                const boundary = await installRestoreBoundary(root, mode === 'cancelPublication' ? 'healthFailure'
+                const boundary = await installRestoreBoundary(root, mode === 'cancelPublication' || mode === 'rollbackUnhealthyCandidate' ? 'healthFailure'
                     : mode === 'publicRestoreMissing' ? 'amcheckMissing' : mode === 'publicRestoreFailure' ? 'failure' : copying ? 'safety' : mode);
                 if (mode === 'volumeRestoreFailure') onTestFailed(async () => {
                     const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean)
@@ -474,7 +474,7 @@ describe('native restore adapter', () => {
                             } };
                             return restoreInput;
                         };
-                        if (mode === 'receiptCapture' || mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'dumpFailure') {
+                        if (mode === 'receiptCapture' || mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'rollbackUnhealthyCandidate' || mode === 'dumpFailure') {
                             const seedReceipt = createDeploymentReceiptDetailV1();
                             const approvedInputBasis = OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
                                 environmentId: source.environmentId, environmentRevision: 1, targetLinkId: seedReceipt.deployment.targetLinkId,
@@ -551,7 +551,7 @@ describe('native restore adapter', () => {
                                 receipt: recoveryReceipt, restoreBackupId: 'f'.repeat(64) })).rejects.toMatchObject({ code: 'backup_required' });
                             expect(passwordPath).toBeUndefined();
                         }
-                        if (mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure') {
+                        if (mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'rollbackUnhealthyCandidate') {
                             if (!recoveryReceipt) throw new Error('Expected the completed pre-migration receipt');
                             const action = DeploymentRollbackActionInputV1Schema.parse({ serverId: 'home',
                                 environmentId: source.environmentId, deploymentId: 'retained-code', restoreBackupId: 'd'.repeat(64) });
@@ -607,9 +607,16 @@ describe('native restore adapter', () => {
                             const recorded = recoveryReceipt.content.ownServer!.preMigrationBackup!;
                             expect(admitted).toEqual([{ source: recorded.source, sourceFormat: recorded.sourceFormat,
                                 destination, configuration: recorded.configuration, repository: recorded.repository }]);
+                            const nativeCalls = (await docker.readInvocations()).slice(beforeRestore);
+                            if (mode === 'rollbackUnhealthyCandidate') {
+                                const dockerState = JSON.parse(await readFile(join(root, 'tools', 'docker-state.json'), 'utf8'));
+                                expect(dockerState.health.worker).toBe('unhealthy');
+                                const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+                                expect(events).toContainEqual(expect.objectContaining({ kind: 'postgres', argv: expect.arrayContaining(['SELECT 1']) }));
+                            }
                             // P42 creates a unique private directory per credential group.
                             // Observe its actual file mounts across both native phases.
-                            const credentialGroups = (await docker.readInvocations()).slice(beforeRestore)
+                            const credentialGroups = nativeCalls
                                 .flatMap(call => call.args.filter(arg => arg.includes('target=/run/happier/backup/repository-password')));
                             expect(credentialGroups.length).toBeGreaterThan(0);
                             expect(new Set(credentialGroups).size).toBe(1);

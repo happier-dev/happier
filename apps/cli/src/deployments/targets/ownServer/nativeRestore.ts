@@ -622,8 +622,18 @@ export async function executeOwnServerNativeRestore(factory: OwnServerNativeRest
     const operation = restoreOperation(resolved.capture);
     const result = await withNativeRestore(resolved.input, resolved.capture.destination, async native => {
         const prepare = await prepareNativeRestore(resolved.capture, native);
+        const destination = prepare.destination;
         return confirmDeploymentRestoreV1({ prepare, source: prepare.source,
-            sourceFormat: prepare.sourceFormat, destination: prepare.destination, ...native });
+            sourceFormat: prepare.sourceFormat, destination, ...native,
+            async execute(request) {
+                if (request.kind !== 'health' || destination.adapter !== 'postgres-v1') return native.execute(request);
+                // Rollback has yet to reactivate the retained application. Confirm the
+                // restored database directly while the failed release is still installed.
+                const probe = await native.execute({ kind: 'service', mode: 'exec', service: request.service,
+                    argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${databaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
+                return { kind: 'health', status: probe.kind !== 'completed' || probe.stdoutTruncated ? 'unknown'
+                    : probe.exitCode !== 0 ? 'unhealthy' : probe.stdout.trim() === '1' ? 'healthy' : 'unknown' };
+            } });
     }, operation);
     if (result.kind !== 'restored') {
         throw new PluginError({ code: result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code ?? 'restore_failed',
