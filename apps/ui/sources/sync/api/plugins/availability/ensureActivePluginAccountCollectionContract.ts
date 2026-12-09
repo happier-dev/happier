@@ -1,4 +1,4 @@
-import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { doesPluginCollectionContractMatchRefV1, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readPrecomputedDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
@@ -15,6 +15,7 @@ import { sync } from '@/sync/sync';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 
 type BootstrapRequestAuthority = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
@@ -101,25 +102,45 @@ export function createPluginAccountCollectionContractBootstrap(
     const pending = new Map<string, Readonly<{ lifetime: ActiveServerAccountScopeLifetime; promise: Promise<boolean> }>>();
     const current = (input: EnsureActivePluginAccountCollectionContractInput) => input.accountLifetime.isCurrent()
         && !input.signal?.aborted && input.isCurrent?.() !== false;
-    const admitted = (input: EnsureActivePluginAccountCollectionContractInput) => input.readAvailability().readCurrentCollectionContract({
+    const readAdmission = (input: EnsureActivePluginAccountCollectionContractInput) => input.readAvailability().readCurrentCollectionContract({
         pluginId: input.pluginId, collectionId: input.ref?.collectionId ?? input.collectionId!,
         ...(input.ref ? { ref: input.ref } : {}),
-    }).kind === 'available';
+    });
+    const admitted = (input: EnsureActivePluginAccountCollectionContractInput) => readAdmission(input).kind === 'available';
     return async input => {
         if (!current(input)) return false;
-        if (admitted(input)) return true;
+        const admission = readAdmission(input);
+        if (admission.kind === 'available') {
+            const intent = input.readAvailability().readCurrentAccountIntent(input.pluginId);
+            const writer = intent?.desiredVersion === null
+                ? intent.writableCollections.find(ref => ref.collectionId === admission.ref.collectionId)
+                : undefined;
+            // Versioned updates have their own owner. A same-version compiled
+            // reader can be available before its declaration has been claimed.
+            if (!writer || writer.schemaVersion !== admission.ref.schemaVersion
+                || doesPluginCollectionContractMatchRefV1(writer, admission.ref)) return true;
+        }
         const selected = await input.readAvailability().ensureCurrentAccountExecution(input.pluginId);
         if (!current(input)) return false;
         if (selected.kind !== 'available' || selected.release !== null || selected.sourceCustody.kind !== 'bundled_first_party'
-            || selected.sourceCustody.packagedRuntime.kind !== 'source_declaration') return false;
-        const targetCollectionId = input.ref?.collectionId ?? input.collectionId!;
-        if (input.ref && input.ref.pluginId !== input.pluginId) return false;
+            || selected.sourceCustody.packagedRuntime.kind !== 'source_declaration') return admission.kind === 'available';
+        const requested = admission.kind === 'available' ? admission.ref : input.ref;
+        const targetCollectionId = requested?.collectionId ?? input.collectionId!;
+        if (requested && requested.pluginId !== input.pluginId) return admission.kind === 'available';
         const contribution = selected.manifest.contributes.accountCollections.find(candidate => candidate.id === targetCollectionId);
-        if (!contribution) return false;
-        if (input.ref) {
-            if (contribution.schemaVersion !== input.ref.schemaVersion) return false;
+        if (!contribution) return admission.kind === 'available';
+        if (requested) {
+            if (contribution.schemaVersion !== requested.schemaVersion) return admission.kind === 'available';
             const normalized = readNormalizedManifestContract(input.pluginId, selected.manifest, contribution);
-            if (normalized.contractDigest !== input.ref.contractDigest || normalized.pluginId !== input.ref.pluginId) return false;
+            if (!doesPluginCollectionContractMatchRefV1(normalized, requested)) return admission.kind === 'available';
+        }
+        if (admission.kind === 'available') {
+            // A retained bundle can already read through a newer writer. Only
+            // Home's exact update refusal can send this reader through claim.
+            const result = await createActivePluginCollectionClientForContractRef({ ref: admission.ref,
+                accountLifetime: input.accountLifetime, ...(input.signal ? { options: { signal: input.signal } } : {}) });
+            if (!current(input)) return false;
+            if (result.status !== 'rejected' || result.code !== 'collection_update_required') return true;
         }
         const key = `${input.accountLifetime.scope.serverId}\0${input.accountLifetime.scope.accountId}\0${input.pluginId}\0${selected.custodyId}`;
         const incumbent = pending.get(key);
