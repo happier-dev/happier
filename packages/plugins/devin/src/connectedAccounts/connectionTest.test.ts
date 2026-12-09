@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
-import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountPortableRuntime, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { activate as activateAccount } from './account.js';
 import { devinConnectedAccountRuntime as runtime } from './runtime.js';
 
 type ReadContext = Parameters<ConnectedAccountRuntime['status']>[0];
-function fixture(values: Readonly<Record<string, string>>, outcome: number | Error = 200) {
+function fixture(values: Readonly<Record<string, string>>, outcome: number | Error = 200, principalType?: string) {
   const requests: Array<Parameters<ReadContext['services']['http']['request']>[0]> = [];
   const controller = new AbortController();
   let abortOnRequest = false;
@@ -15,13 +16,35 @@ function fixture(values: Readonly<Record<string, string>>, outcome: number | Err
       requests.push(input);
       if (abortOnRequest) controller.abort(outcome);
       if (outcome instanceof Error) throw outcome;
-      return { status: outcome, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data: [], user_id: 'synthetic-user' })) };
+      return { status: outcome, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        principal_type: principalType, data: [], user_id: 'synthetic-user',
+      })) };
     } }) },
   } as ReadContext;
   return { context, requests, abortDuringRequest() { abortOnRequest = true; } };
 }
 
 describe('Devin no-usage connection check', () => {
+  it.each([
+    [200, 'pat_user', { status: 'ok' }],
+    [401, undefined, { status: 'needsReauth', code: 'devin_test_http_401' }],
+    [200, 'service_user', { status: 'needsReauth', code: 'devin_personal_access_token_required' }],
+  ] as const)(
+    'reports a selected PAT profile response %i/%s on the portable Account registration', async (status, principal, expected) => {
+      const registrations = new Map<string, ConnectedAccountPortableRuntime>();
+      activateAccount({
+        connectedAccounts: { register(id, account) { registrations.set(id, account); } },
+        actions: { register() { throw new Error('Unexpected Account action registration'); } },
+        resources: { registerDynamicResource() { throw new Error('Unexpected Account resource registration'); } },
+      });
+      const f = fixture({ credentialMode: 'personal-access-token', personalAccessToken: 'cog_synthetic_personal' }, status, principal);
+      const account = registrations.get('devin-account');
+      expect(await account?.testConnection?.(f.context)).toMatchObject(expected);
+      expect(f.requests).toEqual([expect.objectContaining({ url: 'https://api.devin.ai/v3/self', method: 'GET', redirect: 'error',
+        headers: expect.objectContaining({ Authorization: 'Bearer cog_synthetic_personal' }) })]);
+    },
+  );
+
   it('reads the session profile using its Bearer contract, without a token exchange', async () => {
     const f = fixture({ credentialMode: 'session', sessionToken: 'synthetic-token', apiServerUrl: 'https://server.codeium.com' });
     expect(await runtime.testConnection!(f.context)).toMatchObject({ status: 'ok' });

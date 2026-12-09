@@ -44,7 +44,7 @@ describe('Devin connected account through registered plugin', () => {
     expect(listConnectedAccountSecretCredentialKeysV1(descriptor).get('personalAccessToken')).toBe('personalAccessToken');
     const mode = owner.authentication.modes['personal-access-token'];
     if (mode?.kind !== 'manual') throw new Error('Missing personal access token mode');
-    const { ctx, credentials, requests } = context(200, undefined, { user_id: 'devin-user' });
+    const { ctx, credentials, requests } = context(200, undefined, { principal_type: 'pat_user', user_id: 'devin-user' });
     const token = 'cog_fake-pat';
     expect(await mode.complete({ fields: { personalAccessToken: 'devin-session-token$fake' } }, ctx))
       .toMatchObject({ status: 'rejected' });

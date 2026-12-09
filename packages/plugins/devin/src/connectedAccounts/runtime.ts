@@ -1,6 +1,7 @@
 import type {
   ConnectedAccountAuthenticationContext,
   ConnectedAccountMaterialization,
+  ConnectedAccountPortableReadContext,
   ConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -47,9 +48,41 @@ async function localHealth(context: ReadContext, options?: { signal?: AbortSigna
   };
 }
 
-async function requestProfile(context: Pick<ReadContext, 'services'>, token: string, signal: AbortSignal) {
+async function requestProfile(context: Pick<ConnectedAccountPortableReadContext, 'services'>, token: string, signal: AbortSignal) {
   return context.services.http.request({ url: 'https://api.devin.ai/v3/self', method: 'GET', redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }, { signal });
+}
+
+export async function testDevinConnection(
+  context: Pick<ConnectedAccountPortableReadContext, 'credentials' | 'services' | 'signal'>,
+  options?: Readonly<{ signal?: AbortSignal }>,
+): ReturnType<NonNullable<ConnectedAccountRuntime['testConnection']>> {
+  const signal = options?.signal ?? context.signal;
+  signal.throwIfAborted();
+  const mode = await context.credentials.get('credentialMode', { signal });
+  const key = credentialKey(mode);
+  const token = key ? await context.credentials.get(key, { signal }) : null;
+  if (!token) return { status: 'needsReauth', code: 'devin_credentials_unavailable', reason: 'Reconnect Devin to test its connection.' };
+  if (mode === 'enterprise') return { status: 'unsupported', code: 'devin_seat_test_unsupported', reason: 'A read-only connection check is not available for Devin enterprise seat credentials.' };
+  if (mode === 'session') {
+    const metadata = object(new TextEncoder().encode(await context.credentials.get('nativeMetadata', { signal }) ?? '{}'));
+    if (metadata?.devin_api_url !== undefined && metadata.devin_api_url !== 'https://api.devin.ai') return { status: 'unsupported', code: 'devin_test_endpoint_unsupported', reason: 'A connection check is not available for this Devin API server.' };
+  }
+  let response;
+  try { response = await requestProfile(context, token, signal); }
+  catch {
+    signal.throwIfAborted();
+    return { status: 'networkUnavailable', code: 'devin_test_transport_unavailable', reason: 'Devin could not be reached.' };
+  }
+  signal.throwIfAborted();
+  if (response.status < 200 || response.status >= 300) {
+    return { status: response.status === 401 ? 'needsReauth' : response.status === 403 ? 'unsupported' : 'networkUnavailable',
+      code: `devin_test_http_${response.status}`, reason: `Devin returned HTTP ${response.status} for the connection check.` };
+  }
+  if (mode === DEVIN_PERSONAL_ACCESS_TOKEN_MODE && object(response.body)?.principal_type !== 'pat_user') {
+    return { status: 'needsReauth', code: 'devin_personal_access_token_required', reason: 'Connect a Devin personal access token to use this account.' };
+  }
+  return { status: 'ok' };
 }
 
 /** Devin's exchange adapter; attempts, PKCE/state validation and settlement remain host-owned. */
@@ -122,29 +155,7 @@ export function createDevinConnectedAccountRuntime(): ConnectedAccountRuntime {
         },
       },
     } },
-    async testConnection(context, options) {
-      const signal = options?.signal ?? context.signal;
-      signal.throwIfAborted();
-      const mode = await context.credentials.get('credentialMode', { signal });
-      const key = credentialKey(mode);
-      const token = key ? await context.credentials.get(key, { signal }) : null;
-      if (!token) return { status: 'needsReauth', code: 'devin_credentials_unavailable', reason: 'Reconnect Devin to test its connection.' };
-      if (mode === 'enterprise') return { status: 'unsupported', code: 'devin_seat_test_unsupported', reason: 'A read-only connection check is not available for Devin enterprise seat credentials.' };
-      if (mode === 'session') {
-        const metadata = object(new TextEncoder().encode(await context.credentials.get('nativeMetadata', { signal }) ?? '{}'));
-        if (metadata?.devin_api_url !== undefined && metadata.devin_api_url !== 'https://api.devin.ai') return { status: 'unsupported', code: 'devin_test_endpoint_unsupported', reason: 'A connection check is not available for this Devin API server.' };
-      }
-      let response;
-      try { response = await requestProfile(context, token, signal); }
-      catch {
-        signal.throwIfAborted();
-        return { status: 'networkUnavailable', code: 'devin_test_transport_unavailable', reason: 'Devin could not be reached.' };
-      }
-      signal.throwIfAborted();
-      if (response.status >= 200 && response.status < 300) return { status: 'ok' };
-      return { status: response.status === 401 ? 'needsReauth' : response.status === 403 ? 'unsupported' : 'networkUnavailable',
-        code: `devin_test_http_${response.status}`, reason: `Devin returned HTTP ${response.status} for the connection check.` };
-    },
+    testConnection: testDevinConnection,
     async status(context, options) { return localHealth(context, options); },
     async refresh(context, options) {
       return { ...await localHealth(context, options), status: 'unavailable',
