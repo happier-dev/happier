@@ -33,6 +33,8 @@ export function useAskUserQuestionAnsweredByLabel(answeredBy: SessionQuestionHan
       ? { sessionId: answeredBy.sessionId, name: getSessionName(session, serverId ?? undefined) } : undefined });
 }
 
+const EMPTY_IDS: readonly string[] = [];
+
 /**
  * The question's manager as a name + reachability, using scoped row-local subscriptions.
  * A person-handled question can explain its stopped/offline manager through the existing relation;
@@ -44,11 +46,19 @@ export function useAskUserQuestionHandler(
   source?: Readonly<{ sessionId: string; questionV1: SessionQuestionContextV1 }>,
 ): AskUserQuestionHandler | null {
   const explainUnavailableManager = handler?.kind === 'person' && source?.questionV1.lasting === false;
-  useServerProfilesGeneration();
+  const active = Boolean(serverId && (handler?.kind === 'session' || explainUnavailableManager));
+  const handlerSessionIdProp = handler?.kind === 'session' ? handler.sessionId : null;
+  useServerProfilesGeneration(active);
   const resolveScopeId = captureServerProfileScopeResolver();
-  const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
+  const activeServerId = useActiveServerSnapshot(active).serverId;
+  const storageScope = React.useMemo(() => {
+    if (!active) return { sessions: EMPTY_IDS, sessionListRowsByServerId: EMPTY_IDS };
+    return handlerSessionIdProp
+      ? { sessions: [handlerSessionIdProp], sessionListRowsByServerId: true as const }
+      : { sessions: true as const, sessionListRowsByServerId: true as const };
+  }, [active, handlerSessionIdProp]);
   const manager = useStorage(useShallow((state) => {
-    if (!serverId) return null;
+    if (!active || !serverId) return null;
     const sourceRow = explainUnavailableManager
       ? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, source.sessionId, resolveScopeId) : null;
     const sourceFull = explainUnavailableManager
@@ -75,7 +85,7 @@ export function useAskUserQuestionHandler(
       name: session ? getSessionName(session, serverId) : null, availability,
       show: Boolean(session && (handling || recipient)
         && (!explainUnavailableManager || (handling?.answersWorkerQuestions && availability !== 'online'))) };
-  }));
+  }), storageScope);
   // This is metadata demand, not a visible transcript or live-content subscription.
   useHydrateSession(manager?.needsFull ? manager.sessionId : '', 'question-card.manager', {
     ...(serverId ? { serverId } : {}), hydrateMessages: false, includeTurnsProjection: false,

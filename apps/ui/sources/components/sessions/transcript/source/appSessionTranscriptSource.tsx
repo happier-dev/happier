@@ -275,8 +275,21 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         },
         useMetadata: () => useSessionField((session) => session ? readSessionOwnerMetadataView(session) : null),
         useAgentState: () => useSessionField((session) => session?.agentState ?? null),
-        useAgentStateSelection: <T,>(select: (agentState: Session['agentState']) => T) =>
-            useSessionSelector(sessionId, serverId, session => select(session?.agentState ?? null)),
+        useAgentStateSelection: <T,>(select: (agentState: Session['agentState']) => T) => {
+            const selector = React.useMemo(() => {
+                let hasValue = false;
+                let current: T;
+                return (session: Session | null): T => {
+                    const next = select(session?.agentState ?? null);
+                    if (!hasValue || !areSessionValuesDeepEqual(current, next)) {
+                        hasValue = true;
+                        current = next;
+                    }
+                    return current;
+                };
+            }, [select]);
+            return useSessionSelector(sessionId, serverId, selector);
+        },
         useArchivedAt: () => useSessionField((session) => session?.archivedAt ?? null),
         useSessionTurns: () => useSessionField((session) => session?.sessionTurns?.turns ?? null),
         useWorkspacePath: () => useSessionWorkspacePath(sessionId, serverId),
@@ -358,6 +371,46 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
+        usePendingUserActionRequest: (requestId: string | null) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
+            const readsTranscript = useStorage(
+                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
+            );
+            const selector = React.useMemo(() => {
+                type PendingUserActionItem = ReturnType<SessionTranscriptSource['usePendingRequests']>['userActionRequests'][number];
+                let current: PendingUserActionItem | null = null;
+                let previousSession: Session | null | undefined;
+                let previousTranscript: StorageState['sessionMessages'][string] | undefined;
+                let previousReadsTranscript = false;
+                return (state: StorageState): PendingUserActionItem | null => {
+                    if (requestId === null) return null;
+                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (session === previousSession
+                        && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const readTranscript = shouldReadSourcePendingRequests(session);
+                    const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
+                    previousSession = session;
+                    previousTranscript = transcript;
+                    previousReadsTranscript = readTranscript;
+                    const messages = readTranscript ? readSessionMessagesSnapshot(
+                        normalizedSessionId, transcript?.messageIdsOldestFirst ?? EMPTY_IDS,
+                        transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID,
+                        transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false,
+                    ) : EMPTY_MESSAGES;
+                    const next = session
+                        ? listPendingRequestListsFromSession(session, messages).userActionRequests.find(request => request.id === requestId) ?? null
+                        : null;
+                    if (!areSessionValuesDeepEqual(current, next)) current = next;
+                    return current;
+                };
+            }, [activeServerId, requestId]);
+            return useStorage(selector, {
+                sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
+                sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
+            });
+        },
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: (enabled = true) => useSessionField((session) => (
             enabled && typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null
@@ -366,7 +419,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
 }
 
 type AppSourceProviderProps = Readonly<{

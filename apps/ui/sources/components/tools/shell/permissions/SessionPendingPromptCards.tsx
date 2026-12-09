@@ -49,7 +49,14 @@ const SessionPendingPromptCardsBody = React.memo(function SessionPendingPromptCa
 }>) {
     const styles = stylesheet;
     const { session, locations, resolvedServerId: serverId, sourceServerId } = props;
-    const metadata = React.useMemo(() => readSessionOwnerMetadataView(session), [session]);
+    const metadata = React.useMemo(
+        () => readSessionOwnerMetadataView({
+            metadata: session.metadata,
+            metadataLayoutVersion: session.metadataLayoutVersion,
+            ownerMetadataView: session.ownerMetadataView,
+        }),
+        [session.metadata, session.metadataLayoutVersion, session.ownerMetadataView],
+    );
     const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({
         access: session.access,
         active: session.active,
@@ -109,6 +116,8 @@ const SessionPendingPromptCardsWithLocations = React.memo(function SessionPendin
             messageIdsOldestFirst,
             messagesById,
             toolIdToMessageId: reducerState?.toolIdToMessageId,
+            sidechainToolIdToMessageId: reducerState?.sidechainToolIdToMessageId,
+            indexComplete: reducerState != null,
             resolveRouteMessageId: (messageId) => buildSessionMessageRouteId({ messageId, messagesById, reducerState }),
         });
     }, [messageIdsOldestFirst, messagesById, props.permissions, props.userActions, reducerState]));

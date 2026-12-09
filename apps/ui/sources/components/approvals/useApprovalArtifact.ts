@@ -162,6 +162,12 @@ export function useApprovalArtifact(input: Readonly<{
     const [loading, setLoading] = React.useState(false);
     const [error, setError] = React.useState(false);
     const pending = React.useRef<AbortController | null>(null);
+    const pendingPromise = React.useRef<Readonly<{
+        key: string;
+        promise: Promise<DecryptedArtifact | null | undefined>;
+    }> | null>(null);
+    const loadedRef = React.useRef(loaded);
+    loadedRef.current = loaded;
     const currentLoad = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
         ? loaded : null;
     const fetched = currentLoad?.artifact ?? null;
@@ -211,9 +217,16 @@ export function useApprovalArtifact(input: Readonly<{
     const invalidArtifact = fetchedInvalid;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = error || artifact === null || (input.includeAccountActorRoster === true && accessGrants === null);
-    const refresh = React.useCallback(async (options?: Readonly<{ fresh?: true }>) => {
+    const refresh = React.useCallback(async (options?: Readonly<{ fresh?: true; joinInFlight?: true; reuseLoadedAccessGrants?: true }>) => {
         const fresh = options?.fresh === true;
-        if (!fresh) pending.current?.abort();
+        const loadKey = `${artifactId ?? ''}:${serverId ?? ''}:${resolution.kind}:${resolution.kind === 'bound' ? `${resolution.scope.serverId}:${resolution.scope.accountId}` : ''}`;
+        if (!fresh && options?.joinInFlight === true && pendingPromise.current?.key === loadKey) {
+            return await pendingPromise.current.promise;
+        }
+        if (!fresh) {
+            pending.current?.abort();
+            pendingPromise.current = null;
+        }
         if (!artifactId || !serverId || unresolvedServer || !scopeMatches || resolution.kind !== 'bound') {
             if (!fresh) {
                 pending.current = null;
@@ -228,64 +241,84 @@ export function useApprovalArtifact(input: Readonly<{
             setLoading(true);
             setError(false);
         }
-        try {
-            const result = await (async () => {
-                const context = await captureLazyActionAccountContext(serverId, controller?.signal, undefined, resolution.scope);
-                try {
-                    if (resolution.kind !== 'bound' || context.accountId !== resolution.scope.accountId) return null;
-                    if (input.scope && context.accountId !== input.scope.accountId) return null;
-                    const accessApi = createArtifactAccessApi(context.credentials, {
-                        request: context.request,
-                        readTransport: context.readTransport,
-                        serverId: context.serverId,
-                    });
-                    const [full, grants] = await Promise.all([
-                        context.fetchArtifact(artifactId, options),
-                        input.includeAccountActorRoster
-                            ? accessApi.list({ artifactId }, controller?.signal).catch(() => null)
-                            : Promise.resolve(null),
-                    ]);
-                    context.assertCurrent();
-                    return { full, grants };
-                } finally { context.dispose(); }
-            })();
-            if (controller?.signal.aborted) return;
-            const full = result?.full ?? null;
-            const parsed = parseApprovalArtifact(full);
-            const compatible = hasCompatibleApprovalArtifact(
-                full,
-                parsed,
-                requestedServerIdentityId,
-                requestedByPortableIdentity,
-            );
-            if (fresh) {
-                if (!full || !compatible) return null;
-                pending.current?.abort();
-                pending.current = null;
-                setLoading(false);
+        const existingGrants = !fresh
+            && options?.reuseLoadedAccessGrants === true
+            && loadedRef.current?.artifactId === artifactId
+            && loadedRef.current.serverId === serverId
+            && loadedRef.current.resolution === resolution
+            ? loadedRef.current.accessGrants
+            : null;
+        const run = (async () => {
+            try {
+                const result = await (async () => {
+                    const context = await captureLazyActionAccountContext(serverId, controller?.signal, undefined, resolution.scope);
+                    try {
+                        if (resolution.kind !== 'bound' || context.accountId !== resolution.scope.accountId) return null;
+                        if (input.scope && context.accountId !== input.scope.accountId) return null;
+                        const accessApi = createArtifactAccessApi(context.credentials, {
+                            request: context.request,
+                            readTransport: context.readTransport,
+                            serverId: context.serverId,
+                        });
+                        const [full, grants] = await Promise.all([
+                            context.fetchArtifact(artifactId, options),
+                            input.includeAccountActorRoster
+                                ? existingGrants !== null
+                                    ? Promise.resolve(existingGrants)
+                                    : accessApi.list({ artifactId }, controller?.signal).catch(() => null)
+                                : Promise.resolve(null),
+                        ]);
+                        context.assertCurrent();
+                        return { full, grants };
+                    } finally { context.dispose(); }
+                })();
+                if (controller?.signal.aborted) return;
+                const full = result?.full ?? null;
+                const parsed = parseApprovalArtifact(full);
+                const compatible = hasCompatibleApprovalArtifact(
+                    full,
+                    parsed,
+                    requestedServerIdentityId,
+                    requestedByPortableIdentity,
+                );
+                if (fresh) {
+                    if (!full || !compatible) return null;
+                    pending.current?.abort();
+                    pending.current = null;
+                    pendingPromise.current = null;
+                    setLoading(false);
+                }
+                const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
+                setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
+                setError(!full || !compatible);
+                if (controller && full) onArtifactRead?.(observed);
+                return observed.artifact;
+            } catch {
+                if (controller && !controller.signal.aborted) setError(true);
+            } finally {
+                // An aborted read can still be the last one: losing Home authority
+                // must settle it, while an older read cannot settle its replacement.
+                if (controller && pending.current === controller) {
+                    pending.current = null;
+                    if (pendingPromise.current?.promise === run) pendingPromise.current = null;
+                    setLoading(false);
+                }
             }
-            const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
-            setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
-            setError(!full || !compatible);
-            if (controller && full) onArtifactRead?.(observed);
-            return observed.artifact;
-        } catch {
-            if (controller && !controller.signal.aborted) setError(true);
-        } finally {
-            // An aborted read can still be the last one: losing Home authority
-            // must settle it, while an older read cannot settle its replacement.
-            if (controller && pending.current === controller) {
-                pending.current = null;
-                setLoading(false);
-            }
+        })();
+        if (controller) {
+            pendingPromise.current = { key: loadKey, promise: run };
         }
+        return await run;
     }, [artifactId, input.includeAccountActorRoster, input.scope, onArtifactRead, requestedByPortableIdentity, requestedServerIdentityId, resolution, scopeMatches, serverId, unresolvedServer]);
     React.useEffect(() => {
         observedHeaderOnlyRevision.current = headerOnlyLocalRevision;
         // Binding the active Home must not create new demand for retained content,
         // especially a locked row whose absent body is not a hydration request.
         if (observing && artifactId && (requestedServerIdentifier || (local?.body == null && local?.isDecrypted !== false))) void refresh();
-        return () => { pending.current?.abort(); };
+        return () => {
+            pending.current?.abort();
+            pendingPromise.current = null;
+        };
         // Scope/focus creates initial demand; later header observations are owned below.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [artifactId, observing, refresh, requestedServerIdentifier]);
@@ -294,7 +327,7 @@ export function useApprovalArtifact(input: Readonly<{
         // another demand. A genuinely new header revision still needs its body.
         if (headerOnlyLocalRevision === null || observedHeaderOnlyRevision.current === headerOnlyLocalRevision) return;
         observedHeaderOnlyRevision.current = headerOnlyLocalRevision;
-        if (observing && artifactId) void refresh();
+        if (observing && artifactId) void refresh({ reuseLoadedAccessGrants: true });
     }, [artifactId, headerOnlyLocalRevision, observing, refresh]);
     React.useEffect(() => {
         if (!observing || !artifactId || !serverId || resolution.kind !== 'bound') return;
@@ -303,8 +336,12 @@ export function useApprovalArtifact(input: Readonly<{
         // invalidates this mounted exact-Home reader through the same fetch owner.
         return subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
-            if (event.entityIds !== undefined && !event.entityIds.includes(artifactId) && !event.entityIds.some(isAccountCurrentnessEntityIdV1)) return;
-            void refresh();
+            const includesAccountCurrentness = event.entityIds?.some(isAccountCurrentnessEntityIdV1) === true;
+            if (event.entityIds !== undefined && !event.entityIds.includes(artifactId) && !includesAccountCurrentness) return;
+            const artifactOnlyWake = !includesAccountCurrentness
+                && event.changeKinds?.length === 1
+                && event.changeKinds[0] === 'artifact';
+            void refresh(artifactOnlyWake ? { reuseLoadedAccessGrants: true } : undefined);
         }, { includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => readNotCurrent.current } });
     }, [artifactId, observing, refresh, resolution, serverId]);
     const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || !scopeMatches

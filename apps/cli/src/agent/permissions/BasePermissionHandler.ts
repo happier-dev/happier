@@ -1084,10 +1084,37 @@ export abstract class BasePermissionHandler {
         }
     }
 
+    private hasPersistedRemoteMediationState(session: ApiSessionClient): boolean {
+        if (typeof session.getAgentStateSnapshot !== 'function') return true;
+        const snapshot = session.getAgentStateSnapshot();
+        if (!snapshot) return true;
+        if (snapshot.requests && typeof snapshot.requests === 'object' && !Array.isArray(snapshot.requests)) {
+            for (const value of Object.values(snapshot.requests)) {
+                const entry = asUnknownRecord(value);
+                if (!entry) continue;
+                if (Object.prototype.hasOwnProperty.call(entry, 'permissionResponseClaimV1')) return true;
+                const owner = asUnknownRecord(entry.owner);
+                if (owner && Object.prototype.hasOwnProperty.call(owner, 'sourceAuthority') && owner.sourceAuthority != null) {
+                    return true;
+                }
+            }
+        }
+        if (snapshot.completedRequests && typeof snapshot.completedRequests === 'object' && !Array.isArray(snapshot.completedRequests)) {
+            for (const value of Object.values(snapshot.completedRequests)) {
+                const entry = asUnknownRecord(value);
+                if (typeof entry?.remoteMediationSettlementId === 'string' && entry.remoteMediationSettlementId.length > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * Restores only durable remote grants. The map is empty until a complete
      * bounded scan succeeds, so a transport, envelope or currentness failure
-     * can never turn into an optimistic permission allow.
+     * can never turn into an optimistic permission allow. Ordinary sessions
+     * without persisted mediation state defer this scan until first mediation demand.
      */
     private startRemoteMediationGrantHydration(): void {
         this.activeRemoteMediationGrants.clear();
@@ -1095,9 +1122,9 @@ export abstract class BasePermissionHandler {
         const store = this.mediationRecordStore;
         const session = this.session;
         const sessionId = session.sessionId;
-        this.remoteMediationGrantHydration = store
+        this.remoteMediationGrantHydration = store && this.hasPersistedRemoteMediationState(session)
             ? this.hydrateRemoteMediationGrants({ store, session, sessionId })
-            : Promise.resolve(false);
+            : null;
     }
 
     private async hydrateRemoteMediationGrants(params: Readonly<{
@@ -1289,7 +1316,14 @@ export abstract class BasePermissionHandler {
     }
 
     private async ensureRemoteMediationGrantsHydrated(): Promise<boolean> {
-        return await (this.remoteMediationGrantHydration ?? Promise.resolve(false));
+        if (this.remoteMediationGrantHydration === null) {
+            const store = this.mediationRecordStore;
+            const session = this.session;
+            this.remoteMediationGrantHydration = store
+                ? this.hydrateRemoteMediationGrants({ store, session, sessionId: session.sessionId })
+                : Promise.resolve(false);
+        }
+        return await this.remoteMediationGrantHydration;
     }
 
     private isCurrentRemoteMediationLedger(params: Readonly<{

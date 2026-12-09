@@ -49,6 +49,8 @@ export function resolveAttachedTerminalUnavailableMessage(
     }
 }
 
+const EMPTY_SESSION_IDS: readonly string[] = [];
+
 export function useOpenAttachedSessionTerminal(sessionId: string | null, serverId?: string | null, suppliedSession?: Session | null): Readonly<{
     available: boolean;
     unavailableReason: AttachedSessionTerminalUnavailableReason | null;
@@ -63,6 +65,10 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
     // to the whole `Session` record re-rendered the header chrome on every turn-lifecycle
     // field a send touches (thinking, agentState, agentStateVersion, updatedAt, seq), none of
     // which can change attachability. Select the decision itself, not the record.
+    const sessionScope = React.useMemo(
+        () => ({ sessions: normalizedSessionId ? [normalizedSessionId] : EMPTY_SESSION_IDS }),
+        [normalizedSessionId],
+    );
     const sessionAttachability = useStorage((state): 'missing_session' | 'session_not_attachable' | null => {
         if (!normalizedSessionId) return 'missing_session';
         const suppliedSessionMatches = suppliedSession?.id === normalizedSessionId
@@ -70,7 +76,7 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
         const session = suppliedSessionMatches ? suppliedSession : state.sessions[normalizedSessionId];
         if (!session || (normalizedServerId && !areServerProfileIdentifiersEquivalent(session.serverId, normalizedServerId))) return 'missing_session';
         return isAttachedSessionTerminalAvailableForSession(session) ? null : 'session_not_attachable';
-    });
+    }, sessionScope);
     const machineTarget = useSessionMachineTarget(normalizedSessionId, normalizedServerId);
     const legacyMachine = useMachine(normalizedServerId ? '' : machineTarget?.machineId ?? '');
     const scopedMachine = useServerScopedMachine(normalizedServerId, normalizedServerId ? machineTarget?.machineId ?? '' : '');

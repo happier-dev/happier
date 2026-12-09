@@ -769,29 +769,62 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const source = useSessionTranscriptSource();
     const sourceInteraction = source.useInteraction();
     const actions = source.actions;
-    const agentState = source.useAgentState();
-    const pendingRequests = source.usePendingRequests();
+    const isRunning = tool.state === 'running';
+    const toolCallId = resolvePermissionRequestId(tool);
+    const activeMatchingRequest = source.useAgentStateSelection(
+        React.useCallback(
+            (state) => (isRunning && toolCallId ? state?.requests?.[toolCallId] ?? null : null),
+            [isRunning, toolCallId],
+        ),
+    );
+    const completedRequest = source.useAgentStateSelection(
+        React.useCallback(
+            (state) => (toolCallId ? state?.completedRequests?.[toolCallId] ?? null : null),
+            [toolCallId],
+        ),
+    );
+    const pendingUserActionRequest = source.usePendingUserActionRequest
+        ? source.usePendingUserActionRequest(isRunning && executionRun === undefined ? toolCallId : null)
+        : (() => {
+            const pending = source.usePendingRequests();
+            return isRunning && executionRun === undefined && toolCallId
+                ? pending.userActionRequests.find((candidate) => candidate.id === toolCallId) ?? null
+                : null;
+        })();
     const archivedAt = source.useArchivedAt?.();
     const ownerMetadata = source.useMetadata();
-    const currentFacts = React.useRef({ pendingRequests, ownerMetadata });
-    currentFacts.current = { pendingRequests, ownerMetadata };
     const { theme } = useUnistyles();
 
     // Parse input
     const rawInput = tool.input;
-    const attachedSessionTerminal = useOpenAttachedSessionTerminal(sessionId ?? null, source.serverId, suppliedSession);
     const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
     const machineId = resolveSessionMachineId(ownerMetadata);
     const serverId = source.serverId ?? '';
     const accountScopeResolution = useServerCredentialAccountScopeResolution(explicitServerId ?? source.serverId);
     const accountScope = explicitServerId === undefined ? undefined
         : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
+    const agentBehavior = agentId ? getAgentBehavior(agentId, machineId, accountScope) : null;
+    const normalizedInput = React.useMemo(() => normalizeAskUserQuestionInput(rawInput), [rawInput]);
+    const declaredDialog = resolveDeclaredAskUserQuestionDialog(
+        agentBehavior,
+        normalizedInput?.happierDialog,
+    );
+    const hasSettingMutationCandidate = React.useMemo(() => Boolean(
+        readDialogId(normalizedInput?.happierDialog)
+        && normalizedInput?.questions.some((question) => question.options.some((option) => option.settingMutation !== undefined)),
+    ), [normalizedInput]);
+    const needsAttachedTerminal = isRunning && Boolean(declaredDialog?.terminalNotice || declaredDialog?.terminalSecondaryAction);
+    const attachedSessionTerminal = useOpenAttachedSessionTerminal(
+        needsAttachedTerminal ? (sessionId ?? null) : null,
+        source.serverId,
+        suppliedSession,
+    );
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
         // The declared setting mutation reads the Agent and its editable settings groups.
         sections: AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS,
         machineId,
         serverId: serverId || null,
-        enabled: Boolean(sessionId && machineId),
+        enabled: Boolean(isRunning && sessionId && machineId && hasSettingMutationCandidate),
     });
     const daemonProjection = daemonMergedProjection.phase === 'ready'
         ? daemonMergedProjection.inputs
@@ -812,12 +845,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         daemonProjection,
         projectionRevision,
     };
-    const agentBehavior = agentId ? getAgentBehavior(agentId, machineId, accountScope) : null;
-    const normalizedInput = normalizeAskUserQuestionInput(rawInput);
-    const declaredDialog = resolveDeclaredAskUserQuestionDialog(
-        agentBehavior,
-        normalizedInput?.happierDialog,
-    );
     const input = applyDeclaredTerminalNoticePresentation(
         normalizedInput,
         normalizedInput?.happierDialog,
@@ -825,7 +852,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     );
     const questions = input?.questions;
 
-    const isRunning = tool.state === 'running';
     // Agent questions are conversational Send authority; Execution Runs keep
     // their own responder contract rather than borrowing Session actions.
     const canApprovePermissions = executionRun !== undefined
@@ -833,14 +859,16 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         : actions !== null && sourceInteraction.canSendMessages && interaction?.canSendMessages !== false
             && sourceInteraction.permissionDisabledReason !== 'inactive'
             && interaction?.permissionDisabledReason !== 'inactive';
-    const toolCallId = resolvePermissionRequestId(tool);
     const presentedQuestion = React.useContext(PresentedQuestionRequest);
     const presentation = presentedQuestion?.presentation ?? 'transcript';
     const transcriptTurnId = tool.permission?.turnId;
-    const request = executionRun === undefined
-        ? pendingRequests.userActionRequests.find(request => request.id === toolCallId
-            && (presentedQuestion ? matchesQuestionFormRequest(request, presentedQuestion.request)
-                : transcriptTurnId === undefined || request.turnId === transcriptTurnId)) : undefined;
+    const request = executionRun === undefined && pendingUserActionRequest
+        && (presentedQuestion ? matchesQuestionFormRequest(pendingUserActionRequest, presentedQuestion.request)
+            : transcriptTurnId === undefined || pendingUserActionRequest.turnId === transcriptTurnId)
+        ? pendingUserActionRequest
+        : undefined;
+    const currentFacts = React.useRef({ request, ownerMetadata });
+    currentFacts.current = { request, ownerMetadata };
     const inTray = presentation === 'tray';
     // An answer whose result was lost may already be applied: the form is withheld until a re-read says otherwise.
     const answerRequestKey = permissionAnswerRequestKey({
@@ -853,7 +881,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     React.useEffect(() => {
         if (!isRunning) clearPermissionAnswerUnconfirmed(answerRequestKey);
     }, [isRunning, answerRequestKey]);
-    const activeMatchingRequest = toolCallId ? agentState?.requests?.[toolCallId] : null;
     // An Execution Run's caller vouches for the request by supplying a
     // responder; an answer it still holds keeps the form withdrawn.
     const hasActiveAskUserQuestionRequest = executionRun !== undefined
@@ -870,7 +897,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const grouped = useGroupedQuestion() && executionRun === undefined;
     const canInteract = eligible && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
-    const completedRequest = toolCallId ? agentState?.completedRequests?.[toolCallId] : null;
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
     const handler = useAskUserQuestionHandler(isRunning ? activeMatchingRequest?.currentHandler : undefined, source.serverId ?? null,
         isRunning && activeMatchingRequest?.questionV1 && sessionId
@@ -1041,7 +1067,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             }
             if (!sessionId || !actions) return 'replaced';
 
-            if (!request || !currentFacts.current.pendingRequests.userActionRequests.some(current => matchesQuestionFormRequest(current, request))) {
+            if (!request || !currentFacts.current.request || !matchesQuestionFormRequest(currentFacts.current.request, request)) {
                 return 'replaced';
             }
 
@@ -1164,7 +1190,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 if (!send || executionRun.pendingRequestIds.has(toolCallId)) return null;
                 return () => send({ requestId: toolCallId, approved: false });
             }
-            if (!sessionId || !actions || !request || !currentFacts.current.pendingRequests.userActionRequests.some(current => matchesQuestionFormRequest(current, request))) return null;
+            if (!sessionId || !actions || !request || !currentFacts.current.request || !matchesQuestionFormRequest(currentFacts.current.request, request)) return null;
             return () => actions.answerUserAction({ id: toolCallId, decision: 'reject',
                 ...(request.turnId ? { turnId: request.turnId } : {}),
                 ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }) });

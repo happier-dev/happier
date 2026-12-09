@@ -14,6 +14,9 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
     toolIdToMessageId?: ReadonlyMap<string, string> | null;
+    sidechainToolIdToMessageId?: ReadonlyMap<string, string> | null;
+    /** When true, `toolIdToMessageId` (plus optional `sidechainToolIdToMessageId`) is exhaustive for transcript tool rows. */
+    indexComplete?: boolean;
     resolveRouteMessageId?: ((messageId: string, message: ToolCallMessage | undefined | null) => string | null) | null;
 }>): ReadonlyMap<string, PermissionToolCallMessageLocation | null> {
     const ids = params.permissionIds
@@ -27,11 +30,15 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
         return params.resolveRouteMessageId?.(messageId, message) ?? messageId;
     };
 
-    if (params.toolIdToMessageId && typeof params.toolIdToMessageId.get === 'function') {
+    const hasToolIndex = Boolean(params.toolIdToMessageId && typeof params.toolIdToMessageId.get === 'function');
+    const hasSidechainIndex = Boolean(params.sidechainToolIdToMessageId && typeof params.sidechainToolIdToMessageId.get === 'function');
+    if (hasToolIndex || hasSidechainIndex) {
         // Group requested permission IDs by their indexed tool message ID.
         const unresolvedByToolMessageId = new Map<string, string[]>();
         for (const permissionId of pendingPermissionIds) {
-            const toolMessageId = params.toolIdToMessageId.get(permissionId) ?? null;
+            const toolMessageId = (hasToolIndex ? params.toolIdToMessageId!.get(permissionId) : undefined)
+                ?? (hasSidechainIndex ? params.sidechainToolIdToMessageId!.get(permissionId) : undefined)
+                ?? null;
             if (!toolMessageId) continue;
             const list = unresolvedByToolMessageId.get(toolMessageId);
             if (list) list.push(permissionId);
@@ -110,7 +117,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
         }
     }
 
-    if (out.size < pendingPermissionIds.size) {
+    if (out.size < pendingPermissionIds.size && !(params.indexComplete === true && hasToolIndex)) {
         const visitNested = (
             children: readonly Message[] | null | undefined,
             getRootRouteId: () => string,

@@ -511,7 +511,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
           if (consentSave) await consentSave;
         }
-        await refreshArtifact();
+        await refreshArtifact({ joinInFlight: true, reuseLoadedAccessGrants: true });
       } catch (err) {
         const isStaleDecision = isApprovalDecisionStale(err);
         const hasSettledExecution = err instanceof ApprovalExecutionError;

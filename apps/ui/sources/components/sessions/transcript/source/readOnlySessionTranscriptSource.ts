@@ -5,6 +5,7 @@ import type { ReducerState } from '@happier-dev/session-core/reducer';
 import { listPendingRequestLists, readSharedMetadataActionConfirmationState, readSharedMetadataPresentationCompletedRequests } from '@happier-dev/session-core/pending';
 import { deriveTranscriptInteraction, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import type { SessionTranscriptActions, SessionTranscriptSource, TranscriptHistoryState } from './types';
 
 export type ReadOnlySessionTranscriptSnapshot = Readonly<{
@@ -96,6 +97,18 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
         const getSnapshot = () => select(current);
         return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     }
+    function useSelectedEqual<T>(select: (snapshot: typeof current) => T): T {
+        const cache = React.useRef<{ hasValue: boolean; value: T }>({ hasValue: false, value: undefined as T });
+        return useSelected((snapshot) => {
+            const next = select(snapshot);
+            if (!cache.current.hasValue || !areSessionValuesDeepEqual(cache.current.value, next)) {
+                cache.current = { hasValue: true, value: next };
+            }
+            return cache.current.value;
+        });
+    }
+    const defaultUseAgentState = () => useSelected((snapshot) => snapshot.agentState);
+    const defaultUsePendingRequests = () => useSelected((snapshot) => snapshot.pending);
     return {
         kind: 'readOnly', sessionId: input.sessionId, serverId: input.serverId ?? null,
         useInteraction: () => interaction,
@@ -114,14 +127,31 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
         useAwareness: () => null,
         useRuntimeLastObservedAt: () => null,
         useMetadata: () => useSelected((snapshot) => snapshot.metadata),
-        useAgentState: () => useSelected((snapshot) => snapshot.agentState),
-        useAgentStateSelection: select => useSelected(snapshot => select(snapshot.agentState)),
+        useAgentState: defaultUseAgentState,
+        useAgentStateSelection<T>(select: (agentState: AgentState | null) => T): T {
+            if (this.useAgentState !== defaultUseAgentState) return select(this.useAgentState());
+            return useSelectedEqual(snapshot => select(snapshot.agentState));
+        },
         useWorkspacePath: () => useSelected((snapshot) => snapshot.workspacePath ?? null),
         useForkSupportSource: () => null,
         useAuthorship: () => useSelected((snapshot) => snapshot.authorship),
-        usePendingRequests: () => useSelected((snapshot) => snapshot.pending),
-        usePendingPermissionRequest: (requestId) => useSelected((snapshot) =>
-            requestId === null ? null : snapshot.pending.permissionRequests.find((request) => request.id === requestId) ?? null),
+        usePendingRequests: defaultUsePendingRequests,
+        usePendingPermissionRequest(requestId) {
+            if (this.usePendingRequests !== defaultUsePendingRequests) {
+                const pending = this.usePendingRequests();
+                return requestId === null ? null : pending.permissionRequests.find((request) => request.id === requestId) ?? null;
+            }
+            return useSelectedEqual((snapshot) =>
+                requestId === null ? null : snapshot.pending.permissionRequests.find((request) => request.id === requestId) ?? null);
+        },
+        usePendingUserActionRequest(requestId) {
+            if (this.usePendingRequests !== defaultUsePendingRequests) {
+                const pending = this.usePendingRequests();
+                return requestId === null ? null : pending.userActionRequests.find((request) => request.id === requestId) ?? null;
+            }
+            return useSelectedEqual((snapshot) =>
+                requestId === null ? null : snapshot.pending.userActionRequests.find((request) => request.id === requestId) ?? null);
+        },
         useConnectionState: () => 'static',
         history: {
             useState: () => useSelected((snapshot) => snapshot.historyState),

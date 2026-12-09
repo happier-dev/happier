@@ -72,6 +72,8 @@ export type SessionTranscriptSource = Readonly<{
     usePendingRequests(): SessionPendingRequestLists;
     /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
+    /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
+    usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';
     history: Readonly<{
         useState(): TranscriptHistoryState;

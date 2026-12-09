@@ -2623,6 +2623,15 @@ describe('BasePermissionHandler allowlist', () => {
       },
     };
     const sourceAuthority = stored.record.sourceAuthority;
+    session.agentState.completedRequests[requestId] = {
+      tool: 'Bash',
+      arguments: {},
+      turnId: stored.identity.turnId,
+      createdAt: 1,
+      completedAt: 2,
+      status: 'approved',
+      remoteMediationSettlementId: stored.record.settlementId,
+    };
     const listStarted = createDeferred<void>();
     const releaseList = createDeferred<void>();
     const casStarted = createDeferred<void>();
