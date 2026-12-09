@@ -403,7 +403,10 @@ export function registerDeploymentRoutes(app: Fastify): void {
                     readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined);
         },
             { isolationLevel: 'ReadCommitted' });
-        return reply.code(status(result)).send(result);
+        const settled = result.ok && 'nothingDeployed' in result && result.nothingDeployed
+            && !(await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env))
+            ? deploymentFailure('deployment_conflict') : result;
+        return reply.code(status(settled)).send(settled);
     });
     app.post('/v1/deployments/environments/:environmentId/rollback', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams, body: DeploymentRollbackStorageInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },

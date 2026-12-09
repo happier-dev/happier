@@ -275,6 +275,39 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect([...rows.values()].filter(row => row.partition === `hosted:${neighbor.ownerId}:${neighbor.environmentId}`)).toHaveLength(1);
     });
 
+    it('keeps empty-history teardown pending until its committed Environment partition is cleared', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        expect((await ingest(f)).statusCode).toBe(200);
+        const saved = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: f.environmentId, createdByAccountId: f.ownerId,
+            contentArtifactId: saved.contentArtifactId, contentHeaderVersion: saved.contentHeaderVersion,
+            contentBodyVersion: saved.contentBodyVersion, role: 'runtime', sourceKind: 'plugin',
+            pluginId: 'fixture', contributionLocalId: 'fixture', targetKind: 'service', state: 'configured',
+        } });
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId },
+            data: { controllerMachineId: null, runtimeTargetLinkId: link.id } });
+        const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+        const body = { serverId, environmentId: f.environmentId, expectedRevision: environment.revision,
+            targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(),
+            reason: 'manual', removeEnvironment: true, nothingDeployed: true, volumes: [] };
+        const send = () => app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/teardown`,
+            headers: { authorization: `Bearer ${f.token}` }, payload: body });
+        failClear = true;
+        const pending = await send();
+        expect(pending.statusCode, pending.body).toBe(409);
+        expect(pending.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).deletedAt).not.toBeNull();
+        expect([...rows.values()].filter(row => row.partition === `hosted:${f.ownerId}:${f.environmentId}`)).toHaveLength(1);
+        failClear = false;
+        const settled = await send();
+        expect(settled.statusCode, settled.body).toBe(200);
+        expect(settled.json()).toMatchObject({ ok: true, nothingDeployed: true, environmentRemoved: true });
+        expect([...rows.values()].filter(row => row.partition === `hosted:${f.ownerId}:${f.environmentId}`)).toHaveLength(0);
+    });
+
     it('uses the dedicated visitor salt for Cloud analytics and refuses Cloud ingest without it', async () => {
         await start();
         const f = await fixture();
