@@ -10406,7 +10406,9 @@ const enSession = {
       team_visibility_required: "This Team model needs an audience that includes its Team. Choose that audience or choose another model.",
       authentication_required: "This Team asks you to sign in before you use its models. Sign in to the Team, then try again.",
       authentication_unavailable: "This Team’s sign-in policy couldn’t be checked. Try again in a moment.",
-    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required'>, string>,
+    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required'>, string>
+      // The Run wording of team_context_required / team_visibility_required (presentRunTeamCredentialRejection).
+      & Record<'runTeamContextRequired' | 'runTeamVisibilityRequired', string>,
   },
   agentAuthRequired: {
     /** What failed, before the step that fixes it, on the transcript's failure line. */
