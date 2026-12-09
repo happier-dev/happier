@@ -4,6 +4,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "./accountContentKeyAdmission";
+import { readResourceRecipientEnvelopeBindingRejectionV1 } from "./resourceRecipientEnvelopeBinding";
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import * as privacyKit from "privacy-kit";
 
@@ -301,21 +302,12 @@ export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientA
     if (pqcWriterActivationEnabled) {
         const recipient = account.currentRecipient?.recipient;
         if (!recipient || account.encryptionMode !== "e2ee" || recipient.recipientAccountId !== account.id) return null;
-        return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: recipient.bindingFingerprint };
+        return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: recipient.bindingFingerprint } as const;
     }
     const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
     return readiness.status === "available"
-        ? { tag: ENCRYPTED_DATA_KEY_LEGACY_TAG, fingerprint: readiness.binding.contentPublicKeyFingerprint }
+        ? { tag: ENCRYPTED_DATA_KEY_LEGACY_TAG, fingerprint: readiness.binding.contentPublicKeyFingerprint } as const
         : null;
-}
-
-/** Exact stored or submitted envelope comparison against an already admitted binding. */
-export function readResourceRecipientEnvelopeBindingRejectionV1(
-    envelope: Readonly<{ encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint: string | null }>,
-    binding: NonNullable<ReturnType<typeof readResourceRecipientEnvelopeBinding>>,
-): "fingerprint_mismatch" | "malformed_envelope" | null {
-    if (binding.fingerprint !== envelope.recipientContentPublicKeyFingerprint) return "fingerprint_mismatch";
-    return readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === binding.tag ? null : "malformed_envelope";
 }
 
 /** One owner-level answer to whether one submitted envelope is current and structurally valid. */
@@ -358,9 +350,8 @@ export function readTargetOwnerRecipientEnvelopeRejectionV1(
     if (pqcWriterActivationEnabled && !target) return "key_unavailable";
     if (target && target.recipientAccountId !== input.ownerAccountId) return "owner_recipient_mismatch";
     const fingerprint = target?.bindingFingerprint ?? input.ownerContentPublicKeyFingerprint;
-    if (ownerEnvelope.recipientContentPublicKeyFingerprint !== fingerprint) return "fingerprint_mismatch";
     const expectedTag = target ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
-    return readEncryptedDataKeyEnvelopeV1Tag(ownerEnvelope.encryptedDataKey) === expectedTag ? null : "malformed_envelope";
+    return readResourceRecipientEnvelopeBindingRejectionV1(ownerEnvelope, { tag: expectedTag, fingerprint });
 }
 
 /** A Team-authored E2EE revision must cover its complete current recipient audience. */

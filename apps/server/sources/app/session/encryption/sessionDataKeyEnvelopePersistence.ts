@@ -4,7 +4,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { encodeBase64 } from "privacy-kit";
 
-import { readResourceRecipientEnvelopeBindingRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
+import { readResourceRecipientEnvelopeBindingRejectionV1 } from "@/app/encryption/resourceRecipientEnvelopeBinding";
 import { markAccountChanged, markSessionAccountsChanged } from "@/app/changes/markAccountChanged";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadinessReadScope, type AccountRecipientEnvelopeReadinessRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import type { Tx } from "@/storage/inTx";
