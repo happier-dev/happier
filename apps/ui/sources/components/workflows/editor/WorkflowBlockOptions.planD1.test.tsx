@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type {
+    WorkflowBlock,
     WorkflowCodeLeafV1,
     WorkflowFinishLeafV1,
     WorkflowStep,
@@ -53,7 +54,7 @@ const stepBlock = (id: string): WorkflowStep => ({
 
 describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code, finish)', () => {
     it('renders non-blank settings for group blocks including Only run when', async () => {
-        const group: Extract<WorkflowBlockV1, { kind: group }> = {
+        const group: Extract<WorkflowBlock, { kind: 'group' }> = {
             kind: 'group',
             id: 'grp',
             name: 'Setup group',
@@ -64,6 +65,8 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             <WorkflowBlockOptions
                 draft={draft}
                 block={group}
+                subject={{ kind: 'block', blockId: group.id }}
+                presentation="pane"
                 onChange={() => {}}
                 testIDPrefix="opts"
             />,
@@ -86,6 +89,8 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             <WorkflowBlockOptions
                 draft={draft}
                 block={code}
+                subject={{ kind: 'block', blockId: code.id }}
+                presentation="pane"
                 onChange={() => {}}
                 testIDPrefix="opts"
             />,
@@ -110,6 +115,8 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             <WorkflowBlockOptions
                 draft={draft}
                 block={finish}
+                subject={{ kind: 'block', blockId: finish.id }}
+                presentation="pane"
                 onChange={() => {}}
                 testIDPrefix="opts"
             />,
@@ -138,7 +145,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
                 onChange={() => {}}
                 runId={null}
                 runDefinition={null}
-                runHistory={{ invocations: [], progressById: new Map(), loaded: true }}
+                runHistory={{ attempt: 0, pending: false, failure: null, retry: () => {}, reportFailure: () => {} }}
                 runLifetime={null}
                 occurrencePath={{ blockId: 'check', scope: [] }}
                 pinScope={null}
