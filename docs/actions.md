@@ -9017,7 +9017,12 @@ Workflows carry the admitted rule and its
 caller Machine to every step, including Machines chosen at run time. The
 resolved target is checked even when it was inherited or chosen by placement; a
 denied target returns `machine_reach_denied` with the refusing rule. Permission
-mode does not widen Machine reach.
+mode does not widen Machine reach. A Workflow step whose Action returns this
+refusal, including a `session.message.send` that settles `rejected` with it as
+its failure cause, fails with the owner's code, cause and rule unchanged
+(`apps/cli/src/daemon/workflows/coordinator.ts`). Because the Run's admitted rule
+is frozen, the Run settles `failed` instead of parking `interrupted` for a retry
+that could never pass.
 Existing-Session drives use the Action's `machineRuntimeDemandForInput`
 declaration rather than a separate Action-id list. Selector sends admit reach
 for each resolved Session; Goal resumes, Workflow Session participants, attached

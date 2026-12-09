@@ -15,7 +15,8 @@ const event = { pluginId: 'example.pull-requests', localId: 'opened' };
 const reference = { kind: 'trigger_event', event, path: ['title'] } satisfies WorkflowValueReference;
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 
-async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whole' | 'optional' = 'text', nested = false) {
+async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whole' | 'optional' = 'text', nested = false,
+  sendResult: unknown = { status: 'accepted', localId: 'event-message' }) {
   const mention = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Pull request title' };
   const token = { ...mention, token: formatInlineReferenceTokenV1(mention) };
   const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'message', actionId: 'session.message.send', input: {
@@ -42,7 +43,7 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
   const messages: string[] = [];
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSendMessage: async request => {
     messages.push(request.message);
-    return { status: 'accepted', localId: 'event-message' };
+    return sendResult;
   } });
   const store = createInMemoryWorkflowCoordinatorStore();
   const coordinator = createWorkflowCoordinator({ store,
@@ -71,6 +72,27 @@ describe('Event-admitted workflow values through the coordinator', () => {
     const { result, messages } = await runMessage('manual', 'optional');
     expect(result).toMatchObject({ state: 'succeeded' });
     expect(messages).toEqual(['Review this pull request']);
+  });
+  it.each([
+    { cause: 'machine_reach_denied', state: 'failed' },
+    { cause: 'session_access_forbidden', state: 'interrupted' },
+  ] as const)('settles a refused Message as a failed step carrying the input owner\'s typed cause ($cause)', async ({ cause, state }) => {
+    const failureCause = { phase: 'session.input.machine_drive_reach', errorClass: 'HttpStatusError',
+      errorCode: cause, httpStatus: 403 };
+    const refusal = { status: 'rejected', code: 'session_input_unauthorized', failureCause };
+    const { result, store } = await runMessage('manual', 'optional', false, refusal);
+    // The Run's admitted Machine reach is frozen, so no recovery of this Run can pass a reach refusal.
+    expect(result).toMatchObject({ state, reason: 'session_input_unauthorized' });
+    expect(store.list().find(row => row.blockId === 'message')).toMatchObject({ lifecycle: 'failed',
+      reason: 'session_input_unauthorized', failureCause, result: refusal });
+  });
+  it('settles a typed Machine reach Action failure as a failed Run with its rule unchanged', async () => {
+    const details = { rule: { kind: 'own_machine' } };
+    const { result, store } = await runMessage('manual', 'optional', false,
+      { ok: false, errorCode: 'machine_reach_denied', error: 'machine_reach_denied', details, effectAttempted: false });
+    expect(result).toMatchObject({ state: 'failed', reason: 'machine_reach_denied' });
+    expect(store.list().find(row => row.blockId === 'message')).toMatchObject({ lifecycle: 'failed',
+      reason: 'machine_reach_denied', result: details });
   });
   it('carries sealed Event values into a child Workflow frame', async () => {
     const { result, messages } = await runMessage('event', 'text', true);

@@ -2,6 +2,7 @@ import { type SessionSpawnNewIncompatibleTargetV1 } from '@happier-dev/protocol/
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 export type SessionSpawnNewErrorResult = Extract<SessionSpawnNewResultV1, Readonly<{ type: 'error' }>>;
 
 export function incompatibleSessionSpawnTarget(reason: SessionSpawnNewIncompatibleTargetV1['reason']): Readonly<{ type: 'error'; code: 'incompatible_target'; retryable: false; incompatibleTarget: Readonly<{ reason: SessionSpawnNewIncompatibleTargetV1['reason'] }> }> {
@@ -41,4 +42,15 @@ export function projectSessionInitialAccessEnvelopeHostErrorResult(
     default:
       return null;
   }
+}
+
+/**
+ * Home refused the spawn RPC under the requester's Machine reach rule. Its typed
+ * code and rule are the Action result; it never becomes a retryable launch failure.
+ */
+export function projectMachineReachSpawnRefusal(error: unknown) {
+  if (readRpcErrorCode(error) !== RPC_ERROR_CODES.MACHINE_REACH_DENIED) return null;
+  const code = RPC_ERROR_CODES.MACHINE_REACH_DENIED;
+  const details = (error as { details?: unknown }).details;
+  return { ok: false as const, errorCode: code, error: code, ...(details === undefined ? {} : { details }), effectAttempted: false as const };
 }

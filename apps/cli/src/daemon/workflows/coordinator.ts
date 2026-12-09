@@ -34,6 +34,8 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { runWorkflowCodeStep, type WorkflowCodeStepPlacement } from '@/codeMode/runWorkflowCodeStep';
 import type { ScriptToolConnection } from '@/codeMode/runCodeModeBroker';
 import {
@@ -821,6 +823,10 @@ function hasDefinitiveFailedSessionStartup(execution: WorkflowProgressEnvelopeV1
   return failed !== undefined && readWorkflowSessionStartupError(failed).code !== 'project_requester_home_unavailable';
 }
 
+function isAdmittedReachRefusal(record: WorkflowCoordinatorInvocation): boolean {
+  return record.reason === RPC_ERROR_CODES.MACHINE_REACH_DENIED || record.failureCause?.errorCode === RPC_ERROR_CODES.MACHINE_REACH_DENIED;
+}
+
 function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause?: AutomationRunCause): WorkflowLeafFailure | undefined {
   const code = record.reason ?? record.lifecycle;
   switch (record.lifecycle) {
@@ -855,6 +861,10 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         return new WorkflowLeafFailure('failed', code, true);
       }
       if (code === WORKFLOW_STEP_PREPARATION_FAILED) {
+        return new WorkflowLeafFailure('failed', code, true);
+      }
+      if (isAdmittedReachRefusal(record)) {
+        // The Run's admitted Machine reach is frozen in its accepted authorization: no recovery of this Run can pass it.
         return new WorkflowLeafFailure('failed', code, true);
       }
       // A persisted definitive leaf failure remains collectable after process
@@ -2942,6 +2952,9 @@ async function executeActionBlock(
       return await fail('command_failed', 'failed', true, commandOutput.data);
     }
   }
+  // The Action owner's definitive refusal is data to its other callers; here it settles the step.
+  const refusal = validated.ok ? readWorkflowActionOutputRefusalV1(actionId, validated.value) : null;
+  if (refusal && validated.ok) return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause);
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');

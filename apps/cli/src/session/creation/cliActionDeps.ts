@@ -17,7 +17,7 @@ import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { prepareSessionProjectFilesSource } from './prepareEnrolledSessionProjectFiles';
-import { incompatibleSessionSpawnTarget, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
+import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
 import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
 import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
@@ -1682,6 +1682,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         }
         const initialAccessFailure = projectSessionInitialAccessEnvelopeHostErrorResult(error);
         if (initialAccessFailure) return initialAccessFailure;
+        const reachRefusal = projectMachineReachSpawnRefusal(error);
+        if (reachRefusal) return reachRefusal;
         const code = error && typeof error === 'object'
           && typeof (error as { code?: unknown }).code === 'string'
           ? (error as { code: string }).code
