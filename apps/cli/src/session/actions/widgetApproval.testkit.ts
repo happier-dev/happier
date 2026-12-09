@@ -122,6 +122,7 @@ export function registerActionHttpBodyBoundary(app: FastifyInstance) {
 /** The Home features and Account facts every CLI Action composition reads before an Artifact write. */
 export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ accountId: string; serverId: string;
     settings?: Pick<AccountSettings, 'actionsSettingsV1'>; encryptionMode?: 'plain' | 'e2ee';
+    contentKeyFingerprint?: string;
     actionHttpBodyAlreadyEnabled?: boolean;
     qualifiedCredential?: Readonly<{
         read(): QualifiedConnectedAccountCredentialSnapshotV4;
@@ -133,7 +134,7 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
     const mode = input.encryptionMode ?? 'plain';
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+        signingKeyFingerprint: null, contentKeyFingerprint: input.contentKeyFingerprint ?? null, updatedAt: 1 }));
     app.get('/v1/account/profile', async () => ({ id: input.accountId }));
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: input.settings ?? {} }, version: 1 }));
     const credentialStore = input.qualifiedCredential;

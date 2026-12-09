@@ -137,10 +137,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
   const now = input.now ?? Date.now;
   const readInstallationIdentity = input.readInstallationIdentity
     ?? readInstallationIdentityIfExistsSync;
-  const prepareExactRequester = async (authorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>, signal?: AbortSignal) => {
-    const prepared = await input.prepareApprovalExecutionAuthorization?.({ authorization, ...(signal ? { signal } : {}) });
-    if (!prepared || prepared.authorization.token !== authorization.token
-      || !sameStrictJsonValue(prepared.authorization.binding, authorization.binding)) {
+  const prepareExactRequester: NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']> = async request => {
+    const prepared = await input.prepareApprovalExecutionAuthorization?.(request);
+    if (!prepared || prepared.authorization.token !== request.authorization.token
+      || !sameStrictJsonValue(prepared.authorization.binding, request.authorization.binding)) {
       await prepared?.dispose?.();
       return null;
     }
@@ -154,7 +154,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     if (!('authentication' in binding)
       || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')
       || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
-    return await prepareExactRequester(authorization, signal);
+    return await prepareExactRequester({ authorization, ...(signal ? { signal } : {}) });
   };
   const isRequesterSourceCurrent = async (request: TargetActionApprovalRequestV1, signal?: AbortSignal): Promise<boolean> => {
     const projected = projectTargetApprovalRequest(request);
@@ -210,14 +210,27 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
           const checkCurrentness = preparedSource
             ? input.resolvePreparedApprovalExecutionOriginCurrentness?.(preparedSource.authorization)
             : input.isApprovalExecutionOriginCurrent;
-          return checkCurrentness ? await checkCurrentness({
-              origin,
-              request: approvalRequest,
-              reportStale,
-              onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
+          if (!checkCurrentness) { reportStale('currentness_owner_unavailable'); return false; }
+          if (!await checkCurrentness({
+            origin,
+            request: approvalRequest,
+            reportStale,
+            onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
+            ...(signal ? { signal } : {}),
+          })) return false;
+          // PAT currentness verifies the retained root. Its original envelope
+          // can then reopen the requester's private Account ports for the effect.
+          if (originalAuthorization && 'credentialId' in originalAuthorization.binding
+            && origin.caller.kind !== 'workflowRun'
+            && input.prepareApprovalExecutionAuthorization) {
+            preparedSource = await prepareExactRequester({
+              authorization: originalAuthorization,
+              ...(origin.originalActionEnvelope ? { originalActionEnvelope: origin.originalActionEnvelope } : {}),
               ...(signal ? { signal } : {}),
-            })
-          : (reportStale('currentness_owner_unavailable'), false);
+            });
+            if (!preparedSource) { reportStale('credential_changed'); return false; }
+          }
+          return true;
         },
       });
       if (currentness.status === 'requester_home_unavailable') {
@@ -250,7 +263,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       // private Account ports must be reopened at their original installation.
       if (sourceSession && originalAuthorization && input.prepareApprovalExecutionAuthorization
         && readOriginalRequesterSessionCustodyId(originalAuthorization.binding) !== null) {
-        preparedSource = await prepareExactRequester(originalAuthorization, signal);
+        preparedSource = await prepareExactRequester({ authorization: originalAuthorization, ...(signal ? { signal } : {}) });
         if (!preparedSource) return targetActionReplayFailure('approval_stale');
       }
       const installationIdentity = readInstallationIdentity();

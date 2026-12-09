@@ -3,6 +3,7 @@ import {
   EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   ExternalActionExecutionAuthorizationRequestV1Schema,
   parseExternalActionDaemonDispatchResult,
   projectExternalActionApprovalDecisionAdmissionV1,
@@ -39,7 +40,7 @@ import axios from 'axios';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
-import fastify from 'fastify';
+import fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,6 +73,8 @@ vi.mock('@/api/machine/fetchAccountMachineReplacements', () => ({
 
 import {
   API_TOKEN_FULL_GRANT_V1,
+  PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+  normalizePluginAccountCollectionContractV1,
   AccountApiTokenSummaryV1Schema,
   ActionsSettingsV1Schema,
   ApprovalExecutionOriginV1Schema,
@@ -164,7 +167,7 @@ import { executeContributedAction } from '@/plugins/runtime/invocation/actions/e
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -200,6 +203,21 @@ import { isTriageHostActionCaller } from '../../../../../packages/plugins/triage
 import { readConversationSessionProjectionNoHistoryBaseline } from '../../../../../packages/plugins/channels/src/sessionProjection';
 import { getSessionTranscript } from '@/session/services/getSessionTranscript';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { configuration } from '@/configuration';
+import { DatabaseStatsEnableInputV1Schema } from '@happier-dev/plugin-sdk/database';
+import { createAccountPluginDataStorageHost } from '@/plugins/runtime/context/accountPluginDataStorage';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { admitConnection, connectionActionContext, databaseConnections, DatabaseConnectionV1Schema } from '../../../../../packages/plugins/database-workbench/src/databaseConnections';
+import { databaseAccountStorageAccess } from '../../../../../packages/plugins/database-workbench/src/storageAccess';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalExecutionAuthorization';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries';
 
 const EXTERNAL_ACTION_ENCRYPTION_KEY = new Uint8Array(32).fill(7);
 
@@ -2960,6 +2978,233 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       await runtime.dispose();
     }
   });
+
+  it.each(['pat', 'pat-e2ee', 'pat-no-read', 'pat-foreign-account', 'session', 'session-without-requester-access'] as const)(
+    'replays Database Workbench Stats Enable using the admitted requester for shared connection access (%s)', scenario =>
+    withConfiguredDaemonTestHome({ prefix: 'database-stats-replay-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async ({ homeDir }) => {
+      const session = scenario.startsWith('session');
+      const foreign = scenario === 'session-without-requester-access';
+      const wrongAccount = scenario === 'pat-foreign-account';
+      const noRead = scenario === 'pat-no-read';
+      const encrypted = scenario === 'pat-e2ee' || noRead;
+      const mode = encrypted ? 'e2ee' : 'plain';
+      const source = createSharedBotContributedContext(session ? 'session' : 'pat');
+      const installation = source.readInstallationIdentity();
+      await writeFile(configuration.installationIdentityFile, JSON.stringify(installation), { mode: 0o600 });
+      await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
+      const original = source.context.externalActionExecutionAuthorization!;
+      const binding = { ...original.binding, serverIdentityId: session ? original.binding.serverIdentityId : 'srv_stats_replay' };
+      const custodianAccountId = 'machine-owner';
+      const makeCredentials = (accountId: string) => ({
+        token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: null,
+      });
+      const requester = makeCredentials(binding.accountId);
+      const installed = makeCredentials(custodianAccountId);
+      const statsAction = parseQualifiedPluginActionId(DATABASE_STATS_ENABLE_ACTION_ID_V1)!;
+      const action = noRead ? { ...statsAction, localId: SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1 } : statsAction;
+      const ownerAccountId = foreign ? custodianAccountId : binding.accountId;
+      const operation = { operation: 'stats.enable', target: { kind: 'connection', ownerAccountId, connectionId: 'app' } } as const;
+      const receiverMaterial = { type: 'dataKey', machineKey: new Uint8Array(32).fill(5) } as const;
+      const contentMaterial = { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) } as const;
+      const wrappingSecret = new Uint8Array(32).fill(3);
+      const contentKey = tweetnacl.box.keyPair.fromSecretKey(contentMaterial.machineKey).publicKey;
+      const contentPublicKey = encodeBase64(contentKey);
+      const protectedAccess = {
+        contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      };
+      const apiTokenBinding = 'credentialId' in binding ? {
+        accountId: binding.accountId, serverIdentityId: binding.serverIdentityId, credentialId: binding.credentialId,
+        actionId: binding.actionId, requestId: binding.requestId, target: binding.target,
+      } : undefined;
+      const envelope = scenario === 'pat-e2ee' && apiTokenBinding ? sealExternalActionRequestV2({
+        binding: apiTokenBinding, input: { action, input: operation }, material: receiverMaterial,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, apiTokenContentAccess: protectedAccess,
+        randomBytes: length => new Uint8Array(length).fill(1),
+      }) : undefined;
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        ...original, binding: { ...binding, custodianAccountId, accountEncryptionMode: mode,
+          ...(envelope ? { requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            contributedActionId: DATABASE_STATS_ENABLE_ACTION_ID_V1,
+            ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+            ...(envelope.idempotencyKey ? { idempotencyKey: envelope.idempotencyKey } : {}),
+          } : {}) },
+      });
+      const contract = normalizePluginAccountCollectionContractV1({
+        pluginId: action.pluginId, contribution: { ...databaseConnections, schema: DatabaseConnectionV1Schema.jsonSchema, migrations: [] },
+      });
+      const connection = encodePluginCollectionLogicalValueV1({
+        contract, encryptionMode: mode, material: encrypted ? contentMaterial : null, randomBytes: length => new Uint8Array(length),
+        isValidLogicalValue: value => DatabaseConnectionV1Schema.safeParse(value).success,
+        value: { ownerAccountId, connectionId: operation.target.connectionId, label: 'Fixture App', engine: 'postgres',
+          savedSecretRef: 'fixture-reference', placement: 'machine', agentAccess: 'readWriteAsk' },
+      });
+      if (connection.status !== 'encoded') throw new Error('Expected encoded connection fixture');
+      const row = { rowId: connection.rowId, content: connection.content, projection: connection.projection, revision: 1 };
+      const home = 'https://stats-replay.example.test';
+      const app = fastify();
+      const socket = session ? await createRequesterCurrentnessSocketHarness() : undefined;
+      const features = registerAccountHomeHttp(app, {
+        accountId: binding.accountId, serverId: binding.serverIdentityId, encryptionMode: mode,
+        ...(encrypted ? { contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(contentKey) } : {}),
+      });
+      app.get('/v1/account/security', async () => ({ v: 1, encryptionMode: mode,
+        nativeEmail: null, password: { status: 'not_enrolled', revision: null } }));
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId), async request => {
+        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+        expect(request.body).toMatchObject({ binding: authorization.binding });
+        return { ok: true };
+      });
+      let accessReads = 0;
+      app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async request => {
+        accessReads++;
+        if (scenario !== 'pat-e2ee' || !apiTokenBinding) throw new Error('Unexpected token content access read');
+        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+        const context = { accountId: apiTokenBinding.accountId, serverIdentityId: apiTokenBinding.serverIdentityId,
+          tokenId: apiTokenBinding.credentialId, contentPublicKey };
+        return { v: 1, accountId: context.accountId, tokenId: context.tokenId,
+          encryptionAccess: wrapApiTokenEncryptionAccessV1({ context, wrappingSecret,
+            contentPrivateKey: contentMaterial.machineKey, randomBytes: length => new Uint8Array(length).fill(2) }) };
+      });
+      const rowRequests: Array<{ requester: 'original' | 'installed' | 'unknown'; path: string }> = [];
+      const readFixtureRow = async (request: FastifyRequest, reply: FastifyReply) => {
+        const requesterAuthenticated = session
+          ? request.headers.authorization === `Bearer ${requester.token}`
+          : request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === authorization.token;
+        rowRequests.push({ requester: requesterAuthenticated ? 'original'
+          : request.headers.authorization === `Bearer ${installed.token}` ? 'installed' : 'unknown', path: request.url });
+        if (!requesterAuthenticated || foreign) return reply.code(403).send({ error: 'collection_access_forbidden' });
+        return { row, absenceEpoch: 0 };
+      };
+      app.post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, readFixtureRow);
+      app.post(PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, readFixtureRow);
+      const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+      vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+        const path = new URL(String(url)).pathname;
+        if (path !== '/v1/features' && path !== '/v1/features/authenticated') throw new Error(`Unexpected fetch ${path}`);
+        return Response.json(features);
+      });
+      const services = createProductionPluginInvocationServiceOwners({
+        storagePaths: resolvePluginStorePaths({ happyHomeDir: homeDir }),
+        accountStorage: createAccountPluginDataStorageHost({
+          contracts: [contract], resolveBaseUrl: () => home,
+          readCredentials: async () => installed, isCurrentAccount: () => true,
+          resolveAccountScopeKey: () => 'installed-account-scope',
+        }),
+      });
+      const observed: Array<{ accountId: string | undefined; session: boolean | undefined }> = [];
+      let replayInput: ReturnType<typeof DatabaseStatsEnableInputV1Schema.parse> | undefined;
+      const runtime = createExternalActionRuntime('global', action.pluginId, async context => {
+        observed.push({ accountId: context.requesterAccount?.accountId, session: context.agentCaller });
+        // Use the Workbench's production admission up through its retained
+        // connection row. The focused case has no Saved Secret or database effect.
+        if (noRead) return;
+        if (!replayInput) throw new Error('Expected Stats Enable operands');
+        await admitConnection(replayInput.target, 'write', connectionActionContext(context));
+      }, undefined, undefined, undefined, services, 'writesRemote', undefined, {
+        localId: action.localId, surfaces: ['cli', 'agent'], hostAccess: databaseAccountStorageAccess.required,
+        onInput: input => { if (!noRead) replayInput = DatabaseStatsEnableInputV1Schema.parse(input); },
+      });
+      const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+        registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
+      });
+      const artifactId = 'stats-enable';
+      let stored: TargetActionApprovalRequestV1 | null = null;
+      const storeRequest = (value: TargetActionApprovalRequestV1) => {
+        stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(value)));
+      };
+      const read = async () => stored;
+      const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+        requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+          create: async value => { storeRequest(value); return { artifactId }; }, read,
+        }),
+      });
+      const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId: binding.machineId, serverId: 'server-external', serverBaseUrl: home,
+        daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({
+          machineId: binding.machineId, serverIdentityId: binding.serverIdentityId,
+        }),
+        resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material: receiverMaterial }),
+        // This is the tracked Session's retained credential source. Its
+        // projection and all replay and Account Data code remain production.
+        prepareRequesterAccountContext: async ({ authorization: admitted, signal }) => {
+          const projected = await projectRequesterAccountActionAuthorization({
+            authorization: admitted, signal, serverIdentityId: binding.serverIdentityId,
+            bootstrap: { credentials: requester, serverHttpBaseUrl: home,
+              getBoundSessionId: () => 'bot-session', isCurrent: async () => true,
+              attribution: { serverId: 'server-external', accountId: binding.accountId,
+                installationId: binding.installationId, machineId: binding.machineId } },
+          });
+          return projected ? { authorization: projected } : null;
+        },
+      });
+      const replay = createDaemonExternalActionContributedApprovalReplay({
+        credentials: installed, acquireRuntimeRegistryLease, prepareApprovalExecutionAuthorization,
+        isApprovalExecutionOriginCurrent: session ? source.isApprovalExecutionOriginCurrent
+          : createDaemonApprovalExecutionOriginCurrentness({
+            accountId: wrongAccount ? custodianAccountId : binding.accountId,
+            machineId: binding.machineId, serverId: 'server-external',
+            resolveCurrentMachineExecutionOriginContext: async () => ({
+              machineId: binding.machineId, serverIdentityId: binding.serverIdentityId,
+            }),
+            resolveTarget: async () => binding.target,
+            isAccountCurrent: async () => true,
+            listAccountApiTokens: async () => { throw new Error('Signed PAT currentness uses the Home proof'); },
+            externalActionMachinePublicKey: source.publicKey,
+            verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({
+              ...args, privateKey: installation.privateKey, installationId: installation.installationId, serverHttpBaseUrl: home,
+            }),
+          }),
+        targetActionApprovals: {
+          targetActionApprovalsGet: read,
+          targetActionApprovalsUpdate: async ({ request }) => { storeRequest(request); return { ok: true }; },
+        },
+      });
+      try {
+        const executor = createActionExecutor({
+          invokeContributedAction: invoke, approvalsGet: read, targetActionApprovalReplay: replay,
+        });
+        const created = await executor.execute('action.invoke', { action, input: noRead ? { name: 'Report' } : operation }, {
+          ...source.context, surface: session ? 'agent' : 'api', serverIdentityId: binding.serverIdentityId,
+          externalActionExecutionAuthorization: authorization,
+          ...(envelope ? { originalActionEnvelope: envelope } : {}),
+        });
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+        expect(rowRequests).toEqual([]);
+        expect(observed).toEqual([]);
+        expect(accessReads).toBe(0);
+        if (envelope) expect(await read()).toMatchObject({ executionOriginV1: { originalActionEnvelope: envelope } });
+        const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: binding.accountId,
+        });
+        if (wrongAccount) {
+          expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+          expect(observed).toEqual([]);
+          expect(rowRequests).toEqual([]);
+          expect(accessReads).toBe(0);
+          return;
+        }
+        if (foreign) {
+          expect(result, JSON.stringify({ result, observed, rowRequests })).toMatchObject({ ok: false, errorCode: 'collection_access_forbidden' });
+        } else {
+          expect(result, JSON.stringify({ result, observed, rowRequests })).toMatchObject({ ok: true, result: { status: 'executed' } });
+        }
+        expect(observed).toEqual([{ accountId: binding.accountId, session }]);
+        expect(await read()).toMatchObject({ status: foreign ? 'failed' : 'executed' });
+        expect(accessReads).toBe(scenario === 'pat-e2ee' ? 1 : 0);
+        expect(rowRequests).toEqual(noRead ? [] : [{
+          requester: 'original', path: foreign ? PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get : PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+        }]);
+      } finally {
+        await runtime.dispose();
+        await services.dispose();
+        restoreHttp();
+        vi.unstubAllGlobals();
+        await socket?.close();
+        await app.close();
+      }
+    }));
 
   it('asks the Person again when the same Ask-first write repeats after an approved replay', async () => {
     const pluginId = 'acme.cli-review';

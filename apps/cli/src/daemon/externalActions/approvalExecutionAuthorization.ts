@@ -11,7 +11,7 @@ import { readRequesterAccountActionContext, type RequesterAccountActionContext }
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
-import { openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from './executeExternalAction';
 
 /** Reacquire the ingress owner's private custody after decoding an approval. */
@@ -45,25 +45,36 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         ...(signal ? { signal } : {}),
       });
       if (!projected) return null;
-      if (originalActionEnvelope?.v !== 2 || binding.accountEncryptionMode !== 'e2ee') return { authorization: projected };
-      const encryption = await input.resolveEncryption?.(signal, projected);
-      if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return null;
-      const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: originalActionEnvelope, material: encryption.material,
-        binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,
-          credentialId: binding.credentialId, actionId: binding.actionId,
-          requestId: binding.requestId, target: binding.target } });
-      if (!opened) return null;
-      if (!opened.apiTokenContentAccess || !doesExternalActionConsumeRequesterAccountContentV1({
-        actionId: binding.actionId, input: opened.input, target: binding.target,
-      })) return { authorization: projected };
-      // Reopen only the existing private ciphertext at its original receiver.
-      // Transport keys open the envelope; the PAT alone supplies content access.
+      let access: ExternalActionApiTokenContentAccessV2 | undefined;
+      if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
+        const encryption = await input.resolveEncryption?.(signal, projected);
+        if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return null;
+        const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: originalActionEnvelope, material: encryption.material,
+          binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,
+            credentialId: binding.credentialId, actionId: binding.actionId,
+            requestId: binding.requestId, target: binding.target } });
+        if (!opened) return null;
+        if (opened.apiTokenContentAccess && doesExternalActionConsumeRequesterAccountContentV1({
+          actionId: binding.actionId, input: opened.input, target: binding.target,
+        })) access = opened.apiTokenContentAccess;
+      }
+      const plain = binding.accountEncryptionMode === 'plain' && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
+      if (!plain && !access) return { authorization: projected };
+      // Plain Accounts can construct the same projection without a key. For
+      // E2EE, transport keys open the envelope and the PAT supplies content access.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
-      const releaseAccess = retainApiTokenDeploymentContentAccess(projected, opened.apiTokenContentAccess);
-      let content: Awaited<ReturnType<typeof prepareApiTokenDeploymentAccountProjection>>;
-      try { content = await prepareApiTokenDeploymentAccountProjection(projected, signal); } catch (error) { releaseAccess(); throw error; }
-      if (!content) { releaseAccess(); return null; }
-      return { authorization: projected, dispose: async () => { content.dispose(); releaseAccess(); } };
+      const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access) : undefined;
+      try {
+        const content = await prepareApiTokenDeploymentAccountProjection(projected, signal);
+        if (!content) {
+          releaseAccess?.();
+          return null;
+        }
+        return { authorization: projected, dispose: async () => { content.dispose(); releaseAccess?.(); } };
+      } catch (error) {
+        releaseAccess?.();
+        throw error;
+      }
     }
     // Controller codecs carry no Account credentials. Reopen their exact
     // admitted root with the same purpose owner used at native ingress.
