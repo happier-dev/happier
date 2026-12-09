@@ -1,3 +1,4 @@
+import { defineDeferredDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { projectPluginContributionRegistry, type PluginContributionRegistry } from './registry';
 export type {
@@ -9,13 +10,44 @@ export type {
   PluginOwnedComposerControlContribution, PluginOwnedComposerRegionContribution, PluginContributionRegistry,
 } from './registry';
 
+function deferBundledWorkflowNormalization(value: unknown, pluginId: string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !('definition' in value)) {
+    return normalizePluginWorkflowContributionV1(value, pluginId);
+  }
+  const raw = value as Readonly<Record<string, unknown>>;
+  const deferred: Record<string, unknown> = {};
+  for (const key of Object.keys(raw)) {
+    if (key === 'definition') {
+      let resolved = false;
+      let cached: unknown;
+      defineDeferredDeclarationField(
+        deferred,
+        'definition',
+        () => {
+          if (!resolved) {
+            cached = normalizePluginWorkflowContributionV1(raw, pluginId).definition;
+            resolved = true;
+          }
+          return cached;
+        },
+        { jsonObject: true },
+      );
+    } else {
+      deferred[key] = raw[key];
+    }
+  }
+  return deferred;
+}
+
 /** Contextual Workflow normalization follows the manifest's structural admission. */
 export function buildPluginContributionRegistry(
   params: Omit<Parameters<typeof projectPluginContributionRegistry>[0], 'canonicalize'>,
 ): PluginContributionRegistry {
   return projectPluginContributionRegistry({ ...params,
-    canonicalize: (entry, value, pluginId) => entry.manifestKey === 'workflows'
-      ? normalizePluginWorkflowContributionV1(value, pluginId)
+    canonicalize: (entry, value, pluginId, sourceSpec) => entry.manifestKey === 'workflows'
+      ? (sourceSpec?.kind === 'bundled'
+        ? deferBundledWorkflowNormalization(value, pluginId)
+        : normalizePluginWorkflowContributionV1(value, pluginId))
       : value,
   });
 }

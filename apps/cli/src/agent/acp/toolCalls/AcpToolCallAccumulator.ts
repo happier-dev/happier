@@ -1,6 +1,7 @@
 import { createAcpProviderCallKey, createAcpToolIdentity, createAcpTurnIdentity } from './identity';
 import {
     claimAcpToolResultPublication,
+    compactAcpToolCallRecord,
     createMutableAcpToolCallRecord,
     isAcpToolTerminalStatus,
     mergeAcpToolObservation,
@@ -43,6 +44,7 @@ export class AcpToolCallAccumulator {
     private readonly activeByTurn = new Map<string, Set<MutableAcpToolCallRecord>>();
     private readonly activeCountsBySession = new Map<string, Map<string, TurnActiveCounts>>();
     private readonly tombstones = new Map<string, Map<string, Tombstone>>();
+    private readonly uncompactedTombstonesBySession = new Map<string, Map<string, Set<MutableAcpToolCallRecord>>>();
     private activeCount = 0;
     private terminalCount = 0;
     private readonly closedTurns = new Set<string>();
@@ -77,8 +79,13 @@ export class AcpToolCallAccumulator {
                 return Object.freeze({ kind: 'ignored', reason: 'duplicate' });
             }
             if (tombstonesByTurn && tombstone) {
+                const wasCompacted = record.payloadCompacted;
+                const call = snapshotAcpToolCall(record);
                 const result = snapshotAcpToolResult(record);
                 const publishResult = claimAcpToolResultPublication(record, result);
+                if (wasCompacted) {
+                    compactAcpToolCallRecord(record);
+                }
                 tombstonesByTurn.delete(observation.turnId);
                 tombstonesByTurn.set(observation.turnId, Object.freeze({
                     record,
@@ -86,7 +93,7 @@ export class AcpToolCallAccumulator {
                 }));
                 return Object.freeze({
                     kind: 'late-enrichment',
-                    call: snapshotAcpToolCall(record),
+                    call,
                     result,
                     publishResult,
                     revision: observation.revision,
@@ -109,6 +116,7 @@ export class AcpToolCallAccumulator {
             }
         }
 
+        this.compactPriorTurnTombstones(observation.sessionId, observation.turnId);
         const created = createMutableAcpToolCallRecord(observation, identity);
         mergeAcpToolObservation(created, observation);
         this.indexActiveRecord(providerCallKey, created);
@@ -155,6 +163,7 @@ export class AcpToolCallAccumulator {
             sidechainId: input.sidechainId,
         });
         this.closedTurns.add(turnKey);
+        this.compactPriorTurnTombstones(input.sessionId, input.turnId);
         return Object.freeze(emissions);
     }
 
@@ -248,6 +257,7 @@ export class AcpToolCallAccumulator {
         this.activeByTurn.clear();
         this.activeCountsBySession.clear();
         this.tombstones.clear();
+        this.uncompactedTombstonesBySession.clear();
         this.closedTurns.clear();
         this.activeCount = 0;
         this.terminalCount = 0;
@@ -328,6 +338,7 @@ export class AcpToolCallAccumulator {
             record,
             finalizedAtMs: record.observedAtMs,
         }));
+        this.trackUncompactedTombstone(record);
         this.terminalCount += 1;
         return Object.freeze({
             kind: 'terminal',
@@ -336,6 +347,35 @@ export class AcpToolCallAccumulator {
             publishResult,
             revision: record.revision,
         });
+    }
+
+    private trackUncompactedTombstone(record: MutableAcpToolCallRecord): void {
+        let byTurn = this.uncompactedTombstonesBySession.get(record.sessionId);
+        if (!byTurn) {
+            byTurn = new Map();
+            this.uncompactedTombstonesBySession.set(record.sessionId, byTurn);
+        }
+        let records = byTurn.get(record.turnId);
+        if (!records) {
+            records = new Set();
+            byTurn.set(record.turnId, records);
+        }
+        records.add(record);
+    }
+
+    private compactPriorTurnTombstones(sessionId: string, currentTurnId: string): void {
+        const byTurn = this.uncompactedTombstonesBySession.get(sessionId);
+        if (!byTurn || byTurn.size === 0) return;
+        for (const [priorTurnId, records] of byTurn.entries()) {
+            if (priorTurnId === currentTurnId) continue;
+            for (const record of records) {
+                compactAcpToolCallRecord(record);
+            }
+            byTurn.delete(priorTurnId);
+        }
+        if (byTurn.size === 0) {
+            this.uncompactedTombstonesBySession.delete(sessionId);
+        }
     }
 
     private assertActive(): void {

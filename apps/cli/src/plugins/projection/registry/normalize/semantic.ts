@@ -5,6 +5,7 @@ import type { PluginOwnedSemanticContribution } from './registry';
 
 export type PluginContributionCanonicalizer = (
   entry: (typeof PLUGIN_CONTRIBUTION_CATALOG_V2)[number], value: unknown, pluginId: string,
+  sourceSpec?: LoadedPlugin['sourceSpec'],
 ) => unknown;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -24,7 +25,7 @@ export function* readPluginSemanticContributions(
     for (const raw of entry.readEntries(plugin.manifest.contributes)) {
       if (selected && (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string'
         || !selected.has(buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: raw.id }))))) continue;
-      const definition = canonicalize(entry, raw, plugin.pluginId);
+      const definition = canonicalize(entry, raw, plugin.pluginId, plugin.sourceSpec);
       if (!isRecord(definition)) continue;
       const introspection = entry.projectIntrospection(definition);
       yield Object.freeze({

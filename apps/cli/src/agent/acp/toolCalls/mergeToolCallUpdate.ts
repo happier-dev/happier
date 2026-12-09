@@ -1,4 +1,5 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { createHash, type Hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import type {
@@ -32,8 +33,14 @@ export type MutableAcpToolCallRecord = {
     locations?: readonly unknown[];
     error?: unknown;
     hasError: boolean;
+    payloadCompacted: boolean;
+    rawInputDigest?: string;
+    rawOutputDigest?: string;
+    contentDigest?: string;
+    locationsDigest?: string;
+    errorDigest?: string;
     resultPublished: boolean;
-    publishedResultOutput?: unknown;
+    publishedResultOutputDigest?: string;
     publishedResultIsError?: boolean;
     publishedResultToolName?: string;
 };
@@ -105,8 +112,99 @@ export function createMutableAcpToolCallRecord(
         hasRawInput: false,
         hasRawOutput: false,
         hasError: false,
+        payloadCompacted: false,
         resultPublished: false,
     };
+}
+
+function updatePayloadHash(hash: Hash, value: unknown, seen: Set<object>): void {
+    if (value === undefined) { hash.update('u;'); return; }
+    if (value === null) { hash.update('n;'); return; }
+    if (typeof value === 'boolean') { hash.update(value ? 'b1;' : 'b0;'); return; }
+    if (typeof value === 'number') {
+        hash.update(Object.is(value, -0) ? 'd-0;' : `d${String(value)};`);
+        return;
+    }
+    if (typeof value === 'string') {
+        hash.update(`s${value.length}:`);
+        hash.update(value);
+        hash.update(';');
+        return;
+    }
+    if (typeof value === 'bigint') { hash.update(`i${value.toString()};`); return; }
+    if (typeof value !== 'object') { hash.update(`x${typeof value}:${String(value)};`); return; }
+    if (seen.has(value as object)) { hash.update('c;'); return; }
+    seen.add(value as object);
+    try {
+        if (Array.isArray(value)) {
+            hash.update(`a${value.length}[`);
+            for (let i = 0; i < value.length; i += 1) {
+                updatePayloadHash(hash, value[i], seen);
+            }
+            hash.update('];');
+            return;
+        }
+        if (ArrayBuffer.isView(value)) {
+            hash.update(`v${value.constructor.name}:${value.byteLength}:`);
+            hash.update(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+            hash.update(';');
+            return;
+        }
+        if (value instanceof Date) {
+            hash.update(`t${Number.isNaN(value.getTime()) ? 'NaN' : value.toISOString()};`);
+            return;
+        }
+        if (value instanceof RegExp) {
+            hash.update(`r${value.source}/${value.flags};`);
+            return;
+        }
+        const record = value as Record<string, unknown>;
+        const keys = Object.keys(record).sort();
+        hash.update(`o${keys.length}{`);
+        for (const key of keys) {
+            hash.update(`k${key.length}:`);
+            hash.update(key);
+            hash.update('=');
+            updatePayloadHash(hash, record[key], seen);
+        }
+        hash.update('};');
+    } finally {
+        seen.delete(value as object);
+    }
+}
+
+function fingerprintAcpPayload(value: unknown): string {
+    const hash = createHash('sha256');
+    updatePayloadHash(hash, value, new Set());
+    return hash.digest('hex');
+}
+
+/**
+ * Releases heavy raw payloads retained on finalized tombstones while preserving
+ * compact SHA-256 fingerprints so duplicate detection and late enrichment stay exact.
+ */
+export function compactAcpToolCallRecord(record: MutableAcpToolCallRecord): void {
+    if (record.hasRawInput && record.rawInput !== undefined) {
+        record.rawInputDigest = fingerprintAcpPayload(record.rawInput);
+        record.rawInput = undefined;
+    }
+    if (record.hasRawOutput && record.rawOutput !== undefined) {
+        record.rawOutputDigest = fingerprintAcpPayload(record.rawOutput);
+        record.rawOutput = undefined;
+    }
+    if (record.content !== undefined) {
+        record.contentDigest = fingerprintAcpPayload(record.content);
+        record.content = undefined;
+    }
+    if (record.locations !== undefined) {
+        record.locationsDigest = fingerprintAcpPayload(record.locations);
+        record.locations = undefined;
+    }
+    if (record.hasError && record.error !== undefined) {
+        record.errorDigest = fingerprintAcpPayload(record.error);
+        record.error = undefined;
+    }
+    record.payloadCompacted = true;
 }
 
 function valuesEqual(left: unknown, right: unknown): boolean {
@@ -169,31 +267,78 @@ export function mergeAcpToolObservation(
         }
     }
     if (hasOwn(patch, 'rawInput') && patch.rawInput !== undefined) {
-        changed = assignIfChanged(record, 'rawInput', patch.rawInput) || changed;
+        if (record.payloadCompacted && record.rawInput === undefined && record.rawInputDigest !== undefined) {
+            if (fingerprintAcpPayload(patch.rawInput) !== record.rawInputDigest) {
+                record.rawInput = patch.rawInput;
+                record.rawInputDigest = undefined;
+                changed = true;
+            }
+        } else {
+            changed = assignIfChanged(record, 'rawInput', patch.rawInput) || changed;
+            record.rawInputDigest = undefined;
+        }
         changed = !record.hasRawInput || changed;
         record.hasRawInput = true;
     }
     if (hasOwn(patch, 'rawOutput') && patch.rawOutput !== undefined) {
-        changed = assignIfChanged(record, 'rawOutput', patch.rawOutput) || changed;
+        if (record.payloadCompacted && record.rawOutput === undefined && record.rawOutputDigest !== undefined) {
+            if (fingerprintAcpPayload(patch.rawOutput) !== record.rawOutputDigest) {
+                record.rawOutput = patch.rawOutput;
+                record.rawOutputDigest = undefined;
+                changed = true;
+            }
+        } else {
+            changed = assignIfChanged(record, 'rawOutput', patch.rawOutput) || changed;
+            record.rawOutputDigest = undefined;
+        }
         changed = !record.hasRawOutput || changed;
         record.hasRawOutput = true;
     }
     if (hasOwn(patch, 'error') && patch.error !== undefined) {
-        changed = assignIfChanged(record, 'error', patch.error) || changed;
+        if (record.payloadCompacted && record.error === undefined && record.errorDigest !== undefined) {
+            if (fingerprintAcpPayload(patch.error) !== record.errorDigest) {
+                record.error = patch.error;
+                record.errorDigest = undefined;
+                changed = true;
+            }
+        } else {
+            changed = assignIfChanged(record, 'error', patch.error) || changed;
+            record.errorDigest = undefined;
+        }
         changed = !record.hasError || changed;
         record.hasError = true;
     }
     if (hasOwn(patch, 'content') && patch.content !== undefined) {
         const nextContent = patch.content === null ? undefined : patch.content;
-        if (!valuesEqual(record.content, nextContent)) {
+        if (record.payloadCompacted && record.content === undefined && record.contentDigest !== undefined) {
+            if (nextContent === undefined) {
+                record.contentDigest = undefined;
+                changed = true;
+            } else if (fingerprintAcpPayload(nextContent) !== record.contentDigest) {
+                record.content = Object.freeze([...nextContent]);
+                record.contentDigest = undefined;
+                changed = true;
+            }
+        } else if (!valuesEqual(record.content, nextContent)) {
             record.content = nextContent === undefined ? undefined : Object.freeze([...nextContent]);
+            record.contentDigest = undefined;
             changed = true;
         }
     }
     if (hasOwn(patch, 'locations') && patch.locations !== undefined) {
         const nextLocations = patch.locations === null ? undefined : patch.locations;
-        if (!valuesEqual(record.locations, nextLocations)) {
+        if (record.payloadCompacted && record.locations === undefined && record.locationsDigest !== undefined) {
+            if (nextLocations === undefined) {
+                record.locationsDigest = undefined;
+                changed = true;
+            } else if (fingerprintAcpPayload(nextLocations) !== record.locationsDigest) {
+                record.locations = Object.freeze([...nextLocations]);
+                record.locationsDigest = undefined;
+                changed = true;
+            }
+        } else if (!valuesEqual(record.locations, nextLocations)) {
             record.locations = nextLocations === undefined ? undefined : Object.freeze([...nextLocations]);
+            record.locationsDigest = undefined;
             changed = true;
         }
     }
@@ -231,7 +376,7 @@ export function snapshotAcpToolCall(record: MutableAcpToolCallRecord): MergedAcp
         ...(record.title !== undefined ? { title: record.title } : {}),
         ...(record.kind !== undefined ? { kind: record.kind } : {}),
         status: record.status,
-        ...(record.hasRawInput ? { rawInput: record.rawInput } : {}),
+        ...(record.hasRawInput && (!record.payloadCompacted || record.rawInput !== undefined) ? { rawInput: record.rawInput } : {}),
         ...(record.content !== undefined ? { content: record.content } : {}),
         ...(record.locations !== undefined ? { locations: record.locations } : {}),
         observedAtMs: record.observedAtMs,
@@ -251,8 +396,8 @@ export function snapshotAcpToolResult(record: MutableAcpToolCallRecord): MergedA
         callLocalId: record.identity.callLocalId,
         toolName: resolveToolName(record),
         status: record.status,
-        ...(record.hasRawOutput ? { rawOutput: record.rawOutput } : {}),
-        ...(record.hasError ? { error: record.error } : {}),
+        ...(record.hasRawOutput && (!record.payloadCompacted || record.rawOutput !== undefined) ? { rawOutput: record.rawOutput } : {}),
+        ...(record.hasError && (!record.payloadCompacted || record.error !== undefined) ? { error: record.error } : {}),
         isError: record.status !== 'completed' || record.hasError,
         observedAtMs: record.observedAtMs,
     });
@@ -267,17 +412,27 @@ export function claimAcpToolResultPublication(
     result: MergedAcpToolResult | null,
 ): boolean {
     if (result === null) return false;
-    const output = hasOwn(result, 'rawOutput') ? result.rawOutput : result.error;
+    const hasRawOutput = hasOwn(result, 'rawOutput');
+    const hasError = !hasRawOutput && hasOwn(result, 'error');
+    const outputDigest = hasRawOutput
+        ? `o:${fingerprintAcpPayload(result.rawOutput)}`
+        : hasError
+            ? `e:${fingerprintAcpPayload(result.error)}`
+            : record.payloadCompacted && record.rawOutputDigest !== undefined
+                ? `o:${record.rawOutputDigest}`
+                : record.payloadCompacted && record.errorDigest !== undefined
+                    ? `e:${record.errorDigest}`
+                    : 'u:';
     if (
         record.resultPublished
         && record.publishedResultIsError === result.isError
         && record.publishedResultToolName === result.toolName
-        && valuesEqual(record.publishedResultOutput, output)
+        && record.publishedResultOutputDigest === outputDigest
     ) {
         return false;
     }
     record.resultPublished = true;
-    record.publishedResultOutput = output;
+    record.publishedResultOutputDigest = outputDigest;
     record.publishedResultIsError = result.isError;
     record.publishedResultToolName = result.toolName;
     return true;
