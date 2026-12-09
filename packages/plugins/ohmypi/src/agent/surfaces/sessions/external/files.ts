@@ -134,9 +134,27 @@ export async function resolveOhMyPiSessionFile(params: Readonly<{
     source: params.source,
     env: params.env,
   });
-  for (const sessionRoot of sessionRoots) {
-    const found = await findNewestSessionFileInDir({ sessionId: params.remoteSessionId, dir: sessionRoot });
-    if (found) return { ok: true, filePath: found };
-  }
+  if (sessionRoots.length === 0) return { ok: false, reason: 'source_unavailable' };
+  const ROOT_SCAN_CONCURRENCY = 8;
+  let nextIndex = 0;
+  let bestMatchIndex = Number.POSITIVE_INFINITY;
+  let bestMatchPath: string | null = null;
+  const workerCount = Math.min(ROOT_SCAN_CONCURRENCY, sessionRoots.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      if (index >= sessionRoots.length || index >= bestMatchIndex) return;
+      nextIndex += 1;
+      const found = await findNewestSessionFileInDir({
+        sessionId: params.remoteSessionId,
+        dir: sessionRoots[index]!,
+      });
+      if (found && index < bestMatchIndex) {
+        bestMatchIndex = index;
+        bestMatchPath = found;
+      }
+    }
+  }));
+  if (bestMatchPath) return { ok: true, filePath: bestMatchPath };
   return { ok: false, reason: 'source_unavailable' };
 }

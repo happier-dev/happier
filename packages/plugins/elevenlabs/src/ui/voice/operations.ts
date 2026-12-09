@@ -16,6 +16,11 @@ import {
 
 const ELEVENLABS_AGENT_CONFIG_TAG = 'happier_voice_config_v2';
 const ELEVENLABS_AGENT_CONFIG_TAG_PREFIX = 'happier_voice_config_v';
+const ELEVENLABS_TOOL_IO_CONCURRENCY = 6;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const JSON_VALUE_SCHEMA = z.json();
 export const ELEVENLABS_AGENT_CLIENT_EVENTS = [
   'audio', 'interruption', 'agent_response', 'agent_response_correction',
   'agent_chat_response_part', 'user_transcript', 'conversation_initiation_metadata',
@@ -148,7 +153,7 @@ export async function mintElevenLabsConversationAuthWithAccountOperations(input:
   assertProviderHttpSuccess(response.status);
   let json: unknown;
   try {
-    json = JSON.parse(new TextDecoder().decode(response.body));
+    json = JSON.parse(UTF8_DECODER.decode(response.body));
   } catch {
     throw providerError('provider_response_invalid');
   }
@@ -169,7 +174,7 @@ export async function listElevenLabsVoicesWithAccountOperations(input: Readonly<
     });
     assertProviderHttpSuccess(response.status);
     let json: unknown;
-    try { json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
+    try { json = JSON.parse(UTF8_FATAL_DECODER.decode(response.body)); }
     catch { throw providerError('provider_response_invalid'); }
     const entries = readVoiceCatalogEntries(json);
     if (!entries) throw providerError('provider_response_invalid');
@@ -187,7 +192,7 @@ function desiredElevenLabsToolConfig(tool: Readonly<{
   description: string;
   parameters: Record<string, unknown>;
 }>): VoiceRealtimeJsonValue {
-  return z.json().parse({
+  return JSON_VALUE_SCHEMA.parse({
     type: 'client',
     name: tool.name,
     description: tool.description,
@@ -207,27 +212,42 @@ function desiredElevenLabsToolConfig(tool: Readonly<{
   });
 }
 
-function findExactSelectedElevenLabsToolId(
+type IndexedElevenLabsTool = Readonly<{ id: string; config: Readonly<Record<string, unknown>> }>;
+
+function indexSelectedElevenLabsToolsByName(
   existingTools: readonly unknown[],
-  name: string,
-  desiredConfig: VoiceRealtimeJsonValue,
-): string | null {
+): ReadonlyMap<string, readonly IndexedElevenLabsTool[]> {
+  const byName = new Map<string, IndexedElevenLabsTool[]>();
   for (const entry of existingTools) {
     if (!entry || typeof entry !== 'object') continue;
     const record = entry as Readonly<Record<string, unknown>>;
     const id = stringValue(record.id, 256);
     const toolConfig = record.tool_config;
     if (!id || !toolConfig || typeof toolConfig !== 'object' || Array.isArray(toolConfig)) continue;
-    const candidate = z.json().safeParse(toolConfig);
+    const candidate = JSON_VALUE_SCHEMA.safeParse(toolConfig);
     const candidateRecord = candidate.success && !Array.isArray(candidate.data)
       && candidate.data !== null && typeof candidate.data === 'object'
       ? candidate.data as Readonly<Record<string, unknown>>
       : null;
-    if (candidateRecord?.type === 'client'
-      && candidateRecord.name === name
-      && pluginJsonValuesEqual(candidateRecord, desiredConfig)) {
-      return id;
+    if (candidateRecord?.type === 'client' && typeof candidateRecord.name === 'string') {
+      const bucket = byName.get(candidateRecord.name);
+      const indexed: IndexedElevenLabsTool = { id, config: candidateRecord };
+      if (bucket) bucket.push(indexed);
+      else byName.set(candidateRecord.name, [indexed]);
     }
+  }
+  return byName;
+}
+
+function findExactSelectedElevenLabsToolId(
+  existingToolsByName: ReadonlyMap<string, readonly IndexedElevenLabsTool[]>,
+  name: string,
+  desiredConfig: VoiceRealtimeJsonValue,
+): string | null {
+  const candidates = existingToolsByName.get(name);
+  if (!candidates) return null;
+  for (const candidate of candidates) {
+    if (pluginJsonValuesEqual(candidate.config, desiredConfig)) return candidate.id;
   }
   return null;
 }
@@ -445,7 +465,7 @@ async function runElevenLabsProvision(
     if (!parsed.success) throw providerError('invalid_parameters');
     const request = parsed.data;
     if (request.kind !== 'list'
-      && new TextEncoder().encode(JSON.stringify(request.tools)).byteLength > 512_000) {
+      && UTF8_ENCODER.encode(JSON.stringify(request.tools)).byteLength > 512_000) {
       throw providerError('invalid_parameters');
     }
     if (request.kind === 'list') {
@@ -467,34 +487,65 @@ async function runElevenLabsProvision(
       ELEVENLABS_AGENT_CONFIG_TAG,
     ];
     const selectedAgentToolIds = selectedAgent ? readElevenLabsSelectedAgentToolIds(selectedAgent) : new Set<string>();
-    const existingTools = selectedAgent
+    const existingTools = selectedAgent && selectedAgentToolIds.size > 0 && request.tools.length > 0
       ? await listElevenLabsProvisionTools(
         call,
         new Set(request.tools.map((tool) => tool.name)),
         selectedAgentToolIds,
       )
       : [];
-    const toolIds: string[] = [];
-    for (const tool of request.tools) {
+    const existingToolsByName = indexSelectedElevenLabsToolsByName(existingTools);
+    const toolIds = new Array<string>(request.tools.length);
+    const missingTools: Array<Readonly<{ index: number; toolConfig: VoiceRealtimeJsonValue }>> = [];
+    for (let index = 0; index < request.tools.length; index += 1) {
+      const tool = request.tools[index]!;
       const toolConfig = desiredElevenLabsToolConfig(tool);
-      const existingId = findExactSelectedElevenLabsToolId(existingTools, tool.name, toolConfig);
+      const existingId = findExactSelectedElevenLabsToolId(existingToolsByName, tool.name, toolConfig);
       if (existingId) {
-        toolIds.push(existingId);
+        toolIds[index] = existingId;
       } else {
-        const created = await callElevenLabsProvisionStage(
-          call,
-          'create_tool',
-          'create-tool',
-          { body: { tool_config: toolConfig } },
-        );
-        const id = stringValue(created.id, 256);
-        if (!id) {
-          mayHaveCreatedToolWithoutId = true;
-          throw providerError('provider_response_invalid', 'create_tool');
-        }
-        toolIds.push(id);
-        createdToolIds.push(id);
+        missingTools.push({ index, toolConfig });
       }
+    }
+    if (missingTools.length > 0) {
+      const createdBySlot = new Array<string | undefined>(missingTools.length);
+      let nextSlot = 0;
+      let firstError: Readonly<{ slot: number; error: unknown }> | null = null;
+      const recordCreateFailure = (slot: number, error: unknown): void => {
+        if (firstError === null || slot < firstError.slot) {
+          firstError = { slot, error };
+        }
+      };
+      const workerCount = Math.min(ELEVENLABS_TOOL_IO_CONCURRENCY, missingTools.length);
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (firstError === null) {
+          const slot = nextSlot;
+          if (slot >= missingTools.length) return;
+          nextSlot += 1;
+          const pending = missingTools[slot]!;
+          try {
+            const created = await callElevenLabsProvisionStage(
+              call,
+              'create_tool',
+              'create-tool',
+              { body: { tool_config: pending.toolConfig } },
+            );
+            const id = stringValue(created.id, 256);
+            if (!id) {
+              mayHaveCreatedToolWithoutId = true;
+              throw providerError('provider_response_invalid', 'create_tool');
+            }
+            toolIds[pending.index] = id;
+            createdBySlot[slot] = id;
+          } catch (error) {
+            recordCreateFailure(slot, error);
+          }
+        }
+      }));
+      for (const id of createdBySlot) {
+        if (id !== undefined) createdToolIds.push(id);
+      }
+      if (firstError !== null) throw (firstError as Readonly<{ slot: number; error: unknown }>).error;
     }
     const conversationConfig = {
       conversation: { client_events: [...ELEVENLABS_AGENT_CLIENT_EVENTS] },
@@ -550,20 +601,39 @@ async function runElevenLabsProvision(
     }
     if (existingTags.includes(ELEVENLABS_AGENT_CONFIG_TAG) || existingTags.includes('happier_voice_config_v1')) {
       const retainedToolIds = readElevenLabsSelectedAgentToolIds(updatedAgent);
-      let cleanupFailure: unknown;
-      for (const id of selectedAgentToolIds) {
-        if (!retainedToolIds.has(id)) {
-          // The tagged agent owned this dependency before replacement. The
-          // declared DELETE uses force=false: shared/branch references survive.
-          try {
-            await callElevenLabsProvisionStage(call, 'delete_tool', 'delete-tool', { toolId: id });
-          } catch (error) {
-            if (isVoiceAccountOperationCancelled(error)) throw error;
-            cleanupFailure ??= error;
+      const staleToolIds = [...selectedAgentToolIds].filter((id) => !retainedToolIds.has(id));
+      if (staleToolIds.length > 0) {
+        let nextSlot = 0;
+        const deleteState: {
+          cancellationError: unknown;
+          cleanupFailure: Readonly<{ slot: number; error: unknown }> | null;
+        } = { cancellationError: undefined, cleanupFailure: null };
+        const workerCount = Math.min(ELEVENLABS_TOOL_IO_CONCURRENCY, staleToolIds.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (deleteState.cancellationError === undefined) {
+            const slot = nextSlot;
+            if (slot >= staleToolIds.length) return;
+            nextSlot += 1;
+            const id = staleToolIds[slot]!;
+            // The tagged agent owned this dependency before replacement. The
+            // declared DELETE uses force=false: shared/branch references survive.
+            try {
+              await callElevenLabsProvisionStage(call, 'delete_tool', 'delete-tool', { toolId: id });
+            } catch (error) {
+              if (isVoiceAccountOperationCancelled(error)) {
+                deleteState.cancellationError ??= error;
+                return;
+              }
+              const prior = deleteState.cleanupFailure;
+              if (prior === null || slot < prior.slot) {
+                deleteState.cleanupFailure = { slot, error };
+              }
+            }
           }
-        }
+        }));
+        if (deleteState.cancellationError !== undefined) throw deleteState.cancellationError;
+        if (deleteState.cleanupFailure !== null) throw deleteState.cleanupFailure.error;
       }
-      if (cleanupFailure !== undefined) throw cleanupFailure;
     }
     return { ok: true, updated: true };
   } catch (error) {
@@ -622,7 +692,7 @@ async function requestElevenLabsAccountOperationJson(input: Readonly<{
   // The host admits bodyless success only for an operation declaring no body.
   if (response.body.byteLength === 0) return {};
   try {
-    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body));
+    const value: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(response.body));
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw providerError('provider_response_invalid');
     }

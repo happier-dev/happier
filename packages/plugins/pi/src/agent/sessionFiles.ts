@@ -96,9 +96,26 @@ export async function findPiSessionFileForId(params: Readonly<{
   sessionId: string;
   roots: readonly string[];
 }>): Promise<string | null> {
-  for (const dir of params.roots) {
-    const found = await findNewestPiSessionFileInDir({ sessionId: params.sessionId, dir });
-    if (found) return found;
-  }
-  return null;
+  if (params.roots.length === 0) return null;
+  const ROOT_SCAN_CONCURRENCY = 8;
+  let nextIndex = 0;
+  let bestMatchIndex = Number.POSITIVE_INFINITY;
+  let bestMatchPath: string | null = null;
+  const workerCount = Math.min(ROOT_SCAN_CONCURRENCY, params.roots.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      if (index >= params.roots.length || index >= bestMatchIndex) return;
+      nextIndex += 1;
+      const found = await findNewestPiSessionFileInDir({
+        sessionId: params.sessionId,
+        dir: params.roots[index]!,
+      });
+      if (found && index < bestMatchIndex) {
+        bestMatchIndex = index;
+        bestMatchPath = found;
+      }
+    }
+  }));
+  return bestMatchPath;
 }

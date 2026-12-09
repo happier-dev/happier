@@ -218,7 +218,8 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
         return { purpose: declaration.purpose, binding };
       }),
     );
-    const bindingFor = (purpose: string) => bindings.find((entry) => entry.purpose === purpose)?.binding ?? null;
+    const bindingByPurpose = new Map<string, ConnectedAccountBinding>(bindings.map((entry) => [entry.purpose, entry.binding]));
+    const bindingFor = (purpose: string) => bindingByPurpose.get(purpose) ?? null;
     const claudeSubscription = bindingFor(PI_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID);
     const openaiCodex = bindingFor(PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID);
     const anthropic = bindingFor(PI_ANTHROPIC_API_KEY_PURPOSE_ID);
@@ -272,28 +273,116 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
       -readonly [K in keyof PiRequestAuthPurposeMap]?: NonNullable<PiRequestAuthPurposeMap[K]>;
     } = {};
 
-    if (claudeSubscription) {
-      try {
-        const materialized = await connectedAccounts.materialize(
-          PI_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
-          CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1,
-          { signal: input.context.signal, expectedAccount: claudeSubscription.account },
-        );
-        const setupToken = readExactEnvironmentValue({
-          materialized,
-          key: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey,
-        });
-        directEnvironment[ANTHROPIC_API_KEY_ENV_KEY] = setupToken;
-        directAuth.anthropic = { type: 'api_key', key: setupToken };
-      } catch (error) {
-        if (
-          !isPluginError(error)
-          || error.code
-            !== CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth
-              .requestAuthRequiredErrorCode
-        ) {
-          throw error;
+    type NativeMaterializeOutcome =
+      | Readonly<{
+        kind: 'serviceAccount';
+        providerId: string;
+        serviceAccountProviderId: string;
+        env: Readonly<Record<string, string>>;
+        baseUrl?: string;
+      }>
+      | Readonly<{
+        kind: 'oauthExchange';
+        providerId: string;
+        apiKey: string;
+        baseUrl?: string;
+      }>
+      | Readonly<{
+        kind: 'apiKey';
+        providerId: string;
+        apiKey: string;
+        env: Readonly<Record<string, string>>;
+        baseUrl?: string;
+      }>;
+
+    const claudeTask = claudeSubscription
+      ? (async (): Promise<Readonly<{ kind: 'setupToken'; setupToken: string }> | Readonly<{ kind: 'requestAuth' }>> => {
+        try {
+          const materialized = await connectedAccounts.materialize(
+            PI_ANTHROPIC_REQUEST_AUTH_PURPOSE_ID,
+            CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1,
+            { signal: input.context.signal, expectedAccount: claudeSubscription.account },
+          );
+          const setupToken = readExactEnvironmentValue({
+            materialized,
+            key: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey,
+          });
+          return { kind: 'setupToken', setupToken };
+        } catch (error) {
+          if (
+            !isPluginError(error)
+            || error.code
+              !== CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth
+                .requestAuthRequiredErrorCode
+          ) {
+            throw error;
+          }
+          return { kind: 'requestAuth' };
         }
+      })()
+      : null;
+
+    const nativeTasks: Array<Readonly<{
+      declaration: (typeof PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES)[number];
+      task: Promise<NativeMaterializeOutcome> | null;
+    }>> = PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map((declaration) => {
+      const binding = bindingFor(declaration.purpose);
+      if (!binding) return { declaration, task: null };
+      const native = declaration.native;
+      if (!('environmentKeys' in native)) return { declaration, task: null };
+      return {
+        declaration,
+        task: (async (): Promise<NativeMaterializeOutcome> => {
+          const materialized = await connectedAccounts.materialize(declaration.purpose,
+            { kind: 'environment', keys: [...native.environmentKeys] },
+            { signal: input.context.signal, expectedAccount: binding.account });
+          if (materialized.kind !== 'environment') throw new Error(`Pi purpose ${declaration.purpose} expected environment materialization`);
+          // The service owns credential mode and decoding; the receiver only serializes native destinations.
+          const apiKey = readNonBlank(materialized.env[native.apiKeyEnvironmentKey]);
+          let baseUrl: string | undefined;
+          if ('baseUrlEnvironmentKey' in native) {
+            const resolvedBaseUrl = readNonBlank(materialized.env[native.baseUrlEnvironmentKey]);
+            if (!resolvedBaseUrl) throw new Error('Pi native provider base URL is unavailable');
+            baseUrl = resolvedBaseUrl;
+          }
+          if ('serviceAccount' in native && !apiKey) {
+            const serviceAccount = native.serviceAccount;
+            const files = await connectedAccounts.materialize(declaration.purpose,
+              { kind: 'files', fileIds: [serviceAccount.fileId] },
+              { signal: input.context.signal, expectedAccount: binding.account });
+            const bytes = files.kind === 'files' ? files.files[serviceAccount.fileId] : undefined;
+            if (!bytes || !readNonBlank(materialized.env.GOOGLE_CLOUD_PROJECT)
+              || !readNonBlank(materialized.env.GOOGLE_CLOUD_LOCATION)) throw new Error('Pi Vertex credentials are unavailable');
+            const path = join(agentDir, serviceAccount.fileId);
+            await writeAtomicFile({ path, contents: bytes, mode: 0o600 });
+            return {
+              kind: 'serviceAccount',
+              providerId: native.providerId,
+              serviceAccountProviderId: serviceAccount.providerId,
+              env: { ...materialized.env, [serviceAccount.environmentKey]: path },
+              ...(baseUrl ? { baseUrl } : {}),
+            };
+          }
+          if (!apiKey) throw new Error(`Pi purpose ${declaration.purpose} did not materialize its native credential`);
+          if ('oauthExchange' in native) {
+            return { kind: 'oauthExchange', providerId: native.providerId, apiKey, ...(baseUrl ? { baseUrl } : {}) };
+          }
+          return { kind: 'apiKey', providerId: native.providerId, apiKey, env: materialized.env, ...(baseUrl ? { baseUrl } : {}) };
+        })(),
+      };
+    });
+
+    const [claudeSettled, nativeSettled] = await Promise.all([
+      claudeTask ? Promise.allSettled([claudeTask]).then(([entry]) => entry!) : Promise.resolve(null),
+      Promise.allSettled(nativeTasks.map((entry) => entry.task ?? Promise.resolve(null))),
+    ]);
+
+    if (claudeSettled) {
+      if (claudeSettled.status === 'rejected') throw claudeSettled.reason;
+      if (claudeSettled.value.kind === 'setupToken') {
+        directEnvironment[ANTHROPIC_API_KEY_ENV_KEY] = claudeSettled.value.setupToken;
+        directAuth.anthropic = { type: 'api_key', key: claudeSettled.value.setupToken };
+      } else {
         requestAuthPurposes.anthropic = PI_REQUEST_AUTH_DECLARED_PURPOSES.anthropic;
       }
     }
@@ -301,47 +390,32 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
       requestAuthPurposes['openai-codex'] =
         PI_REQUEST_AUTH_DECLARED_PURPOSES['openai-codex'];
     }
-    for (const declaration of PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES) {
+    for (let index = 0; index < nativeTasks.length; index += 1) {
+      const { declaration } = nativeTasks[index]!;
       const binding = bindingFor(declaration.purpose);
       if (!binding) continue;
       const native = declaration.native;
       nativeProviders.add(native.providerId);
       if (!('environmentKeys' in native)) continue;
       requiresExplicitModel ||= !('startupModel' in native);
-      const materialized = await connectedAccounts.materialize(declaration.purpose,
-        { kind: 'environment', keys: [...native.environmentKeys] },
-        { signal: input.context.signal, expectedAccount: binding.account });
-      if (materialized.kind !== 'environment') throw new Error(`Pi purpose ${declaration.purpose} expected environment materialization`);
-      // The service owns credential mode and decoding; the receiver only serializes native destinations.
-      const apiKey = readNonBlank(materialized.env[native.apiKeyEnvironmentKey]);
-      if ('serviceAccount' in native && !apiKey) {
-        const serviceAccount = native.serviceAccount;
-        const files = await connectedAccounts.materialize(declaration.purpose,
-          { kind: 'files', fileIds: [serviceAccount.fileId] },
-          { signal: input.context.signal, expectedAccount: binding.account });
-        const bytes = files.kind === 'files' ? files.files[serviceAccount.fileId] : undefined;
-        if (!bytes || !readNonBlank(materialized.env.GOOGLE_CLOUD_PROJECT)
-          || !readNonBlank(materialized.env.GOOGLE_CLOUD_LOCATION)) throw new Error('Pi Vertex credentials are unavailable');
-        const path = join(agentDir, serviceAccount.fileId);
-        await writeAtomicFile({ path, contents: bytes, mode: 0o600 });
-        Object.assign(directEnvironment, materialized.env, { [serviceAccount.environmentKey]: path });
-        nativeProviders.delete(native.providerId);
-        nativeProviders.add(serviceAccount.providerId);
+      const settled = nativeSettled[index]!;
+      if (settled.status === 'rejected') throw settled.reason;
+      const outcome = settled.value;
+      if (!outcome) continue;
+      if (outcome.kind === 'serviceAccount') {
+        Object.assign(directEnvironment, outcome.env);
+        nativeProviders.delete(outcome.providerId);
+        nativeProviders.add(outcome.serviceAccountProviderId);
+      } else if (outcome.kind === 'oauthExchange') {
+        // Pi owns the GitHub-to-Copilot exchange and account model catalog.
+        // Never send the GitHub grant as an inference bearer via its API-key slot.
+        directAuth[outcome.providerId] = { type: 'oauth', refresh: outcome.apiKey, access: '', expires: 0 };
       } else {
-        if (!apiKey) throw new Error(`Pi purpose ${declaration.purpose} did not materialize its native credential`);
-        if ('oauthExchange' in native) {
-          // Pi owns the GitHub-to-Copilot exchange and account model catalog.
-          // Never send the GitHub grant as an inference bearer via its API-key slot.
-          directAuth[native.providerId] = { type: 'oauth', refresh: apiKey, access: '', expires: 0 };
-        } else {
-          Object.assign(directEnvironment, materialized.env);
-          directAuth[native.providerId] = { type: 'api_key', key: apiKey };
-        }
+        Object.assign(directEnvironment, outcome.env);
+        directAuth[outcome.providerId] = { type: 'api_key', key: outcome.apiKey };
       }
-      if ('baseUrlEnvironmentKey' in native) {
-        const baseUrl = readNonBlank(materialized.env[native.baseUrlEnvironmentKey]);
-        if (!baseUrl) throw new Error('Pi native provider base URL is unavailable');
-        nativeModels[native.providerId] = { ...nativeModels[native.providerId], baseUrl };
+      if (outcome.baseUrl) {
+        nativeModels[outcome.providerId] = { ...nativeModels[outcome.providerId], baseUrl: outcome.baseUrl };
       }
     }
     if (requiresExplicitModel && input.request) {
@@ -370,14 +444,14 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
       agentDir,
       retainCurrent: requestAuthEnabled,
     });
-    if (requestAuthEnabled) {
-      await ensurePiRequestAuthExtensionAsset(agentDir, requestAuthPurposes);
-    }
     // A qualified launch owns the exact Pi auth surface. Replacing even with
     // an empty object prevents stale native/provider credentials from
     // satisfying a request-auth-only binding.
-    await replacePiAuthConfig({ agentDir, entries: directAuth });
-    if (Object.keys(nativeModels).length > 0) await replacePiNativeModelsConfig({ agentDir, providers: nativeModels });
+    await Promise.all([
+      requestAuthEnabled ? ensurePiRequestAuthExtensionAsset(agentDir, requestAuthPurposes) : Promise.resolve(),
+      replacePiAuthConfig({ agentDir, entries: directAuth }),
+      Object.keys(nativeModels).length > 0 ? replacePiNativeModelsConfig({ agentDir, providers: nativeModels }) : Promise.resolve(),
+    ]);
 
     const launchEnvironment = mergeQualifiedLaunchEnvironment({
       source: sourceLaunchEnvironment,

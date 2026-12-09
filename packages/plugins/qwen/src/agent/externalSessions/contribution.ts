@@ -130,10 +130,13 @@ function page(source: QwenSource, transcript: QwenTranscript, request: AgentExte
   }
   if (older) items.reverse();
 
+  const olderPrefixDigest = older
+    ? ((cursor && cursor.digest !== '') ? cursor.digest : digestItems(transcript.items.slice(0, count)))
+    : undefined;
   const build = (finalNext: number, finalItems: AgentExternalSessionTranscriptItem[]): AgentExternalSessionsTranscriptPage => {
     const hasMore = older ? finalNext > 0 : finalNext < transcript.items.length;
     const prefixCount = older ? count : finalNext;
-    const prefixDigest = (older && cursor && cursor.digest !== '') ? cursor.digest : digestItems(transcript.items.slice(0, prefixCount));
+    const prefixDigest = older ? olderPrefixDigest! : digestItems(transcript.items.slice(0, prefixCount));
     const tailCursor = makeCursor(source, request.remoteSessionId, transcript, prefixCount, prefixCount, prefixDigest);
     const nextCursor = hasMore ? makeCursor(source, request.remoteSessionId, transcript, finalNext, prefixCount, prefixDigest) : null;
     return { items: finalItems, hasMore, nextCursor, tailCursor,
@@ -141,10 +144,12 @@ function page(source: QwenSource, transcript: QwenTranscript, request: AgentExte
       ...(transcript.diagnostics ? { diagnostics: transcript.diagnostics } : {}) };
   };
 
+  let startOffset = 0;
+  let endOffset = items.length;
   let result = build(next, items);
-  while (items.length > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: result }, request.maxSerializedBytes)) {
-    if (older) { items.shift(); next += 1; } else { items.pop(); next -= 1; }
-    result = build(next, items);
+  while (endOffset - startOffset > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: result }, request.maxSerializedBytes)) {
+    if (older) { startOffset += 1; next += 1; } else { endOffset -= 1; next -= 1; }
+    result = build(next, items.slice(startOffset, endOffset));
   }
   ensureFits({ ok: true, value: result }, request.maxSerializedBytes);
   return result;

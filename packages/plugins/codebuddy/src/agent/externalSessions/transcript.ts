@@ -571,7 +571,8 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
     await handle.close();
   }
 
-  const appended: AgentExternalSessionTranscriptItem[] = [];
+  const appendedChunks: AgentExternalSessionTranscriptItem[][] = [];
+  let totalAppended = 0;
   let firstSourceDiagnostic: JsonlSourceDiagnostic | undefined;
   let malformedRecordCount = 0;
   const malformedPositions: number[] = [];
@@ -591,22 +592,31 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
     partial ||= page.partial;
     tailCursor ||= page.tailCursor;
     const index = page.items.findIndex(item => item.id === previous.tip);
-    if (index >= 0) { appended.unshift(...page.items.slice(index + 1)); found = true; break; }
-    appended.unshift(...page.items);
+    if (index >= 0) {
+      const slice = page.items.slice(index + 1);
+      if (slice.length > 0) { appendedChunks.push(slice); totalAppended += slice.length; }
+      found = true;
+      break;
+    }
+    if (page.items.length > 0) { appendedChunks.push(page.items); totalAppended += page.items.length; }
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
   if (!found) return { outcome: 'source_replaced' } as const;
   const items: AgentExternalSessionTranscriptItem[] = [];
   let bytes = 0;
-  for (const item of appended) {
-    const size = Buffer.byteLength(JSON.stringify(item));
-    if (items.length >= params.maxItems || (items.length > 0 && bytes + size > params.maxSerializedBytes)) break;
-    if (size > params.maxSerializedBytes) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
-    items.push(item); bytes += size;
+  outer: for (let chunkIndex = appendedChunks.length - 1; chunkIndex >= 0; chunkIndex -= 1) {
+    const chunk = appendedChunks[chunkIndex]!;
+    for (let itemIndex = 0; itemIndex < chunk.length; itemIndex += 1) {
+      const item = chunk[itemIndex]!;
+      const size = Buffer.byteLength(JSON.stringify(item));
+      if (items.length >= params.maxItems || (items.length > 0 && bytes + size > params.maxSerializedBytes)) break outer;
+      if (size > params.maxSerializedBytes) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy record exceeds the supplied page allowance.');
+      items.push(item); bytes += size;
+    }
   }
   const next = decodeCursor(tailCursor);
   next.tip = items.at(-1)?.id ?? previous.tip;
-  next.pending = items.length < appended.length;
+  next.pending = items.length < totalAppended;
   const sourceDiagnostic = firstSourceDiagnostic && {
     ...firstSourceDiagnostic, count: malformedRecordCount, positions: malformedPositions,
   };

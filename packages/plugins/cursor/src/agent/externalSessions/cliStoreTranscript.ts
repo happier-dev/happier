@@ -12,7 +12,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import {
   CursorCliStoreFormatError, decodeCursorCliMessage, discoverCursorCliStores,
   readCursorCliStoreSignature, withReadOnlyCursorCliStoreIndex,
-  type CursorCliDecodedMessage, type CursorCliStoreConversation, type CursorCliStoreIndex,
+  type CursorCliDecodedMessage, type CursorCliStoreConversation,
 } from './cliStore.js';
 
 type StoreCursor = Readonly<{
@@ -81,27 +81,6 @@ export const CURSOR_CLI_STORE_UNSUPPORTED = Object.freeze({
   ok: false as const, code: 'format_unsupported' as const, retryable: false, message: 'cursor_cli_store_format_unsupported',
 });
 
-function itemsForSlice(
-  index: CursorCliStoreIndex,
-  decodedCache: Map<number, CursorCliDecodedMessage>,
-  start: number,
-  end: number,
-): Readonly<{ items: AgentExternalSessionTranscriptItem[]; partial: number }> {
-  const items: AgentExternalSessionTranscriptItem[] = [];
-  let partial = 0;
-  for (let i = start; i < end; i += 1) {
-    let decoded = decodedCache.get(i);
-    if (!decoded) {
-      const id = index.messageIds[i]!;
-      decoded = decodeCursorCliMessage(index.readMessage(id), `cursor:cli:${i}:${id.slice(0, 16)}`, index.head.createdAtMs);
-      decodedCache.set(i, decoded);
-    }
-    items.push(...decoded.items);
-    if (decoded.partial) partial += 1;
-  }
-  return { items, partial };
-}
-
 export async function pageCursorCliStoreTranscript(
   homeDir: string,
   request: AgentExternalSessionsPageTranscriptRequest,
@@ -134,12 +113,60 @@ export async function pageCursorCliStoreTranscript(
         metadataPath: store.metadataPath,
       });
       const tailCursor = cursor(total);
-      const decodedCache = new Map<number, CursorCliDecodedMessage>();
       const older = request.direction !== 'newer';
-      for (let limit = Math.max(1, request.maxItems); ; limit = Math.max(1, Math.floor(limit / 2))) {
-        const end = older ? previous?.position ?? total : Math.min(total, (previous?.position ?? 0) + limit);
-        const start = older ? Math.max(0, end - limit) : previous?.position ?? 0;
-        const { items, partial } = itemsForSlice(index, decodedCache, start, end);
+      const maxMessages = Math.max(1, request.maxItems);
+      const rangeEnd = older ? previous?.position ?? total : Math.min(total, (previous?.position ?? 0) + maxMessages);
+      const rangeStart = older ? Math.max(0, rangeEnd - maxMessages) : previous?.position ?? 0;
+      const sampleNextCursor = cursor(older ? rangeStart : rangeEnd);
+      const envelopeBytes = Buffer.byteLength(JSON.stringify({
+        ok: true as const,
+        value: {
+          items: [],
+          nextCursor: sampleNextCursor,
+          tailCursor,
+          hasMore: true,
+          diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: total, positions: [] }],
+        },
+      }), 'utf8');
+
+      const selected: CursorCliDecodedMessage[] = [];
+      let itemsBytes = 0;
+      let totalItemCount = 0;
+      const stepCount = rangeEnd - rangeStart;
+      for (let step = 0; step < stepCount; step += 1) {
+        request.signal.throwIfAborted();
+        const i = older ? rangeEnd - 1 - step : rangeStart + step;
+        const id = messageIds[i]!;
+        const decoded = decodeCursorCliMessage(index.readMessage(id), `cursor:cli:${i}:${id.slice(0, 16)}`, index.head.createdAtMs);
+        let sliceBytes = 0;
+        for (const item of decoded.items) sliceBytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
+        const commaBytes = decoded.items.length === 0 ? 0 : (totalItemCount > 0 ? decoded.items.length : decoded.items.length - 1);
+        if (selected.length > 0 && envelopeBytes + itemsBytes + commaBytes + sliceBytes > request.maxSerializedBytes) {
+          break;
+        }
+        selected.push(decoded);
+        itemsBytes += commaBytes + sliceBytes;
+        totalItemCount += decoded.items.length;
+      }
+
+      const buildResult = (count: number) => {
+        const start = older ? rangeEnd - count : rangeStart;
+        const end = older ? rangeEnd : rangeStart + count;
+        const items: AgentExternalSessionTranscriptItem[] = [];
+        let partial = 0;
+        if (older) {
+          for (let i = count - 1; i >= 0; i -= 1) {
+            const slice = selected[i]!;
+            items.push(...slice.items);
+            if (slice.partial) partial += 1;
+          }
+        } else {
+          for (let i = 0; i < count; i += 1) {
+            const slice = selected[i]!;
+            items.push(...slice.items);
+            if (slice.partial) partial += 1;
+          }
+        }
         const hasMore = older ? start > 0 : end < total;
         const value: AgentExternalSessionsTranscriptPage = {
           items,
@@ -148,10 +175,15 @@ export async function pageCursorCliStoreTranscript(
           hasMore,
           ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}),
         };
-        const result = { ok: true as const, value };
+        return { ok: true as const, value };
+      };
+
+      for (let count = selected.length; count >= 0; count -= 1) {
+        const result = buildResult(count);
         if (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) return result;
-        if (limit === 1) return createAgentExternalSessionsProducerOverflowFailure('Cursor transcript record exceeds the caller result budget.');
+        if (count <= 1) return createAgentExternalSessionsProducerOverflowFailure('Cursor transcript record exceeds the caller result budget.');
       }
+      return createAgentExternalSessionsProducerOverflowFailure('Cursor transcript record exceeds the caller result budget.');
     });
   } catch (error) {
     if (error instanceof CursorCliStoreFormatError) return CURSOR_CLI_STORE_UNSUPPORTED;

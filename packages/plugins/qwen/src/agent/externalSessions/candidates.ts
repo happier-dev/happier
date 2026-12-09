@@ -6,6 +6,9 @@ import { createExternalSessionContentSearchControl, ExternalSessionContentSearch
 import { listQwenFiles, QWEN_IO_CONCURRENCY, QwenSourceError, type QwenSource } from './source.js';
 import { digestItems, readQwenTranscript } from './transcript.js';
 
+const QWEN_CONTENT_SEARCH_PAGE_SIZE = 256;
+const QWEN_CONTENT_PREFETCH_CONCURRENCY = 8;
+
 export function encode(value: unknown): string { return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url'); }
 export function decode(value: string): Record<string, unknown> {
   try { const record: unknown = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')); if (isRecord(record)) return record; } catch { /* Invalid public cursor. */ }
@@ -129,51 +132,80 @@ export async function listQwenCandidates(source: QwenSource, request: AgentExter
     return { candidates, nextCursor, ...(scan.partial || nextCursor ? { searchIncomplete: true } : {}) };
   }
 
-  for (let idx = 0; idx < remaining.length; idx += 1) {
-    const file = remaining[idx]!;
+  for (let batchStart = 0; batchStart < remaining.length;) {
     request.signal.throwIfAborted();
-    let transcript;
-    try { transcript = await readQwenTranscript(file, request.signal); }
-    catch (error) {
-      if (!(error instanceof QwenSourceError) || error.code !== 'unsupported') throw error;
-      scan.partial = true; scan.after = file.relativePath; delete scan.pending; continue;
+    const batchSize = scan.pending ? 1 : QWEN_CONTENT_PREFETCH_CONCURRENCY;
+    const batch = remaining.slice(batchStart, batchStart + batchSize);
+    const readBatch = await Promise.all(batch.map(async (file) => {
+      try { return { ok: true as const, file, transcript: await readQwenTranscript(file, request.signal) }; }
+      catch (error) {
+        if (error instanceof QwenSourceError && error.code === 'unsupported') return { ok: false as const, file };
+        throw error;
+      }
+    }));
+    let stopped = false;
+    for (let i = 0; i < readBatch.length; i += 1) {
+      const idx = batchStart + i;
+      const entry = readBatch[i]!;
+      const file = entry.file;
+      request.signal.throwIfAborted();
+      if (!entry.ok) {
+        scan.partial = true; scan.after = file.relativePath; delete scan.pending; continue;
+      }
+      const transcript = entry.transcript;
+      scan.partial ||= transcript.partial;
+      if (transcript.parentSessionId && !base.threads) { scan.after = file.relativePath; continue; }
+      const firstUser = transcript.items.find(item => item.raw.role === 'user');
+      const title = transcript.title ?? (firstUser ? promptTitle(visibleText(firstUser) ?? '') || undefined : undefined);
+      let candidate: AgentExternalSessionCandidate = { remoteSessionId: file.sessionId, updatedAtMs: file.updatedAtMs, createdAtMs: transcript.createdAtMs,
+        archived: file.archived, ...(title ? { title } : {}), ...(transcript.cwd ? { cwd: transcript.cwd } : {}),
+        ...(!transcript.partial ? { messageCount: transcript.items.length } : {}),
+        ...(transcript.parentSessionId ? { thread: { kind: 'subagent' as const, parentRemoteSessionId: transcript.parentSessionId } } : {}) };
+      let cachedDigest: string | undefined;
+      const getDigest = () => {
+        cachedDigest ??= digestItems(transcript.items);
+        return cachedDigest;
+      };
+      if (scan.pending && (scan.pending.path !== file.relativePath || scan.pending.digest !== getDigest())) {
+        throw new QwenSourceError('source_invalid', 'Qwen transcript changed during content search.');
+      }
+      const progress = scan.pending?.progress ?? { complete: false, itemCount: 0, match: null };
+      const pageSize = Math.max(1, Math.min(QWEN_CONTENT_SEARCH_PAGE_SIZE, Math.ceil(transcript.items.length / 8)));
+      try {
+        const result = await searchExternalSessionContent({ query: base.query, control, pageProgress: progress,
+          // Active-history replay already decoded this file. A raw-text
+          // prefilter cannot exclude phrases spanning parts or UUID fragments.
+          decode: async (matchText, cursor) => {
+            const end = cursor === undefined ? transcript.items.length : Number(cursor);
+            if (!Number.isSafeInteger(end) || end < 0 || end > transcript.items.length) throw new QwenSourceError('invalid_request', 'Qwen content position is invalid.');
+            if (!end) return { records: [], partial: false };
+            const start = Math.max(0, end - pageSize);
+            const records: Array<{ id: string; snippet?: string }> = new Array(end - start);
+            for (let itemIndex = start; itemIndex < end; itemIndex += 1) {
+              const item = transcript.items[itemIndex]!;
+              const text = visibleText(item);
+              const snippet = text === null ? null : matchText(text);
+              records[itemIndex - start] = snippet === null ? { id: item.id } : { id: item.id, snippet };
+            }
+            return { records, partial: false, nextCursor: start > 0 ? String(start) : null };
+          } });
+        if (!result.match) { scan.after = file.relativePath; delete scan.pending; continue; }
+        candidate = { ...candidate, match: result.match };
+      } catch (error) {
+        if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
+        scan.pending = { path: file.relativePath, digest: getDigest(), progress };
+        nextCursor = encode(scan); stopped = true; break;
+      }
+      if (!fitsCandidate(candidate)) {
+        if (!candidates.length) throw new QwenSourceError('agent_error', 'Qwen candidate exceeds the caller result budget.');
+        scan.pending = { path: file.relativePath, digest: getDigest(), progress };
+        nextCursor = encode(scan); stopped = true; break;
+      }
+      candidates.push(candidate); scan.after = file.relativePath; delete scan.pending;
+      if (candidates.length >= request.maxItems) { if (idx + 1 < remaining.length) nextCursor = encode(scan); stopped = true; break; }
     }
-    scan.partial ||= transcript.partial;
-    if (transcript.parentSessionId && !base.threads) { scan.after = file.relativePath; continue; }
-    const firstUser = transcript.items.find(item => item.raw.role === 'user');
-    const title = transcript.title ?? (firstUser ? promptTitle(visibleText(firstUser) ?? '') || undefined : undefined);
-    let candidate: AgentExternalSessionCandidate = { remoteSessionId: file.sessionId, updatedAtMs: file.updatedAtMs, createdAtMs: transcript.createdAtMs,
-      archived: file.archived, ...(title ? { title } : {}), ...(transcript.cwd ? { cwd: transcript.cwd } : {}),
-      ...(!transcript.partial ? { messageCount: transcript.items.length } : {}),
-      ...(transcript.parentSessionId ? { thread: { kind: 'subagent' as const, parentRemoteSessionId: transcript.parentSessionId } } : {}) };
-    const digest = digestItems(transcript.items);
-    if (scan.pending && (scan.pending.path !== file.relativePath || scan.pending.digest !== digest))
-      throw new QwenSourceError('source_invalid', 'Qwen transcript changed during content search.');
-    const progress = scan.pending?.progress ?? { complete: false, itemCount: 0, match: null };
-    scan.pending = { path: file.relativePath, digest, progress };
-    try {
-      const result = await searchExternalSessionContent({ query: base.query, control, pageProgress: progress,
-        // Active-history replay already decoded this file. A raw-text
-        // prefilter cannot exclude phrases spanning parts or UUID fragments.
-        decode: async (matchText, cursor) => {
-          const end = cursor === undefined ? transcript.items.length : Number(cursor);
-          if (!Number.isSafeInteger(end) || end < 0 || end > transcript.items.length) throw new QwenSourceError('invalid_request', 'Qwen content position is invalid.');
-          if (!end) return { records: [], partial: false };
-          const item = transcript.items[end - 1]!; const text = visibleText(item); const snippet = text === null ? null : matchText(text);
-          return { records: [{ id: item.id, ...(snippet === null ? {} : { snippet }) }], partial: false, nextCursor: end > 1 ? String(end - 1) : null };
-        } });
-      if (!result.match) { scan.after = file.relativePath; delete scan.pending; continue; }
-      candidate = { ...candidate, match: result.match };
-    } catch (error) {
-      if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
-      nextCursor = encode(scan); break;
-    }
-    if (!fitsCandidate(candidate)) {
-      if (!candidates.length) throw new QwenSourceError('agent_error', 'Qwen candidate exceeds the caller result budget.');
-      nextCursor = encode(scan); break;
-    }
-    candidates.push(candidate); scan.after = file.relativePath; delete scan.pending;
-    if (candidates.length >= request.maxItems) { if (idx + 1 < remaining.length) nextCursor = encode(scan); break; }
+    if (stopped) break;
+    batchStart += batch.length;
   }
   return { candidates, nextCursor, contentCoverage: scan.partial || nextCursor ? 'partial' : 'complete',
     ...(scan.partial || nextCursor ? { searchIncomplete: true } : {}) };

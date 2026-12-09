@@ -145,23 +145,53 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
       const headerQuery = db.prepare(`SELECT composerId, createdAt, isArchived, isSubagent, recency, value FROM composerHeaders
         WHERE composerId > ?${request.includeThreads ? '' : ' AND isSubagent = 0'} ORDER BY composerId LIMIT ?`);
       const messages = db.prepare("SELECT json_array_length(value, '$.fullConversationHeadersOnly') AS n FROM cursorDiskKV WHERE key = ?");
+      const BATCH_MESSAGE_COUNT_KEYS = 100;
       const linkData = { cursorSource: CURSOR_APP_SOURCE };
       let last = scan.after;
       while (true) {
         const fetchLimit = candidates.length >= request.maxItems ? 1 : batchSize;
         const rows = headerQuery.all(last, fetchLimit).map(readHeaderRow);
         if (rows.length === 0) return result(null);
-        for (const row of rows) {
+        if (candidates.length >= request.maxItems) return result(last);
+        const prints = rows.map(fingerprint);
+        const cachedCounts: Array<number | null | undefined> = new Array(rows.length);
+        const uncachedIds: string[] = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]!;
+          const cached = previousMessages(request.readCandidateIndexState?.({ remoteSessionId: row.composerId, linkData }), prints[i]!);
+          cachedCounts[i] = cached;
+          if (cached === undefined) uncachedIds.push(row.composerId);
+        }
+        const batchCounts = new Map<string, number | null>();
+        for (let i = 0; i < uncachedIds.length; i += BATCH_MESSAGE_COUNT_KEYS) {
+          request.signal.throwIfAborted();
+          const keys = uncachedIds.slice(i, i + BATCH_MESSAGE_COUNT_KEYS).map((id) => `composerData:${id}`);
+          const placeholders = keys.map(() => '?').join(',');
+          try {
+            const foundRows = db.prepare(
+              `SELECT key, json_array_length(value, '$.fullConversationHeadersOnly') AS n FROM cursorDiskKV WHERE key IN (${placeholders})`,
+            ).all(...keys);
+            for (const found of foundRows) {
+              if (isRecord(found) && typeof found.key === 'string') {
+                batchCounts.set(found.key, typeof found.n === 'number' ? found.n : null);
+              }
+            }
+          } catch {
+            for (const key of keys) {
+              try {
+                const found: unknown = messages.get(key);
+                batchCounts.set(key, isRecord(found) && typeof found.n === 'number' ? found.n : null);
+              } catch { batchCounts.set(key, null); }
+            }
+          }
+        }
+        for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+          const row = rows[rowIndex]!;
           request.signal.throwIfAborted();
           if (candidates.length >= request.maxItems) return result(last);
-          const print = fingerprint(row);
-          let count = previousMessages(request.readCandidateIndexState?.({ remoteSessionId: row.composerId, linkData }), print);
-          if (count === undefined) {
-            try {
-              const found: unknown = messages.get(`composerData:${row.composerId}`);
-              count = isRecord(found) && typeof found.n === 'number' ? found.n : null;
-            } catch { count = null; }
-          }
+          const print = prints[rowIndex]!;
+          const cached = cachedCounts[rowIndex];
+          const count = cached !== undefined ? cached : (batchCounts.get(`composerData:${row.composerId}`) ?? null);
           let header: Record<string, unknown>;
           try { const parsed: unknown = JSON.parse(row.value); if (!isRecord(parsed)) throw new Error('header'); header = parsed; }
           catch { throw new CursorAppStoreFormatError('header value'); }
@@ -291,22 +321,79 @@ export async function pageCursorAppTranscript(store: CursorAppStore, request: Ag
       const bubble = db.prepare(BUBBLE_FIELDS);
       const cursor = (position: number) => encodeJson({ v: 1, kind: 'cursorAppStore', dataDir: store.dataDir, id: request.remoteSessionId,
         position, prefix: prefixHash(bubbleIds, position), signature } satisfies StoreCursor);
+      const tailCursor = cursor(total);
       const older = request.direction !== 'newer';
-      for (let limit = Math.max(1, request.maxItems); ; limit = Math.max(1, Math.floor(limit / 2))) {
-        const end = older ? previous?.position ?? total : Math.min(total, (previous?.position ?? 0) + limit);
-        const start = older ? Math.max(0, end - limit) : previous?.position ?? 0;
-        const items: AgentExternalSessionTranscriptItem[] = []; let partial = 0;
-        for (let index = start; index < end; index += 1) {
-          request.signal.throwIfAborted();
-          const decoded = decodeBubble(bubble.get(`bubbleId:${request.remoteSessionId}:${bubbleIds[index]}`), bubbleIds[index]!, conversation.createdAtMs);
-          items.push(...decoded.items); if (decoded.partial) partial += 1;
+      const maxBubbles = Math.max(1, request.maxItems);
+      const rangeEnd = older ? previous?.position ?? total : Math.min(total, (previous?.position ?? 0) + maxBubbles);
+      const rangeStart = older ? Math.max(0, rangeEnd - maxBubbles) : previous?.position ?? 0;
+      const sampleNextCursor = cursor(older ? rangeStart : rangeEnd);
+      const envelopeBytes = Buffer.byteLength(JSON.stringify({
+        ok: true as const,
+        value: {
+          items: [],
+          nextCursor: sampleNextCursor,
+          tailCursor,
+          hasMore: true,
+          diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: total, positions: [] }],
+        },
+      }), 'utf8');
+
+      const selected: Array<Readonly<{ items: AgentExternalSessionTranscriptItem[]; partial: boolean }>> = [];
+      let itemsBytes = 0;
+      let totalItemCount = 0;
+      const stepCount = rangeEnd - rangeStart;
+      for (let step = 0; step < stepCount; step += 1) {
+        request.signal.throwIfAborted();
+        const index = older ? rangeEnd - 1 - step : rangeStart + step;
+        const decoded = decodeBubble(bubble.get(`bubbleId:${request.remoteSessionId}:${bubbleIds[index]}`), bubbleIds[index]!, conversation.createdAtMs);
+        let sliceBytes = 0;
+        for (const item of decoded.items) sliceBytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
+        const commaBytes = decoded.items.length === 0 ? 0 : (totalItemCount > 0 ? decoded.items.length : decoded.items.length - 1);
+        if (selected.length > 0 && envelopeBytes + itemsBytes + commaBytes + sliceBytes > request.maxSerializedBytes) {
+          break;
+        }
+        selected.push(decoded);
+        itemsBytes += commaBytes + sliceBytes;
+        totalItemCount += decoded.items.length;
+      }
+
+      const buildResult = (count: number) => {
+        const start = older ? rangeEnd - count : rangeStart;
+        const end = older ? rangeEnd : rangeStart + count;
+        const items: AgentExternalSessionTranscriptItem[] = [];
+        let partial = 0;
+        if (older) {
+          for (let i = count - 1; i >= 0; i -= 1) {
+            const slice = selected[i]!;
+            items.push(...slice.items);
+            if (slice.partial) partial += 1;
+          }
+        } else {
+          for (let i = 0; i < count; i += 1) {
+            const slice = selected[i]!;
+            items.push(...slice.items);
+            if (slice.partial) partial += 1;
+          }
         }
         const hasMore = older ? start > 0 : end < total;
-        const result = { ok: true as const, value: { items, nextCursor: hasMore ? cursor(older ? start : end) : null, tailCursor: cursor(total), hasMore,
-          ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}) } };
+        return {
+          ok: true as const,
+          value: {
+            items,
+            nextCursor: hasMore ? cursor(older ? start : end) : null,
+            tailCursor,
+            hasMore,
+            ...(partial ? { diagnostics: [{ code: 'unsupported_native_record', severity: 'required' as const, count: partial, positions: [] }] } : {}),
+          },
+        };
+      };
+
+      for (let count = selected.length; count >= 0; count -= 1) {
+        const result = buildResult(count);
         if (isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) return result;
-        if (limit === 1) return createAgentExternalSessionsProducerOverflowFailure('Cursor app transcript record exceeds the caller result budget.');
+        if (count <= 1) return createAgentExternalSessionsProducerOverflowFailure('Cursor app transcript record exceeds the caller result budget.');
       }
+      return createAgentExternalSessionsProducerOverflowFailure('Cursor app transcript record exceeds the caller result budget.');
     });
   } catch (error) {
     if (error instanceof CursorAppStoreFormatError) return CURSOR_APP_STORE_UNSUPPORTED;

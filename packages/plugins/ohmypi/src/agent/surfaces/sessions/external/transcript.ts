@@ -340,11 +340,12 @@ export function pageOhMyPiTranscriptItems(
     const item = items[index]!;
     const itemBytes = measureItemBytes(item);
     if (selected.length > 0 && (selected.length >= maxItems || usedBytes + itemBytes > maxBytes)) break;
-    selected.unshift(item);
+    selected.push(item);
     usedBytes += itemBytes;
     nextIndex = index;
     if (selected.length >= maxItems) break;
   }
+  selected.reverse();
 
   return {
     items: selected,
