@@ -1953,9 +1953,11 @@ grant Review Edit access or admit verdict submission.
 A token `action.invoke` root reaches its invoked plugin's own Account Data
 (Collection get/query/mutate/forget and its Account KV row) through the same
 signed-child purpose owner. Plugin Account Data, like Project rows, is
-Account-wide and outside any named Machine or Session, so a restricted token
-grant receives `credential_scope_denied` with `target_not_granted` there, even
-on its granted Machine. The encryption currentness read stays admitted. The CLI
+Account-wide and outside any named Machine or Session, so a token grant that
+names targets receives `credential_scope_denied` with `target_not_granted`
+there, even on its granted Machine. This is a target-scope fact: an Actions-only
+grant (no targets) reads that data through an allowed Action, whose allow-list
+was decided once at admission. The encryption currentness read stays admitted. The CLI
 storage host passes that typed refusal to the plugin as its own code.
 A plugin-composed Review's in-process Machine transport retains its requester's
 private ingress proof through the reviewed-child issuer, including comparison

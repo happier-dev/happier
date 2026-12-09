@@ -761,7 +761,7 @@ describe('signed Account Action transport purpose', () => {
         uiQueries: [], relations: [], migrations: [], identityFields: [],
       }] },
     });
-    const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true }> = {}) => {
+    const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true; actionsOnly?: true }> = {}) => {
       const accountSigning = tweetnacl.sign.keyPair();
       const content = tweetnacl.box.keyPair();
       const account = await db.account.create({ data: options.e2ee ? {
@@ -779,9 +779,10 @@ describe('signed Account Action transport purpose', () => {
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
       } });
       // An unrestricted PAT already carries its Account's route rights; a scoped one gains only this purpose.
-      const grant = options.fullGrant ? API_TOKEN_FULL_GRANT_V1 : { ...API_TOKEN_FULL_GRANT_V1,
-        actions: { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new'] },
-        targets: { sessions: [], machines: [machine.id], environments: [] } };
+      // An Actions-only grant keeps Account-wide target scope (targets: null).
+      const actions = { families: [], ids: [formatQualifiedPluginActionId({ pluginId, localId: 'run' }), 'session.spawn_new'] };
+      const grant = options.fullGrant ? API_TOKEN_FULL_GRANT_V1 : options.actionsOnly ? { ...API_TOKEN_FULL_GRANT_V1, actions }
+        : { ...API_TOKEN_FULL_GRANT_V1, actions, targets: { sessions: [], machines: [machine.id], environments: [] } };
       const tokenId = crypto.randomUUID();
       const token = await auth.createApiToken({ accountId: account.id, tokenId,
         label: options.e2ee ? await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Plugin storage')
@@ -1041,6 +1042,47 @@ describe('signed Account Action transport purpose', () => {
         const foreign = await read(full, scopedKey);
         expect(foreign.statusCode, foreign.body).toBe(200);
         expect(foreign.json()).toMatchObject({ status: 'absent' });
+      } finally { await app.close(); }
+    });
+
+    it('serves Project rows and plugin Account Data to an Actions-only token through an allowed Action and refuses a disallowed one at admission', async () => {
+      const requester = await createRequesterMachine({ actionsOnly: true });
+      const homeId = await getOrCreateServerIdentityId();
+      // Account-wide data is a target-scope fact: the Action allow-list was decided once, at admission.
+      await expect(requester.mint(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId, localId: 'not-granted' }, input: {} }))
+        .rejects.toMatchObject({ code: 'credential_scope_denied' });
+      const key = { kind: 'workspace-ref', serverId: homeId, id: crypto.randomUUID() } as const;
+      const graph = { kind: 'relationship-graph' } as const;
+      expect(await mutateProjectAccountRows({ accountId: requester.account.id, request: { mutations: [
+        { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: { v: 2, kind: 'managed', id: key.id,
+          serverId: homeId, managedId: 'own', controller: { machineId: requester.machine.id,
+            installationId: requester.machine.installationId! }, rootPath: '/own/repo', createdAtMs: 1 } } } },
+        { key: graph, expectedRevision: 'absent', content: { t: 'plain', v: { key: graph, value: { relationships: [] } } } },
+      ], expectedRefs: [], topologyChange: true } })).toMatchObject({ status: 'updated' });
+      const [materialized] = await inTx(tx => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
+      if (!materialized) throw new Error('Expected a materialized Collection contract');
+      await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: requester.account.id, input: { manifest } });
+      const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
+      enableAuthentication(app);
+      registerProjectAccountRowRoutes(app);
+      pluginDataRoutes(app);
+      registerPluginAccountStorageRoutes(app);
+      try {
+        const send = async (method: 'GET' | 'POST', path: string, body?: unknown) => await app.inject({ method, url: path,
+          ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+          headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(invoke, method, path, body) } });
+        const rows = await send('POST', `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { key });
+        expect(rows.statusCode, rows.body).toBe(200);
+        expect(rows.json()).toMatchObject({ status: 'present' });
+        const kv = await send('GET', kvPath(pluginId));
+        expect(kv.statusCode, kv.body).toBe(200);
+        const queried = await send('POST', PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, { pluginId, collectionId,
+          readerContext: materialized, indexId: 'by-title', prefix: [], order: 'asc', limit: 10 });
+        expect(queried.statusCode, queried.body).toBe(200);
       } finally { await app.close(); }
     });
   });

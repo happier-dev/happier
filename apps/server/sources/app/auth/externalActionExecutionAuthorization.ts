@@ -1697,10 +1697,11 @@ function readUsageAppCallsTokenGrant(binding: ExternalActionExecutionAuthorizati
 
 /**
  * Account-wide facts outside any named Machine or Session (Project rows, a
- * plugin's Account Data) stay with an unrestricted token grant.
+ * plugin's Account Data) are a target-scope fact: they stay with a token whose
+ * grant names no targets. Its Action allow-list was decided once at admission.
  */
 function isTargetRestrictedTokenBinding(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-    return !('authentication' in binding) && isApiTokenGrantRestrictedV1(binding.grant);
+    return !('authentication' in binding) && binding.grant.targets !== null;
 }
 
 function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
