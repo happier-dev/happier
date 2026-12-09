@@ -337,6 +337,9 @@ export function MachineWidgetColumn(
   );
 }
 
+export const MACHINE_WIDGET_COLUMN_MIN_WIDTH = 240;
+export const MACHINE_WIDGET_COLUMN_GAP = 28;
+
 /** Wide sizes: a lead and a second column side by side (lab `two(…, 'lead')`). */
 export function MachineWidgetTwoColumns(
   props: Readonly<{ lead: React.ReactNode; rest: React.ReactNode }>,
@@ -364,7 +367,7 @@ const styles = StyleSheet.create((theme) => ({
   two: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    columnGap: 28,
+    columnGap: MACHINE_WIDGET_COLUMN_GAP,
     rowGap: theme.space.s12,
     flexGrow: 1,
     minWidth: 0,
@@ -372,7 +375,7 @@ const styles = StyleSheet.create((theme) => ({
   twoCell: {
     flexGrow: 1,
     flexShrink: 1,
-    flexBasis: 240,
+    flexBasis: MACHINE_WIDGET_COLUMN_MIN_WIDTH,
     minWidth: 0,
     gap: theme.space.s12,
   },

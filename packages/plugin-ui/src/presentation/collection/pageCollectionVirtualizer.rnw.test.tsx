@@ -81,13 +81,60 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
-  it('pages through unequal row heights and section headings using the visible viewport height', () => {
+  it('reverses across an offscreen column tail and keeps a focused row through a split change', async () => {
+    const listeners = new Set<() => void>();
+    let viewport = { top: 0, bottom: 320 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getVisibleWindow: () => viewport, getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {},
+      scrollToOffset(top) {
+        viewport = { top, bottom: top + 320 };
+        for (const listener of listeners) listener();
+      },
+    };
+    const items = Array.from({ length: 40 }, (_, index) => `row-${index}`);
+    const geometry = {
+      rowHeight: () => 40, headerHeight: 0, width: 390, defaultRowHeight: 40,
+      orderedColumns: { gap: 10, minColumnWidth: 100, stackedGap: 10 },
+    };
+    const widget = (rows: readonly string[]) => <PageCollectionVirtualizer tracker={tracker}
+      geometry={geometry} tabStopKey={null} request={{
+        kind: 'flat', items: rows, keyForItem: item => item, role: 'group', onHandle() {},
+        renderItem: item => <><button data-testid={item}>Open</button><button data-testid={`${item}-action`}>Processes</button></>,
+      }} />;
+    const mount = mountThroughReactNativeWeb(widget(items));
+    const find = (key: string) => mount.container.querySelector<HTMLButtonElement>(`[data-testid="${key}"]`);
+    const tab = (shiftKey: boolean) => act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+    });
+    try {
+      await act(async () => {});
+      expect(find('row-19')).toBeNull();
+      const trailing = find('row-20');
+      expect(trailing).not.toBeNull();
+      await act(async () => { trailing!.focus(); });
+      await tab(true);
+      expect(document.activeElement).toBe(find('row-19-action'));
+      expect(find('row-20')).toBeNull();
+      await tab(false);
+      expect(document.activeElement).toBe(find('row-20'));
+      const focused = document.activeElement;
+      await mount.render(widget(items.slice(1)));
+      expect(find('row-20')).toBe(focused);
+      expect(document.activeElement).toBe(focused);
+      expect(mount.container.querySelectorAll('button').length).toBeLessThan(40);
+    } finally { mount.unmount(); }
+  });
+
+  it('pages through unequal row heights and section headings using the visible viewport height', async () => {
     const viewport = { top: 0, bottom: 110 };
-    const overscan = { top: -500, bottom: 1000 };
+    const scrollToOffset = vi.fn();
     const tracker: PluginUiScrollActivityTracker = {
       onScroll() {}, onLayout() {}, onContentSizeChange() {}, subscribe: () => () => {},
-      getWindow: () => overscan, getVisibleWindow: () => viewport,
-      measureSpan: async () => null, invalidateLayout() {}, getLayoutRevision: () => 0,
+      getWindow: () => viewport, getVisibleWindow: () => viewport, scrollToOffset,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {}, getLayoutRevision: () => 0,
     };
     let handle: CollectionVirtualizerHandle | null = null;
     const request: CollectionVirtualizerRequest<string> = {
@@ -98,6 +145,12 @@ describe('page collection initial geometry', () => {
     const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
       geometry={{ rowHeight: key => key === 'b' ? 90 : 30, headerHeight: 20, width: 390, defaultRowHeight: 30 }} tabStopKey="a" />);
     try {
+      await act(async () => {});
+      const location = { key: 'a', sectionIndex: 1, index: 2 };
+      expect(handle!.resolvePageTarget?.(location, 1)).toEqual({ sectionIndex: 1, index: 0 });
+      const reveal = { key: 'c', sectionIndex: 0, index: 0 };
+      handle!.reveal(reveal);
+      expect(scrollToOffset).toHaveBeenLastCalledWith(160);
       expect(handle!.resolvePageTarget?.({ sectionIndex: 0, index: 0 }, 1)).toEqual({ sectionIndex: 1, index: 0 });
       expect(handle!.resolvePageTarget?.({ sectionIndex: 1, index: 1 }, -1)).toEqual({ sectionIndex: 0, index: 1 });
       expect(handle!.resolvePageTarget?.({ sectionIndex: 1, index: 2 }, 1)).toEqual({ sectionIndex: 1, index: 2 });

@@ -68,6 +68,14 @@ abandon a pending request. Core adapters bind their existing virtualizer or
 near-viewport window to this lifecycle rather than retaining a separate DOM
 focus bridge.
 
+Fleet's Wide and Full row groups share one page window across both columns.
+Web Tab order runs down the leading column and continues at the top of the
+trailing column. When the next row is outside the window, the Collection reveals
+it by key and focuses its first control for Tab or its last control for
+Shift+Tab. Focus stays on the same row when a membership change moves it across
+the split. A focused row can remain mounted outside the viewport while meter
+demand follows the visible window.
+
 Range navigation skips ineligible rows. Escape leaves selection only while
 selection mode is active; otherwise it remains available to the enclosing pane.
 Shift+Home and Shift+End extend from the existing anchor. List and Collection

@@ -1330,14 +1330,20 @@ describe('Machines widget presentation', () => {
     const { router } = await import('expo-router');
     const working = await import('@/components/machines/work/machineWorkingCounts');
     const renderCard = vi.spyOn(working, 'useMachineWorkingCount');
+    const remoteUpdates = await import('@/updates/items/buildMachineUpdateItems');
+    const updates = await import('@/updates/machineUpdateRuns');
+    const { buildUpdateItemId } = await import('@/updates/items/updateItem');
+    const prepareUpdate = vi.spyOn(remoteUpdates, 'buildRemoteCliUpdateItem');
+    const prepareNames = vi.spyOn(await import('@/utils/sessions/machineDisplayNames'), 'resolveMachineDisplayNames');
+    const rpcMethods = (await import('@happier-dev/protocol/rpc')).RPC_METHODS;
     const observe = vi.spyOn(machineResourceStore, 'observe');
     const at = Date.now();
     const serverId = getActiveServerSnapshot().serverId;
     const fleet = Array.from({ length: 400 }, (_, index) => {
       const id = `window-${String(index).padStart(3, '0')}`;
       return createMachineFixture({ id, active: true, activeAt: at, daemonStateVersion: 1,
-        metadata: { ...createMachineFixture().metadata!, displayName: id, host: id, ...(index === 399 ? { cliUpdate: {
-          currentVersion: '1.0.0', latestVersion: '2.0.0', channel: 'stable', installSource: 'managed',
+        metadata: { ...createMachineFixture().metadata!, displayName: id, host: id, ...((index === 399 || index === 398) ? { happyCliVersion: index === 399 ? '2.0.0' : '1.0.0', cliUpdate: {
+          currentVersion: null, latestVersion: '2.0.0', channel: 'stable', installSource: 'managed',
           canUpdateRemotely: true, updateCommand: null, lastUpdate: null,
         } } : {}) },
         daemonState: { resources } });
@@ -1407,6 +1413,35 @@ describe('Machines widget presentation', () => {
       expect(renderCard.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
       expect(observe.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
 
+      const scope = { serverId, accountId: 'owner' };
+      const target = storage.getState().machineRecordsByServerId[serverId]!['window-399']!;
+      prepareNames.mockClear();
+      await act(async () => storage.getState().applyMachines([{ ...target, metadataVersion: target.metadataVersion + 1,
+        metadata: { ...target.metadata!, happyCliVersion: '1.0.0' },
+      }], false, { sourceServerId: serverId, sourceAccountId: scope.accountId }));
+      const rowPreparations = prepareNames.mock.calls.reduce((count, [rows]) => count + rows.length, 0);
+      expect.soft(rowPreparations, 'unchanged-position CLI version row preparations').toBe(0);
+
+      const transport = boundary.rpc.getMockImplementation()!;
+      const finish = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
+      boundary.rpc.mockImplementation(input => {
+        if (input.method !== rpcMethods.CAPABILITIES_INVOKE) return transport(input);
+        return finish.get(input.machineId)!.promise;
+      });
+      const startUpdate = (machineId: string) => {
+        const subject = { kind: 'happier-cli' } as const;
+        finish.set(machineId, createDeferred<unknown>());
+        return updates.runMachineItemUpdate({
+          id: buildUpdateItemId(machineId, subject), machineId, subject, title: 'CLI', currentVersion: '1.0.0',
+          latestVersion: '2.0.0', state: 'available', progressPercent: null, step: null, managedBy: 'happier',
+          action: { kind: 'run', verb: 'update' }, failure: null, skipped: false,
+        }, { scope });
+      };
+      prepareUpdate.mockClear();
+      let offscreenRun!: ReturnType<typeof startUpdate>;
+      await act(async () => { offscreenRun = startUpdate('window-398'); });
+      expect.soft(prepareUpdate.mock.calls.map(([fact]) => fact.machineId), 'offscreen run facts builds').toEqual([]);
+
       shellCallbacks = 0;
       rectReads = 0;
       await act(async () => {
@@ -1426,6 +1461,28 @@ describe('Machines widget presentation', () => {
       const visibleBeforeScroll = [...watches.values()].filter(watch => !watch.aborted);
       const readsBeforeScroll = boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get').length;
       await scrollTo(133 * lineHeight);
+      expect(screen.findByTestId('fleet.card.window-398:open')).not.toBeNull();
+      expect(screen.findByTestId('fleet.card.window-398.update')).toBeNull();
+      prepareUpdate.mockClear();
+      await act(async () => {
+        finish.get('window-398')!.resolve({ error: 'method-not-found' });
+        await offscreenRun;
+      });
+      expect.soft(prepareUpdate.mock.calls.map(([fact]) => fact.machineId), 'settled offscreen-origin run facts builds').toEqual(['window-398']);
+      expect(screen.findByTestId('fleet.card.window-399.update')).not.toBeNull();
+      await screen.pressByTestIdAsync('fleet.card.window-399.update');
+      expect(router.push).toHaveBeenLastCalledWith('/settings/updates');
+      prepareUpdate.mockClear();
+      let visibleRun!: ReturnType<typeof startUpdate>;
+      await act(async () => { visibleRun = startUpdate('window-399'); });
+      expect.soft(prepareUpdate.mock.calls.map(([fact]) => fact.machineId), 'visible run facts builds').toEqual(['window-399']);
+      expect(screen.findByTestId('fleet.card.window-399.update')).toBeNull();
+      prepareUpdate.mockClear();
+      await act(async () => {
+        finish.get('window-399')!.resolve({ error: 'method-not-found' });
+        await visibleRun;
+      });
+      expect.soft(prepareUpdate.mock.calls.map(([fact]) => fact.machineId), 'settled visible run facts builds').toEqual(['window-399']);
       const cards = mounted();
       expect(cards.indexOf('fleet.card.window-398:open')).toBeLessThan(cards.indexOf('fleet.card.window-399:open'));
       const last = 'fleet.card.window-399:open';
@@ -1449,8 +1506,6 @@ describe('Machines widget presentation', () => {
       vi.mocked(router.push).mockClear();
       await screen.pressByTestIdAsync(last);
       expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/window-399?serverId=${encodeURIComponent(serverId)}`);
-      await screen.pressByTestIdAsync('fleet.card.window-399.update');
-      expect(router.push).toHaveBeenLastCalledWith('/settings/updates');
       await act(async () => { shellNodes.get('window-399')!.dispatchEvent(new Event('focusin')); });
       await act(async () => { shellNodes.get('window-399')!.dispatchEvent(new Event('dragstart')); });
       await scrollTo(0);
@@ -1476,7 +1531,8 @@ describe('Machines widget presentation', () => {
       expect(boundary.rpc.mock.calls.filter(([input]) => input.method === 'machines.vitals.get')).toHaveLength(readsBeforeHide);
       console.info('R26 Large hide', JSON.stringify({ snapshots: 0, watches: 0, releases: hideReleases }));
       expect(screen.findByTestId(last)).not.toBeNull();
-    } finally { renderCard.mockRestore(); observe.mockRestore(); await screen.unmount(); vi.unstubAllGlobals(); restore(); }
+    } finally {
+      prepareUpdate.mockRestore(); prepareNames.mockRestore(); renderCard.mockRestore(); observe.mockRestore(); await screen.unmount(); vi.unstubAllGlobals(); restore(); }
   });
 
   it('windows Large Fleet cards in the actual Home widget frame', async () => {
@@ -1883,7 +1939,7 @@ describe('Machines widget presentation', () => {
               { sourceServerId: serverId, sourceAccountId: 'owner' });
           });
           const group = screen.findHostByTestId('fleet.window.online');
-          expect(group.props['aria-rowcount']).toBe(size === 'small' ? 39 : 20);
+          expect(group.props['aria-rowcount']).toBe(39);
           expect(screen.findByTestId('fleet.rest')).not.toBeNull();
           await moveLast(at - 240_000);
           expect(screen.findByTestId(shell)).not.toBeNull();
@@ -1910,11 +1966,12 @@ describe('Machines widget presentation', () => {
           vi.mocked(router.push).mockClear();
           await screen.pressByTestIdAsync(last);
           expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/sweep-399?serverId=${encodeURIComponent(serverId)}`);
-          await act(async () => { lastShell!.dispatchEvent(new Event('focusin')); });
+          await act(async () => { lastShell!.dispatchEvent(new Event(size === 'full' ? 'dragstart' : 'focusin')); });
           await act(async () => { await scrollTo(0); });
           expect(screen.findByTestId(last)).not.toBeNull();
           await act(async () => {
-            lastShell!.dispatchEvent(Object.assign(new Event('focusout'), { relatedTarget: new EventTarget() }));
+            lastShell!.dispatchEvent(size === 'full' ? new Event('dragend')
+              : Object.assign(new Event('focusout'), { relatedTarget: new EventTarget() }));
           });
           expect(screen.findByTestId(last)).toBeNull();
           await act(async () => { await scrollTo(lastRowIndex * rowHeight); });

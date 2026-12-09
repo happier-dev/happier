@@ -1536,6 +1536,7 @@ function VirtualizedList<Item>(
         virtualizerHandle.current?.reveal({
           sectionIndex: row.sectionIndex,
           index: row.index,
+          key: encodeHappierSectionRowCellKey(row.key),
         });
         return;
       }
@@ -1545,7 +1546,7 @@ function VirtualizedList<Item>(
       // has no frame to target; both ends are always reachable by offset.
       if (rowIndex === 0) list.scrollToOffset(0);
       else if (rowIndex === rows.length - 1) list.scrollToEnd();
-      else list.reveal({ index: rowIndex });
+      else list.reveal({ index: rowIndex, key: row.key });
     },
     [rows],
   );
@@ -1598,11 +1599,22 @@ function VirtualizedList<Item>(
     const controlledNavigation = collectionControl?.focus;
     const currentRow = rows[currentRowIndex];
     const pageLocation = currentRow !== undefined && (key === 'PageDown' || key === 'PageUp')
-      ? virtualizerHandle.current?.resolvePageTarget?.({ index: currentRow.index,
-          ...(currentRow.sectionKey === null ? {} : { sectionIndex: currentRow.sectionIndex }) }, key === 'PageDown' ? 1 : -1)
+      ? virtualizerHandle.current?.resolvePageTarget?.(currentRow.sectionKey === null
+          ? { index: currentRow.index, key: currentRow.key }
+          : { index: currentRow.index, key: encodeHappierSectionRowCellKey(currentRow.key), sectionIndex: currentRow.sectionIndex },
+        key === 'PageDown' ? 1 : -1)
       : null;
-    const pageTargetIndex = pageLocation == null ? undefined : rows.findIndex(row => row.index === pageLocation.index
-      && (row.sectionKey === null ? undefined : row.sectionIndex) === pageLocation.sectionIndex);
+    let pageTargetIndex: number | undefined;
+    if (pageLocation != null) {
+      if (pageLocation.sectionIndex === undefined && virtualizedSections === undefined) {
+        pageTargetIndex = pageLocation.index;
+      } else if (pageLocation.sectionIndex !== undefined) {
+        const section = virtualizedSections?.[pageLocation.sectionIndex];
+        if (section !== undefined && section.data[pageLocation.index] !== undefined) {
+          pageTargetIndex = sectionRowOffsets.get(section.key)! + pageLocation.index;
+        }
+      }
+    }
     const pageTargetKey = pageTargetIndex === undefined ? undefined : rows[pageTargetIndex]?.key;
     if (controlledNavigation !== undefined) {
       const from = rows[currentRowIndex]?.key;

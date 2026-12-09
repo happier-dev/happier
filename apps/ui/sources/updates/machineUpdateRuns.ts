@@ -176,7 +176,7 @@ export function useUpdateCheck(serverId: string, check: () => Promise<void>): Re
  *
  * Module-level on purpose: the popover and the screen are two views of the same runs.
  */
-type RunRecord =
+export type RunRecord =
     | Readonly<{ status: 'running' }>
     | Readonly<{ status: 'failed'; message: string; logPath?: string | null }>
     /**
@@ -194,6 +194,8 @@ type RunRecords = ReadonlyMap<string, RunRecord>;
 let recordsByScope: ReadonlyMap<string, RunRecords> = new Map();
 const NO_RECORDS: RunRecords = new Map();
 const listeners = new Set<() => void>();
+const itemListeners = new Map<string, Set<() => void>>();
+const itemListenerKey = (scopeKey: string, itemId: string) => JSON.stringify([scopeKey, itemId]);
 
 function readRecords(key: string | null): RunRecords {
     return key ? recordsByScope.get(key) ?? NO_RECORDS : NO_RECORDS;
@@ -206,6 +208,7 @@ function setRecord(scope: ServerAccountScope, itemId: string, record: RunRecord)
     const next = new Map(recordsByScope);
     next.set(key, records);
     recordsByScope = next;
+    itemListeners.get(itemListenerKey(key, itemId))?.forEach(listener => listener());
     for (const listener of listeners) listener();
 }
 
@@ -228,6 +231,27 @@ export function useMachineUpdateRuns(scope: ServerAccountScope | null): RunRecor
 
 
 
+/** Observe one canonical update item within the same Home and Account as its executor. */
+export function useMachineUpdateRun(scope: ServerAccountScope | null, itemId: string): RunRecord | undefined {
+    const key = scope ? serverAccountScopeKeySuffix(scope) : null;
+    const read = React.useCallback(() => readRecords(key).get(itemId), [key, itemId]);
+    const subscribeItem = React.useCallback((listener: () => void) => {
+        if (key === null) return () => {};
+        const scopedItem = itemListenerKey(key, itemId);
+        let subscribers = itemListeners.get(scopedItem);
+        if (!subscribers) {
+            subscribers = new Set();
+            itemListeners.set(scopedItem, subscribers);
+        }
+        subscribers.add(listener);
+        return () => {
+            subscribers.delete(listener);
+            if (subscribers.size === 0) itemListeners.delete(scopedItem);
+        };
+    }, [key, itemId]);
+    return React.useSyncExternalStore(subscribeItem, read, read);
+}
+
 const IDLE: UpdateRunObservation = { running: false, step: null, errorMessage: null };
 
 /**
@@ -239,7 +263,13 @@ export function observeMachineUpdateRun(
     itemId: string,
     options: Readonly<{ step?: UpdateItemStep; lastUpdateSignature?: string }> = {},
 ): UpdateRunObservation {
-    const record = runs.get(itemId);
+    return observeMachineUpdateRecord(runs.get(itemId), options);
+}
+
+export function observeMachineUpdateRecord(
+    record: RunRecord | undefined,
+    options: Readonly<{ step?: UpdateItemStep; lastUpdateSignature?: string }> = {},
+): UpdateRunObservation {
     if (!record || record.status === 'finished') return IDLE;
     if (record.status === 'running') return { running: true, step: options.step ?? 'installing', errorMessage: null };
     if (record.status === 'failed') return { running: false, step: null, errorMessage: record.message, logPath: record.logPath ?? null };

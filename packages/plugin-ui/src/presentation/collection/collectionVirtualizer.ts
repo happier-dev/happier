@@ -2,13 +2,20 @@ import { createContext, type ReactNode } from 'react';
 
 import type { HappierStyleProp } from '../portableTypes.js';
 
+type CollectionRowLocation = Readonly<{
+  index: number;
+  sectionIndex?: number;
+  /** The virtualizer's row key. Position-only host adapters can use the indexes. */
+  key?: string;
+}>;
+
 /** Positioning only; logical focus, selection and viewport memory remain with List/Collection. */
 export type CollectionVirtualizerHandle = Readonly<{
-  reveal(location: Readonly<{ index: number; sectionIndex?: number }>): void;
+  reveal(location: CollectionRowLocation): void;
   scrollToOffset(offset: number): void;
   scrollToEnd(): void;
   /** Resolve one physical viewport of navigation; absent until the adapter knows its viewport. */
-  resolvePageTarget?(location: Readonly<{ index: number; sectionIndex?: number }>, direction: -1 | 1): Readonly<{ index: number; sectionIndex?: number }> | null;
+  resolvePageTarget?(location: CollectionRowLocation, direction: -1 | 1): Readonly<{ index: number; sectionIndex?: number }> | null;
 }>;
 
 type CollectionVirtualizerBase<Item> = Readonly<{

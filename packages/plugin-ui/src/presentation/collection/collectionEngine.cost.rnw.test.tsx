@@ -175,7 +175,8 @@ describe('plugin-ui collection engine cost contracts', () => {
       expect(mapGetSpy.mock.calls.length).toBeLessThan(100);
       // Verify geometry accurately shifted: page down from item-0 (height 80) by viewport 200 -> offset 200 ->
       // item-0: 0..80, item-1: 80..120, item-2: 120..160, item-3: 160..200, item-4: 200..240 -> item-4!
-      expect(handle!.resolvePageTarget?.({ index: 0 }, 1)).toEqual({ index: 4 });
+      const origin = { key: 'item-0', index: 999 };
+      expect(handle!.resolvePageTarget?.(origin, 1)).toEqual({ index: 4 });
     } finally {
       mount.unmount();
     }

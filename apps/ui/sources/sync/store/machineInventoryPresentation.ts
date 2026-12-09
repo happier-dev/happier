@@ -18,7 +18,7 @@ type ProjectedInventory = Readonly<{
 }>;
 const areExactMachineFactsEqual = (previous: Machine, next: Machine): boolean => areMachineFactsEqual(previous, next, false);
 
-/** Fleet rows use names, presence, a mark and cached CLI update facts. The meter owns its policy and resources. */
+/** Fleet rows use names, presence and a mark. Cards and meters observe their own exact content. */
 function areFleetPresentationFactsEqual(previous: Machine, next: Machine): boolean {
     return hasSameMachineDisplayNameSource(previous, next)
         && isMachineVisibleForLaunchSelection(previous) === isMachineVisibleForLaunchSelection(next)
@@ -26,9 +26,7 @@ function areFleetPresentationFactsEqual(previous: Machine, next: Machine): boole
         && previous.managedInputRuntime?.state === next.managedInputRuntime?.state
         && previous.availability?.kind === next.availability?.kind
         && Boolean(previous.metadata) === Boolean(next.metadata)
-        && previous.metadata?.platform === next.metadata?.platform
-        && previous.metadata?.happyCliVersion === next.metadata?.happyCliVersion
-        && previous.metadata?.cliUpdate === next.metadata?.cliUpdate;
+        && previous.metadata?.platform === next.metadata?.platform;
 }
 
 function retainPresentationRow(previous: Machine | null | undefined, next: Machine, equal: (previous: Machine, next: Machine) => boolean): Machine {

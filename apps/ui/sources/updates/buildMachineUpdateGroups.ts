@@ -13,7 +13,7 @@ import { buildAgentCliUpdateItem, buildInstallableUpdateItem, buildProbeFailedIt
 import type { UpdateItem } from './items/updateItem';
 import { readCapabilityResultData } from './machineCapabilitySnapshots';
 import { observeMachineUpdateRun, type useMachineUpdateRuns } from './machineUpdateRuns';
-import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, type RemoteMachineUpdateFacts } from './remoteCliUpdateItems';
+import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId, type RemoteMachineUpdateFacts } from './remoteCliUpdateItems';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 
 export type UpdatesGroup = Readonly<{
@@ -125,7 +125,7 @@ export function buildMachineUpdateSummaryFacts(params: MachineUpdateItemInputs &
     for (const machine of params.machineFacts) {
         if (machine.id === thisMachineId || !hasRemoteMachineUpdateItems(machine.metadataPresent, machine.fleetPresence)) continue;
         const snapshot = snapshots.get(machine.id) ?? null;
-        const { cliItem, executionOnline } = buildRemoteMachineUpdateItem(machine, params.runs, snapshot);
+        const { cliItem, executionOnline } = buildRemoteMachineUpdateItem(machine, params.runs.get(remoteCliUpdateItemId(machine.id)), snapshot);
         items.push(cliItem);
         appendMachineTools(items, machine.id, executionOnline, snapshot, tools);
         if (isUncheckedMachine(executionOnline, snapshot, requestedIds)) uncheckedMachineCount += 1;

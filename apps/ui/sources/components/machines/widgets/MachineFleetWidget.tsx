@@ -62,7 +62,9 @@ import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/
 import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useAccountInventoryDemand, useIsMachineListSettled, useMachineListStatusForServer, useMachineListForServer } from '@/sync/store/hooks';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
+import { useAccountInventoryDemand, useIsMachineListSettled, useMachineFields, useMachineListStatusForServer, useMachineListForServer } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -74,8 +76,8 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnapshots';
-import { useMachineUpdateRuns } from '@/updates/machineUpdateRuns';
-import { buildRemoteMachineUpdateFacts } from '@/updates/remoteCliUpdateItems';
+import { useMachineUpdateRun } from '@/updates/machineUpdateRuns';
+import { buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, remoteCliUpdateItemId } from '@/updates/remoteCliUpdateItems';
 import { useThisComputerCliUpdate } from '@/updates/useThisComputerCliUpdate';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -88,7 +90,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
   MachineWidgetColumn,
   MachineWidgetState,
-  MachineWidgetTwoColumns,
+  MACHINE_WIDGET_COLUMN_GAP,
+  MACHINE_WIDGET_COLUMN_MIN_WIDTH,
   useMachineWidgetSize,
   type MachineWidgetBodyProps,
 } from './machineWidgetKit';
@@ -412,22 +415,23 @@ const FleetOrderedWindow = React.memo(function FleetOrderedWindow(props: Readonl
   const request = React.useMemo<CollectionVirtualizerRequest<FleetMachine>>(() => ({
     kind: 'flat', items: rows, keyForItem: readFleetKey, role: 'group', rowCount: rows.length, onHandle: noop,
     testID: `${testID}.window.${sequence}`,
-    renderItem: row => <FleetWindowCell rowKey={row.key} retain={retain}
+    renderItem: row => <FleetWindowCell rowKey={row.key} retain={retain} holdFocus={geometry.orderedColumns === undefined}
       testID={`${testID}.${sequence === 'cards' ? 'card' : 'row'}-window.${row.machine.id}`}>
       {renderRow(row)}
     </FleetWindowCell>,
-  }), [rows, renderRow, retain, sequence, testID]);
+  }), [geometry.orderedColumns, rows, renderRow, retain, sequence, testID]);
   return <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null}
     active={active} retainedKeys={retainedKeys} onWindowItemsChange={meters ? report : undefined} />;
 });
 
-function FleetWindowCell({ rowKey, retain, testID, children }: React.PropsWithChildren<Readonly<{
+function FleetWindowCell({ rowKey, retain, holdFocus, testID, children }: React.PropsWithChildren<Readonly<{
   rowKey: string;
   retain(key: string, pinned: boolean): void;
+  holdFocus: boolean;
   testID: string;
 }>>) {
   const ref = React.useRef<View | null>(null);
-  const held = useHeldByInteraction(ref);
+  const held = useHeldByInteraction(ref, holdFocus);
   React.useLayoutEffect(() => {
     if (!held) return;
     retain(rowKey, true);
@@ -447,22 +451,23 @@ const FleetRowSequence = React.memo(function FleetRowSequence(
   }>,
 ) {
   const { rows, columns, compact, reasons, reportWindow, sequence, style, metrics, onOpen, testID } = props;
-  const [lead, rest] = React.useMemo(() => {
-    if (!columns || rows.length < 2) return [rows, NO_FLEET_ROWS] as const;
-    const half = Math.ceil(rows.length / 2);
-    return [rows.slice(0, half), rows.slice(half)] as const;
-  }, [columns, rows]);
+  const { theme } = useUnistyles();
+  const stackedGap = theme.space.s12;
+  const geometry = React.useMemo<PageCollectionGeometry>(() => columns ? {
+    ...FLEET_ROW_GEOMETRY,
+    orderedColumns: { gap: MACHINE_WIDGET_COLUMN_GAP, minColumnWidth: MACHINE_WIDGET_COLUMN_MIN_WIDTH, stackedGap },
+  } : FLEET_ROW_GEOMETRY, [columns, stackedGap]);
   const renderRow = React.useCallback((entry: FleetMachine) => (
     <FleetWindowedRowContent entry={entry} compact={compact} reasons={reasons} style={style} metrics={metrics}
       onOpen={onOpen} testID={`${testID}.machine.${entry.machine.id}`} />
   ), [compact, reasons, style, metrics, onOpen, testID]);
-  const render = (items: readonly FleetMachine[], suffix: string) => items.length === 0 ? null : (
+  if (rows.length === 0) return null;
+  return (
     <ItemGroup header="none" surface="none" density="compact">
-      <FleetOrderedWindow sequence={sequence + suffix} rows={items} geometry={FLEET_ROW_GEOMETRY}
+      <FleetOrderedWindow sequence={sequence} rows={rows} geometry={geometry}
         renderRow={renderRow} meters={metrics.length > 0} reportWindow={reportWindow} testID={testID} />
     </ItemGroup>
   );
-  return rest.length === 0 ? render(lead, '') : <MachineWidgetTwoColumns lead={render(lead, '')} rest={render(rest, '.second')} />;
 });
 
 const FleetWindowedRows = React.memo(function FleetWindowedRows(
@@ -675,7 +680,6 @@ const FleetCards = React.memo(function FleetCards(
   const thisComputer = useThisComputerCliUpdate();
   const identity = useServerCredentialAccountScopeBinding(props.serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
-  const runs = useMachineUpdateRuns(accountScope);
   const { testID, metrics, style, openMachine } = props;
   const hasMetrics = metrics.length > 0;
   const geometry = React.useMemo<PageCollectionGeometry>(() => {
@@ -686,8 +690,8 @@ const FleetCards = React.memo(function FleetCards(
   const thisComputerId = thisComputer.machineId;
   const renderRow = React.useCallback((entry: FleetMachine) => (
     <FleetMachineCard entry={entry} style={style} metrics={metrics} openMachine={openMachine}
-      updateRuns={runs} accountScope={accountScope} thisComputerId={thisComputerId} testID={`${testID}.card.${entry.machine.id}`} />
-  ), [style, metrics, openMachine, runs, accountScope, thisComputerId, testID]);
+      accountScope={accountScope} thisComputerId={thisComputerId} testID={`${testID}.card.${entry.machine.id}`} />
+  ), [style, metrics, openMachine, accountScope, thisComputerId, testID]);
   return (
     <View testID={testID}>
       <View testID={`${testID}.cards`} onLayout={onLayout}>
@@ -698,13 +702,17 @@ const FleetCards = React.memo(function FleetCards(
   );
 });
 
+const FLEET_CLI_FIELDS = [
+  { section: 'metadata', field: 'happyCliVersion' },
+  { section: 'metadata', field: 'cliUpdate' },
+] as const;
+
 const FleetMachineCard = React.memo(function FleetMachineCard(
   props: Readonly<{
     entry: FleetMachine;
     style: MachineSummaryStyle;
     metrics: readonly MachineSummaryMetric[];
-    updateRuns: ReturnType<typeof useMachineUpdateRuns>;
-    accountScope: Parameters<typeof buildRemoteMachineUpdateFacts>[4];
+    accountScope: ServerAccountScope | null;
     thisComputerId: string | null;
     openMachine: (target: Readonly<{ serverId: string; machineId: string }>) => void;
     testID: string;
@@ -717,11 +725,24 @@ const FleetMachineCard = React.memo(function FleetMachineCard(
   const target = React.useMemo(() => ({ serverId: entry.serverId, machineId: entry.machine.id }), [entry.serverId, entry.machine.id]);
   const onOpen = React.useCallback(() => props.openMachine(target), [props.openMachine, target]);
   const machineIds = React.useMemo(() => [target.machineId], [target]);
+  const remote = target.machineId !== props.thisComputerId;
+  const [happyCliVersion, cliUpdate] = useMachineFields(target.machineId, FLEET_CLI_FIELDS,
+    { serverId: target.serverId, enabled: remote });
   const snapshots = useMachinesCapabilitySnapshots(target.serverId, machineIds, props.accountScope?.accountId);
-  const hasUpdate = React.useMemo(() => buildRemoteMachineUpdateFacts(
-    [entry.machine], props.thisComputerId, props.updateRuns, snapshots, props.accountScope,
-  ).some(facts => UPDATE_WAITING.has(facts.cliItem.state)),
-  [entry.machine, props.thisComputerId, props.updateRuns, snapshots, props.accountScope]);
+  const snapshot = snapshots.get(target.machineId) ?? null;
+  const run = useMachineUpdateRun(remote ? props.accountScope : null, remoteCliUpdateItemId(target.machineId));
+  const hasUpdate = React.useMemo(() => {
+    if (!remote || !hasRemoteMachineUpdateItems(Boolean(entry.machine.metadata), entry.fleetPresence)) return false;
+    const { cliItem } = buildRemoteMachineUpdateItem({
+      id: target.machineId,
+      online: entry.online,
+      executionEligible: isMachineSelectableForFleet(props.accountScope, entry.machine, undefined, undefined, entry.fleetPresence.reachability),
+      platform: entry.machine.metadata?.platform ?? null,
+      happyCliVersion: happyCliVersion || null,
+      cliUpdate,
+    }, run, snapshot);
+    return UPDATE_WAITING.has(cliItem.state);
+  }, [cliUpdate, entry, happyCliVersion, props.accountScope, remote, run, snapshot, target.machineId]);
   const working = useMachineWorkingCount(target);
   const line = (props.metrics.length === 0 ? entry.nativeWord : null) ?? (entry.online === null ? t('common.unknown') : entry.online
     ? t('systemStatus.machine.online')

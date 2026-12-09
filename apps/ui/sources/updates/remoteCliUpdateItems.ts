@@ -8,9 +8,9 @@ import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames
 import type { MachineCliUpdateFact } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 import { buildRemoteCliUpdateItem } from './items/buildMachineUpdateItems';
-import type { UpdateItem } from './items/updateItem';
+import { buildUpdateItemId, type UpdateItem } from './items/updateItem';
 import { readRemoteCliUpdateAdvertised } from './machineCapabilitySnapshots';
-import { observeMachineUpdateRun, signatureOfLastUpdate } from './machineUpdateRuns';
+import { observeMachineUpdateRecord, signatureOfLastUpdate, type RunRecord } from './machineUpdateRuns';
 import type { useMachineUpdateRuns } from './machineUpdateRuns';
 
 export type RemoteMachineUpdateFacts = Readonly<{
@@ -27,10 +27,12 @@ export function hasRemoteMachineUpdateItems(metadataPresent: boolean, fleetPrese
     return metadataPresent || fleetPresence.member;
 }
 
+export const remoteCliUpdateItemId = (machineId: string) => buildUpdateItemId(machineId, { kind: 'happier-cli' });
+
 /** Shared CLI classification; names and full Machine rows belong to presented detail only. */
 export function buildRemoteMachineUpdateItem(
-    machine: MachineCliUpdateFact,
-    runs: ReturnType<typeof useMachineUpdateRuns>,
+    machine: Pick<MachineCliUpdateFact, 'id' | 'online' | 'executionEligible' | 'platform' | 'happyCliVersion' | 'cliUpdate'>,
+    run: RunRecord | undefined,
     snapshot: MachineCapabilitiesSnapshot | null,
 ): Readonly<{ cliItem: UpdateItem; lastUpdateSignature: string; executionOnline: boolean | null }> {
     const facts = machine.cliUpdate;
@@ -44,7 +46,7 @@ export function buildRemoteMachineUpdateItem(
         happyCliVersion: machine.happyCliVersion,
         facts,
         remoteUpdateAdvertised: facts?.canUpdateRemotely === true ? readRemoteCliUpdateAdvertised(snapshot) : false,
-        task: observeMachineUpdateRun(runs, `${machine.id}:happier-cli`, { lastUpdateSignature }),
+        task: observeMachineUpdateRecord(run, { lastUpdateSignature }),
     });
     return { cliItem, lastUpdateSignature, executionOnline };
 }
@@ -72,11 +74,10 @@ export function buildRemoteMachineUpdateFacts(
         if (!hasRemoteMachineUpdateItems(Boolean(machine.metadata), fleetPresence)) continue;
         const online = fleetPresence.online;
         const executionEligible = isMachineSelectableForFleet(accountScope, machine);
-        const { cliItem, lastUpdateSignature, executionOnline } = buildRemoteMachineUpdateItem({ id: machine.id, online,
-            fleetPresence, executionEligible,
-            metadataPresent: Boolean(machine.metadata), platform: machine.metadata?.platform ?? null,
+        const { cliItem, lastUpdateSignature, executionOnline } = buildRemoteMachineUpdateItem({ id: machine.id, online, executionEligible,
+            platform: machine.metadata?.platform ?? null,
             happyCliVersion: machine.metadata?.happyCliVersion || null, cliUpdate: machine.metadata?.cliUpdate ?? null,
-        }, runs, snapshots.get(machine.id) ?? null);
+        }, runs.get(remoteCliUpdateItemId(machine.id)), snapshots.get(machine.id) ?? null);
         result.push({ machine, name: names.get(machine.id) ?? machine.id, online, fleetPresence, executionOnline, cliItem, lastUpdateSignature });
     }
     return result.sort((a, b) => a.name.localeCompare(b.name));
