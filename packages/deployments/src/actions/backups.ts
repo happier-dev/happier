@@ -142,15 +142,17 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
                     target: { service: source.service, adapter: 'sqlite-v1', path: data.logicalBackup.path! },
                     configuration: input.configuration, repository });
             } else if (mysql?.success && mysqlTarget?.adapter === 'mysql-v1' && producerChecksumSha256) {
+                const { service, adapter, database } = mysqlTarget;
                 restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256, mysql: mysql.data },
-                    sourceFormat: 'mysqlSql', target: mysqlTarget, configuration: input.configuration, repository });
+                    sourceFormat: 'mysqlSql', target: { service, adapter, database }, configuration: input.configuration, repository });
             } else if (data?.logicalBackup?.adapter === 'mongo-v1') {
                 const mongoTarget = input.restoreTargets?.find(target => target.service === source.service && target.adapter === 'mongo-v1');
                 if (!mongoTarget || mongoTarget.adapter !== 'mongo-v1' || !producerChecksumSha256) {
                     return refuse('backup_integrity_failed', 'producer');
                 }
+                const { service, adapter, database } = mongoTarget;
                 restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256 },
-                    sourceFormat: 'mongoArchive', target: mongoTarget, configuration: input.configuration, repository });
+                    sourceFormat: 'mongoArchive', target: { service, adapter, database }, configuration: input.configuration, repository });
             } else {
                 const target = recording?.target.service === source.service ? recording.target
                     : input.restoreTargets?.find(target => target.service === source.service);

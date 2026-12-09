@@ -7,6 +7,7 @@ import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protoco
 import { createDeploymentReceiptArtifactHeaderV1 } from '../artifacts/deploymentArtifacts.js';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { DeploymentBackupRestoreCaptureV1Schema } from '../backups/deploymentBackupContracts.js';
 
 const environmentId = 'environment-a';
 const snapshotId = 'a'.repeat(64), treeId = 'b'.repeat(64), repositoryId = 'c'.repeat(64), checksum = 'd'.repeat(64);
@@ -75,10 +76,11 @@ describe('backup Action parent', () => {
       imageConfigDigest: `sha256:${'f'.repeat(64)}`,
       objects: { tables: ['items'], views: [], triggers: ['on_insert'], procedures: [], functions: [], events: [] } };
     const native = nativeBoundary({ filename: 'db.sql' });
+    const target = { adapter: 'mysql-v1' as const, service: 'db', database: 'app' };
     const input = {
       environmentId, configuration: DeploymentBackupConfigurationV1Schema.parse(configuration),
       data: [{ engine: family, service: 'db', logicalBackup: { adapter: 'mysql-v1' as const, database: 'DB_NAME' } }],
-      restoreTargets: [{ adapter: 'mysql-v1' as const, service: 'db', database: 'app' }],
+      restoreTargets: [{ ...target, environmentId }],
       access, signal: new AbortController().signal,
     };
     await expect(owners.runDeploymentBackupV1({ ...input, execute: native.execute }))
@@ -88,7 +90,8 @@ describe('backup Action parent', () => {
       return result.kind === 'completed' && request.argv.includes('backup') ? { ...result, mysql } : result;
     } });
     expect(verified).toMatchObject({ kind: 'verified', manifests: [{ mysql, producerChecksumSha256: checksum }],
-      restoreCaptures: [{ sourceFormat: 'mysqlSql', target: input.restoreTargets[0], source: verified.manifests[0] }] });
+      restoreCaptures: [{ sourceFormat: 'mysqlSql', target, source: verified.manifests[0] }] });
+    expect(DeploymentBackupRestoreCaptureV1Schema.parse(verified.restoreCaptures?.[0])).toMatchObject({ target });
   });
   it('retains the exact mongo-v1 capture with archive.gz filename and refuses a missing target', async () => {
     const native = nativeBoundary({ filename: 'db.archive.gz' });
@@ -99,11 +102,13 @@ describe('backup Action parent', () => {
     };
     await expect(owners.runDeploymentBackupV1(input))
       .rejects.toMatchObject({ code: 'backup_integrity_failed', step: 'producer' });
-    const restoreTargets = [{ adapter: 'mongo-v1' as const, service: 'db', database: 'app' }];
-    const verified = await owners.runDeploymentBackupV1({ ...input, restoreTargets });
+    const target = { adapter: 'mongo-v1' as const, service: 'db', database: 'app' };
+    const safetyDestination = { ...target, environmentId };
+    const verified = await owners.runDeploymentBackupV1({ ...input, restoreTargets: [safetyDestination] });
     expect(verified).toMatchObject({ kind: 'verified',
       manifests: [{ kind: 'dump', producerChecksumSha256: checksum, snapshot: { paths: ['/db.archive.gz'] } }],
-      restoreCaptures: [{ sourceFormat: 'mongoArchive', target: restoreTargets[0], source: verified.manifests[0] }] });
+      restoreCaptures: [{ sourceFormat: 'mongoArchive', target, source: verified.manifests[0] }] });
+    expect(DeploymentBackupRestoreCaptureV1Schema.parse(verified.restoreCaptures?.[0])).toMatchObject({ target });
     expect(native.requests.find(request => request.argv.includes('backup'))?.argv)
       .toEqual(expect.arrayContaining(['--stdin', '--stdin-filename', 'db.archive.gz']));
   });
