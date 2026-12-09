@@ -3,5 +3,13 @@ import { mountDesignPage } from '../ui/mountDesignPage.js';
 
 /** Design tests provide only the surface facts and host methods their scenario uses. */
 export function mountDesignPageFixture(context: unknown): Promise<void> {
-    return mountDesignPage(context as RenderContext);
+    const fixture = context as RenderContext;
+    return mountDesignPage({
+        ...fixture,
+        hostApi: {
+            // Design V2 publishes selection context (d57ceda6022); model that host boundary here.
+            ...fixture.hostApi,
+            publishCurrentUiContext: fixture.hostApi.publishCurrentUiContext ?? (() => {}),
+        },
+    });
 }
