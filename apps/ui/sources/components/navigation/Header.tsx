@@ -16,7 +16,7 @@ import { useDesktopWindowDragMouseProps } from '@/components/navigation/desktopW
 import { Icon } from '@/components/ui/icons/Icon';
 import { HEADER_BAND_SUBTITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { useStackHeaderActionsClaimed, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActions';
+import { useStackHeaderActionsClaimed, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActionsStore';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { isModalRoutePresentation } from '@/components/navigation/root/routeModal/routeModalPresentation';

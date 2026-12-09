@@ -33,6 +33,7 @@ import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSession
 import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
+import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -491,3 +492,7 @@ export const voiceHooks = {
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
   },
 };
+
+registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs) => {
+  voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs);
+});

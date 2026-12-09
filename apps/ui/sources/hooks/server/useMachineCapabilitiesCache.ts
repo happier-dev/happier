@@ -3,7 +3,7 @@ import { isLatestVersionCheckDue } from '@/updates/latestVersionCheckFreshness';
 import {
     machineCapabilitiesDetect,
     type MachineCapabilitiesDetectResult,
-} from '@/sync/ops';
+} from '@/sync/ops/capabilities';
 import type { CapabilitiesDetectRequest, CapabilitiesDetectResponse, CapabilityDetectResult, CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';

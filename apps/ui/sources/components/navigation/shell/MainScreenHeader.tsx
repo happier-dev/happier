@@ -34,8 +34,11 @@ import {
   CollectionSearchToggle,
 } from '@/components/ui/lists/collection/CollectionList';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
-import { PhoneMainTabLine } from './PhoneMainTabLine';
+const LazyPhoneMainTabLine = retryableLazy(
+  () => import('./PhoneMainTabLine').then((module) => ({ default: module.PhoneMainTabLine })),
+);
 
 /** The search a main screen keeps behind the magnifier on its title row. */
 export type MainScreenSearch = Readonly<{
@@ -157,7 +160,11 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
     <View ref={headRef} style={styles.head}>
       {phone && mainScreen ? <Stack.Screen options={MAIN_SCREEN_BAR} /> : null}
       {/* Every phone main screen opens on the same line: the Home it is on, Activity and the avatar (F2, owner Q4). */}
-      {phone && mainScreen ? <PhoneMainTabLine /> : null}
+      {phone && mainScreen ? (
+        <React.Suspense fallback={null}>
+          <LazyPhoneMainTabLine />
+        </React.Suspense>
+      ) : null}
       <NavigationLargeTitleProvider largeTitle={phone}>
         <PageHeader
           {...(props.testID === undefined ? {} : { testID: props.testID })}

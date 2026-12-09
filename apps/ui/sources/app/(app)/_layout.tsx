@@ -13,12 +13,12 @@ import { getPreferredLanguage, t } from '@/text';
 import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
-import { useRootStackRouteOptions } from '@/components/navigation/root/useRootStackRouteOptions';
+import { createRootStackRouteOptions } from '@/components/navigation/root/rootStackRouteOptions';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
 import { DefaultBackButton } from '@/components/navigation/Header';
-import { NavigationTitleChromeProvider } from '@/components/ui/layout/PageHeader';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import {
@@ -225,7 +225,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
         theme.colors.chrome.header.foreground,
         theme.colors.surface.base,
     ]);
-    const rootStackRouteOptions = useRootStackRouteOptions();
+    const rootStackRouteOptions = React.useMemo(
+        () => createRootStackRouteOptions(newSessionPresentationMode),
+        [newSessionPresentationMode, preferredLanguage],
+    );
     const accountHomesScreenOptions = React.useMemo(() => withSessionsFallbackBack(rootStackRouteOptions['homes/index'], 'account-homes-back'), [rootStackRouteOptions]);
     const workflowEditorScreenOptions = React.useCallback(() => ({
         ...rootStackRouteOptions['workflows/[id]/index'],

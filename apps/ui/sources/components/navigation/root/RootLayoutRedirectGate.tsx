@@ -19,24 +19,24 @@ import {
     readWebDestinationServerIdFromLocation,
     resolveWebServerEntrySignInRoute,
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
-import { KnownHomeGate } from '@/components/sessions/access/KnownHomeGate';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { areServerProfileIdentifiersEquivalent, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
-import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
-import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, describeUnreachableHome, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
 import { useDesktopMainWindowContentReady } from '@/desktop/window/useDesktopMainWindowContentReady';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
-import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { admitOpaqueInternalReturnPath, tryAdmitInternalRouteHref, withInternalRouteQueryParams } from '@/utils/path/routeUtils';
 import { parseToken } from '@/utils/auth/parseToken';
 import { SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
+
+const LazyKnownHomeGate = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/access/KnownHomeGate')['KnownHomeGate']>>(
+    () => import('@/components/sessions/access/KnownHomeGate').then((module) => ({ default: module.KnownHomeGate })),
+);
 
 class HomeConnectRequiresDraft extends Error {}
 class HomeConnectRefusal extends Error {
@@ -172,8 +172,18 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
             ? withInternalRouteQueryParams(destination.path, { serverId: activeHomeId })
             : destination.path;
         const continuation = tryAdmitInternalRouteHref(path);
-        if (continuation) resolvePostAuthLanding({ replace: router.replace, continuation });
-        else router.replace('/');
+        if (!continuation) {
+            router.replace('/');
+            return;
+        }
+        let cancelled = false;
+        fireAndForget(
+            import('@/components/onboarding/state/resolvePostAuthLanding').then(({ resolvePostAuthLanding }) => {
+                if (!cancelled) resolvePostAuthLanding({ replace: router.replace, continuation });
+            }),
+            { tag: 'RootLayoutRedirectGate.resolvePostAuthLanding' },
+        );
+        return () => { cancelled = true; };
     }, [activeServerSnapshot.serverId, auth.credentials?.token, destination, finishSignIn]);
 
     // Avoid rendering protected screens for a frame during redirect.
@@ -215,7 +225,11 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
 /** Boot refuses unknown Home credentials; retain that refusal without mounting the protected route. */
 function UnauthenticatedDestinationHome({ serverId, href }: Readonly<{ serverId: string; href: string }>): React.ReactElement {
     // Profile knowledge cannot override boot's credential-adoption decision, including first-key custody.
-    return <KnownHomeGate serverId={serverId} testIDPrefix="root-destination"><Redirect href={href as never} /></KnownHomeGate>;
+    return (
+        <React.Suspense fallback={null}>
+            <LazyKnownHomeGate serverId={serverId} testIDPrefix="root-destination"><Redirect href={href as never} /></LazyKnownHomeGate>
+        </React.Suspense>
+    );
 }
 
 /** Keep routes registered while withholding protected scenes during a redirect. */
@@ -269,6 +283,13 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                         switchServer: async ({ serverUrl, refreshAuth: refreshAfterSwitch }) => {
                             const saved = resolveUniqueServerProfileByUrl(serverUrl);
                             const profile = saved ?? await (async () => {
+                                const [
+                                    { connectHomeAtAddress },
+                                    { confirmCanonicalHomeUrl, confirmInsecureHomeHttp },
+                                ] = await Promise.all([
+                                    import('@/sync/ops/home/connectHomeAtAddress'),
+                                    import('@/components/homes/add/homeConnectPresentation'),
+                                ]);
                                 const connected = await connectHomeAtAddress({
                                     serverUrl,
                                     source: 'url',
@@ -280,6 +301,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                                 if (connected.kind === 'declined') throw new HomeConnectRequiresDraft();
                                 throw new HomeConnectRefusal(connected);
                             })();
+                            const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
                             const switched = await setActiveServerAndSwitch({
                                 serverId: profile.id,
                                 scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
@@ -312,6 +334,14 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                     const refusal = error instanceof HomeConnectRefusal ? error.result : undefined;
                     console.warn('Supplied Home admission failed:', refusal?.kind ?? 'unexpected',
                         refusal?.kind === 'unreachable' ? refusal.cause?.status : undefined);
+                    const [
+                        { describeUnreachableHome, homeConnectFailureMessage },
+                        { Modal },
+                    ] = await Promise.all([
+                        import('@/components/homes/add/homeConnectPresentation'),
+                        import('@/modal'),
+                    ]);
+                    if (cancelled) return;
                     const unreachable = refusal?.kind === 'unreachable'
                         ? describeUnreachableHome(toServerUrlDisplay(overrideAction.serverUrl))
                         : undefined;

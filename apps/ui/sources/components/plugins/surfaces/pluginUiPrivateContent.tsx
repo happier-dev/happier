@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
-// Keep the substantial Markdown and diff graphs behind content demand.
-// The smaller presenters share dependencies and render synchronously.
+// Keep substantial Markdown, diff, code-highlighting (Shiki), Voice presence, QR, art,
+// bot-face, and participant-picker graphs behind content demand so cold boot never loads them.
 function lazyPresenter<Props extends object>(load: () => Promise<{ default: React.ComponentType<Props> }>) {
     const Content = retryableLazy(load);
     return function Presenter(props: Props) {
@@ -16,13 +16,17 @@ export const PluginUiPrivateChangedFilesReview = lazyPresenter(async () => ({ de
 export const PluginUiPrivateMarkdownEditor = lazyPresenter(async () => ({ default: (await import('./PluginUiPrivateMarkdownEditor')).PluginUiPrivateMarkdownEditor }));
 export const ProseDiffViewer = lazyPresenter(async () => ({ default: (await import('@/components/ui/code/diff/prose/ProseDiffViewer')).ProseDiffViewer }));
 
-export { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
-export { MarkdownEditModeToggle } from '@/components/ui/markdown/editorChrome/MarkdownEditModeToggle';
-export { QRCode } from '@/components/qr/QRCode';
-export { PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, PluginVoiceCompactTranscript } from './PluginVoicePresence';
+export const CodeBlockView = lazyPresenter(async () => ({ default: (await import('@/components/ui/code/blocks/CodeBlockView')).CodeBlockView }));
+export const MarkdownEditModeToggle = lazyPresenter(async () => ({ default: (await import('@/components/ui/markdown/editorChrome/MarkdownEditModeToggle')).MarkdownEditModeToggle }));
+export const QRCode = lazyPresenter(async () => ({ default: (await import('@/components/qr/QRCode')).QRCode }));
+export const PluginVoicePresence = lazyPresenter(async () => ({ default: (await import('./PluginVoicePresence')).PluginVoicePresence }));
+export const PluginVoiceMark = lazyPresenter(async () => ({ default: (await import('./PluginVoicePresence')).PluginVoiceMark }));
+export const PluginVoiceStatusLine = lazyPresenter(async () => ({ default: (await import('./PluginVoicePresence')).PluginVoiceStatusLine }));
+export const PluginVoiceTransport = lazyPresenter(async () => ({ default: (await import('./PluginVoicePresence')).PluginVoiceTransport }));
+export const PluginVoiceCompactTranscript = lazyPresenter(async () => ({ default: (await import('./PluginVoicePresence')).PluginVoiceCompactTranscript }));
 export const PluginDictationButton = lazyPresenter(async () => ({ default: (await import('./PluginDictationButton')).PluginDictationButton }));
-export { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
-export { VoiceStatusCell } from '@/components/voice/presence/VoiceStatusCell';
-export { SceneArt } from '@/components/ui/surfaces/SceneArt';
-export { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
-export { ExecutableParticipantPickerPresentation } from '@/components/sessions/authoring/ExecutableParticipantPickerPresentation';
+export const VoiceMarkArt = lazyPresenter(async () => ({ default: (await import('@/components/voice/presence/VoiceMark')).VoiceMarkArt }));
+export const VoiceStatusCell = lazyPresenter(async () => ({ default: (await import('@/components/voice/presence/VoiceStatusCell')).VoiceStatusCell }));
+export const SceneArt = lazyPresenter(async () => ({ default: (await import('@/components/ui/surfaces/SceneArt')).SceneArt }));
+export const SessionBotFace = lazyPresenter(async () => ({ default: (await import('@/components/sessions/bots/face/SessionBotFace')).SessionBotFace }));
+export const ExecutableParticipantPickerPresentation = lazyPresenter(async () => ({ default: (await import('@/components/sessions/authoring/ExecutableParticipantPickerPresentation')).ExecutableParticipantPickerPresentation }));
