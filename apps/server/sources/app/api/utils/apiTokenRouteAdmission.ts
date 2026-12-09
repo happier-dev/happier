@@ -17,6 +17,27 @@ import { readCurrentSessionAccessForOperation, type EffectiveSessionAccess, type
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
+import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
+
+/** A foreign Restricted spawn spends its signed relay only from the enrolled installation. */
+export function isRestrictedMachineActionRouteDenied(
+    installation: VerifiedRequestPrincipal | undefined,
+    action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "admittedRootRelay"
+        | "boundMachineSigned" | "currentnessResponse" | "effectActionId" | "target">,
+): boolean {
+    if (!installation && action.restrictedMachineSpawn !== true) return false;
+    if (action.restrictedMachineSpawn !== true || action.boundMachineSigned !== true) return true;
+    const binding = action.binding;
+    // The executing daemon verifies this same root before running it. The verification route returns status only.
+    if (!installation && action.currentnessResponse && action.effectActionId === binding.actionId
+        && action.target.kind === "machine" && action.target.machineId === binding.machineId) return false;
+    const scope = installation?.restrictedMachine;
+    return action.admittedRootRelay !== true || !installation || !scope
+        || installation.signIn?.machineId !== scope.machineId || installation.accountId !== binding.custodianAccountId
+        || scope.homeId !== binding.serverIdentityId || scope.machineId !== binding.machineId
+        || scope.installationId !== binding.installationId;
+}
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;
 export const SESSION_RUNTIME_PUBLIC_AUTH_FORBIDDEN_ERROR = "session_runtime_public_auth_forbidden" as const;

@@ -16,6 +16,7 @@ import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrl
 import {
     isLegacyHomeCredentialDeniedForRoute,
     isRestrictedAuthTokenDeniedForRoute,
+    isRestrictedMachineActionRouteDenied,
     isApiTokenSessionRouteGranted,
     readRestrictedCredentialRouteSessionIds,
     resolveApiTokenSessionActionForRoute,
@@ -202,8 +203,10 @@ export function enableAuthentication(app: Fastify) {
                         ...(authorizationFailure?.failureCause === undefined ? {} : { failureCause: authorizationFailure.failureCause }) })
                     : sendInvalidConnectionCredentialFailure(request, reply, authorizationRefusal, authorizationFailure);
             };
+            const installedRestrictedPrincipal = requesterVerification?.status === 'verified'
+                && requesterVerification.principal.kind === 'restricted_machine' ? requesterVerification.principal : undefined;
             if (
-                authHeader !== undefined
+                (authHeader !== undefined && !installedRestrictedPrincipal)
                 || !executionAuthorization
                 || !machineSignature
                 || !effectActionId
@@ -269,6 +272,9 @@ export function enableAuthentication(app: Fastify) {
                 })
                 : await verifyExternalActionDomainExecutionRequest({ ...proof, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
             if (!verified) return refuseExecution();
+            if (isRestrictedMachineActionRouteDenied(installedRestrictedPrincipal, verified)) {
+                return reply.code(403).send({ error: "credential_scope_denied" });
+            }
             // A sessionless broker open carries its exact verifier-owned admission.
             if (routeSessionIds === null && !verified.actionBrokerAdmission && !verified.quotaBrokerAdmission) {
                 return refuseExecution('verification_purpose');
@@ -292,7 +298,9 @@ export function enableAuthentication(app: Fastify) {
             } else {
                 stampApiTokenPrincipal(request, verified.principal);
             }
-            request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority, request.headers[AUTHORITY_CEILING_HEADER_V1]);
+            request.authRestrictedMachine = installedRestrictedPrincipal?.restrictedMachine;
+            request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority,
+                installedRestrictedPrincipal ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
             if (await isApiTokenRequestOriginDenied(request)) {
                 return reply.code(403).send({ error: "credential_origin_denied" });
             }

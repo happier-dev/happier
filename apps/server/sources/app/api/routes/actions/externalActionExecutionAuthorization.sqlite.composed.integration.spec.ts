@@ -2943,6 +2943,116 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+
+    it('admits a Restricted installation only for its signed foreign Session spawn', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+        const homeId = await getOrCreateServerIdentityId();
+        const machineId = fixture.machine.id;
+        const installationId = fixture.machine.installationId!;
+        const installedBearer = await auth.createToken(fixture.account.id, {
+            restrictedMachine: { v: 1, homeId, machineId, installationId },
+        }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+        await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: requester.id, role: 'member' } });
+        await db.machine.update({ where: { id: machineId }, data: {
+            accessClass: 'restricted', active: true, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: fixture.account.id, machineId,
+            principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+
+        const requesterBearer = await auth.createToken(requester.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const { app, dispatchedPrincipals } = await createApp(fixture.team.id);
+        try {
+            const actionId = 'session.spawn_new';
+            const path = EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId;
+            const envelope: ExternalActionRequestEnvelopeV1 = { ...fixture.envelope, input: {
+                directory: { kind: 'path', path: '/workspace' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            } };
+            const executionAuthorization = await mint(app, fixture, actionId, envelope, requesterBearer);
+            expect(executionAuthorization.binding).toMatchObject({
+                actionId, serverIdentityId: homeId, accountId: requester.id, custodianAccountId: fixture.account.id,
+                machineId, installationId, requestId: envelope.requestId,
+            });
+            const payload = { v: 1, machineId, envelope, executionAuthorization };
+            const send = (body: typeof payload = payload, url = path, bearer = installedBearer) => app.inject({
+                method: 'POST', url, payload: body, headers: {
+                    authorization: `Bearer ${bearer}`,
+                    ...machineHeaders({ authorizationToken: executionAuthorization.token, effectActionId: actionId,
+                        method: 'POST', path: url, body, privateKey: fixture.keyPair.secretKey }),
+                },
+            });
+
+            const pendingEnrollment = await send();
+            expect(pendingEnrollment.statusCode).toBe(403);
+            expect(pendingEnrollment.json()).toMatchObject({ error: 'credential_scope_denied' });
+            await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+
+            const admitted = await send();
+            expect(dispatchedPrincipals, admitted.body).toEqual([expect.objectContaining({
+                accountId: requester.id, authority: 'account_automation',
+            })]);
+
+            const noInstallation = await app.inject({ method: 'POST', url: path, payload, headers: machineHeaders({
+                authorizationToken: executionAuthorization.token, effectActionId: actionId, method: 'POST', path,
+                body: payload, privateKey: fixture.keyPair.secretKey,
+            }) });
+            expect(noInstallation.statusCode, noInstallation.body).toBe(403);
+            expect(noInstallation.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+            const verifyPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+            const verifyBody = { v: 1, binding: executionAuthorization.binding,
+                admittedMachineRole: executionAuthorization.binding.admittedMachineRole };
+            const currentness = await app.inject({ method: 'POST', url: verifyPath, payload: verifyBody, headers: machineHeaders({
+                authorizationToken: executionAuthorization.token, effectActionId: actionId, method: 'POST', path: verifyPath,
+                body: verifyBody, privateKey: fixture.keyPair.secretKey,
+            }) });
+            expect(currentness.statusCode, currentness.body).toBe(200);
+            expect(currentness.json()).toEqual({ ok: true });
+
+            const otherSignIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+            const otherMachine = await db.machine.create({ data: {
+                id: crypto.randomUUID(), accountId: fixture.account.id, accessClass: 'restricted', signInId: otherSignIn.id,
+                metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+                installationId: crypto.randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            } });
+            const otherBearer = await auth.createToken(fixture.account.id, {
+                restrictedMachine: { v: 1, homeId, machineId: otherMachine.id, installationId: otherMachine.installationId },
+            }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: otherSignIn.id } });
+            const wrongInstallation = await send(payload, path, otherBearer);
+            const unrelated = await send(payload, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + 'session.list');
+            const changedRequest = await send({ ...payload, envelope: { ...envelope, requestId: crypto.randomUUID() } });
+            const changedInput = await send({ ...payload, envelope: {
+                ...envelope, input: { directory: { kind: 'path', path: '/other-workspace' } },
+            } });
+            for (const refused of [wrongInstallation, unrelated, changedRequest, changedInput]) {
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+            }
+            const noAction = await app.inject({ method: 'POST', url: path, payload, headers: {
+                authorization: `Bearer ${installedBearer}`,
+            } });
+            expect(noAction.statusCode, noAction.body).toBe(403);
+            expect(noAction.json()).toMatchObject({ error: 'present_user_required' });
+            const accountProfile = await app.inject({ method: 'GET', url: '/v1/account/profile', headers: {
+                authorization: `Bearer ${installedBearer}`,
+            } });
+            expect(accountProfile.statusCode, accountProfile.body).toBe(403);
+            expect(accountProfile.json()).toMatchObject({ error: 'present_user_required' });
+            await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+            const revoked = await send();
+            expect(revoked.statusCode, revoked.body).toBe(401);
+            expect(revoked.json()).toMatchObject({ error: 'invalid_token' });
+            expect(dispatchedPrincipals).toHaveLength(1);
+        } finally { await app.close(); }
+    });
+
     it('admits Review start for a Machine Use guest without exposing another guest’s Session', async () => {
         const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
         const fixture = await createFixture({ qualifiedPat: false });

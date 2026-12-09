@@ -4399,6 +4399,18 @@ to open it. Before saving Restricted custody, it verifies the digest against the
 Account binding proof, verifies that proof, and checks the signed Machine installation
 against the verified Account signing key. Issuance remains pending.
 
+### Restricted Machine Action admission (unreleased 0.3)
+
+Home admits a Restricted installation's foreign `session.spawn_new` relay when
+the enrolled installation bearer and the existing signed Action root name the
+same Home, custodian, Machine and installation. The signed proof also binds the
+Action, request ID and request envelope. The relay uses the requester's identity
+with `account_automation` authority. A missing or mismatched installation on a
+signed relay receives `credential_scope_denied`. The bare installation bearer
+still has enrollment authority only. The existing signed currentness check for
+the exact Action returns status. Live use requires a Restricted daemon consumer
+that presents the installation bearer alongside the signed Action proof.
+
 ### Account signing enrollment storage (unreleased 0.3)
 
 The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields

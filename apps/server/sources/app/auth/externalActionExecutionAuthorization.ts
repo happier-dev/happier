@@ -1602,6 +1602,10 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     setupReceiverMachineId?: string;
     /** The bound Machine's own (or custody) key signed this request, not a captured Session or handoff source. */
     boundMachineSigned?: true;
+    /** The first Restricted Action cut uses the foreign spawn relay only. */
+    restrictedMachineSpawn?: true;
+    /** This request presented the exact Home-signed relay envelope. */
+    admittedRootRelay?: true;
 }>;
 
 type ExternalActionExecutionRequestProof = Readonly<{
@@ -2538,6 +2542,7 @@ async function verifyCommon(
         select: {
             accountId: true,
             kind: true,
+            accessClass: true,
             revokedAt: true,
             replacedByMachineId: true,
             installationId: true,
@@ -2851,7 +2856,9 @@ async function verifyCommon(
         ...(machineNpmProfileAdmission ? { machineNpmProfileAdmission } : {}),
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
-        ...(boundMachineSigned ? { boundMachineSigned: true as const } : {}) };
+        ...(boundMachineSigned ? { boundMachineSigned: true as const } : {}),
+        ...(machine.accessClass === 'restricted' && binding.actionId === 'session.spawn_new'
+            && binding.accountId !== binding.custodianAccountId ? { restrictedMachineSpawn: true as const } : {}) };
 }
 
 /** Only a current installation of a Machine named by the Setup app admission. */
@@ -6106,7 +6113,8 @@ export async function verifyExternalActionDomainExecutionRequest(
             codecAdmission: { ...codecAdmission, role: verified.binding.admittedMachineRole ?? admitted.role } };
     }
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
-    const result = { ...publicVerified, ...(deploymentChildMachineRead ? { deploymentChildMachineRead } : {}),
+    const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+        ...(deploymentChildMachineRead ? { deploymentChildMachineRead } : {}),
         ...(registryAppUpdateRead ? { registryAppUpdateRead } : {}),
         ...(deploymentChildArtifactRead ? { deploymentChildArtifactRead } : {}), ...backupHttpPurpose };
     return snapshotBatch ? { ...result, sessionSnapshotBatchAdmitted: true,
