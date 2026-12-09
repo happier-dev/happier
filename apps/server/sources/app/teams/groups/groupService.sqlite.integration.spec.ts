@@ -117,7 +117,7 @@ describe("Team Groups (SQLite integration)", () => {
         }));
         expect(await db.teamGroupMembership.count({ where: { teamGroupId: group.id, teamMembershipId: member.membershipId } })).toBe(1);
         expect(await db.teamMembership.findUnique({ where: { id: member.membershipId } })).toMatchObject({ role: "admin" });
-        expect({ groupReads, teamReads }).toEqual({ groupReads: 8, teamReads: 6 });
+        expect({ groupReads, teamReads }).toEqual({ groupReads: 2, teamReads: 2 });
     });
 
     it("does not turn Home Team-detail administration into Group authority", async () => {
