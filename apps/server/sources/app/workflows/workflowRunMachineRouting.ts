@@ -127,16 +127,28 @@ function workflowRunAdmittedMachineTarget(accountId: string, assignment: Readonl
 async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly<{
     accountId: string; run: Readonly<{ id: string }>;
 }>): Promise<AdmittedWorkflowMachineTarget[]> {
-    const assignments = await tx.automationRunAssignment.findMany({ where: { runId: params.run.id },
-        select: { machineId: true, admittedMachineInstallationId: true } });
-    if (assignments.length === 0) return [];
-    const machineIds = [...new Set(assignments.map(row => row.machineId))];
-    const machines = await tx.machine.findMany({ where: { id: { in: machineIds },
-        revokedAt: null, replacedByMachineId: null }, select: { id: true, accountId: true, installationId: true } });
-    const machinesById = new Map(machines.map(machine => [machine.id, machine]));
+    const id = workflowRunSqlIdentifier;
+    type TargetRow = Readonly<{
+        machineId: string;
+        admittedMachineInstallationId: string | null;
+        accountId: string;
+        installationId: string | null;
+    }>;
+    const rows = await tx.$queryRaw<TargetRow[]>(prismaRuntime.sql`
+        SELECT a.${id('machineId')}, a.${id('admittedMachineInstallationId')},
+            m.${id('accountId')}, m.${id('installationId')}
+        FROM ${id('AutomationRunAssignment')} a
+        JOIN ${id('Machine')} m ON m.${id('id')} = a.${id('machineId')}
+        WHERE a.${id('runId')} = ${params.run.id}
+          AND m.${id('revokedAt')} IS NULL
+          AND m.${id('replacedByMachineId')} IS NULL`);
     const targets: AdmittedWorkflowMachineTarget[] = [];
-    for (const assignment of assignments) {
-        const target = workflowRunAdmittedMachineTarget(params.accountId, assignment, machinesById.get(assignment.machineId));
+    for (const row of rows) {
+        const target = workflowRunAdmittedMachineTarget(
+            params.accountId,
+            row,
+            { id: row.machineId, accountId: row.accountId, installationId: row.installationId },
+        );
         if (target) targets.push(target);
     }
     return targets;

@@ -179,6 +179,11 @@ type FlowNodeInputs = Readonly<{
     onFilterLoopItems: (loopNodeId: string, filter: WorkflowFlowLoopItemFilter) => void;
     testIDPrefix: string;
     theme: Pick<ReturnType<typeof useUnistyles>['theme'], 'colors'>;
+    /** Canvas edit hooks folded into per-node retention so untouched nodes keep identical prop references. */
+    hasSlots?: boolean;
+    bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
+    renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
+    labelEditor?: React.ReactNode;
 }>;
 
 function createNodeSlots(props: FlowNodeInputs) {
@@ -201,31 +206,35 @@ function createNodeSlots(props: FlowNodeInputs) {
                 : t('workflows.a11y.flowNode', { node: structure, state: stateLabel });
         })(),
         renderLeading: (() => {
-            if (!FLOW_MARKED_KINDS.has(node.kind)) return null;
-            // On a Run the lifecycle owns the Wait's one state mark. Its authored
-            // hand belongs in the editor; beside a completion check it contradicts it.
-            const glyph = node.kind === 'wait' && props.hasRunStates
-                ? undefined : FLOW_KIND_GLYPH[node.kind];
-            const ordinal = quiet || node.observed || node.stepOrdinal === undefined ? null : (
-                <View testID={`${testIDPrefix}-node-${node.nodeId}-ordinal`} style={styles.ordinal}>
-                    <Text style={styles.ordinalText}>{node.stepOrdinal}</Text>
-                </View>
-            );
-            const markSize = compact ? 22 : 28;
-            // The ordinal is set apart, ahead of the mark, so a logo drawn without a tile is never covered.
-            return (
-                <View style={styles.leadingRow}>
-                    {ordinal}
-                    {/* A kind's glyph sits in the Agent mark's slot, so every row's name starts on one edge (WF-ACCEPT-1118B item 8). */}
-                    {glyph !== undefined
-                        ? <View style={[styles.markSlot, { width: markSize, height: markSize }]}>
-                            <Icon name={glyph} size={compact ? ICON_SIZE.xs : ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                        </View>
-                        : node.kind === 'wait' ? null
-                            : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} size={markSize} />}
-                </View>
-            );
+            let leading: React.ReactNode = null;
+            if (FLOW_MARKED_KINDS.has(node.kind)) {
+                // On a Run the lifecycle owns the Wait's one state mark. Its authored
+                // hand belongs in the editor; beside a completion check it contradicts it.
+                const glyph = node.kind === 'wait' && props.hasRunStates
+                    ? undefined : FLOW_KIND_GLYPH[node.kind];
+                const ordinal = quiet || node.observed || node.stepOrdinal === undefined ? null : (
+                    <View testID={`${testIDPrefix}-node-${node.nodeId}-ordinal`} style={styles.ordinal}>
+                        <Text style={styles.ordinalText}>{node.stepOrdinal}</Text>
+                    </View>
+                );
+                const markSize = compact ? 22 : 28;
+                // The ordinal is set apart, ahead of the mark, so a logo drawn without a tile is never covered.
+                leading = (
+                    <View style={styles.leadingRow}>
+                        {ordinal}
+                        {/* A kind's glyph sits in the Agent mark's slot, so every row's name starts on one edge (WF-ACCEPT-1118B item 8). */}
+                        {glyph !== undefined
+                            ? <View style={[styles.markSlot, { width: markSize, height: markSize }]}>
+                                <Icon name={glyph} size={compact ? ICON_SIZE.xs : ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                            </View>
+                            : node.kind === 'wait' ? null
+                                : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} size={markSize} />}
+                    </View>
+                );
+            }
+            return props.bindLeading === undefined ? leading : props.bindLeading(node, leading);
         })(),
+        renderLabel: props.labelEditor,
         renderSubtitle: (() => {
             if (props.preview === true) return null;
             const line = node.finalOutput === true
@@ -238,24 +247,29 @@ function createNodeSlots(props: FlowNodeInputs) {
             const layout = props.notTaken ? { ...grammar, muted: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;
-            if (runState !== undefined) return { ...layout, tone: toneOf(runState) };
-            // A step run once per item with none selected: the node is the hold (07 §2.3 item 1), so an item
-            // that waits for you rings it amber, else a failed item rings it rose; settled items stay neutral.
-            const tones = occurrences.map(toneOf);
-            const tone = tones.includes('attention') ? 'attention' : tones.includes('danger') ? 'danger' : undefined;
-            return tone === undefined ? layout : { ...layout, tone };
+            let presentation: HappierWorkMapNodePresentation;
+            if (runState !== undefined) {
+                presentation = { ...layout, tone: toneOf(runState) };
+            } else {
+                // A step run once per item with none selected: the node is the hold (07 §2.3 item 1), so an item
+                // that waits for you rings it amber, else a failed item rings it rose; settled items stay neutral.
+                const tones = occurrences.map(toneOf);
+                const tone = tones.includes('attention') ? 'attention' : tones.includes('danger') ? 'danger' : undefined;
+                presentation = tone === undefined ? layout : { ...layout, tone };
+            }
+            return props.hasSlots === true ? { ...presentation, slots: true } : presentation;
         })(),
         renderStatus: (() => {
             const elapsed = formatWorkflowInvocationElapsedLabel(runState?.timing);
+            const fact = props.renderFact?.(node);
             // The alternative the Run did not take says so once, on its own caption; its steps stay quiet.
-            if (props.notTaken) {
-                return node.kind === 'thenBranch' || node.kind === 'otherwiseBranch' ? (
+            const status = props.notTaken ? (
+                node.kind === 'thenBranch' || node.kind === 'otherwiseBranch' ? (
                     <Text testID={`${testIDPrefix}-node-${node.nodeId}-not-taken`} style={styles.meta}>
                         {t('workflows.map.notTaken')}
                     </Text>
-                ) : null;
-            }
-            return (
+                ) : null
+            ) : (
                 <>
                     {/* An authoring fact; a Run's Map shows what is happening, not unset configuration. */}
                     {!quiet && !props.hasRunStates && node.maxConcurrent === undefined
@@ -305,6 +319,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                     )}
                 </>
             );
+            return fact === undefined || fact === null ? status : <View style={styles.statusRow}>{fact}{status}</View>;
         })(),
         renderDetail: (() => {
             if (props.loopView !== undefined && props.loopView.items.length > 1) {
@@ -393,13 +408,54 @@ type RetainedFlowNodeSlots = FlowNodeSlots & Readonly<{
     language: ReturnType<typeof usePreferredLanguage>;
 }>;
 
+const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
+    'node',
+    'structure',
+    'occurrences',
+    'selectedInvocationId',
+    'invocationStatusContext',
+    'hasRunStates',
+    'onSelectOccurrence',
+    'selectsOccurrence',
+    'agentMarkForNode',
+    'compact',
+    'stateWordShown',
+    'preview',
+    'notStartedLabel',
+    'notTaken',
+    'loopView',
+    'itemNamedBySelector',
+    'onSelectLoopItem',
+    'onFilterLoopItems',
+    'testIDPrefix',
+    'theme',
+    'hasSlots',
+    'bindLeading',
+    'renderFact',
+    'labelEditor',
+];
+
 /** Retain each node's presentation, rather than coupling every row to the Run's whole state map. */
 export function useWorkflowFlowNodeSlots(inputs: readonly FlowNodeInputs[]): ReadonlyMap<string, FlowNodeSlots> {
     const language = usePreferredLanguage();
     const previous = React.useRef(new Map<string, RetainedFlowNodeSlots>());
+    const lastInputs = React.useRef<readonly FlowNodeInputs[] | null>(null);
+    const lastLanguage = React.useRef<ReturnType<typeof usePreferredLanguage> | undefined>(undefined);
+    if (lastInputs.current === inputs && lastLanguage.current === language) {
+        return previous.current;
+    }
     const next = new Map<string, RetainedFlowNodeSlots>();
+    let allSame = previous.current.size === inputs.length;
     for (const input of inputs) {
         const existing = previous.current.get(input.node.nodeId);
+        if (
+            existing !== undefined
+            && existing.language === language
+            && FLOW_NODE_INPUT_KEYS.every((key) => Object.is(existing.inputs[key], input[key]))
+        ) {
+            next.set(input.node.nodeId, existing);
+            continue;
+        }
         const retained: FlowNodeInputs = {
             ...input,
             node: retainDeep(existing?.inputs.node, input.node),
@@ -407,10 +463,19 @@ export function useWorkflowFlowNodeSlots(inputs: readonly FlowNodeInputs[]): Rea
             loopView: retainDeep(existing?.inputs.loopView, input.loopView),
             invocationStatusContext: retainDeep(existing?.inputs.invocationStatusContext, input.invocationStatusContext),
         };
-        const unchanged = existing !== undefined && existing.language === language && (Object.keys(retained) as (keyof FlowNodeInputs)[])
-            .every(key => Object.is(existing.inputs[key], retained[key]));
-        next.set(input.node.nodeId, unchanged ? existing : { ...createNodeSlots(retained), inputs: retained, language });
+        const unchanged = existing !== undefined
+            && existing.language === language
+            && FLOW_NODE_INPUT_KEYS.every((key) => Object.is(existing.inputs[key], retained[key]));
+        if (unchanged) {
+            next.set(input.node.nodeId, existing);
+        } else {
+            allSame = false;
+            next.set(input.node.nodeId, { ...createNodeSlots(retained), inputs: retained, language });
+        }
     }
-    previous.current = next;
-    return next;
+    const result = allSame ? previous.current : next;
+    previous.current = result;
+    lastInputs.current = inputs;
+    lastLanguage.current = language;
+    return result;
 }

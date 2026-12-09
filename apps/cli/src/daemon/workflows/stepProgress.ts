@@ -36,6 +36,24 @@ export type WorkflowStepProgressPreview = Readonly<{
   projectionChanged: boolean;
 }>;
 
+const EMPTY_LOOPS: readonly WorkflowCoordinatorInvocation[] = Object.freeze([]);
+
+function observationKey(sourceKey: string, blockId: string): string {
+  return `${sourceKey}\u0000${blockId}`;
+}
+
+/** Zero-allocation comparison for canonical nonnegative decimal strings (sequences and revisions). */
+function compareDecimalStrings(left: string, right: string): number {
+  if (left === right) return 0;
+  if (left.length > 0 && right.length > 0 && left[0] !== '0' && right[0] !== '0') {
+    if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+    return left < right ? -1 : 1;
+  }
+  const a = BigInt(left);
+  const b = BigInt(right);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** The durable coordinator's aggregate: authored structure is indexed once;
  * admitted invocation facts replace only their stage and destination entries. */
 export class WorkflowStepProgress {
@@ -49,6 +67,7 @@ export class WorkflowStepProgress {
   private skipped = 0;
   private readonly total: number;
   private readonly loops = new Map<number, WorkflowCoordinatorInvocation>();
+  private cachedLoops: readonly WorkflowCoordinatorInvocation[] | null = EMPTY_LOOPS;
   private projectionVersion = 0;
   private stateVersion = 0;
 
@@ -78,7 +97,7 @@ export class WorkflowStepProgress {
     }
     this.destinations = params.destinations?.map(leaf => ({ ...leaf }));
     this.destinations?.forEach((leaf, index) => {
-      const key = JSON.stringify([leaf.sourceKey, leaf.blockId]);
+      const key = observationKey(leaf.sourceKey, leaf.blockId);
       const indices = this.destinationIndices.get(key) ?? [];
       indices.push(index);
       this.destinationIndices.set(key, indices);
@@ -108,6 +127,7 @@ export class WorkflowStepProgress {
     const previousLoop = this.loops.get(ordinal);
     if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') {
       this.loops.set(ordinal, record);
+      this.cachedLoops = null;
       const prevContainer = previousLoop?.container?.kind === 'loop' ? previousLoop.container : undefined;
       const nextTotal = record.container.mode === 'items' ? record.container.itemCount
         : record.container.mode === 'count' ? record.container.count : undefined;
@@ -119,17 +139,18 @@ export class WorkflowStepProgress {
       }
     } else if (previousLoop !== undefined) {
       this.loops.delete(ordinal);
+      this.cachedLoops = this.loops.size === 0 ? EMPTY_LOOPS : null;
       this.projectionVersion += 1;
     }
   }
 
   private rememberObservation(sourceKey: string, blockId: string, observation: Observation): void {
-    const key = JSON.stringify([sourceKey, blockId]);
+    const key = observationKey(sourceKey, blockId);
     const previous = this.observations.get(key);
     // The existing globally allocated sequence orders retries; revisions order
     // observations of the same physical row. Equal reads retain their entry.
-    if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
-      || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) <= BigInt(previous.contentRevision)))) return;
+    if (previous && (compareDecimalStrings(observation.sequence, previous.sequence) < 0
+      || (observation.recordId === previous.recordId && compareDecimalStrings(observation.contentRevision, previous.contentRevision) <= 0))) return;
     this.stateVersion += 1;
     this.observations.set(key, observation);
     const stage = sourceKey === '$root' ? this.leafStages.get(blockId) : undefined;
@@ -168,7 +189,7 @@ export class WorkflowStepProgress {
     if (this.destinationIndices.size === 0) return false;
     const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
     if (!sourceKey) return false;
-    return this.destinationIndices.has(JSON.stringify([sourceKey, progress.invocationPath.blockId]));
+    return this.destinationIndices.has(observationKey(sourceKey, progress.invocationPath.blockId));
   }
 
   remember(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1,
@@ -191,7 +212,14 @@ export class WorkflowStepProgress {
   }
 
   currentLoops(): readonly WorkflowCoordinatorInvocation[] {
-    return [...this.loops.entries()].sort(([left], [right]) => left - right).map(([, record]) => record);
+    if (this.cachedLoops !== null) return this.cachedLoops;
+    if (this.loops.size === 0) {
+      this.cachedLoops = EMPTY_LOOPS;
+      return EMPTY_LOOPS;
+    }
+    const sorted = [...this.loops.entries()].sort(([left], [right]) => left - right).map(([, record]) => record);
+    this.cachedLoops = sorted;
+    return sorted;
   }
 
   /** Non-mutating preview of the next root stepProgress if this single child fact commits. */
@@ -209,10 +237,10 @@ export class WorkflowStepProgress {
       recordId: index.id, sequence: index.sequence, attempt: index.attempt, contentRevision: index.contentRevision,
       lifecycle: index.lifecycle, blockKind: progress.blockKind,
     };
-    const key = JSON.stringify([sourceKey, record.blockId]);
+    const key = observationKey(sourceKey, record.blockId);
     const previous = this.observations.get(key);
-    if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
-      || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) <= BigInt(previous.contentRevision)))) {
+    if (previous && (compareDecimalStrings(observation.sequence, previous.sequence) < 0
+      || (observation.recordId === previous.recordId && compareDecimalStrings(observation.contentRevision, previous.contentRevision) <= 0))) {
       return { changed: false };
     }
     let nextCompleted = this.completed;
@@ -316,8 +344,13 @@ export class WorkflowStepProgress {
       this.destinations = preview.stepProgress.destinations;
     }
     if (preview.loopUpdate) {
-      if (preview.loopUpdate.record) this.loops.set(preview.loopUpdate.ordinal, preview.loopUpdate.record);
-      else this.loops.delete(preview.loopUpdate.ordinal);
+      if (preview.loopUpdate.record) {
+        this.loops.set(preview.loopUpdate.ordinal, preview.loopUpdate.record);
+        this.cachedLoops = null;
+      } else {
+        this.loops.delete(preview.loopUpdate.ordinal);
+        this.cachedLoops = this.loops.size === 0 ? EMPTY_LOOPS : null;
+      }
     }
     if (preview.projectionChanged) this.projectionVersion += 1;
     return true;

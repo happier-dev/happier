@@ -5,7 +5,8 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import {
     type WorkflowInvocationLifecycleContext,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -76,6 +77,8 @@ function describeNodeStructure(
         : t('workflows.a11y.groupContext', { group: formatHappierWorkMapNodeName(parent), block: positioned });
 }
 
+const EMPTY_OCCURRENCES: readonly WorkflowFlowNodeRunState[] = Object.freeze([]);
+
 export function WorkflowFlowView(props: Readonly<{
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     projection: WorkflowFlowProjection;
@@ -118,6 +121,7 @@ export function WorkflowFlowView(props: Readonly<{
 }>): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-flow';
     const { theme } = useUnistyles();
+    const language = usePreferredLanguage();
     // Slots consume colours, whose identity survives Unistyles' per-render outer Proxy.
     const nodeTheme = React.useMemo(() => ({ colors: theme.colors }), [theme.colors]);
     const compact = props.density === 'compact';
@@ -142,11 +146,26 @@ export function WorkflowFlowView(props: Readonly<{
         { runSucceeded: props.runSucceeded === true }), [props.projection, runStates, props.runSucceeded]);
     // The path a Run did not take keeps its "Not taken" caption and folds its steps (DESIGN-REVIEW-DEPLOY-2).
     const projection = React.useMemo(() => foldWorkflowFlowNotTaken(props.projection, notTaken), [props.projection, notTaken]);
-    const nodeSlots = useWorkflowFlowNodeSlots(projection.nodes.map(node => {
-        const occurrences = runStates?.get(node.nodeId) ?? [];
+    // Structural a11y strings depend only on the folded projection and locale — never on selection or live status ticks.
+    const structureByNodeId = React.useMemo(() => {
+        void language;
+        const map = new Map<string, string>();
+        for (const node of projection.nodes) {
+            map.set(node.nodeId, describeNodeStructure(projection, node));
+        }
+        return map;
+    }, [projection, language]);
+
+    const canvasHoldsList = canvasEdit?.holdsList;
+    const canvasBindLeading = canvasEdit?.bindLeading;
+    const canvasRenderFact = canvasEdit?.renderFact;
+    const canvasRenderLabel = canvasEdit?.renderLabel;
+
+    const slotInputs = React.useMemo(() => projection.nodes.map(node => {
+        const occurrences = runStates?.get(node.nodeId) ?? EMPTY_OCCURRENCES;
         return {
             node,
-            structure: describeNodeStructure(projection, node),
+            structure: structureByNodeId.get(node.nodeId)!,
             occurrences,
             selectedInvocationId: occurrences.some(state => state.invocationId === props.selectedInvocationId)
                 ? props.selectedInvocationId ?? null : null,
@@ -167,9 +186,85 @@ export function WorkflowFlowView(props: Readonly<{
             onFilterLoopItems: loopScope.filterItems,
             testIDPrefix,
             theme: nodeTheme,
+            hasSlots: canvasHoldsList?.(node) === true,
+            bindLeading: canvasBindLeading,
+            renderFact: canvasRenderFact,
+            labelEditor: canvasRenderLabel?.(node),
         };
-    }));
-    const occurrencesOf = (node: WorkflowFlowNode) => runStates?.get(node.nodeId) ?? [];
+    }), [
+        projection,
+        structureByNodeId,
+        runStates,
+        props.selectedInvocationId,
+        props.invocationStatusContext,
+        selectsOccurrence,
+        props.onSelectOccurrence,
+        props.agentMarkForNode,
+        compact,
+        props.runStateInHeader,
+        props.preview,
+        props.notStartedLabel,
+        notTaken,
+        loopScope.loops,
+        loopScope.selectItem,
+        loopScope.filterItems,
+        testIDPrefix,
+        nodeTheme,
+        canvasHoldsList,
+        canvasBindLeading,
+        canvasRenderFact,
+        canvasRenderLabel,
+    ]);
+    const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);
+
+    const accessibilityLabelForNode = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.accessibilityLabelForNode,
+        [nodeSlots],
+    );
+    const renderLeading = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderLeading,
+        [nodeSlots],
+    );
+    const renderSubtitle = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderSubtitle,
+        [nodeSlots],
+    );
+    const presentNode = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.presentNode,
+        [nodeSlots],
+    );
+    const renderStatus = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderStatus,
+        [nodeSlots],
+    );
+    const renderDetail = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderDetail,
+        [nodeSlots],
+    );
+    const renderLabel = React.useMemo(
+        () => canvasRenderLabel === undefined
+            ? undefined
+            : (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderLabel,
+        [canvasRenderLabel, nodeSlots],
+    );
+    const isNodeDisabled = React.useCallback(
+        (node: WorkflowFlowNode) => selectsOccurrence && (runStates?.get(node.nodeId)?.length ?? 0) !== 1,
+        [runStates, selectsOccurrence],
+    );
+    const handleOpen = useEventCallback(
+        (node: WorkflowFlowNode, event: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => {
+            if (selectsOccurrence) {
+                const occurrences = runStates?.get(node.nodeId) ?? EMPTY_OCCURRENCES;
+                const onlyOccurrence = occurrences[0];
+                if (occurrences.length === 1 && onlyOccurrence !== undefined) {
+                    props.onSelectOccurrence?.(onlyOccurrence.invocationId, event);
+                }
+                return;
+            }
+            props.onSelectNode?.(node.nodeId);
+        },
+    );
+    const onOpen = !selectsOccurrence && props.onSelectNode === undefined ? undefined : handleOpen;
 
     return (
         <WorkMapView<WorkflowFlowNode>
@@ -179,42 +274,22 @@ export function WorkflowFlowView(props: Readonly<{
             testIDPrefix={testIDPrefix}
             {...(props.density === undefined ? {} : { density: props.density })}
             {...(canvasEdit === undefined ? {} : { renderSlot: canvasEdit.renderSlot,
-                ...(canvasEdit.renderLabel === undefined ? {} : { renderLabel: canvasEdit.renderLabel }) })}
+                ...(renderLabel === undefined ? {} : { renderLabel }) })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (
                 <Text testID={`${testIDPrefix}-observed-note`} style={styles.incomplete}>
                     {t('workflows.run.observedActivityBody')}
                 </Text>
             ) : null}
-            accessibilityLabelForNode={(node) => nodeSlots.get(node.nodeId)!.accessibilityLabelForNode}
+            accessibilityLabelForNode={accessibilityLabelForNode}
             // A definition's top-level blocks run one after another; observed activity proves no order.
             rootLayout={projection.source === 'definition' ? 'sequence' : 'separate'}
-            renderLeading={(node) => {
-                const leading = nodeSlots.get(node.nodeId)!.renderLeading;
-                return canvasEdit?.bindLeading === undefined ? leading : canvasEdit.bindLeading(node, leading);
-            }}
-            renderSubtitle={(node) => nodeSlots.get(node.nodeId)!.renderSubtitle}
-            presentNode={(node) => {
-                const presentation = nodeSlots.get(node.nodeId)!.presentNode;
-                return canvasEdit?.holdsList(node) === true ? { ...presentation, slots: true } : presentation;
-            }}
-            isNodeDisabled={(node) => selectsOccurrence && occurrencesOf(node).length !== 1}
-            onOpen={!selectsOccurrence && props.onSelectNode === undefined ? undefined : (node, event) => {
-                if (selectsOccurrence) {
-                    const occurrences = occurrencesOf(node);
-                    const onlyOccurrence = occurrences[0];
-                    if (occurrences.length === 1 && onlyOccurrence !== undefined) {
-                        props.onSelectOccurrence?.(onlyOccurrence.invocationId, event);
-                    }
-                    return;
-                }
-                props.onSelectNode?.(node.nodeId);
-            }}
-            renderStatus={(node) => {
-                const status = nodeSlots.get(node.nodeId)!.renderStatus;
-                const fact = canvasEdit?.renderFact?.(node);
-                return fact === undefined || fact === null ? status : <View style={styles.statusRow}>{fact}{status}</View>;
-            }}
-            renderDetail={(node) => nodeSlots.get(node.nodeId)!.renderDetail}
+            renderLeading={renderLeading}
+            renderSubtitle={renderSubtitle}
+            presentNode={presentNode}
+            isNodeDisabled={isNodeDisabled}
+            onOpen={onOpen}
+            renderStatus={renderStatus}
+            renderDetail={renderDetail}
             footer={canvasEdit !== undefined ? canvasEdit.footer : editTarget === null ? null : (
                 <HappierPressable
                     testID={`${testIDPrefix}-edit-step`}

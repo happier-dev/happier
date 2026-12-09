@@ -5,7 +5,12 @@ import {
   projectWorkflowResultFields,
   type WorkflowResultField,
 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import type { WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import {
+  walkWorkflowBlocks,
+  workflowDefinitionInvocationBlocksV1,
+  type WorkflowBlock,
+  type WorkflowResultContract,
+} from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -197,15 +202,19 @@ export function listWorkflowConditionValueOptions(
   const loop: WorkflowConditionValueOption[] = [];
   const workspace: WorkflowConditionValueOption[] = [];
   const unavailable: WorkflowConditionValueOption[] = [];
-  const push = (
+  const blocksById = new Map<string, WorkflowBlock>();
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
+    blocksById.set(block.id, block);
+  }
+  const pushWithFacts = (
     into: WorkflowConditionValueOption[],
     group: string,
     category: string,
     title: string,
     reference: WorkflowValueReference,
+    facts: WorkflowConditionValueFacts,
     typeLabelOverride?: string,
   ): void => {
-    const facts = resolveWorkflowConditionValueFacts(draft, reference, presentation);
     into.push({
       id: JSON.stringify(reference),
       title,
@@ -215,6 +224,24 @@ export function listWorkflowConditionValueOptions(
       facts,
       typeLabel: typeLabelOverride ?? typeLabelFor(facts),
     });
+  };
+  const push = (
+    into: WorkflowConditionValueOption[],
+    group: string,
+    category: string,
+    title: string,
+    reference: WorkflowValueReference,
+    typeLabelOverride?: string,
+  ): void => {
+    pushWithFacts(
+      into,
+      group,
+      category,
+      title,
+      reference,
+      resolveWorkflowConditionValueFacts(draft, reference, presentation),
+      typeLabelOverride,
+    );
   };
   const stepResults = t('workflows.input.stepResults');
   const eventIds = new Set<string>();
@@ -264,30 +291,33 @@ export function listWorkflowConditionValueOptions(
       });
       continue;
     }
-    const contract = producer.isBranch
-      ? null
-      : resultContractOf(draft, producer.blockId);
+    const block = producer.isBranch ? undefined : blocksById.get(producer.blockId);
+    const contract: WorkflowResultContract | undefined | null =
+      block !== undefined && (block.kind === 'step' || block.kind === 'wait')
+        ? block.result
+        : null;
     const projection =
       contract === null ? null : projectWorkflowResultFields(contract);
     const declaresFields = projection?.kind === 'fields' && projection.fields.length > 0;
     if (declaresFields) {
       for (const field of projection.fields) {
-        push(
+        pushWithFacts(
           results,
           stepResults,
           category,
           field.title ?? formatWorkflowFieldLabel(field.name),
           { kind: 'result', producer: source, path: [field.name] },
+          factsForField(field),
           formatWorkflowResultFieldType(field),
         );
       }
     }
     const whole: WorkflowValueReference = { kind: 'result', producer: source, path: [] };
-    push(results, stepResults, category, t('workflows.condition.wholeResult'), whole);
+    const wholeFacts = contract === null ? UNKNOWN : factsForWholeResult(contract);
+    pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts);
     // A step's text has no inside; anything structured or untyped can be read into.
     if (contract === null || contract?.kind === 'json') {
-      const facts = resolveWorkflowConditionValueFacts(draft, whole);
-      results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults, reference: whole, facts, typeLabel: null, opensPath: true });
+      results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults, reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true });
     }
   }
   for (const input of draft.inputs) {

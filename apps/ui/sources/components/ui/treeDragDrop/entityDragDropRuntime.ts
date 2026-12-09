@@ -66,7 +66,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
         if (snapshot.phase === next.phase && snapshot.sourceId === next.sourceId
             && snapshot.targetId === next.targetId && snapshot.item === next.item
             && snapshot.destinationKey === next.destinationKey
-            && JSON.stringify(snapshot.admission) === JSON.stringify(next.admission)
+            && sameStrictJsonValue(snapshot.admission, next.admission)
             && snapshot.outcome === next.outcome) return false;
         snapshot = next;
         notify();
@@ -100,8 +100,9 @@ export function createEntityDragDropRuntime(options: Readonly<{
     const sourceCurrent = (active: Carry) => {
         if (sources.get(active.source.id) !== active.source || !active.source.isCurrent()) return false;
         try {
-            const item = readItem(active.source);
-            return item !== null && sameStrictJsonValue(item, active.item);
+            // `active.item` already passed `EntityDragItemV1Schema.safeParse` and scope verification at `start()`.
+            // If `getItem()` still matches `active.item` structurally, no per-frame Zod re-parse is needed.
+            return sameStrictJsonValue(active.source.getItem(), active.item);
         } catch { return false; }
     };
     const targetCurrent = (target: EntityDropTarget) => {

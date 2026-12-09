@@ -2,10 +2,11 @@ import * as React from 'react';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
+  createWorkflowInvocationStructureProjector,
   projectWorkflowFlowRunStates,
-  projectWorkflowInvocationStructure,
 } from '@/components/workflows/run/workflowInvocationStructure';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
@@ -30,14 +31,44 @@ export function useWorkflowCanvasRunStates(
       : state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, scope)]
           ?.factsById,
   );
+  // Index the frozen Run definition once per definition/children identity rather than re-walking it on every status tick.
+  const projectStructure = React.useMemo(
+    () =>
+      definition === null
+        ? null
+        : createWorkflowInvocationStructureProjector({
+            definition,
+            frozenChildren,
+          }),
+    [definition, frozenChildren],
+  );
+  const previousRef = React.useRef<
+    ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> | undefined
+  >(undefined);
   return React.useMemo(() => {
-    if (facts === undefined || definition === null) return undefined;
+    if (facts === undefined || projectStructure === null) {
+      previousRef.current = undefined;
+      return undefined;
+    }
     const invocations = Object.values(facts);
-    const structure = projectWorkflowInvocationStructure({
-      definition,
-      frozenChildren,
-      invocations,
-    });
-    return projectWorkflowFlowRunStates({ invocations, structure });
-  }, [definition, facts, frozenChildren]);
+    const structure = projectStructure({ invocations });
+    const next = projectWorkflowFlowRunStates({ invocations, structure });
+    const previous = previousRef.current;
+    if (previous === undefined) {
+      previousRef.current = next;
+      return next;
+    }
+    // Retain unchanged per-node arrays so a single-step live status tick keeps 49/50 node identities intact.
+    let same = previous.size === next.size;
+    const retained = new Map<string, readonly WorkflowFlowNodeRunState[]>();
+    for (const [nodeId, states] of next) {
+      const prior = previous.get(nodeId);
+      const kept = retainDeep(prior, states);
+      if (kept !== prior) same = false;
+      retained.set(nodeId, kept);
+    }
+    const result = same ? previous : retained;
+    previousRef.current = result;
+    return result;
+  }, [facts, projectStructure]);
 }

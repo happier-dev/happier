@@ -13,7 +13,6 @@ import {
   type HappierWorkMapSlot,
 } from '@happier-dev/plugin-ui/presentation';
 import {
-  findWorkflowBlock,
   applyWorkflowDefinitionEditsV1,
   setWorkflowBlockName,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -48,14 +47,22 @@ import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
-import type { WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import {
+  createWorkflowEditorReadable,
+  useWorkflowEditorSelector,
+  type WorkflowEditorDraftStore,
+  type WorkflowEditorReadable,
+} from '../editor/workflowEditorDraftStore';
+import {
+  canMoveWorkflowBlockToSlot,
+  getWorkflowCanvasDraftIndex,
   resolveWorkflowCanvasNodeList,
   resolveWorkflowCanvasSlot,
 } from './workflowCanvasSlots';
@@ -163,6 +170,15 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const draftId = draftStore.get().draftId;
   const pointerCarried = usePointerCarriedBlock(runtime, draftId);
   const carryingNow = carrying ?? pointerCarried;
+  // Carrying state is consumed only by connection slots; keeping it in a readable store prevents
+  // drag/Move transitions from invalidating `canvasEdit` or re-rendering any untouched node cards.
+  const [carryingStore] = React.useState(() =>
+    createWorkflowEditorReadable<string | null>(carryingNow),
+  );
+  carryingStore.stage(carryingNow);
+  React.useLayoutEffect(() => {
+    carryingStore.publish();
+  });
   const dragScope = props.dragScope ?? null;
   const carry = React.useMemo(
     (): CanvasCarry | null =>
@@ -197,19 +213,39 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const editTarget = selectedNode === undefined ? null : resolveWorkflowFlowEditTarget(projection, selectedNode.nodeId);
   const carried = carrying === null ? null : (blocksById.get(carrying) ?? null);
 
+  const handleMoved = useEventCallback(() => setCarrying(null));
+  const handleRequestPromptFocus = useEventCallback((blockId: string) =>
+    onEditStep({ kind: 'prompt', blockId }),
+  );
+  const handleRenameDone = useEventCallback(() => {
+    setRenaming(null);
+    props.onCommitChange?.();
+  });
+  const handleSelectNode = useEventCallback((nodeId: string) =>
+    onSelectBlock(
+      resolveWorkflowFlowEditTarget(projection, nodeId)?.blockId ?? nodeId,
+    ),
+  );
+  const holdsList = React.useCallback(
+    (node: WorkflowFlowNode) =>
+      resolveWorkflowCanvasNodeList(projection, node) !== null,
+    [projection],
+  );
   const renderSlot = React.useCallback(
     (slot: HappierWorkMapSlot) => (
       <WorkflowCanvasSlot
-        slot={slot}
-        carrying={carryingNow}
+        parentNodeId={slot.parentNodeId}
+        index={slot.index}
+        count={slot.count}
+        carryingStore={carryingStore}
         carry={carry}
         draftStore={draftStore}
         projection={projection}
         onChange={onChange}
         onSelectBlock={onSelectBlock}
-        onMoved={() => setCarrying(null)}
+        onMoved={handleMoved}
         // A step added here is written in its own editor, the one a card opens.
-        requestPromptFocus={(blockId) => onEditStep({ kind: 'prompt', blockId })}
+        requestPromptFocus={handleRequestPromptFocus}
         composerScope={props.composerScope}
         currentWorkflowRef={props.currentWorkflowRef}
         testIDPrefix={testIDPrefix}
@@ -217,42 +253,36 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     ),
     [
       carry,
-      carryingNow,
+      carryingStore,
       draftStore,
+      handleMoved,
+      handleRequestPromptFocus,
       onChange,
       onSelectBlock,
       projection,
       props.composerScope,
       props.currentWorkflowRef,
-      onEditStep,
       testIDPrefix,
     ],
   );
-  const renderLabel = React.useCallback(
-    (node: WorkflowFlowNode) => {
-      const block = node.blockId === renaming ? ownBlock(node) : null;
-      if (block === null) return undefined;
-      return (
-        <WorkflowCanvasRename
-          block={block}
-          draftStore={draftStore}
-          onChange={onChange}
-          onDone={() => {
-            setRenaming(null);
-            props.onCommitChange?.();
-          }}
-          testIDPrefix={testIDPrefix}
-        />
-      );
-    },
-    [
-      draftStore,
-      onChange,
-      ownBlock,
-      props.onCommitChange,
-      renaming,
-      testIDPrefix,
-    ],
+  const renderLabel = React.useMemo(
+    () =>
+      renaming === null
+        ? undefined
+        : (node: WorkflowFlowNode) => {
+            const block = node.blockId === renaming ? ownBlock(node) : null;
+            if (block === null) return undefined;
+            return (
+              <WorkflowCanvasRename
+                block={block}
+                draftStore={draftStore}
+                onChange={onChange}
+                onDone={handleRenameDone}
+                testIDPrefix={testIDPrefix}
+              />
+            );
+          },
+    [draftStore, handleRenameDone, onChange, ownBlock, renaming, testIDPrefix],
   );
   const renderFact = React.useCallback(
     (node: WorkflowFlowNode) => {
@@ -286,41 +316,67 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     },
     [carry, ownBlock, testIDPrefix],
   );
+  const canvasHeader = React.useMemo(
+    () => (
+      <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="sm">
+        <View style={styles.startsHead}>
+          <Icon
+            name="play-circle"
+            size={ICON_SIZE.xs}
+            color={theme.colors.text.secondary}
+          />
+          <Text accessibilityRole="header" style={styles.startsTitle}>
+            {t('workflows.canvas.startsWhen')}
+          </Text>
+        </View>
+        {props.triggers}
+      </SurfaceCard>
+    ),
+    [props.triggers, testIDPrefix, theme.colors.text.secondary],
+  );
   const canvasEdit = React.useMemo(
     (): WorkflowFlowCanvasEdit => ({
-      holdsList: (node) =>
-        resolveWorkflowCanvasNodeList(projection, node) !== null,
+      holdsList,
       renderSlot,
-      renderLabel,
+      ...(renderLabel === undefined ? {} : { renderLabel }),
       renderFact,
       bindLeading,
-      header: (
-        <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="sm">
-          <View style={styles.startsHead}>
-            <Icon
-              name="play-circle"
-              size={ICON_SIZE.xs}
-              color={theme.colors.text.secondary}
-            />
-            <Text accessibilityRole="header" style={styles.startsTitle}>
-              {t('workflows.canvas.startsWhen')}
-            </Text>
-          </View>
-          {props.triggers}
-        </SurfaceCard>
-      ),
+      header: canvasHeader,
       footer: props.result,
     }),
     [
       bindLeading,
-      projection,
+      canvasHeader,
+      holdsList,
       props.result,
-      props.triggers,
       renderFact,
       renderLabel,
       renderSlot,
+    ],
+  );
+
+  // Memoizing the element itself lets React bail out of WorkflowFlowView on zoom/layout/carry updates
+  // while keeping WorkflowFlowView a plain function component for callers and test findByType lookups.
+  const flowMap = React.useMemo(
+    () => (
+      <WorkflowFlowView
+        projection={projection}
+        selectedNodeId={props.selectedBlockId}
+        onSelectNode={handleSelectNode}
+        onEditStep={props.onEditStep}
+        {...(runStates === undefined ? {} : { runStates })}
+        canvasEdit={canvasEdit}
+        testIDPrefix={testIDPrefix}
+      />
+    ),
+    [
+      canvasEdit,
+      handleSelectNode,
+      projection,
+      props.onEditStep,
+      props.selectedBlockId,
+      runStates,
       testIDPrefix,
-      theme.colors.text.secondary,
     ],
   );
 
@@ -456,31 +512,22 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
               : null
           }
         >
-          <WorkflowFlowView
-            projection={projection}
-            selectedNodeId={props.selectedBlockId}
-            onSelectNode={(nodeId) =>
-              onSelectBlock(
-                resolveWorkflowFlowEditTarget(projection, nodeId)?.blockId ??
-                  nodeId,
-              )
-            }
-            onEditStep={props.onEditStep}
-            {...(runStates === undefined ? {} : { runStates })}
-            canvasEdit={canvasEdit}
-            testIDPrefix={testIDPrefix}
-          />
+          {flowMap}
         </View>
       </View>
     </View>
   );
 }
 
+const readCarrying = (value: string | null) => value;
+
 /** One connection: a block (+), or, while a step is carried, the place it can go. */
-function WorkflowCanvasSlot(
+const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
   props: Readonly<{
-    slot: HappierWorkMapSlot;
-    carrying: string | null;
+    parentNodeId: string | null;
+    index: number;
+    count: number;
+    carryingStore: WorkflowEditorReadable<string | null>;
     carry: CanvasCarry | null;
     draftStore: WorkflowEditorDraftStore;
     projection: WorkflowFlowProjection;
@@ -493,68 +540,92 @@ function WorkflowCanvasSlot(
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
-  const { slot, carrying, draftStore, projection } = props;
-  const place = resolveWorkflowCanvasSlot(draftStore.get(), projection, slot);
-  if (place === null) return null;
-  const testID = `${props.testIDPrefix}-slot-${slot.parentNodeId ?? 'root'}-${slot.index}`;
-  // The one move: Move here, a dropped step and the drop's admission all ask this.
-  const move = (blockId: string) => {
-    const draft = draftStore.get();
-    const current = resolveWorkflowCanvasSlot(draft, projection, slot);
-    if (current === null) return null;
-    const result = applyWorkflowDefinitionEditsV1(draft, [{ kind: 'move_block', blockId, slot: current }]);
-    return result.ok ? result.draft : null;
-  };
-  const apply = (blockId: string) => {
-    const moved = move(blockId);
-    if (moved === null) return false;
-    props.onChange(moved, t('workflows.editor.history.moveStep'));
+  const { parentNodeId, index, count, carryingStore, draftStore, projection } =
+    props;
+  const carrying = useWorkflowEditorSelector(carryingStore, readCarrying);
+  const slot = React.useMemo<HappierWorkMapSlot>(
+    () => ({ parentNodeId, index, count }),
+    [parentNodeId, index, count],
+  );
+  const draft = draftStore.get();
+  const place = resolveWorkflowCanvasSlot(draft, projection, slot);
+  const testID = `${props.testIDPrefix}-slot-${parentNodeId ?? 'root'}-${index}`;
+  const canMove = useEventCallback((blockId: string) => {
+    const currentDraft = draftStore.get();
+    const current = resolveWorkflowCanvasSlot(currentDraft, projection, slot);
+    return (
+      current !== null &&
+      canMoveWorkflowBlockToSlot(currentDraft, blockId, current)
+    );
+  });
+  const apply = useEventCallback((blockId: string) => {
+    const currentDraft = draftStore.get();
+    const current = resolveWorkflowCanvasSlot(currentDraft, projection, slot);
+    if (current === null) return false;
+    const result = applyWorkflowDefinitionEditsV1(currentDraft, [
+      { kind: 'move_block', blockId, slot: current },
+    ]);
+    if (!result.ok) return false;
+    props.onChange(result.draft, t('workflows.editor.history.moveStep'));
     props.onSelectBlock(blockId);
     props.onMoved();
     return true;
-  };
-  // A place that would leave the step where it is, or inside itself, takes nothing.
-  const content = carrying !== null ? (move(carrying) === null ? null : (
-    <WorkflowCanvasMoveHere testID={testID} onPress={() => apply(carrying)} />
-  )) : (
-    <WorkflowAddBlockMenu
-      variant="connection"
-      testID={testID}
-      scopeLabel={t('workflows.editor.addAccessibility')}
-      {...(props.composerScope === undefined
-        ? {}
-        : { composerScope: props.composerScope })}
-      {...(props.currentWorkflowRef === undefined
-        ? {}
-        : { currentWorkflowRef: props.currentWorkflowRef })}
-      onAdd={(request) =>
-        addWorkflowEditorBlock({
-          draft: draftStore.get(),
-          list: place.list,
-          index: place.index,
-          request,
-          onChange: props.onChange,
-          onSelect: props.onSelectBlock,
-          requestPromptFocus: props.requestPromptFocus,
-        })
-      }
-    />
+  });
+  const handleAdd = useEventCallback(
+    (request: Parameters<typeof addWorkflowEditorBlock>[0]['request']) => {
+      if (place === null) return;
+      addWorkflowEditorBlock({
+        draft: draftStore.get(),
+        list: place.list,
+        index: place.index,
+        request,
+        onChange: props.onChange,
+        onSelect: props.onSelectBlock,
+        requestPromptFocus: props.requestPromptFocus,
+      });
+    },
   );
+  const handlePressMoveHere = useEventCallback(() => {
+    if (carrying !== null) apply(carrying);
+  });
+  if (place === null) return null;
+  // A place that would leave the step where it is, or inside itself, takes nothing.
+  const content =
+    carrying !== null ? (
+      !canMoveWorkflowBlockToSlot(draft, carrying, place) ? null : (
+        <WorkflowCanvasMoveHere testID={testID} onPress={handlePressMoveHere} />
+      )
+    ) : (
+      <WorkflowAddBlockMenu
+        variant="connection"
+        testID={testID}
+        scopeLabel={t('workflows.editor.addAccessibility')}
+        {...(props.composerScope === undefined
+          ? {}
+          : { composerScope: props.composerScope })}
+        {...(props.currentWorkflowRef === undefined
+          ? {}
+          : { currentWorkflowRef: props.currentWorkflowRef })}
+        onAdd={handleAdd}
+      />
+    );
   if (content === null) return null;
-  return props.carry === null ? content : (
+  return props.carry === null ? (
+    content
+  ) : (
     <WorkflowCanvasDropTarget
       carry={props.carry}
       targetId={`${testID}:${props.carry.instance}`}
       draftStore={draftStore}
-      move={move}
+      canMove={canMove}
       apply={apply}
     >
       {content}
     </WorkflowCanvasDropTarget>
   );
-}
+});
 
-function WorkflowCanvasMoveHere(
+const WorkflowCanvasMoveHere = React.memo(function WorkflowCanvasMoveHere(
   props: Readonly<{ testID: string; onPress: () => void }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
@@ -573,18 +644,18 @@ function WorkflowCanvasMoveHere(
       onPress={props.onPress}
     />
   );
-}
+});
 
 /**
  * A connection as a place a held step can be dropped: only a step of this same draft, only where it
  * would move. The drop is the same one edit as Move here.
  */
-function WorkflowCanvasDropTarget(
+const WorkflowCanvasDropTarget = React.memo(function WorkflowCanvasDropTarget(
   props: Readonly<{
     carry: CanvasCarry;
     targetId: string;
     draftStore: WorkflowEditorDraftStore;
-    move: (blockId: string) => WorkflowEditorDraft | null;
+    canMove: (blockId: string) => boolean;
     apply: (blockId: string) => boolean;
     children: React.ReactNode;
   }>,
@@ -605,9 +676,11 @@ function WorkflowCanvasDropTarget(
       if (item.kind !== 'workflow-block' || item.draftId !== carry.draftId) {
         return refused('workflow_block_other_draft', t('entityDragDrop.reasons.generic'));
       }
-      const block = findWorkflowBlock(props.draftStore.get(), item.blockId);
-      if (block === null) return refused('workflow_block_gone', t('entityDragDrop.reasons.gone'));
-      if (props.move(item.blockId) === null) return refused('no-change', t('entityDragDrop.reasons.noChange'));
+      const block = getWorkflowCanvasDraftIndex(props.draftStore.get()).blocksById.get(
+        item.blockId,
+      );
+      if (block === undefined) return refused('workflow_block_gone', t('entityDragDrop.reasons.gone'));
+      if (!props.canMove(item.blockId)) return refused('no-change', t('entityDragDrop.reasons.noChange'));
       return {
         status: 'allowed',
         effect: {
@@ -632,10 +705,10 @@ function WorkflowCanvasDropTarget(
       {props.children}
     </View>
   );
-}
+});
 
 /** A step of this draft held by its mark: the carry names the step, the drop is the canvas's. */
-function WorkflowCanvasGrip(
+const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
   props: Readonly<{
     carry: CanvasCarry;
     block: WorkflowBlock;
@@ -683,7 +756,7 @@ function WorkflowCanvasGrip(
       {props.children}
     </View>
   );
-}
+});
 
 /** The step's name in place of its title, through the same rename as the List; Enter or leaving keeps it, Esc puts it back. */
 function WorkflowCanvasRename(

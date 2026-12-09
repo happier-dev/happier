@@ -724,15 +724,28 @@ export function compareWorkflowOccurrences(
     left: readonly WorkflowOccurrenceCoordinate[],
     right: readonly WorkflowOccurrenceCoordinate[],
 ): number {
-    const indexes = (occurrence: readonly WorkflowOccurrenceCoordinate[]) => occurrence
-        .flatMap((coordinate) => coordinate.kind === 'item' || coordinate.kind === 'iteration' ? [coordinate.index] : []);
-    const a = indexes(left);
-    const b = indexes(right);
-    for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
-        const difference = (a[i] ?? 0) - (b[i] ?? 0);
+    if (left.length === 0 && right.length === 0) return 0;
+    let leftIndex = 0;
+    let rightIndex = 0;
+    for (;;) {
+        while (leftIndex < left.length && left[leftIndex]!.kind !== 'item' && left[leftIndex]!.kind !== 'iteration') {
+            leftIndex += 1;
+        }
+        while (rightIndex < right.length && right[rightIndex]!.kind !== 'item' && right[rightIndex]!.kind !== 'iteration') {
+            rightIndex += 1;
+        }
+        const leftHas = leftIndex < left.length;
+        const rightHas = rightIndex < right.length;
+        if (!leftHas && !rightHas) return 0;
+        if (!leftHas) return -1;
+        if (!rightHas) return 1;
+        const leftCoord = left[leftIndex] as Extract<WorkflowOccurrenceCoordinate, { kind: 'item' | 'iteration' }>;
+        const rightCoord = right[rightIndex] as Extract<WorkflowOccurrenceCoordinate, { kind: 'item' | 'iteration' }>;
+        const difference = leftCoord.index - rightCoord.index;
         if (difference !== 0) return difference;
+        leftIndex += 1;
+        rightIndex += 1;
     }
-    return a.length - b.length;
 }
 
 /** Which loop items an occurrence sits in, outermost first; loops are keyed by their Flow node. */

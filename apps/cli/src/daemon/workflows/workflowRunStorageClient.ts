@@ -3,7 +3,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { WorkflowRunCustodyStateV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -59,6 +59,32 @@ type SharedProgressObserverEntry = {
   watchersByEntityId: Map<string, Set<SharedProgressWatcher>>;
   disposeUpstream: () => Promise<void> | void;
 };
+
+const REJOINABLE_STORAGE_OPERATIONS: ReadonlySet<string> = new Set([
+  'admit',
+  'accepted-snapshot.resolve',
+  'initialize',
+  'invocations.admit',
+  'invocations.recover',
+]);
+
+const VALID_WORKFLOW_RUN_CUSTODY_STATES: ReadonlySet<unknown> = new Set(['pending', 'settled']);
+
+let followNotifierPromise: Promise<Readonly<{
+  notifyDaemonSessionActivityChanged: typeof notifyDaemonSessionActivityChanged;
+  logger: typeof logger;
+}>> | null = null;
+
+function loadFollowNotifier() {
+  followNotifierPromise ??= Promise.all([
+    import('@/daemon/controlClient'),
+    import('@/ui/logger'),
+  ]).then(([controlClient, loggerModule]) => ({
+    notifyDaemonSessionActivityChanged: controlClient.notifyDaemonSessionActivityChanged,
+    logger: loggerModule.logger,
+  }));
+  return followNotifierPromise;
+}
 
 const sharedProgressObservers = new Map<string, SharedProgressObserverEntry>();
 
@@ -242,10 +268,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
           return await request().catch(async (error: unknown) => {
             const ambiguous = typeof error !== 'object' || error === null
               || (!(error as { response?: unknown }).response && (error as { code?: unknown }).code !== 'ERR_CANCELED');
-            if (![
-              'admit', 'accepted-snapshot.resolve', 'initialize', 'invocations.admit',
-              'invocations.recover',
-            ].includes(currentOperation.operation) || !ambiguous) throw error;
+            if (!REJOINABLE_STORAGE_OPERATIONS.has(currentOperation.operation) || !ambiguous) throw error;
             // Direct Run admission, Automation accepted-snapshot attachment,
             // initialization, and caller-bound row admission/recovery all have an exact
             // lost-response rejoin contract. Reuse caller ids and sealed bytes
@@ -273,7 +296,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
               ? data.origin as Record<string, unknown> : null;
             const originSessionId = origin && (typeof origin.originSessionId === 'string' || origin.originSessionId === null)
               ? origin.originSessionId : null;
-            if (id && revision > 0 && WorkflowRunCustodyStateV1Schema.safeParse(custody).success
+            if (id && revision > 0 && VALID_WORKFLOW_RUN_CUSTODY_STATES.has(custody)
               && state !== null && attentionRequired !== null && origin !== null) {
               return { runId: id, revision, originSessionId, event: resolveWorkflowRunFollowEventV1({ state, attentionRequired }) };
             }
@@ -295,11 +318,11 @@ export function createWorkflowRunStorageClient(params: Readonly<{
           }
         })();
         if (follow?.event) {
-          const [{ notifyDaemonSessionActivityChanged }, { logger }] = await Promise.all([import("@/daemon/controlClient"), import("@/ui/logger")]);
-          void notifyDaemonSessionActivityChanged(follow.originSessionId, {
+          const { notifyDaemonSessionActivityChanged: notifyActivity, logger: daemonLogger } = await loadFollowNotifier();
+          void notifyActivity(follow.originSessionId, {
             original: { source: { kind: 'workflow_run', runId: follow.runId }, revision: follow.revision },
             event: follow.event,
-          }).catch(error => logger.debug('[workflowRunStorage] Follow occurrence remains in Run custody', error));
+          }).catch(error => daemonLogger.debug('[workflowRunStorage] Follow occurrence remains in Run custody', error));
         }
         return response.data;
       } catch (error) {
