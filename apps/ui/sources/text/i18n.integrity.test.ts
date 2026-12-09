@@ -2275,9 +2275,12 @@ import ts from 'typescript';
 it('resolves literal translation call-site keys to English leaves', () => {
     const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
     const files: string[] = [];
+    // Minified output of generateBundledPluginUiArtifacts.mjs (gitignored), not authored source.
+    const generatedPluginUiArtifacts = join(repo, 'apps/ui/sources/sync/domains/plugins/availability/artifacts');
     function collect(dir: string): void {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
             const file = join(dir, entry.name);
+            if (file === generatedPluginUiArtifacts) continue;
             if (entry.isDirectory()) collect(file);
             else if (/\.[cm]?[jt]sx?$/.test(file)) files.push(file);
         }
