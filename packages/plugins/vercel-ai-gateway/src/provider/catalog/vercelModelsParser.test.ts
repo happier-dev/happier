@@ -17,6 +17,7 @@ describe('Vercel AI Gateway catalog', () => {
     });
     // A budget/toggle is not an effort level, and a reasoning tag alone must not invent controls.
     expect(models[1]?.modelOptions).toBeUndefined();
+    expect(models[2]?.name).toBe('Team model');
     expect(models[2]?.modelOptions).toBeUndefined();
     expect(models[2]?.upstreamRef).toBeUndefined();
     expect(models[2]?.capabilities?.reasoningControls).toBe('unknown');

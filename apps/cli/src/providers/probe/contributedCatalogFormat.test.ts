@@ -244,17 +244,23 @@ describe('externally contributed Provider catalog format', () => {
       const probe = provider.catalog.probes[0]!;
       const endpoint = provider.endpointTemplates.find(candidate => candidate.id === probe.endpointTemplateId)!;
       if (!endpoint.baseUrl) throw new Error('Gateway must declare a catalog endpoint URL');
-      const requests: string[] = [];
+      const token = 'synthetic-vercel-key';
+      const requests: Array<{ url: string; authorization: string | undefined }> = [];
       const client = createProviderProbeHttpClient({
         resolveAddresses: async () => ['93.184.216.34'],
         transport: async request => {
-          requests.push(request.url);
+          requests.push({ url: request.url, authorization: request.headers.authorization });
           return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(vercelCatalog)) };
         },
       });
       const result = await client.getCatalog({ endpointUrl: endpoint.baseUrl, path: probe.path, parser: probe.parser,
-        publicHeaders: endpoint.publicHeaders ?? {}, contributedCatalogParsers: parsers, authorizeDestination: async () => {} });
-      expect(requests).toEqual(['https://ai-gateway.vercel.sh/v1/models']);
+        publicHeaders: endpoint.publicHeaders ?? {}, credentialPolicy: 'required',
+        resolveCredential: async () => ({
+          credential: { kind: 'httpHeader', name: 'authorization', value: `Bearer ${token}` },
+          containsSensitiveValue: value => value.includes(token), close: () => {},
+        }), contributedCatalogParsers: parsers,
+        authorizeDestination: async () => {} });
+      expect(requests).toEqual([{ url: 'https://ai-gateway.vercel.sh/v1/models', authorization: `Bearer ${token}` }]);
       expect(result.catalog.models.map(model => model.id)).toEqual(['openai/gpt-5', 'anthropic/claude-sonnet-4', 'vmc/team-model']);
       expect(result.catalog.models[0]).toMatchObject({ contextWindowTokens: 400000,
         capabilities: { reasoningControls: 'supported', toolRoundTrips: 'supported' },
