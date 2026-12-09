@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import type {
   AgentExecutionRunRuntimeContextV1,
@@ -149,6 +150,46 @@ describe('Pi Agent runtime', () => {
       images: [{ type: 'image', data: 'cGl4ZWxz', mimeType: 'image/png' }],
     }));
   });
+
+  it.each(['supported', 'unsupported', undefined] as const)(
+    'honors a bound model with %s image input before claiming prompt custody', async (imageInput) => {
+      const boundary = hostBoundaries();
+      const inputFiles = { readVerifiedImage: async () => ({ url: 'data:image/png;base64,cGl4ZWxz', mimeType: 'image/png' }) };
+      const session = await createPiAgentRuntime().sessions.open({
+        kind: 'create', sessionId: 'bound-pi-image', cwd: '/workspace',
+        providerBinding: {
+          connectionId: ProviderConnectionIdSchema.parse('pc_pi_image'),
+          model: { id: 'vendor/selected', name: 'Selected', ...(imageInput === undefined ? {} : { capabilities: { imageInput } }) },
+          upstream: { protocol: 'openai-responses', normalizedUrl: 'https://fixture.invalid/v1', credential: 'apiKey' },
+          materialization: { v: 1, kind: 'configFile', rootPath: '/fixture', relativePaths: ['models.json'] },
+        },
+      }, {
+        ...boundary.context,
+        session: { ...boundary.context.session, services: { ...boundary.context.session.services, inputFiles } },
+      });
+      openedSessions.push(session);
+      const result = await session.send({
+        inputIds: ['image'], delivery: { kind: 'newTurn', turnId: 'image-turn' },
+        input: { text: 'Describe the picture.', structuredInput: { v: 1, imageInputs: [{
+          id: 'image', kind: 'localImage', path: '.happier/uploads/picture.png', mimeType: 'image/png',
+          sha256: 'a'.repeat(64), sizeBytes: 6, provenance: { kind: 'sessionAttachmentUpload' },
+        }] } },
+      });
+      if (imageInput === 'supported') {
+        expect(result).toMatchObject({ status: 'admitted' });
+        expect(boundary.write.mock.calls.flat()).toContainEqual(expect.objectContaining({
+          type: 'prompt', images: [{ type: 'image', data: 'cGl4ZWxz', mimeType: 'image/png' }],
+        }));
+      } else {
+        expect(result).toMatchObject({ status: 'rejected', retryable: false, diagnostic: { code: 'browser_media_unavailable' } });
+        expect(boundary.write.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
+        await expect(session.send({
+          inputIds: ['text'], delivery: { kind: 'newTurn', turnId: 'text-turn' }, input: { text: 'Reply with a word.' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+      }
+      expect(session.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput).toEqual({ supported: imageInput === 'supported' });
+    },
+  );
 
   it.skipIf(process.platform !== 'linux').each(['oversized', 'configured', 'ordinary'] as const)(
     'opens a persistent Session with %s Pi storage',

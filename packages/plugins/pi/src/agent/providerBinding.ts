@@ -1,4 +1,5 @@
 import type { AgentProviderBindingAdapter } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentModelDescriptor } from '@happier-dev/plugin-sdk/agents';
 import { PI_CONNECTED_ACCOUNT_MODEL_ENV, PI_DIRECT_AUTH_ENV_KEYS, PI_PROVIDER_SECRET_ENV_KEY } from './launchEnvironment.js';
 import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV, PI_REQUEST_AUTH_PRODUCER_VERSION_ENV } from './auth/services/requestAuth/env.js';
 
@@ -14,6 +15,11 @@ export const PI_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
 function nativeLiteral(value: string): string {
   const escaped = value.replaceAll('$', () => '$$');
   return escaped.startsWith('!') ? `$${escaped}` : escaped;
+}
+
+export function readPiProviderModelImageSupport(model?: AgentModelDescriptor): boolean | undefined {
+  // Pi defaults a custom models.json entry to text when input is omitted.
+  return model === undefined ? undefined : model.capabilities?.imageInput === 'supported';
 }
 
 export const PI_PROVIDER_BINDING_ADAPTER = {
@@ -33,7 +39,7 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
         models: [{
           id: model.id,
           name: model.name,
-          ...(model.capabilities?.imageInput === 'supported' ? { input: ['text', 'image'] } : {}),
+          ...(readPiProviderModelImageSupport(model) ? { input: ['text', 'image'] } : {}),
           ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true }
             : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}),
           ...(model.contextWindowTokens === undefined ? {} : { contextWindow: model.contextWindowTokens }),

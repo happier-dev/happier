@@ -28,6 +28,7 @@ import {
 import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readPiNativeTurnFork } from './rpc/turnFork.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
+import { readPiProviderModelImageSupport } from '../providerBinding.js';
 
 export {
   piExternalSessionsContribution,
@@ -150,6 +151,7 @@ async function openPiSession(
           cwd: request.cwd,
           env: prepared.launchEnvironment.values,
           providerModelId: request.providerBinding?.model.id,
+          providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
           unsetEnvKeys: prepared.launchEnvironment.unset,
           permissionMode,
           resumeSessionSelector: resolvePiResumeSessionSelector(request),
@@ -294,6 +296,7 @@ async function openPiExecutionRun(
             cwd: request.cwd,
             env: prepared.launchEnvironment.values,
             providerModelId: request.providerBinding?.model.id,
+            providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
             unsetEnvKeys: prepared.launchEnvironment.unset,
             permissionMode,
             resumeSessionSelector: request.kind === 'resume' ? request.checkpointId : null,

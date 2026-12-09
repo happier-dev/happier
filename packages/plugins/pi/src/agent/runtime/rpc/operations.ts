@@ -206,6 +206,7 @@ type PiRuntimeOperationsParams = Readonly<{
   cwd: string;
   env: Readonly<Record<string, string>>;
   providerModelId?: string;
+  providerModelAcceptsImageInput?: boolean;
   unsetEnvKeys?: readonly string[];
   permissionMode?: PiPermissionMode;
   initialSessionId?: string | null;
@@ -1358,6 +1359,7 @@ export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent
 function createPiConversationRuntime(params: Readonly<{
   operations: PiRuntimeTurnOperations;
   inputFiles?: AgentSessionInputFilesService;
+  providerModelAcceptsImageInput?: boolean;
   permissionMode?: PiPermissionMode;
   logger: PluginLoggerService;
   resumeSessionSelector: string | null;
@@ -1408,7 +1410,10 @@ function createPiConversationRuntime(params: Readonly<{
       }
       let accepted = false;
       try {
-        const verified = await resolveVerifiedAgentInputImages(references, params.inputFiles, options);
+        const verified = await resolveVerifiedAgentInputImages(references, params.inputFiles, {
+          signal: options?.signal,
+          acceptsImageInput: params.providerModelAcceptsImageInput,
+        });
         options?.signal?.throwIfAborted();
         const images = verified.map((image): PiRpcImage => ({ type: 'image', data: image.base64, mimeType: image.mimeType }));
         await params.operations.openSession(
@@ -2020,6 +2025,7 @@ async function createPiConversationRuntimeOperations(
   const runtime = createPiConversationRuntime({
     operations,
     inputFiles: params.inputFiles,
+    providerModelAcceptsImageInput: params.providerModelAcceptsImageInput,
     permissionMode: params.permissionMode,
     logger: params.logger,
     reportStartupExit,
@@ -2088,7 +2094,9 @@ export async function createPiRuntimeOperations(params: PiRuntimeOperationsParam
     ...conversation,
     runtimeCapabilities: {
       sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
-      backend: { session: { media: { acceptsImageInput: { supported: params.inputFiles !== undefined } } } },
+      backend: { session: { media: { acceptsImageInput: {
+        supported: params.inputFiles !== undefined && params.providerModelAcceptsImageInput !== false,
+      } } } },
     },
     dispose: async () => await conversation.dispose(),
   };

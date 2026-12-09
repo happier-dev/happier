@@ -7,8 +7,10 @@ export class AgentInputImageUnavailableError extends Error {
   readonly code: 'browser_media_unavailable' = 'browser_media_unavailable';
   readonly retryable: false = false;
 
-  constructor() {
-    super('The Session image attachment could not be verified.');
+  constructor(cause: 'attachment' | 'model' = 'attachment') {
+    super(cause === 'model'
+      ? 'The selected model does not accept image attachments.'
+      : 'The Session image attachment could not be verified.');
     this.name = 'AgentInputImageUnavailableError';
   }
 }
@@ -24,9 +26,12 @@ export function readAgentInputImageReferences(value: unknown): readonly Structur
 export async function resolveVerifiedAgentInputImages(
   images: readonly StructuredImageInputV1[] | null | undefined,
   inputFiles: AgentSessionInputFilesService | undefined,
-  options?: Readonly<{ signal?: AbortSignal }>,
+  options?: Readonly<{ signal?: AbortSignal; acceptsImageInput?: boolean }>,
 ): Promise<readonly VerifiedAgentImage[]> {
   if (images === null) throw new AgentInputImageUnavailableError();
+  if (images?.length && options?.acceptsImageInput === false) {
+    throw new AgentInputImageUnavailableError('model');
+  }
   const resolved: VerifiedAgentImage[] = [];
   for (const image of images ?? []) {
     const verified = await inputFiles?.readVerifiedImage(image, options);
