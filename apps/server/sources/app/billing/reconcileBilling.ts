@@ -9,6 +9,7 @@ import {
 } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
+import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
 import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
@@ -18,6 +19,7 @@ import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, markBacku
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
+import { finishAddOnChangesSeenInBillingSnapshotInTx, type ObservedAlwaysOnAddOnChanges } from "./polarAddOnSnapshot";
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { isMonthlySubscription, isPossibleActiveBackupVaultSubscription, productKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
@@ -71,25 +73,22 @@ async function writeReconcileEpochInTx(tx: Tx, ref: string, issued: number, appl
 }
 
 /** Apply a provider-confirmed decrease and supersede any older provider snapshot. */
-export async function applyConfirmedPolarAddOnDecrease(input: Readonly<{
+export async function applyConfirmedPolarAddOnDecreaseInTx(tx: Tx, input: Readonly<{
     accountId: string;
     addOns: NonNullable<PlansConfigV1["alwaysOn"]>;
     addOn: AlwaysOnAddOnV1;
     units: number;
 }>): Promise<void> {
     const { accountId, addOns, addOn, units } = input;
-    await inTx(async tx => {
-        await lockAlwaysOnCapacityInTx(tx, [accountId]);
-        const state = await readReconcileEpochInTx(tx, accountId);
-        const epoch = state.issued + 1;
-        await writeReconcileEpochInTx(tx, accountId, epoch, epoch);
-        const readback = await readAccountPlanAddOnsInTx(tx, accountId, addOns);
-        if (units >= (readback[addOn]?.units ?? 0)) return;
-        const changed = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
-            ...readback, [addOn]: units === 0 ? null : { productId: addOns[addOn].polarProductId, units },
-        });
-        if (changed) await markAccountChangedForPlanInTx(tx, accountId);
-    }, { isolationLevel: "Serializable" });
+    const state = await readReconcileEpochInTx(tx, accountId);
+    const epoch = state.issued + 1;
+    await writeReconcileEpochInTx(tx, accountId, epoch, epoch);
+    const readback = await readAccountPlanAddOnsInTx(tx, accountId, addOns);
+    if (units >= (readback[addOn]?.units ?? 0)) return;
+    const changed = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
+        ...readback, [addOn]: units === 0 ? null : { productId: addOns[addOn].polarProductId, units },
+    });
+    if (changed) await markAccountChangedForPlanInTx(tx, accountId);
 }
 
 type ReconcileBillingDeps = Readonly<{
@@ -99,6 +98,7 @@ type ReconcileBillingDeps = Readonly<{
     now?: () => Date;
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
+    recoverAlwaysOnAddOns?: (snapshot: ObservedAlwaysOnAddOnChanges) => Promise<void>;
 }>;
 
 /** `ref` is what a purchase carries: an Account id on Cloud, a supporter code otherwise. */
@@ -370,7 +370,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const [first, ...rest] = refs;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
     // Allocate a DB-monotonic integer epoch per ref BEFORE calling Polar (immune to same-ms reads & replica clock skew).
-    const issuedEpochByRef = await inTx(async (tx) => {
+    const { issuedEpochByRef, observedChanges } = await inTx(async (tx) => {
         const epochs = new Map<string, number>();
         for (const id of [...refs].sort()) {
             const state = await readReconcileEpochInTx(tx, id);
@@ -378,7 +378,19 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             await writeReconcileEpochInTx(tx, id, nextEpoch, state.applied);
             epochs.set(id, nextEpoch);
         }
-        return epochs;
+        const observedChanges = new Map<string, string[]>();
+        if (capacityOwners.length > 0) {
+            const pending = await tx.alwaysOnAddOnChange.findMany({
+                where: { accountId: { in: capacityOwners }, phase: { in: admittedAlwaysOnChangePhases } },
+                select: { id: true, accountId: true },
+            });
+            for (const { id, accountId } of pending) {
+                const changes = observedChanges.get(accountId) ?? [];
+                changes.push(id);
+                observedChanges.set(accountId, changes);
+            }
+        }
+        return { issuedEpochByRef: epochs, observedChanges };
     }, { isolationLevel: "Serializable" });
     // Never call Polar while holding the Always-On capacity DB lock.
     const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
@@ -402,7 +414,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 freshEntries.push(entry);
                 freshIds.add(entry.id);
             }
-            if (freshEntries.length === 0) return { changed: false };
+            const recovery: ObservedAlwaysOnAddOnChanges[] = [];
+            if (freshEntries.length === 0) return { changed: false, recovery };
 
             let movedFrom: string | null = null;
             if (freshIds.has(destination.id) && destination.revenueCat.supporter.earned) {
@@ -465,6 +478,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     effectiveAddOns = { managedServers: null, serverMonitors: null };
                 }
                 const addOnsChanged = !!effectiveAddOns && await writeVerifiedAccountPlanAddOnsInTx(tx, account.id, effectiveAddOns);
+                const observedChangeIds = observedChanges.get(account.id);
+                if (effectiveAddOns && observedChangeIds) {
+                    const snapshot = { accountId: account.id, subscriptions, observedChangeIds };
+                    await finishAddOnChangesSeenInBillingSnapshotInTx(tx, snapshot);
+                    if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
+                }
                 const planColumns = nextPlanColumns(account, selectedPlan, now);
                 const clearRing = supporter.revokedNow || id === movedFrom;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
@@ -475,7 +494,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 }
                 changed ||= plan.changed || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
-            return { changed };
+            return { changed, recovery };
         }, { isolationLevel: "Serializable" });
         if (deps.polar?.revokeSubscription) {
             for (const subscriptionId of new Set(lapsedAddOnSubscriptionIds)) {
@@ -498,11 +517,16 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         return result;
     };
 
+    let result: Awaited<ReturnType<typeof apply>>;
     try {
-        return await apply();
+        result = await apply();
     } catch (error) {
         // Two first payments racing for the next supporter number: the loser re-reads once.
-        if (isPrismaErrorCode(error, "P2002")) return await apply();
-        throw error;
+        if (!isPrismaErrorCode(error, "P2002")) throw error;
+        result = await apply();
     }
+    if (deps.recoverAlwaysOnAddOns) {
+        for (const snapshot of result.recovery) await deps.recoverAlwaysOnAddOns(snapshot);
+    }
+    return { changed: result.changed };
 }

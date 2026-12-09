@@ -29,6 +29,7 @@ model Account {
     signIns AccountSignIn[]
     referralAttribution AccountReferralAttribution?
     billingRevenueEntries BillingRevenueEntry[]
+    alwaysOnAddOnChanges AlwaysOnAddOnChange[]
     planGrants PlanGrant[]
     usageGrants UsageGrant[]
     hostedUsageAttributions HostedUsageAttribution[]
@@ -1535,6 +1536,20 @@ model HostedUsageBucket {
 
 
 /// Time-bounded Home plan award, selected beside verified provider candidates.
+model AlwaysOnAddOnChange {
+    id              String   @id
+    accountId       String
+    account         Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    addOn           String
+    productId       String
+    units           BigInt
+    phase           String
+    effect          Json?
+
+    @@unique([accountId, productId])
+    @@index([phase, accountId])
+}
+
 model PlanGrant {
     id        String   @id @default(cuid())
     accountId String

@@ -456,6 +456,15 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     ]);
   });
 
+  it('shows pending capacity while the Home awaits a previous add-on change', async () => {
+    const view = await mount('proAtLimit');
+    homes.answer(view.serverId, ADD_ON_PATH, { status: 409, body: { ok: false, error: 'add_on_change_pending' } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.notice()).toBe(t('alwaysOnLookAfter.addOnChangePending')));
+    expect(view.actionRequests()).toEqual([{ path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } }]);
+  });
+
   it('a Machine the Home already looks after opens on the Home, is not counted twice, and can go back to itself', async () => {
     const view = await mount('proEnrolled');
     homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: false, canControlPower: false } });

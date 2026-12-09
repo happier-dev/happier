@@ -33,9 +33,12 @@ vi.mock("@/app/events/eventRouter", async (importOriginal) => {
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { setSessionPin } from "@/app/session/organization/organizationMutations";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
+import { clearProviderPlanCandidatesInTx, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { billingRoutes } from "./registerBillingRoutes";
 import { reconcileBillingForRef } from "./reconcileBilling";
-import { createPolarClient, type PolarClient } from "./polarClient";
+import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
+import { createPolarClient, type PolarClient, readPolarConfig } from "./polarClient";
 
 const DAY_MS = 86_400_000;
 const WEBHOOK_KEY = Buffer.from("polar-webhook-test-key-0123456789");
@@ -200,17 +203,45 @@ describe("Polar billing end to end on a real database", () => {
         const monitorSku = randomUUID();
         const serverId = `srv_${"c".repeat(32)}`;
         const polar = createFakePolar();
-        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_PLANS__CONFIG: JSON.stringify({
+        let holdRevocation: (() => Promise<void>) | undefined;
+        let loseNextPatch = false;
+        let loseNextRevoke = false;
+        let refuseNextPatch = false;
+        let finishLostPatch: (() => Promise<Response>) | undefined;
+        const env = { ...CLOUD_ENV, HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_PLANS__CONFIG: JSON.stringify({
             v: 1, graceDays: 0, supporter: null, teams: null,
             plans: [{ ...PLUS, name: 'Pro · Always-On', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
                 limits: { ...PLUS.limits, includedManagedServers: 3, includedServerMonitors: 1 } }],
             alwaysOn: { planId: PLUS.id, managedServers: { polarProductId: managedSku, amountMinor: 400 },
                 serverMonitors: { polarProductId: monitorSku, amountMinor: 900 } },
-        }) }, polar.fetchImpl, app => {
+        }) };
+        let providerReads = 0;
+        const fetchImpl: typeof fetch = async (input, init) => {
+            if (new URL(String(input)).pathname === '/v1/subscriptions/') providerReads++;
+            if (init?.method === "DELETE") {
+                await holdRevocation?.();
+                if (loseNextRevoke) {
+                    loseNextRevoke = false;
+                    throw new Error("Polar connection closed before deletion");
+                }
+            }
+            if (init?.method === "PATCH" && loseNextPatch) {
+                loseNextPatch = false;
+                finishLostPatch = () => polar.fetchImpl(input, init);
+                throw new Error("Polar connection closed before the response reached the Home");
+            }
+            if (init?.method === "PATCH" && refuseNextPatch) {
+                refuseNextPatch = false;
+                return Response.json({ detail: "invalid request" }, { status: 422 });
+            }
+            return await polar.fetchImpl(input, init);
+        };
+        const registerRoutes: typeof registerDeploymentRoutes = app => {
             registerDeploymentRoutes(app);
             registerHomeMonitorRoutes(app);
             registerAlwaysOnServerEnrollmentRoutes(app);
-        });
+        };
+        let app = await buildApp(env, fetchImpl, registerRoutes);
         try {
             const { accountId } = await createAccountWithSessions(0);
             await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
@@ -279,6 +310,16 @@ describe("Polar billing end to end on a real database", () => {
                     headers: signed ? signedWebhookHeaders(payload) : { "content-type": "application/json" },
                 });
             };
+            const resize = (addOn: "managedServers" | "serverMonitors", units: number) => app.inject({
+                method: "POST", url: "/v1/billing/always-on/add-ons/set", headers: { "x-test-user-id": accountId },
+                payload: { addOn, units },
+            });
+            const readsBeforeFreeResize = providerReads;
+            const freeResize = await resize("managedServers", 1);
+            expect(freeResize.statusCode, freeResize.body).toBe(409);
+            expect(freeResize.json()).toEqual({ ok: false, error: 'always_on_unavailable' });
+            expect(providerReads).toBe(readsBeforeFreeResize);
+            expect((await resize("managedServers", 0)).json()).toEqual({ ok: true, kind: 'updated', units: 0 });
             const manual = await place(4);
             expect(manual.statusCode, manual.body).toBe(200);
             expect((await readPlan()).usage.managedServers).toBe(0);
@@ -306,10 +347,33 @@ describe("Polar billing end to end on a real database", () => {
             expect(fourth.statusCode, fourth.body).toBe(409);
             expect(fourth.json()).toMatchObject({ error: "managed_server_limit", included: 3, current: 3 });
             polar.state.subscriptions.push(managed);
-            const resize = (addOn: "managedServers" | "serverMonitors", units: number) => app.inject({
-                method: "POST", url: "/v1/billing/always-on/add-ons/set", headers: { "x-test-user-id": accountId },
-                payload: { addOn, units },
-            });
+            async function reduceDuringAdmission(addOn: Parameters<typeof resize>[0], admit: () => ReturnType<typeof resize>) {
+                let reachedProvider!: () => void;
+                const atProvider = new Promise<void>(resolve => { reachedProvider = resolve; });
+                let releaseProvider!: () => void;
+                const providerReleased = new Promise<void>(resolve => { releaseProvider = resolve; });
+                holdRevocation = async () => {
+                    reachedProvider();
+                    await providerReleased;
+                };
+                const reduction = resize(addOn, 0);
+                try {
+                    await Promise.race([atProvider, reduction.then(response => {
+                        throw new Error(`Reduction settled before Polar revoke: ${response.statusCode} ${response.body}`);
+                    })]);
+                    // A webhook may read the former quantity while the admitted change is in flight.
+                    expect((await update(true)).statusCode).toBe(200);
+                    const competingResize = await resize(addOn, 1);
+                    expect(competingResize.statusCode, competingResize.body).toBe(409);
+                    expect(competingResize.json()).toEqual({ ok: false, error: 'add_on_change_pending' });
+                    return await admit();
+                } finally {
+                    releaseProvider();
+                    holdRevocation = undefined;
+                    const response = await reduction;
+                    expect(response.statusCode, response.body).toBe(200);
+                }
+            }
             const changed = await resize("managedServers", 1);
             expect(changed.statusCode, changed.body).toBe(200);
             expect(changed.json()).toEqual({ ok: true, kind: "updated", units: 1 });
@@ -344,7 +408,10 @@ describe("Polar billing end to end on a real database", () => {
             expect(monitorReduction.statusCode, monitorReduction.body).toBe(409);
             expect(monitorReduction.json()).toMatchObject({ error: 'server_monitor_limit', included: 1, current: 2 });
             expect((await monitor(secondMonitorId, 'disabled')).statusCode).toBe(200);
-            expect((await resize("serverMonitors", 0)).statusCode).toBe(200);
+            const racingMonitorId = randomUUID();
+            const racingMonitor = await reduceDuringAdmission("serverMonitors", () => monitor(racingMonitorId));
+            expect.soft(racingMonitor.json()).toMatchObject({ error: "server_monitor_limit", included: 1, current: 1 });
+            if (racingMonitor.statusCode === 200) await monitor(racingMonitorId, "disabled");
             expect(polar.state.unitMutations.slice(1)).toEqual([
                 { method: "PATCH", id: monitorPack.id, body: { units: 1 } },
                 { method: "DELETE", id: monitorPack.id, body: null },
@@ -359,10 +426,117 @@ describe("Polar billing end to end on a real database", () => {
             expect((await readPlan()).limits).toMatchObject({ managedServers: 4, serverMonitors: 1 });
             const disabled = await enroll(3, false);
             expect(disabled.statusCode, disabled.body).toBe(200);
-            expect((await resize("managedServers", 0)).statusCode).toBe(200);
+            const racingEnrollment = await reduceDuringAdmission("managedServers", () => enroll(3));
+            expect.soft(racingEnrollment.json()).toMatchObject({ error: "managed_server_limit", included: 3, current: 3 });
             expect(polar.state.unitMutations.at(-1)).toEqual({ method: "DELETE", id: managed.id, body: null });
             expect((await update(true)).statusCode).toBe(200);
             expect((await readPlan()).limits).toMatchObject({ managedServers: 3, serverMonitors: 1 });
+
+            const replacement = subscription(accountId, "managed-servers", { product_id: managedSku, units: 2 });
+            polar.state.subscriptions.push(replacement);
+            expect((await update(true)).statusCode).toBe(200);
+            loseNextPatch = true;
+            expect((await resize("managedServers", 1)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect(finishLostPatch).toBeDefined();
+
+            // Recreate the service and its routes against the same database while Polar still reports 2.
+            await app.close();
+            app = await buildApp(env, fetchImpl, registerRoutes);
+            expect((await update(true)).statusCode).toBe(200);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(2);
+            expect((await enroll(3)).statusCode).toBe(200);
+            expect((await enroll(4)).json()).toMatchObject({ error: "managed_server_limit", current: 4 });
+            const writesBeforeReadback = polar.state.unitMutations.length;
+            expect((await resize("managedServers", 2)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect((await resize("managedServers", 1)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect(polar.state.unitMutations).toHaveLength(writesBeforeReadback);
+            await finishLostPatch?.();
+            expect((await update(true)).statusCode).toBe(200);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(1);
+
+            expect((await resize("managedServers", 2)).statusCode).toBe(200);
+            expect((await update(true)).statusCode).toBe(200);
+            refuseNextPatch = true;
+            expect((await resize("managedServers", 1)).json()).toEqual({ ok: false, error: "provider_unavailable" });
+            expect((await enroll(4)).statusCode).toBe(200);
+
+            const polarConfig = readPolarConfig(env);
+            if (!polarConfig) throw new Error("Expected test Polar configuration");
+            let subscriptionLists = 0;
+            const recoveryPolar = createPolarClient(polarConfig, async (input, init) => {
+                if (new URL(String(input)).pathname === '/v1/subscriptions/') subscriptionLists++;
+                return await fetchImpl(input, init);
+            });
+            async function sweepAddOnRecovery() {
+                const before = subscriptionLists;
+                await reconcileBillingForRef(accountId, {
+                    polar: recoveryPolar, env,
+                    recoverAlwaysOnAddOns: snapshot => recoverPendingPolarAddOnChanges(snapshot, { polar: recoveryPolar, env }),
+                });
+                expect(subscriptionLists - before).toBe(1);
+            }
+            // Discard the outbound write entirely, as if the service died after committing its dispatch claim.
+            expect((await enroll(4, false)).statusCode).toBe(200);
+            expect((await enroll(3, false)).statusCode).toBe(200);
+            loseNextPatch = true;
+            expect((await resize("managedServers", 1)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            finishLostPatch = undefined;
+            await app.close();
+            app = await buildApp(env, fetchImpl, registerRoutes);
+            const writesBeforeSweep = polar.state.unitMutations.length;
+            await sweepAddOnRecovery();
+            expect(polar.state.unitMutations).toHaveLength(writesBeforeSweep);
+            expect((await enroll(3)).statusCode).toBe(200);
+            expect((await enroll(4)).json()).toMatchObject({ error: "managed_server_limit", current: 4 });
+            expect((await enroll(3, false)).statusCode).toBe(200);
+            replacement.status = 'canceled';
+            expect((await update(true)).statusCode).toBe(200);
+            expect((await resize("managedServers", 0)).json()).toEqual({ ok: true, kind: "updated", units: 0 });
+
+            const originalMonitorPack = subscription(accountId, "server-monitors", { product_id: monitorSku, units: 1 });
+            polar.state.subscriptions.push(originalMonitorPack);
+            expect((await update(true)).statusCode).toBe(200);
+            loseNextRevoke = true;
+            expect((await resize("serverMonitors", 0)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect((await monitor(randomUUID())).json()).toMatchObject({ error: "server_monitor_limit", current: 1 });
+
+            // Recovery may replay exact cancellation IDs, even if a separate checkout created a new subscription.
+            const replacementMonitorPack = subscription(accountId, "server-monitors", { product_id: monitorSku, units: 1 });
+            polar.state.subscriptions.push(replacementMonitorPack);
+            // The dispatched change survives loss of its local provider projection.
+            // No base-plan or Vault candidate will select this Account.
+            await inTx(async tx => {
+                await tx.account.update({ where: { id: accountId }, data: {
+                    plan: null, planSource: null, planEndsAt: null, planRenews: false,
+                } });
+                await clearProviderPlanCandidatesInTx(tx, accountId);
+                expect(await tx.planGrant.count({ where: { accountId } })).toBe(0);
+                expect(await readProviderPlanCandidatesInTx(tx, accountId)).toBeNull();
+            });
+            const workerAccountReadbacks: string[] = [];
+            const worker = startBillingReconciliationWorker({
+                env,
+                fetchImpl: async (input, init) => {
+                    const url = new URL(String(input));
+                    const ref = url.searchParams.get("metadata[reference_id]");
+                    if (url.pathname === "/v1/subscriptions/" && ref) workerAccountReadbacks.push(ref);
+                    return await fetchImpl(input, init);
+                },
+            });
+            if (!worker) throw new Error("Expected Polar billing worker");
+            try {
+                await vi.waitFor(() => {
+                    expect(polar.state.unitMutations.at(-1)).toEqual({ method: "DELETE", id: originalMonitorPack.id, body: null });
+                }, { timeout: 5_000 });
+            } finally {
+                await worker.stop();
+            }
+            expect(workerAccountReadbacks.filter(ref => ref === accountId)).toHaveLength(1);
+            expect(workerAccountReadbacks).not.toContain(viewer.accountId);
+            expect(replacementMonitorPack.status).toBe("active");
+            expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(1);
+            expect((await update(true)).statusCode).toBe(200);
+            expect((await monitor(randomUUID())).statusCode).toBe(200);
         } finally {
             await app.close();
         }

@@ -455,7 +455,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             expect(listed.summary!.ormCount).toBeLessThanOrEqual(24);
         });
 
-        it('Cut 5 (PG17): billing checkout deduplicates Team read and always-on active count runs in tx=0', async () => {
+        it('Cut 5 (PG17): billing checkout deduplicates the Team read and a refused Always-On resize performs one occupancy count', async () => {
             const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const team = await db.team.create({
                 data: {
@@ -597,7 +597,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                     decreaseSqlCount: decrease.summary!.sqlCount,
                 });
                 expect(decrease.result.statusCode).toBe(409);
-                expect(decrease.summary!.txCount).toBe(1);
+                expect(decrease.result.json()).toMatchObject({ error: 'server_monitor_limit', current: 2 });
+                // A short preflight claims the provider read. A second transaction decides
+                // occupancy and capacity together, with no third transaction for a refusal.
+                expect(decrease.summary!.txCount).toBe(2);
+                const occupancyQueries = (decrease.summary!.sqlFingerprints ?? [])
+                    .filter(f => f.verb === 'SELECT' && f.table === 'AutomationTrigger')
+                    .reduce((sum, f) => sum + f.count, 0);
+                expect(occupancyQueries).toBe(1);
             } finally {
                 await app.close();
             }

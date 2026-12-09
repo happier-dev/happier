@@ -6,6 +6,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { log } from "@/utils/logging/log";
 
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
 import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
@@ -61,7 +62,10 @@ export function startBillingReconciliationWorker(input: Readonly<{
 
         for await (const id of readDueAccountBillingIds(now, polar !== null)) {
             if (shouldStop()) return false;
-            await apply("account", id, () => reconcileBillingForRef(id, { env, polar, revenueCat }));
+            await apply("account", id, () => reconcileBillingForRef(id, {
+                env, polar, revenueCat,
+                recoverAlwaysOnAddOns: polar ? snapshot => recoverPendingPolarAddOnChanges(snapshot, { env, polar }) : undefined,
+            }));
         }
 
         if (!polar) return true;

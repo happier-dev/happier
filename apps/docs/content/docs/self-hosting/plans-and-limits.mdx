@@ -108,6 +108,12 @@ suspending, or demoting a paid member schedules the billed seat decrease for
 the next billing period. The daily billing worker retries failed decreases.
 The optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
 
+### Recover a pending Always-On add-on change
+
+In 0.3 development, the Home caps new Managed Server and Server Monitor enrollments at the requested lower capacity while a reduction is pending. The plan view continues to show Polar's last verified quantity. Leave webhooks enabled so the Home can confirm the change as soon as Polar reports it.
+
+For a positive quantity change, a server restart or a lost response can leave the Home unable to tell whether Polar received the request. The Home keeps the lower admission limit and waits for provider confirmation. If the quantity stays pending, use the Home log entry `Always-On add-on change awaits Polar confirmation` to identify the original subscription and requested quantity. Verify that exact subscription in Polar. The Home clears the pending change when Polar reports the target quantity or confirms that the original subscription has ended. If cancellation is authorized, cancel the original subscription in Polar and let the next verified billing reconciliation clear the change. Cancellation ends that subscription's capacity.
+
 ## Wallet passes
 
 The 0.3 development server can export Apple Wallet and Google Wallet passes for signed-in Supporters and Contributors when `HAPPIER_FEATURE_SUPPORTER__ENABLED` is enabled. Each card has its own number. The Supporter wall counts active financial grants.

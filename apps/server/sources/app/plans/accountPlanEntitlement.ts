@@ -27,6 +27,7 @@ import {
     type ResolvedAllowance,
 } from './accountLimits';
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
+import { readPendingAlwaysOnAddOnChangesInTx } from './alwaysOnAddOnChange';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
     reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
@@ -378,7 +379,15 @@ export async function readAccountAlwaysOnCapacityInTx(
     if (table.plans.size === 0) return await readAlwaysOnCapacityInTx(tx, accountId, table, { limits: table.base, plan: null });
     const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
     if (!entitlement || (entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan))) return null;
-    return await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved);
+    const capacity = await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved);
+    if (!capacity.monthlyOffer || capacity.status !== 'active') return capacity;
+    const pending = await readPendingAlwaysOnAddOnChangesInTx(tx, accountId);
+    for (const change of pending) {
+        const allowance = capacity[change.addOn];
+        if (change.productId !== capacity.monthlyOffer.addOns[change.addOn].polarProductId || allowance.effective === null) continue;
+        allowance.effective = Math.min(allowance.effective, (allowance.included ?? 0) + change.units * alwaysOnUnitsPerPack(change.addOn));
+    }
+    return capacity;
 }
 
 export function alwaysOnUnitsPerPack(addOn: AlwaysOnAddOnV1): number {

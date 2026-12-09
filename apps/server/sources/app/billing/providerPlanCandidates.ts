@@ -1,6 +1,7 @@
 import { z } from "zod/mini";
 
 import { readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
+import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
@@ -75,14 +76,36 @@ async function readDueAccountBillingPage(afterId: string | undefined, nowMs: num
     };
 }
 
-/** Recover due base plans and known paid Vaults through the same provider reconciliation. */
-export async function* readDueAccountBillingIds(now: Date, canVerifyVault: boolean): AsyncGenerator<string> {
-    const vaultAccountIds = new Set<string>();
-    if (canVerifyVault) {
+async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
+    let afterId: string | undefined;
+    do {
+        const accounts: { accountId: string }[] = await db.alwaysOnAddOnChange.groupBy({
+            by: ["accountId"],
+            where: {
+                phase: { in: admittedAlwaysOnChangePhases },
+                ...(afterId ? { accountId: { gt: afterId } } : {}),
+            },
+            orderBy: { accountId: "asc" },
+            take: BILLING_RECONCILE_PAGE_SIZE,
+        });
+        for (const { accountId } of accounts) yield accountId;
+        afterId = accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.accountId : undefined;
+    } while (afterId);
+}
+
+/** Select each Account for one provider reconciliation even when several billing facts are due. */
+export async function* readDueAccountBillingIds(now: Date, canVerifyPolar: boolean): AsyncGenerator<string> {
+    const polarAccountIds = new Set<string>();
+    if (canVerifyPolar) {
         // The Vault readback has no period end. Check it first so a Vault discovered
         // during base-plan recovery does not trigger a second provider read.
         for await (const id of readKnownBackupVaultAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
-            vaultAccountIds.add(id);
+            polarAccountIds.add(id);
+            yield id;
+        }
+        for await (const id of readPendingAlwaysOnAddOnAccountIds()) {
+            if (polarAccountIds.has(id)) continue;
+            polarAccountIds.add(id);
             yield id;
         }
     }
@@ -92,7 +115,7 @@ export async function* readDueAccountBillingIds(now: Date, canVerifyVault: boole
     do {
         const page = await readDueAccountBillingPage(afterId, nowMs);
         for (const id of page.accountIds) {
-            if (!vaultAccountIds.has(id)) yield id;
+            if (!polarAccountIds.has(id)) yield id;
         }
         afterId = page.nextAfterId;
     } while (afterId);
