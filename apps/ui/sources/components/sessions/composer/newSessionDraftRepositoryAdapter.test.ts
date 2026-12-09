@@ -98,6 +98,7 @@ describe('newSessionDraftRepositoryAdapter', () => {
                 ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
             } },
             machineId: 'machine-source',
+            approvalProfile: { access: 'owner' },
         });
         expect(seedAndOpenNewSession({
             scope, createDraftId: () => draftId, isCurrent: () => true, navigateToNewSession: () => {},

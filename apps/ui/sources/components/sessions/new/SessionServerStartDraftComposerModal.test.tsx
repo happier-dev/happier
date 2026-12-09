@@ -12,6 +12,8 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type { CustomModalChromeConfig } from '@/modal';
+import type { PluginSurfaceHostApiMethodHandler } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
+import type { SessionAuthoringPresentation } from './newSessionSeedNavigation';
 import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PluginUiExecuteActionRequestV1Schema, PluginUiJsonObjectV1Schema, type PluginUiJsonValueV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -74,6 +76,10 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { createPluginActionInputSelectionHostApiHandler } = await import('@/components/plugins/surfaces/pluginActionInputSelectionHostApi');
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+const { createPluginOpenNewSessionHostApiHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+const { openOrdinaryNewSessionSeed } = await import('./newSessionSeedNavigation');
+const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 
 /** The recipe's folder is New Session's folder chip and picker (owner 2026-11-12: two chips everywhere). */
 async function chooseRecipeFolder(screen: Awaited<ReturnType<typeof renderScreen>>, path: string) {
@@ -423,7 +429,7 @@ describe('mounted Session server-start recipe composer', () => {
         } finally { adapter.dispose(); await plugin.unmount(); }
     });
 
-    it.each([false, true])('settles the real chooser through its mounted Triage owner (owner retired=%s)', async (retireOwner) => {
+    it.each([false, true])('opens the ordinary draft through its mounted Triage owner (owner retired=%s)', async (retireOwner) => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Missing Home lifetime');
         const requestSurface: PluginUiSurfaceContextV1 = {
@@ -446,9 +452,37 @@ describe('mounted Session server-start recipe composer', () => {
         const starts: TriageStartEntrySessionInputV1[] = [];
         const opens: unknown[] = [];
         const selections: PluginUiJsonValueV1[] = [];
+        const navigations: Parameters<SessionAuthoringPresentation['navigateToNewSession']>[0][] = [];
+        const outcomes: Awaited<ReturnType<typeof openOrdinaryNewSessionSeed>>[] = [];
         const selector = createPluginActionInputSelectionHostApiHandler({
             host: { machineId: 'machine-1', serverId, targetPluginId: requestSurface.pluginId, accountLifetime: lifetime },
             isCurrent: lifetime.isCurrent,
+        });
+        const executeAction: PluginSurfaceHostApiMethodHandler = async (envelope) => {
+            const action = PluginUiExecuteActionRequestV1Schema.parse(envelope.payload);
+            if (action.action === 'projects.list') return { items: [], truncated: false };
+            if (action.action === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                starts.push(TriageStartEntrySessionInputV1Schema.parse(action.input));
+                return { v: 1, type: 'linked', sessionId: 'recipe-session', disposition: 'created',
+                    delivery: 'none', finalOpen: 'deferred' } satisfies TriageStartEntrySessionResultV1;
+            }
+            if (action.action === 'session.open') { opens.push(action.input); return null; }
+            throw new Error(`Unexpected Action: ${String(action.action)}`);
+        };
+        const openNewSession = createPluginOpenNewSessionHostApiHandler({
+            pluginId: requestSurface.pluginId, contributionLocalId: requestSurface.contributionId,
+            accountLifetime: lifetime, isCurrent: lifetime.isCurrent,
+            executeSelectedOperation: executeAction,
+            openNewSession: async params => {
+                // Retire the asking surface at the navigation boundary, before
+                // the real producer admits the seed or writes a draft.
+                if (retireOwner) await plugin.unmount();
+                const outcome = await openOrdinaryNewSessionSeed({ ...params, presentation: {
+                    navigateToNewSession: entry => { navigations.push(entry); },
+                } });
+                outcomes.push(outcome);
+                return outcome;
+            },
         });
         const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: {
             selectActionInput: async (envelope, options) => {
@@ -456,17 +490,8 @@ describe('mounted Session server-start recipe composer', () => {
                 if (outcome !== undefined) selections.push(outcome);
                 return outcome;
             },
-            executeAction: async (envelope): Promise<PluginUiJsonValueV1> => {
-                const action = PluginUiExecuteActionRequestV1Schema.parse(envelope.payload);
-                if (action.action === 'projects.list') return { items: [], truncated: false };
-                if (action.action === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
-                    starts.push(TriageStartEntrySessionInputV1Schema.parse(action.input));
-                    return { v: 1, type: 'linked', sessionId: 'recipe-session', disposition: 'created',
-                        delivery: 'none', finalOpen: 'deferred' } satisfies TriageStartEntrySessionResultV1;
-                }
-                if (action.action === 'session.open') { opens.push(action.input); return null; }
-                throw new Error(`Unexpected Action: ${String(action.action)}`);
-            },
+            executeAction,
+            openNewSession,
         } });
         const surface = createPluginSurfaceContextFixture({ platform: 'ios', target: { kind: 'app' },
             accountEncryptionMode: 'plain', targetedContributions: undefined, mount: { kind: 'destination',
@@ -482,52 +507,31 @@ describe('mounted Session server-start recipe composer', () => {
             vi.mocked(Modal.show).mockClear();
             vi.mocked(Modal.hide).mockClear();
             await act(async () => { plugin.findByType(RoundButton).props.onPress(); });
-            await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalledTimes(1));
-            expect(phase).toEqual({ kind: 'choosing' });
-            const config = vi.mocked(Modal.show).mock.calls[0]![0];
-            const chrome: { current: CustomModalChromeConfig | null } = { current: null };
-            const chooser = (key: string) => React.createElement(config.component, { ...config.props, key,
-                onClose: () => config.onRequestClose?.(), setChrome: (value: CustomModalChromeConfig) => { chrome.current = value; } });
-            const dialog = await renderScreen(chooser('before-remount'));
-            try {
-                await dialog.update(chooser('after-remount'));
-                expect(phase).toEqual({ kind: 'choosing' });
-                await chooseRecipeFolder(dialog, '/repo');
-                await dialog.pressByTestIdAsync('server-start-draft-tools-header');
-                await waitForHomeGovernance(() => {
-                    expect(dialog.findAllByType(SessionAuthoringControls)).toHaveLength(2);
-                    if (chrome.current?.kind !== 'card') throw new Error('Missing recipe footer');
-                });
-                if (chrome.current?.kind !== 'card') throw new Error('Missing recipe footer');
-                const footer = await renderScreen(<>{chrome.current.footer}</>);
-                try {
-                    const submit = footer.findAllByType(RoundButton).find(node => node.props.title === 'newSession.recipeComposerSubmit')!;
-                    expect(submit.props.disabled).toBe(false);
-                    if (retireOwner) {
-                        await plugin.unmount();
-                        await flushHookEffects();
-                        // The host presentation must withdraw before any old submit callback can run.
-                        expect(Modal.hide).toHaveBeenCalledTimes(1);
-                        expect(selections).toEqual([{ code: 'unavailable', diagnostics: ['aborted'] }]);
-                        await act(async () => { submit.props.onPress(); });
-                        await flushHookEffects();
-                        expect(starts).toEqual([]);
-                        expect(opens).toEqual([]);
-                        return;
-                    }
-                    await act(async () => { submit.props.onPress(); });
-                } finally { await footer.unmount(); }
-                await flushHookEffects();
-                expect(starts, JSON.stringify(phase)).toHaveLength(1);
-                expect(opens, JSON.stringify(phase)).toHaveLength(1);
-                expect(starts[0]?.destination).toMatchObject({ kind: 'new', spawn: {
-                    executionTarget: { serverId, machineId: 'machine-1' },
-                }, materialization: { kind: 'referenceOnly', directory: '/repo' } });
-                expect(opens).toEqual([{ sessionId: 'recipe-session', serverId,
-                    destination: { kind: 'scmReview', comparison, view: 'walkthrough' } }]);
-                expect(phase).toMatchObject({ kind: 'settled', result: { type: 'opened', sessionId: 'recipe-session' } });
-            } finally { await dialog.unmount(); }
-        } finally { adapter.dispose(); await plugin.unmount(); }
+            await waitForHomeGovernance(() => expect(outcomes).toHaveLength(1));
+            await flushHookEffects();
+            expect(selections).toEqual([]);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(starts).toEqual([]);
+            expect(opens).toEqual([]);
+            if (retireOwner) {
+                expect(outcomes).toEqual([{ kind: 'unavailable', reason: 'aborted' }]);
+                expect(navigations).toEqual([]);
+                return;
+            }
+            expect(outcomes[0]?.kind).toBe('opened');
+            expect(navigations).toHaveLength(1);
+            const retained = readNewSessionDraftFromRepository({ scope: lifetime.scope, draftId: navigations[0]!.draftId });
+            expect(retained).toMatchObject({
+                composerAttachmentSeeds: [expect.objectContaining({ pluginId: requestSurface.pluginId, attachmentLocalId: 'entry' })],
+                postCreateAction: { pluginId: requestSurface.pluginId, contributionLocalId: requestSurface.contributionId,
+                    authoringScope: lifetime.scope, intent: { input: { entryRef } } },
+            });
+            expect(phase).toEqual({ kind: 'idle' });
+        } finally {
+            adapter.dispose();
+            await plugin.unmount();
+            resetSessionDraftRepositoryForTests();
+        }
     });
 
     it.each(['custom:removed', null, undefined] as const)('preserves the inherited approval profile %s through the mounted configured recipe', async approvalProfileId => {
