@@ -42,6 +42,9 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
+// Finish the real lazy Action graph's cold transform before a timed press can
+// leave it loading across Account teardown (as in the preview recovery suite).
+await import('@/sync/ops/actions/defaultActionExecutor');
 let serverId: string;
 const previewReceiver = vi.fn<(input: unknown) => DaemonLocalServicePreviewOpenOrCreateResponseV1>();
 beforeEach(async () => {
@@ -306,7 +309,7 @@ describe('BrowserLaunchpad', () => {
                 }]} refreshStatus="idle" onOpenTarget={onOpenTarget} localServicePreviewServerId={serverId} />,
             );
             await screen.pressByTestIdAsync('browser-launchpad-card:recent:preview_vite');
-            expect(previewReceiver).toHaveBeenCalledWith({ machineId: 'machine_1', sessionId: 'session_1', launchTargetId: 'preview_vite' }, expect.anything());
+            await vi.waitFor(() => expect(previewReceiver).toHaveBeenCalledWith({ machineId: 'machine_1', sessionId: 'session_1', launchTargetId: 'preview_vite' }, expect.anything()));
             await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith(localPreviewTarget, { platform: 'web', currentUrl: response.preview.accessUrl }));
         }
     });
