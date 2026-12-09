@@ -119,12 +119,14 @@ describe('compiled secret input custody', () => {
     expect(terminal.promptInput).not.toHaveBeenCalled();
     expect(h.stdout.join('\n')).not.toContain('op://vault/item/token');
   });
-  it('refuses replacing a Team-shared inline value with an external source before dispatch', async () => {
+  it('replaces a Team-shared inline value with only the external reference', async () => {
     const h = await harness({ shared: true });
     const source = { kind: 'external', contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'account', reference: 'op://vault/item/token' };
     expect(await h.run('update', ['resource-id', '--source-json', JSON.stringify(source)], '', true))
-      .toMatchObject({ ok: false, error: { code: 'recipient_mode_unsupported' } });
-    expect(h.writes).toEqual([]);
+      .toMatchObject({ ok: true });
+    expect(h.writes).toMatchObject([{ resourceId: 'resource-id', expectedRevision: 37 }]);
+    expect(h.opened(h.writes[0]!)).toEqual({ v: 2, name: 'Acme', kind: 'token', source });
+    expect(h.stdout.join('\n')).not.toContain(source.reference);
     expect(terminal.promptInput).not.toHaveBeenCalled();
   });
   it('imports an explicitly selected native passkey export through the normal private Saved Secret writer', async () => {
