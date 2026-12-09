@@ -1,0 +1,54 @@
+import { randomBytes } from 'node:crypto';
+import { expect, it } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+
+import {
+  encodeRestrictedMachineStartupFixtureContent,
+  withRestrictedMachineStartupClient,
+} from '../../../../apps/cli/src/daemon/testkit/restrictedMachineStartup.testkit';
+import { withRestrictedMachineStartupHome } from '../../../../apps/server/sources/testkit/restrictedMachineStartupHarness.mjs';
+
+it('opens its own Restricted Machine during CLI startup and refuses a sibling at the CLI and Home', async () => {
+  await withRestrictedMachineStartupHome('srv_restricted_startup', async home => {
+    await withRestrictedMachineStartupClient(async cli => {
+      const { accountId, scope, signInId, token } = await home.createSignIn(cli.installationId);
+      const { machineId } = scope;
+      const expected = { ...scope, accountId,
+        installationEd25519Pk: cli.installationEd25519Pk, installationXWingPk: cli.installationXWingPk };
+      const recoverySecret = randomBytes(32);
+      const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
+      const accountMlDsa65Pk = encodeBase64(accountMlDsa65PublicKey, 'base64url');
+      const binding = await signMachineInstallationBindingV1({ payload: expected, recoverySecret, accountMlDsa65Pk, randomBytes });
+      if (!binding) throw new Error('Expected a signed installation binding');
+      const dataKey = new Uint8Array(randomBytes(32));
+      const envelope = await sealMachineInstallationDataKeyEnvelopeV1({
+        dataKey, binding, expected, accountMlDsa65Pk, scope: { purpose: 'machine' }, randomBytes,
+      });
+      if (!envelope) throw new Error('Expected the installation key envelope');
+      const metadata = { host: 'restricted-fixture', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' };
+      const daemonState = { status: 'running' as const };
+      const siblingId = await home.publishMachine({
+        binding, signInId, envelope,
+        metadata: encodeRestrictedMachineStartupFixtureContent(dataKey, metadata),
+        daemonState: encodeRestrictedMachineStartupFixtureContent(dataKey, daemonState),
+      });
+      await cli.install({ binding, token, accountMlDsa65PublicKey });
+      const startup = await cli.connect(home.origin, token);
+      await expect(startup.register(machineId, metadata)).resolves.toMatchObject({
+        machineId, didRotateMachineId: false,
+        machine: { metadata, daemonState, encryptionMode: 'e2ee', encryptionKey: dataKey },
+      });
+      await expect(startup.readMachine(siblingId)).rejects.toMatchObject({ code: 'machine_content_key_unavailable' });
+      for (const suffix of ['', '/installation-data-key']) {
+        const response = await fetch(`${home.origin}/v1/machines/${siblingId}${suffix}`, { headers: { Authorization: `Bearer ${token}` } });
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ error: 'present_user_required' });
+      }
+    });
+  });
+});
