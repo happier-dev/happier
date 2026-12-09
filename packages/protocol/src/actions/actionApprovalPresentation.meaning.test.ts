@@ -154,6 +154,7 @@ describe('Action arguments read by meaning', () => {
       entry.kind === 'value' && entry.path === path);
     // The exact literal stays; the client formats it as a date and time.
     expect(row('expiresAt')).toMatchObject({ value: '1795400000000', valueFormat: 'timestamp' });
+    expect(row('maxUses')).toMatchObject({ value: '50' });
     expect(row('maxUses')?.valueFormat).toBeUndefined();
   });
 });

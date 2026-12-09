@@ -13,7 +13,7 @@ import { readBuiltInSettingDeclarationV1 } from './settings/settingsDeclarations
 import { skillFileFromBytesV1 } from '../prompts/library/skills/skillZipV1.js';
 import type { ActionId } from './actionIds.js';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { decideApprovalRequestTransition, settleApprovalRequestActionArgs } from '../approvals/approvalRequestTransition.js';
+import { decideApprovalRequestTransition, settleApprovalRequestActionArgs, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { describeApprovalRequestFields, describeWorkflowApprovalReadText } from './actionApprovalPresentation.js';
 import { createPluginInstallationReviewFixture } from '../testing/pluginInstallationReviewFixture.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
@@ -762,8 +762,9 @@ describe('approval field presentation', () => {
     expect(admission).toMatchObject({ status: 'available' });
     const executing = ApprovalRequestV2Schema.parse({ ...request, status: 'executing',
       decision: { kind: 'approve', decidedAtMs: 2 }, updatedAtMs: 2 });
-    const settled = ApprovalRequestV2Schema.parse({ ...executing, status: 'executed', updatedAtMs: 3,
-      actionArgs: settleApprovalRequestActionArgs(executing), execution: { executedAtMs: 3, ok: true } });
+    const execution = { executedAtMs: 3, ok: true } as const;
+    const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(executing, execution),
+      status: 'executed', updatedAtMs: execution.executedAtMs, execution });
     expect(decideApprovalRequestTransition(executing, settled)).toEqual({ ok: true, changed: true });
     expect(describeApprovalRequestFields(settled)).toEqual(admission.presentation);
     expect(settleApprovalRequestActionArgs(settled)).toEqual(actionArgs);

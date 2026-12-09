@@ -164,6 +164,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
         { value: 'anonymous', label: 'Anyone with the link', labelKey: 'approvals.publicLinkFields.anonymous' },
         { value: 'signed_in', label: 'Signed-in viewers', labelKey: 'approvals.publicLinkFields.signedIn' },
       ] },
+      { path: 'expiresAt', title: 'sharing.expiresOn', widget: 'number' },
+      { path: 'maxUses', title: 'sharing.maxUsesLabel', widget: 'number' },
       { path: 'isConsentRequired', title: 'approvals.publicLinkFields.consent', widget: 'boolean' },
       { path: 'networkOff', title: 'approvals.publicLinkFields.networkOff', widget: 'boolean' },
       { path: 'preserveExisting', title: 'approvals.publicLinkFields.preserveExisting', widget: 'boolean' },

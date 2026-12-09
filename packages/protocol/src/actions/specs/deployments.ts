@@ -55,11 +55,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       const parsed = DeploymentActionInputSchemasV1[id].safeParse(input);
       return parsed.success && 'mode' in parsed.data && parsed.data.mode === 'preview';
     } : undefined;
-  const secretPath = id === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 ? 'set.[].source.ref'
-    : id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? 'bindings.[].source.ref'
-    : backupConfigure ? 'backupBindings.[].source.ref' : null;
-  const secretReferenceForField = secretPath
-    ? (path: string, value: unknown) => path === secretPath
+  const bindingListPath = id === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 ? 'set'
+    : id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? 'bindings'
+    : backupConfigure ? 'backupBindings' : null;
+  const secretReferenceForField = bindingListPath
+    ? (path: string, value: unknown) => path === `${bindingListPath}.[].source.ref`
       ? readApprovalSavedSecretReference('', undefined, value, { hostType: 'savedSecretReference' }) : undefined
     : undefined;
   const inputHints = telemetrySet ? { description: 'Configure the Environment collector. Changes apply on redeploy. Moving or turning off deletes telemetry stored on the previous collector; confirmDelete acknowledges that deletion. Omit collector to use the Project default or runtime Machine.', fields: [
@@ -485,8 +485,12 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
     } : {}),
     // Review describes the stored ref string; the interactive picker selects a ref/revision pair.
-    ...(secretReferenceForField && !backupConfigure ? { approvalPresentation: {
+    ...(bindingListPath && !backupConfigure ? { approvalPresentation: {
       referenceForField: secretReferenceForField,
+      inputHints: {
+        ...inputHints,
+        fields: [...inputHints.fields, { path: `${bindingListPath}.[].source.value`, title: 'Value', widget: 'text' }],
+      },
     } } : {}),
   } as const satisfies DeploymentActionSpec<TId>;
 }
