@@ -9,7 +9,7 @@ import { ProjectRepositoryObservationV1Schema } from '@happier-dev/protocol/work
 import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
 import { SessionInputResultGetResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
-import { SessionArchiveActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionArchiveActionResultV1Schema, SessionCreateEnvelopeSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -52,7 +52,16 @@ it('P4-F8-known-good-brief-delivery', async () => {
     NODE_ENV: process.env.NODE_ENV, HAPPIER_CLAUDE_PATH: claude.executablePath,
   } });
   try {
-    const session = await fixture.assertKnownGoodSessionControl(fixture.owner, fixture.machine);
+    // Use the fixture's enrolled Machine Home for the ordinary CLI launch.
+    const launch = await fixture.createSessionFromArgv(fixture.machine, [
+      '--machine-id', fixture.machine.target.machineId, '--agent', 'claude',
+      '--permission-mode', 'read-only', '--approval-profile', 'null',
+    ], 'f8-known-good-session');
+    const { data: { session: createdSession } } = SessionCreateEnvelopeSchema.parse(launch);
+    const session = { sessionId: createdSession.id };
+    expect(await fixture.owner.readSessionMetadata(session.sessionId)).toMatchObject({
+      machineId: fixture.machine.target.machineId, permissionMode: 'read-only',
+    });
     async function sessionUserMessages() {
       const arrival = await fixture.owner.execute('session.transcript.get', {
         sessionId: session.sessionId, roles: ['user'], includeStructuredPayload: true });
