@@ -487,6 +487,8 @@ describe('managed preset acquisition for unattended automation runs (real storag
         }))).toEqual({ bound: true });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } }))
             .toMatchObject({ accountId: requester.id, managedCreationId: target.managed.id,
+                admittedPresetPlacement: { kind: 'controller', homeId, presetId, controllerMachineId: controller.id,
+                    controllerInstallationId: controller.installationId, templateVersion: 2 },
                 assignments: [{ machineId: target.guest.id }] });
     });
 

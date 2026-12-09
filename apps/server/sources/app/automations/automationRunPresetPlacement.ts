@@ -2,21 +2,22 @@ import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/pr
 import { z } from 'zod';
 import type { AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 
-const hostedPlacement = z.object({ homeId: z.string(), presetId: z.string() });
+const presetPlacement = z.object({
+    homeId: z.string(), presetId: z.string(), templateVersion: z.number().int().nonnegative().optional(),
+});
 const storedPlacement = z.discriminatedUnion('kind', [
-    hostedPlacement.extend({ kind: z.literal('hosted'), templateVersion: z.number().int().nonnegative().optional() }),
-    hostedPlacement.extend({ kind: z.literal('controller'), controllerMachineId: z.string(), controllerInstallationId: z.string() }),
+    presetPlacement.extend({ kind: z.literal('hosted') }),
+    presetPlacement.extend({ kind: z.literal('controller'), controllerMachineId: z.string(), controllerInstallationId: z.string() }),
     z.object({ kind: z.literal('none') }),
 ]);
-type PresetPlacement = z.infer<typeof hostedPlacement> & {
-    templateVersion?: number;
+type PresetPlacement = z.infer<typeof presetPlacement> & {
     controllerMachineId?: string;
     controllerInstallationId?: string;
 };
 
 export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget, templateVersion: number) {
-    const placement = { homeId: target.homeId, presetId: target.presetId };
-    return 'hostedAccountId' in target ? { kind: 'hosted' as const, ...placement, templateVersion } : {
+    const placement = { homeId: target.homeId, presetId: target.presetId, templateVersion };
+    return 'hostedAccountId' in target ? { kind: 'hosted' as const, ...placement } : {
         kind: 'controller' as const, ...placement,
         controllerMachineId: target.controller.machineId,
         controllerInstallationId: target.controller.installationId,
