@@ -21,7 +21,7 @@ import type {
   AgentSessionRuntime,
   AgentSessionRuntimeEvent,
 } from './session.js';
-import type { AgentSessionConversationRollbackControl } from './controls.js';
+import type { AgentSessionConversationRollbackControl, AgentSessionUsageLimitRecoveryResult } from './controls.js';
 import type { AgentSessionSubagentObservation } from './context.js';
 import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 import type {
@@ -117,6 +117,8 @@ export type AgentAcpRuntimeOptions = Readonly<{
   definition?: AgentAcpRuntimeDefinition;
   extensions?: AgentAcpRuntimeExtensions;
   providerTurnSource?: AgentAcpProviderTurnSourceFactory;
+  /** Refresh the admitted Session account on open, after a settled turn, or on Check now. */
+  refreshSessionAccountUsage?: (signal: AbortSignal) => Promise<AgentSessionUsageLimitRecoveryResult>;
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
   /**

@@ -1,9 +1,7 @@
+import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionHostServices, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { MUSE_ACCOUNT_SERVICE_ID, museAccountDescriptor } from '../connectedAccounts/declarations.js';
 import { mapMuseUsageObservationMeters, parseMuseUsageObservation } from '../connectedAccounts/observations.js';
-
-// MSP gives no freshness promise. Match the Claude and Gemini runtime-signal horizons.
-const MUSE_RUNTIME_QUOTA_STALE_AFTER_MS = 5 * 60_000;
 
 /** Native allowance is evidence; the host owns source qualification, identity and publication. */
 export async function recordMuseUsageObservation(input: Readonly<{
@@ -28,7 +26,7 @@ export async function recordMuseUsageObservation(input: Readonly<{
       recordKey: { providerId, accountSubjectId: input.sessionId, subjectKind: 'unknown', quotaScope: 'account' },
       accountSubject: { kind: 'provisionalLocalSubject', id: input.sessionId },
       observedAtMs: observation.observedAtMs, fetchedAtMs: observation.observedAtMs,
-      staleAfterMs: MUSE_RUNTIME_QUOTA_STALE_AFTER_MS, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
+      staleAfterMs: DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
       ...(observation.planLabel ? { planLabel: observation.planLabel } : {}),
       meters: mapMuseUsageObservationMeters(observation, 'provider_event'),
     },

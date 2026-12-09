@@ -2088,6 +2088,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "unsupported",
       "sessionRollback": {
         "conversation": "unsupported"
+      },
+      "usageLimitRecovery": {
+        "activeOnly": true,
+        "checkNow": "supported"
       }
     },
     "sessionStorage": {

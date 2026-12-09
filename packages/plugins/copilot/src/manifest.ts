@@ -11,7 +11,7 @@ import { copilotExternalSessionsContribution } from './agent/externalSessions/co
 import { COPILOT_PROVIDER_BINDING_ADAPTER_V1, COPILOT_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 import { COPILOT_CONNECTED_ACCOUNT_PURPOSES, COPILOT_GITHUB_PURPOSE_ID } from './agent/auth/services/accountPurposes.js';
 import { COPILOT_CONNECTED_ACCOUNT_LAUNCH } from './agent/auth/services/continuity.js';
-import { COPILOT_AUTH_ENV_VARS, COPILOT_NATIVE_HOME } from './agent/auth/services/copilotAuth.js';
+import { COPILOT_AUTH_ENV_VARS, COPILOT_GITHUB_HOST_ENV_VAR, COPILOT_NATIVE_HOME } from './agent/auth/services/copilotAuth.js';
 
 const {
   id: COPILOT_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -32,7 +32,7 @@ export const COPILOT_PLUGIN = definePlugin({
         executables: [
           { kind: 'systemTool', id: 'copilot-cli' },
         ],
-        envKeys: [...COPILOT_AUTH_ENV_VARS, ...COPILOT_PROVIDER_OWNED_ENV_KEYS],
+        envKeys: [...COPILOT_AUTH_ENV_VARS, ...COPILOT_PROVIDER_OWNED_ENV_KEYS, COPILOT_NATIVE_HOME.environmentKey, COPILOT_GITHUB_HOST_ENV_VAR],
       },
     }],
     optional: [],
@@ -87,7 +87,7 @@ export const COPILOT_PLUGIN = definePlugin({
             nativeLoginRecord: {
               nativeHome: COPILOT_NATIVE_HOME, filename: 'config.json', accountsField: 'loggedInUsers', loginField: 'login',
             },
-            githubCliFallback: { hostEnvironmentVariables: ['COPILOT_GH_HOST', 'GH_HOST'] },
+            githubCliFallback: { hostEnvironmentVariables: [COPILOT_GITHUB_HOST_ENV_VAR, 'GH_HOST'] },
             missingCredentialState: 'unknown',
             loginLaunches: [{ kind: 'primary', args: ['login'] }],
           },

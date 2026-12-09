@@ -71,6 +71,8 @@ export type AgentSessionCapabilities = Readonly<{
     }>;
     usageLimitRecovery?: Readonly<{
         checkNow: AgentSessionCapabilitySupportLevel;
+        /** The probe can only use an admitted, running Session. */
+        activeOnly?: boolean;
     }>;
     usageReporting?: AgentSessionCapabilitySupportLevel;
     /** Null explicitly withdraws support for an opened runtime mode. */

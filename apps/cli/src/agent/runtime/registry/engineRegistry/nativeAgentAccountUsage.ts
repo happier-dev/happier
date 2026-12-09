@@ -263,6 +263,7 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
     const parseSourceAddress = (value: unknown): Readonly<{
         serviceId: ConnectedAccountServiceKey;
         env: Readonly<Record<string, string | undefined>> | null;
+        expectedProfileId: string | null;
     }> | null => {
         if (!isRecord(value)) return null;
         const address = readTrimmedString(value.serviceId);
@@ -278,12 +279,15 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
         const env = serializedSelection
             ? { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializedSelection }
             : null;
-        return { serviceId: serviceId.data, env };
+        const expectedProfileId = readTrimmedString(value.expectedProfileId);
+        if (value.expectedProfileId !== undefined && !expectedProfileId) return null;
+        return { serviceId: serviceId.data, env, expectedProfileId };
     };
 
     const resolveSourceAddress = (address: Readonly<{
         serviceId: ConnectedAccountServiceKey;
         env: Readonly<Record<string, string | undefined>> | null;
+        expectedProfileId: string | null;
     }>): Readonly<{
         publicSource: Awaited<ReturnType<AgentAccountUsageService['resolveSourceContext']>>;
         connectedServiceSource: ConnectedServiceUsageSourceV1 | null;
@@ -303,7 +307,7 @@ export function createNativeAgentAccountUsageService(params: Readonly<{
                 address.serviceId,
             )
             : currentContext;
-        if (!context?.profileId) return null;
+        if (!context?.profileId || (address.expectedProfileId && context.profileId !== address.expectedProfileId)) return null;
         const source = {
             serviceId: context.serviceId,
             profileId: context.profileId,

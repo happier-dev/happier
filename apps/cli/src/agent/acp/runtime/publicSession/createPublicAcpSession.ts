@@ -895,6 +895,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let backend: AcpBackend;
   const replayBackends = new Set<AcpBackend>();
   const sidechainImports = new Set<Promise<void>>();
+  const refreshSessionAccountUsage = executionRunRequest ? undefined : options.refreshSessionAccountUsage;
+  const accountUsageLifetime = refreshSessionAccountUsage ? new AbortController() : null;
+  const accountUsageSignal = accountUsageLifetime && AbortSignal.any([dependencies.signal, accountUsageLifetime.signal]);
+  const refreshAccountUsageInBackground = (): void => {
+    if (!refreshSessionAccountUsage || !accountUsageSignal || accountUsageSignal.aborted) return;
+    void Promise.resolve().then(() => refreshSessionAccountUsage(accountUsageSignal)).catch(() => {
+      logger.debug('[ACP] Session account usage refresh failed');
+    });
+  };
   const terminalizeForPublicationFailure = (
     failureDiagnostic: PluginDiagnosticData,
     recoverInvalidEvent = false,
@@ -902,6 +911,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (publicationFailureDiagnostic !== null || disposed) return;
     publicationFailureDiagnostic = failureDiagnostic;
     runtimeEnded = true;
+    accountUsageLifetime?.abort();
     if (recoverInvalidEvent && 'sessionId' in request) {
       const emittedAtMs = Math.max(0, Math.trunc(Date.now()));
       const recoveryEvents: UnsequencedAgentSessionRuntimeEvent[] = [
@@ -941,7 +951,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     holderSource?: ProjectedBackendMessage,
   ): void => {
     if (disposed || runtimeEnded && event.kind !== 'runtime-ended') return;
-    if (event.kind === 'runtime-ended') runtimeEnded = true;
+    if (event.kind === 'runtime-ended') {
+      runtimeEnded = true;
+      accountUsageLifetime?.abort();
+    }
     const emittedAtMs = event.emittedAtMs ?? Date.now();
     if (executionRunRequest) {
       // The host stamps the only field the scope-neutral SDK event leaves optional.
@@ -965,6 +978,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const result = await sessionStream!.publish(normalized);
       if (result.status !== 'accepted' && !disposed) {
         terminalizeForPublicationFailure(result.diagnostic);
+      }
+      if (result.status === 'accepted' && refreshSessionAccountUsage
+        && (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')) {
+        refreshAccountUsageInBackground();
       }
     });
   };
@@ -2447,6 +2464,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     get inFlightSteerSupported() {
       return inFlightSteerSupported;
     },
+    ...(refreshSessionAccountUsage && accountUsageSignal ? {
+      usageLimitRecovery: {
+        async execute(probe, caller, options) {
+          if (probe.kind !== 'checkNow') return { status: 'unsupported', diagnostic: diagnostic('acp_usage_limit_reset_unsupported') };
+          const signal = AbortSignal.any([accountUsageSignal, caller.signal, ...(options?.signal ? [options.signal] : [])]);
+          return await refreshSessionAccountUsage(signal);
+        },
+      } satisfies NonNullable<AgentSessionRuntime['usageLimitRecovery']>,
+    } : {}),
     ...(!executionRunRequest && request.skills ? {
       skillsDelivered,
       async refreshSkills(
@@ -2978,6 +3004,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     dispose() {
       disposePromise ??= (async () => {
         disposed = true;
+        accountUsageLifetime?.abort();
         emittedToolCalls.clear();
         // Lifecycle listeners are downstream observers. Closing admission is
         // synchronous, but joining the listener drain here can deadlock when a
@@ -3168,6 +3195,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // Only now may the Agent output held while no runner was attached flow: it
     // lands in the turn above instead of being dropped for want of a turn.
     if (request.kind === 'resume' && backend.hasResumedHeldPrompt()) backend.releaseResumedHeldOutput();
+    refreshAccountUsageInBackground();
     return session;
   } catch (error) {
     dependencies.signal.removeEventListener('abort', disposeOnAbort);

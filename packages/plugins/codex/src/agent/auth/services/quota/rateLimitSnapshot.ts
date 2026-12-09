@@ -1,4 +1,5 @@
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentAccountUsageMeter } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   isConnectedServiceQuotaCreditMeter,
@@ -8,7 +9,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from '../../../../connectedAccounts/planLabels.js';
 
-export const CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS = 5 * 60 * 1000;
+export const CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS = DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

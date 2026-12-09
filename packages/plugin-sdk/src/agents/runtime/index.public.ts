@@ -471,7 +471,7 @@ export { UsageObservationTokensSchema } from '../../agentRuntime/projections.js'
 export type { VendorPluginCatalogItemV1 } from '../../agentRuntime/projections.js';
 export type { VendorPluginCatalogV1 } from '../../agentRuntime/projections.js';
 export { assertAgentSessionRealtimeRuntime } from '../../agentRuntime/projections.js';
-export { buildAgentAccountUsageRecordId } from '../../agentRuntime/projections.js';
+export { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS, buildAgentAccountUsageRecordId } from '../../agentRuntime/projections.js';
 export { buildShellCommand } from '../../agentRuntime/projections.js';
 export { buildUsageObservationEffect } from '../../agentRuntime/projections.js';
 export { createAcpToolNameInferencePreset } from '../../agentRuntime/projections.js';

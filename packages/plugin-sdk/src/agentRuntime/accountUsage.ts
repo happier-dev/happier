@@ -2,6 +2,9 @@ import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
 import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
+/** Freshness for runtime allowance observations without a vendor-supplied freshness horizon. */
+export const DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS = 5 * 60_000;
+
 export type AgentAccountUsageRecordKey = Readonly<{
   providerId: string;
   accountSubjectId: string;

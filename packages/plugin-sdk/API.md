@@ -1409,6 +1409,7 @@
 | `./agents/runtime` | `CheckpointTimingV1` | type | daemon |
 | `./agents/runtime` | `ConnectedServicesProviderStateSharingPolicyV1` | type | daemon |
 | `./agents/runtime` | `CreateCheckpointRequestV1` | type | daemon |
+| `./agents/runtime` | `DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS` | value | any |
 | `./agents/runtime` | `ForkAvailabilityRequestV1` | type | daemon |
 | `./agents/runtime` | `ForkPointV1` | type | daemon |
 | `./agents/runtime` | `ForkRequestV1` | type | daemon |

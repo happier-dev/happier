@@ -74,6 +74,26 @@ function createAdoption(): ProviderAccountUsageAdoptionV1 {
 }
 
 describe('native Agent account-usage host owner', () => {
+    it('does not reattribute an in-flight sample to a replacement connected account', async () => {
+        const serviceId = 'acme.account/usage';
+        const service = createNativeAgentAccountUsageService({
+            sessionId: 'session-1', signal: new AbortController().signal,
+            session: { getMetadataSnapshot: () => ({ path: '/workspace', host: 'test-host', homeDir: '/home/test',
+                happyHomeDir: '/home/test/.happier', happyLibDir: '/home/test/.happier/lib', happyToolsDir: '/home/test/.happier/tools',
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [serviceId]: { source: 'connected', selection: 'profile', profileId: 'replacement' },
+                } } satisfies ConnectedServiceBindingsV2,
+            }) },
+        });
+        const source = { serviceId, env: {
+            HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'profile', serviceId, profileId: 'original' }]),
+        }, expectedProfileId: 'original' };
+        expect(await service.resolveSourceContext({ ...source, expectedProfileId: 'replacement' })).toMatchObject({ profileId: 'replacement' });
+        expect(await service.resolveSourceContext(source)).toBeNull();
+        expect(await service.recordSnapshot({ sessionId: 'session-1', snapshot: createSnapshot(), source })).toEqual({ status: 'rejected', reason: 'invalid_snapshot' });
+        expect(notifySnapshot).not.toHaveBeenCalled();
+    });
+
     it.each([
         ['muse-account', 'happier.agent.muse/muse-account'],
         ['acme.account/usage', 'acme.account/usage'],

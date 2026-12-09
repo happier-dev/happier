@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     AgentAccountUsageMeter,
     AgentAccountUsageSnapshot,
@@ -12,7 +13,7 @@ import type {
     NormalizedClaudeRuntimeRateLimitsObservation,
 } from '../runtime/usage.js';
 
-export const CLAUDE_RUNTIME_RATE_LIMITS_STALE_AFTER_MS = 5 * 60 * 1000;
+export const CLAUDE_RUNTIME_RATE_LIMITS_STALE_AFTER_MS = DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS;
 
 type ClaudeConnectedServiceId = 'claude-subscription' | 'anthropic';
 type ClaudeRuntimeMeterScope = 'five_hour' | 'seven_day' | 'unknown';

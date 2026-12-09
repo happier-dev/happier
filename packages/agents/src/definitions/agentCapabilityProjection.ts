@@ -36,6 +36,7 @@ export type AgentDefinitionCapabilityFacts = Readonly<{
     }>;
     usageLimitRecovery?: Readonly<{
       checkNow: string;
+      activeOnly?: boolean;
     }>;
     usageReporting?: string;
     compaction?: PluginAgentSessionCapabilitiesV2['compaction'] | null;
@@ -110,10 +111,6 @@ function declaresSessionFork(facts: AgentDefinitionCapabilityFacts): boolean {
 
 function declaresConversationRollback(facts: AgentDefinitionCapabilityFacts): boolean {
   return facts.sessionCapabilities.sessionRollback.conversation === 'supported';
-}
-
-function declaresUsageLimitRecoveryCheckNow(facts: AgentDefinitionCapabilityFacts): boolean {
-  return facts.sessionCapabilities.usageLimitRecovery?.checkNow === 'supported';
 }
 
 /**
@@ -207,11 +204,11 @@ export function projectAgentCapabilitiesV2FromDefinition(
       ...(declaresConversationRollback(facts) ? { conversationRollback: true as const } : {}),
       ...(facts.sessionCapabilities.usageReporting === 'supported' ? { usageReporting: true as const } : {}),
       ...(facts.sessionCapabilities.compaction ? { compaction: facts.sessionCapabilities.compaction } : {}),
-      ...(declaresUsageLimitRecoveryCheckNow(facts)
+      ...(facts.sessionCapabilities.usageLimitRecovery?.checkNow === 'supported'
         ? {
           usageLimitRecovery: {
             active: ['checkNow'] as const,
-            inactive: ['checkNow'] as const,
+            ...(facts.sessionCapabilities.usageLimitRecovery.activeOnly ? {} : { inactive: ['checkNow'] as const }),
           },
         }
         : {}),

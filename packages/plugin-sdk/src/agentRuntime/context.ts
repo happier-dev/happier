@@ -235,6 +235,8 @@ export interface AgentTranscriptSessionEventPublisher {
 export type AgentAccountUsageSourceContextInput = Readonly<{
   serviceId: string;
   env?: Readonly<Record<string, string | undefined>>;
+  /** Exact Connected Account used to acquire the observation, when fixed by the native process. */
+  expectedProfileId?: string;
 }>;
 
 export type AgentAccountUsageSourceContext = Readonly<{

@@ -134,6 +134,15 @@ describe('projectAgentCapabilitiesV2FromDefinition', () => {
     expect(unsupported.sessions).not.toHaveProperty('usageLimitRecovery');
   });
 
+  it('does not advertise checking an inactive Session for a runtime-only probe', () => {
+    const usageLimitRecovery = { checkNow: 'supported', activeOnly: true };
+    const capabilities = projectAgentCapabilitiesV2FromDefinition({
+      sessionCapabilities: { ...NO_CAPABILITIES.sessionCapabilities, usageLimitRecovery },
+    }, { sessions: MINIMAL_SESSIONS });
+
+    expect(capabilities.sessions?.usageLimitRecovery).toEqual({ active: ['checkNow'] });
+  });
+
   it('treats an experimental declaration as unsupported rather than advertising it', () => {
     const experimental = projectAgentCapabilitiesV2FromDefinition({
       sessionCapabilities: {

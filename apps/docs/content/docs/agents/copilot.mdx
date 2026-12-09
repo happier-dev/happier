@@ -54,8 +54,8 @@ For the shared user guide, see [Agent authentication](/agents/provider-authentic
 
 Copilot can use a selected account from Happier's existing GitHub service. Save a
 compatible token or import a compatible GitHub CLI login, then select it for the
-Copilot Session. Happier supplies it only to that process through
-`COPILOT_GITHUB_TOKEN`; it leaves your machine's saved login unchanged.
+Copilot Session. Happier uses `COPILOT_GITHUB_TOKEN` for the Session and leaves
+your machine's saved login unchanged.
 
 [GitHub supports](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
 fine-grained personal tokens with Copilot Requests permission, OAuth tokens and
@@ -63,6 +63,14 @@ GitHub App user tokens. Classic personal access tokens are unsupported for
 Copilot. GitHub identity confirmation does not prove Copilot access: the native
 CLI can still refuse a token because of its subscription or organization policy,
 while the account remains usable for repository operations.
+
+If you enable account status for the selected GitHub account, Happier reads
+Copilot's allowance when the Session starts, after each turn, and when you
+choose **Check now** in the running Session. The quota process uses the selected
+GitHub account and an isolated Copilot profile. This requires a Copilot CLI
+version that supports [SDK account quotas](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing).
+The allowance describes the GitHub account even when the Session uses a separate
+model Provider.
 
 Device sign-in requires the Home operator to configure Happier's own registered
 OAuth client through the public OAuth-client configuration. Until configured,

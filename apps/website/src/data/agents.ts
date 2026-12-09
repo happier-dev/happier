@@ -684,6 +684,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. In 0.3 development, you can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
             'Machine-local sign-in follows the CLI on the computer running the Session. The CLI checks `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` before falling back to a stored login or the GitHub CLI. Check the chosen machine when you use its local login.',
+            'In 0.3 development, enable account status for your selected GitHub account to see its Copilot allowance during a running Session.',
             'The thing that is easy to miss, and the thing worth having on a phone: your skills come with it. SKILL.md bundles under `.github/skills` in the repository and `~/.copilot/skills` on that computer are discovered as prompt assets, so the instructions you wrote for Copilot at your desk are in force in a session you started from a train. Tools go the other way — Copilot does not take MCP servers directly, so the ones you defined in Happier reach it through the `happier tools` shell bridge, as commands rather than as inventory, and the app shows you which surface a session got before it starts.',
         ],
         whatItDoes: [
