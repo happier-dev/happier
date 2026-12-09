@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { getRightSidebarBuiltinTab } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -24,6 +25,9 @@ import { useSessionViewerMachineId } from './useSessionViewerMachine';
  * Machine isn't answering; the Browser needs a reachable one. A phone has no pane to dock into: its
  * dock is Chat's reading flow, and opening the viewer from another cockpit surface returns there.
  */
+const selectNoPaneScopeState = () => null;
+const selectAppPaneReadState = (value: ReturnType<typeof useAppPaneContext>) => value.getReadState;
+
 export function SessionViewerScope(
   props: React.PropsWithChildren<
     Readonly<{
@@ -39,9 +43,10 @@ export function SessionViewerScope(
   const scopeId = useDestinationPaneScopeId(
     createSessionPaneScopeId(props.sessionId, serverId ?? undefined),
   );
-  const pane = useAppPaneScope(scopeId);
-  const paneRef = React.useRef(pane);
-  paneRef.current = pane;
+  const pane = useAppPaneScope(scopeId, selectNoPaneScopeState);
+  const getReadState = useAppPaneContext(selectAppPaneReadState);
+  const paneRef = React.useRef({ pane, getReadState, scopeId });
+  paneRef.current = { pane, getReadState, scopeId };
   const computerMachineId = useSessionViewerMachineId(props.sessionId, serverId);
   const canPresentSource = React.useCallback(
     (source: SessionViewerSource) =>
@@ -63,7 +68,7 @@ export function SessionViewerScope(
       }
       if (source === 'computer') {
         if (!computerMachineId) return;
-        paneRef.current.openDetailsTab(
+        paneRef.current.pane.openDetailsTab(
           createComputerScreenDetailsTab({
             machineId: computerMachineId,
             title: t('computerUse.presentation.tabFallback'),
@@ -73,10 +78,10 @@ export function SessionViewerScope(
         return;
       }
       if (!machineId) return;
-      const right = paneRef.current.scopeState?.right;
+      const right = paneRef.current.getReadState().scopes[paneRef.current.scopeId]?.right;
       if (!(right?.isOpen && right.activeTabId === 'browser'))
         rightBeforeDockRef.current = { isOpen: right?.isOpen === true, tabId: right?.activeTabId ?? null };
-      paneRef.current.openRight({ tabId: getRightSidebarBuiltinTab('browser').id, present: false });
+      paneRef.current.pane.openRight({ tabId: getRightSidebarBuiltinTab('browser').id, present: false });
     },
     [computerMachineId, machineId, phone],
   );
@@ -86,13 +91,13 @@ export function SessionViewerScope(
     (source: SessionViewerSource) => {
       if (source === 'computer') {
         if (computerMachineId)
-          paneRef.current.closeDetailsTab(computerScreenDetailsTabKey(computerMachineId));
+          paneRef.current.pane.closeDetailsTab(computerScreenDetailsTabKey(computerMachineId));
         return;
       }
       const before = rightBeforeDockRef.current;
       rightBeforeDockRef.current = null;
-      if (before?.isOpen && before.tabId) paneRef.current.openRight({ tabId: before.tabId, present: false });
-      else paneRef.current.closeRight();
+      if (before?.isOpen && before.tabId) paneRef.current.pane.openRight({ tabId: before.tabId, present: false });
+      else paneRef.current.pane.closeRight();
     },
     [computerMachineId],
   );

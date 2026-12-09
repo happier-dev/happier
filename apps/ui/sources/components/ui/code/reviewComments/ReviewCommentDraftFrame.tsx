@@ -6,9 +6,28 @@ import { HAPPIER_ICON_BUTTON_SIZE, useHappierMaterialColorResolver } from '@happ
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { getAvatarUrl } from '@/sync/domains/profiles/profile';
+import { getAvatarUrl, type Profile } from '@/sync/domains/profiles/profile';
 import { useProfile } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+
+const DRAFT_AVATAR_PROFILE_KEYS = ['id', 'avatar'] as const;
+const selectDraftAvatarProfile = (profile: Profile) => ({
+  id: profile.id,
+  imageUrl: getAvatarUrl(profile),
+  thumbhash: profile.avatar?.thumbhash,
+});
+
+const ReviewCommentDraftAvatar = React.memo(function ReviewCommentDraftAvatar() {
+  const avatar = useProfile(selectDraftAvatarProfile, DRAFT_AVATAR_PROFILE_KEYS);
+  return (
+    <Avatar
+      id={avatar.id}
+      imageUrl={avatar.imageUrl}
+      thumbhash={avatar.thumbhash}
+      size={18}
+    />
+  );
+});
 
 /** Who wrote a saved comment and where it sits ("line 2"), for its author line. */
 export type ReviewCommentFrameAuthor = Readonly<{
@@ -36,7 +55,6 @@ export function ReviewCommentDraftFrame(
 ) {
   const { theme } = useUnistyles();
   const paintColor = useHappierMaterialColorResolver();
-  const profile = useProfile();
   const author = props.author;
   const meta = author ? author.meta : t('detailsSurface.review.draftStatus');
   return (
@@ -49,14 +67,7 @@ export function ReviewCommentDraftFrame(
       ]}
     >
       <View style={styles.header}>
-        {author ? author.mark : (
-          <Avatar
-            id={profile.id}
-            imageUrl={getAvatarUrl(profile)}
-            thumbhash={profile.avatar?.thumbhash}
-            size={18}
-          />
-        )}
+        {author ? author.mark : <ReviewCommentDraftAvatar />}
         <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={styles.author}>
           {author ? author.name : t('detailsSurface.review.draftAuthor')}
         </Text>

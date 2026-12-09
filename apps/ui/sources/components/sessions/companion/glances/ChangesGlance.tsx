@@ -128,6 +128,8 @@ export const ChangesGlanceView = React.memo(function ChangesGlanceView(props: Re
  * owner — this glance issues no request of its own), summarized by `buildSessionScmSummary`.
  * "Review changes" opens the Review tab in Details.
  */
+const selectNoPaneScopeState = () => null;
+
 export function ChangesGlance(props: Readonly<{
     sessionId: string;
     serverId: string | null;
@@ -142,7 +144,10 @@ export function ChangesGlance(props: Readonly<{
     const snapshot = useSessionProjectScmSnapshot(props.sessionId, props.serverId);
     const machineTarget = useSessionMachineTarget(props.sessionId, props.serverId);
     const machine = useMachinePresenceSummary(props.serverId, machineTarget?.machineId ?? null);
-    const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, props.serverId)));
+    const pane = useAppPaneScope(
+        useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, props.serverId)),
+        selectNoPaneScopeState,
+    );
     const openDetailsTab = pane.openDetailsTab;
     const state = React.useMemo<ChangesGlanceState>(() => {
         if (!snapshot) return { kind: 'loading' };

@@ -7,10 +7,15 @@ import { Text } from '@/components/ui/text/Text';
 import { DocumentTabStrip, type DocumentTabItem, type DocumentTabEntityDragSource } from '@/components/ui/navigation/DocumentTabStrip';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
-import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import {
+    areSessionBotFaceFactsEqual,
+    readSessionBotFaceFacts,
+    type SessionBotFaceFacts,
+} from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useActiveServerAccountScope, useSession } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionSelector } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -252,14 +257,42 @@ const RAIL_TEST_IDS = {
     tabClose: (key: string) => `phone-rail-tab-close-${key}`,
 };
 
+type RailSessionMarkFacts = Readonly<{
+    botFace: SessionBotFaceFacts | null;
+    agentId: string;
+    machineId: string | null;
+}>;
+const EMPTY_RAIL_SESSION_MARK_FACTS: RailSessionMarkFacts = Object.freeze({
+    botFace: null,
+    agentId: '',
+    machineId: null,
+});
+
 /** A session tab carries the mark its row and header carry: a Bot's face, otherwise its Agent's mark. */
 const RailSessionMark = React.memo(function RailSessionMark(props: Readonly<{ sessionId: string; serverId: string | null }>) {
     const { theme } = useUnistyles();
-    const session = useSession(props.sessionId, props.serverId);
-    const botFace = session ? readSessionBotFaceFacts(session, props.serverId) : null;
+    const prevFactsRef = React.useRef<RailSessionMarkFacts>(EMPTY_RAIL_SESSION_MARK_FACTS);
+    const selectMarkFacts = React.useCallback((session: Session | null): RailSessionMarkFacts => {
+        const next: RailSessionMarkFacts = session
+            ? {
+                botFace: readSessionBotFaceFacts(session, props.serverId),
+                agentId: readSessionPresentationAgentId(session) ?? '',
+                machineId: readSessionOwnerMetadataView(session)?.machineId ?? null,
+            }
+            : EMPTY_RAIL_SESSION_MARK_FACTS;
+        const prev = prevFactsRef.current;
+        if (
+            prev.agentId === next.agentId
+            && prev.machineId === next.machineId
+            && areSessionBotFaceFactsEqual(prev.botFace, next.botFace)
+        ) {
+            return prev;
+        }
+        prevFactsRef.current = next;
+        return next;
+    }, [props.serverId]);
+    const { botFace, agentId, machineId } = useSessionSelector(props.sessionId, props.serverId, selectMarkFacts);
     if (botFace) return <SessionBotFace facts={botFace} size={14} />;
-    const agentId = session ? readSessionPresentationAgentId(session) ?? '' : '';
-    const machineId = session ? readSessionOwnerMetadataView(session)?.machineId ?? null : null;
     return (
         <SessionAgentCatalogIdentityIcon
             agentId={agentId}

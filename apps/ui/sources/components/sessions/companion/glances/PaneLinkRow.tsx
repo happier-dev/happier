@@ -119,12 +119,17 @@ function usePaneRailFact(paneId: string, sessionId: string, serverId: string | n
     return null;
 }
 
+const selectNoPaneScopeState = () => null;
+
 /**
  * Opens one of the Session's panes beside the chat through the pane scope (the rail's path). The one way
  * the Companion opens a pane: its link rows and its section rows (Changes, Agents, Local services) both use it.
  */
 export function useOpenSessionCompanionPane(sessionId: string, serverId: string | null): (paneId: string) => void {
-    const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, serverId)));
+    const pane = useAppPaneScope(
+        useDestinationPaneScopeId(createSessionPaneScopeId(sessionId, serverId)),
+        selectNoPaneScopeState,
+    );
     const openRight = pane.openRight;
     const setRightTab = pane.setRightTab;
     return React.useCallback((paneId: string) => {

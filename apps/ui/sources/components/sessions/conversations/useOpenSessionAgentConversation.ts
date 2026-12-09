@@ -8,6 +8,8 @@ import {
 } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
+const selectNoPaneScopeState = () => null;
+
 /** Conversations use canonical Details resources; their owner chooses responsive placement. */
 export function useOpenSessionAgentConversation(input: Readonly<{
     address: SessionAddress;
@@ -15,11 +17,14 @@ export function useOpenSessionAgentConversation(input: Readonly<{
     /** Opens a Run's conversation; `title` names its tab by intent when the caller knows it. */
     openAgentConversation: (runId: string, title?: string | null) => void;
 }> {
-    const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(input.address.sessionId, input.address.serverId)));
+    const { openDetailsTab } = useAppPaneScope(
+        useDestinationPaneScopeId(createSessionPaneScopeId(input.address.sessionId, input.address.serverId)),
+        selectNoPaneScopeState,
+    );
 
     return React.useMemo(() => ({
         openAgentConversation: (runId: string, title?: string | null) => {
-            pane.openDetailsTab(createExecutionRunDetailsTab(runId, undefined, title), { intent: 'preview' });
+            openDetailsTab(createExecutionRunDetailsTab(runId, undefined, title), { intent: 'preview' });
         },
-    }), [pane]);
+    }), [openDetailsTab]);
 }

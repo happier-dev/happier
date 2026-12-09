@@ -52,10 +52,12 @@ export type UseServicesOpenInBrowserInput = Readonly<{
  * Stable declaration routes pass their protocol locator with its bound Account lifetime;
  * the preview Action resolves the current serving occurrence without launching it.
  */
+const selectNoPaneScopeState = () => null;
+
 export function useServicesOpenInBrowser(
     input: UseServicesOpenInBrowserInput,
 ): (target: LocalServiceBrowserOpenTarget) => Promise<ServicesOpenInBrowserResult> {
-    const pane = useAppPaneScope(input.scopeId);
+    const pane = useAppPaneScope(input.scopeId, selectNoPaneScopeState);
     const openDetailsTab = pane.openDetailsTab;
     const platform = resolveBrowserSurfacePlatform();
     const onAfterOpen = input.onAfterOpen;

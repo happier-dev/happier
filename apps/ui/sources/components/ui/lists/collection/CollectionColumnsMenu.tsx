@@ -359,16 +359,19 @@ export function CollectionColumnsMenuView(
   );
 }
 
+const PROFILE_ID_KEYS = ['id'] as const;
+const selectProfileId = (profile: Readonly<{ id: string }>) => profile.id;
+
 /** The person's drag scope (this Home and Account), as the navigation customizer derives it. */
 function usePlacementDragScope() {
-  const profile = useProfile();
+  const profileId = useProfile(selectProfileId, PROFILE_ID_KEYS);
   const home = useActiveServerSnapshot();
   return React.useMemo(
     () =>
-      home.serverId && profile.id
-        ? { serverId: home.serverId, accountId: profile.id }
+      home.serverId && profileId
+        ? { serverId: home.serverId, accountId: profileId }
         : null,
-    [home.serverId, profile.id],
+    [home.serverId, profileId],
   );
 }
 

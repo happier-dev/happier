@@ -151,13 +151,27 @@ export function useScmReviewTabState(hostKey: string, pane: ReviewPaneState & Pi
 }
 
 /** Session destination authoring stays at the Session adapter; persistence is shared. */
-export function useSessionScmReviewTabState(sessionId: string, pane: AppPaneScopeApi, target: SessionScmReviewTarget = {},
-    openDetailsTab = pane.openDetailsTab) {
+export function useSessionScmReviewTabState(
+    sessionId: string,
+    pane: ReviewPaneState & Pick<AppPaneScopeApi, 'openDetailsTab' | 'patchDetailsTabState'>,
+    target: SessionScmReviewTarget = {},
+    openDetailsTab = pane.openDetailsTab,
+    rawTabState?: unknown,
+) {
     // Explain is presentation on the semantic destination, shared by UI and session.open.
     const explain = target.explain === true;
     const setExplain = React.useCallback((next: boolean) => {
         openDetailsTab(createSessionScmReviewDetailsTab({ ...target, explain: next }), { intent: 'pinned' });
     }, [openDetailsTab, target]);
 
-    return { ...useScmReviewTabState(sessionId, pane), explain, setExplain };
+    return {
+        ...useScmReviewTabState(
+            sessionId,
+            pane,
+            SESSION_DETAILS_SCM_REVIEW_TAB_KEY,
+            arguments.length >= 5 ? rawTabState : pane.scopeState?.details?.tabState?.[SESSION_DETAILS_SCM_REVIEW_TAB_KEY],
+        ),
+        explain,
+        setExplain,
+    };
 }

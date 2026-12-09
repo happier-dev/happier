@@ -1,7 +1,13 @@
 import * as React from 'react';
 import type { SessionScmReviewDetailsViewProps } from './SessionScmReviewDetailsView';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
-import { createSessionScmReviewDetailsTab, type SessionScmReviewComparison, type SessionScmReviewView } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import {
+    createSessionScmReviewDetailsTab,
+    SESSION_DETAILS_SCM_REVIEW_TAB_KEY,
+    type SessionScmReviewComparison,
+    type SessionScmReviewView,
+} from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { useSessionCapturedScmComparison } from '@/components/sessions/files/comparison/useSessionCapturedScmComparison';
 import { CapturedComparisonFilesView } from '@/components/sessions/files/comparison/CapturedComparisonFilesView';
 import { ScmComparisonBar } from '@/components/sessions/files/comparison/ScmComparisonBar';
@@ -20,7 +26,7 @@ import { useReviewComposerHandoff } from '@/components/sessions/reviews/comments
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
-import { useSession } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -34,14 +40,25 @@ import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 
 const NO_LOCAL_SCOPES = { showTurnViewToggle: false, showTurnAgentReportedViewToggle: false, showTurnCheckpointViewToggle: false, showSessionViewToggle: false };
+const ACTIVE_FILE_TAB_KEY = `${SESSION_DETAILS_SCM_REVIEW_TAB_KEY}:activeFile`;
+const selectCapturedScmReviewPaneTabState = (scope: PaneScopeState | null) => ({
+    reviewTabState: scope?.details.tabState[SESSION_DETAILS_SCM_REVIEW_TAB_KEY],
+    activeFileSelection: scope?.details.tabState[ACTIVE_FILE_TAB_KEY],
+});
 
 /** Historical comparisons never mount the live checkout status, polling, selection or discard owners. */
 export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetailsViewProps & Readonly<{ comparison: SessionScmReviewComparison }>) {
-    const session = useSession(props.sessionId);
+    const latestTurnId = useSessionSelector(
+        props.sessionId,
+        undefined,
+        React.useCallback(
+            (session) => (!props.serverId || session?.serverId === props.serverId) ? session?.latestTurnId ?? null : null,
+            [props.serverId],
+        ),
+    );
     const workspaceScope = useWorkspaceScopeForSession(props.sessionId, props.serverId);
     const scmWriteEnabled = useFeatureEnabled('scm.writeOperations') === true;
-    const latestTurnId = (!props.serverId || session?.serverId === props.serverId) ? session?.latestTurnId ?? null : null;
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectCapturedScmReviewPaneTabState);
     const openDetailsTab = props.onOpenDetailsTab ?? pane.openDetailsTab;
     const goToComposer = useReviewComposerHandoff(props.scopeId);
     const { machineReachable } = useSessionMachineReachability(props.sessionId, props.serverId);
@@ -62,7 +79,8 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
         ? { ...props.comparison, comparisonId: captured.comparison.id } : props.comparison, [props.comparison, captured.comparison?.id]);
     const accountBinding = useServerCredentialAccountScopeBinding(props.serverId).binding;
     const accountScope = accountBinding?.isCurrent() ? accountBinding.scope : null;
-    const activeReviewFile = useScmReviewActiveFileSelection({ pane,
+    const activeReviewFile = useScmReviewActiveFileSelection({ pane: { setDetailsTabState: pane.setDetailsTabState },
+        persistedSelection: pane.scopeState?.activeFileSelection,
         hostKey: JSON.stringify([accountScope?.serverId, accountScope?.accountId, props.sessionId, captured.comparison?.repository.rootPath]),
         activeFileKey: activeReviewFileKeyForSession(props.sessionId, props.serverId), comparison, view, presented: props.active !== false && Boolean(accountScope),
         isCurrent: accountBinding?.isCurrent });
@@ -78,7 +96,13 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
             provenance: walkthrough.savedResult?.walkthroughProvenance } : null);
     const { maxFiles, maxChangedLines } = useScmReviewLimits();
     const { mountedInitialReviewState, startedReviewRunIds, explain, setExplain,
-        onCollapsedPathsChange, onScrollTopChange } = useSessionScmReviewTabState(props.sessionId, pane, props.target, openDetailsTab);
+        onCollapsedPathsChange, onScrollTopChange } = useSessionScmReviewTabState(
+        props.sessionId,
+        { openDetailsTab: pane.openDetailsTab, patchDetailsTabState: pane.patchDetailsTabState },
+        props.target,
+        openDetailsTab,
+        pane.scopeState?.reviewTabState,
+    );
     const selectView = React.useCallback((next: SessionScmReviewView) => openDetailsTab(
         createSessionScmReviewDetailsTab({ ...props.target, comparison, view: next }), { intent: 'pinned' }), [openDetailsTab, props.target, comparison]);
     const openReview = React.useCallback(() => {

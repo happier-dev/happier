@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import {
   REVIEW_TRAY_RESERVED_PX,
   ReviewDraftSummary,
@@ -39,6 +40,7 @@ import {
 } from '@/components/sessions/files/comparison/filesComparison';
 import {
   createSessionScmReviewDetailsTab,
+  SESSION_DETAILS_SCM_REVIEW_TAB_KEY,
   type SessionScmReviewComparison,
   type SessionScmReviewTarget,
   type SessionScmReviewView,
@@ -50,7 +52,7 @@ import { useChangedFilesData } from '@/hooks/session/files/useChangedFilesData';
 import {
   useWorkspaceRefs,
   useProjectForSession,
-  useSession,
+  useSessionSelector,
   useSessionMessages,
   useSessionProjectScmCommitSelectionPatches,
   useSessionProjectScmCommitSelectionPaths,
@@ -159,6 +161,14 @@ export const SessionScmReviewDetailsView = React.memo(
   },
 );
 
+const ACTIVE_REVIEW_FILE_TAB_KEY = `${SESSION_DETAILS_SCM_REVIEW_TAB_KEY}:activeFile`;
+const selectSessionScmReviewPaneTabState = (scope: PaneScopeState | null) => ({
+  reviewTabState: scope?.details.tabState[SESSION_DETAILS_SCM_REVIEW_TAB_KEY],
+  activeFileSelection: scope?.details.tabState[ACTIVE_REVIEW_FILE_TAB_KEY],
+});
+const selectSessionCreatedAt = (session: Readonly<{ createdAt?: number | null }> | null): number | null =>
+  session?.createdAt ?? null;
+
 const SessionWorkingScmReviewDetailsView = React.memo(
   (props: SessionScmReviewDetailsViewProps) => {
     const { machineReachable } = useSessionMachineReachability(
@@ -169,7 +179,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       ? null
       : t('walkthrough.notice.offlineA11y');
     const { theme } = useUnistyles();
-    const pane = useAppPaneScope(props.scopeId);
+    const pane = useAppPaneScope(props.scopeId, selectSessionScmReviewPaneTabState);
     const openDetailsTab = props.onOpenDetailsTab ?? pane.openDetailsTab;
     const goToComposer = useReviewComposerHandoff(props.scopeId);
     const {
@@ -180,7 +190,13 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       onScrollTopChange,
       explain,
       setExplain,
-    } = useSessionScmReviewTabState(props.sessionId, pane, props.target, openDetailsTab);
+    } = useSessionScmReviewTabState(
+      props.sessionId,
+      { openDetailsTab: pane.openDetailsTab, patchDetailsTabState: pane.patchDetailsTabState },
+      props.target,
+      openDetailsTab,
+      pane.scopeState?.reviewTabState,
+    );
     const sessionAddress = React.useMemo(
       () => normalizeSessionAddress(props.serverId, props.sessionId),
       [props.serverId, props.sessionId],
@@ -629,7 +645,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
     const reviewView: SessionScmReviewView =
       scmReviewViewUnavailableReason(requestedView, shownComparison) ? 'files' : requestedView;
     // What "This session" spans: since the Session began, over the turns that changed files.
-    const sessionCreatedAt = useSession(props.sessionId)?.createdAt ?? null;
+    const sessionCreatedAt = useSessionSelector(props.sessionId, undefined, selectSessionCreatedAt);
     const scopeDetail =
       shownComparison?.kind === 'session'
         ? [
@@ -659,7 +675,9 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       scopeDetail,
       shownScopeFileCount ? t('scmComparison.fileCount', { count: shownScopeFileCount }) : null,
     ].filter((part): part is string => Boolean(part)).join(' · ') || null;
-    const activeReviewFile = useScmReviewActiveFileSelection({ pane, hostKey: JSON.stringify([reviewServerId, accountScope?.accountId, props.sessionId, reviewCwd]),
+    const activeReviewFile = useScmReviewActiveFileSelection({ pane: { setDetailsTabState: pane.setDetailsTabState },
+      persistedSelection: pane.scopeState?.activeFileSelection,
+      hostKey: JSON.stringify([reviewServerId, accountScope?.accountId, props.sessionId, reviewCwd]),
       activeFileKey: activeReviewFileKey, comparison: shownComparison, view: reviewView, presented: props.active !== false && Boolean(accountScope) });
     const openReviewDialog = React.useCallback(
       (preselectedEngineIds?: readonly string[]) => {

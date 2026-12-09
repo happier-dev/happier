@@ -40,6 +40,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -163,6 +165,21 @@ function resolveUnavailableText(launcher: SessionAgentLauncher, machineName: str
     return t(UNAVAILABLE_REASON_KEYS[reason]);
 }
 
+const EMPTY_DETAILS_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const selectSessionWorkDetailsStructure = (scope: PaneScopeState | null) => {
+    const details = scope?.details;
+    if (!details || (!details.isOpen && Object.keys(details.tabsByKey).length === 0)) return null;
+    return {
+        isOpen: details.isOpen,
+        root: details.root,
+        groupsById: details.groupsById,
+        tabsByKey: details.tabsByKey,
+        focusedGroupId: details.focusedGroupId,
+        maximizedGroupId: details.maximizedGroupId,
+        overlay: details.overlay,
+    };
+};
+
 export const SessionWorkView = React.memo((props: Readonly<{
     sessionId: string;
     scopeId: string;
@@ -248,8 +265,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
 
     // List | Map is a view of the same work, remembered only while the pane lives.
     const [preferredView, setView] = React.useState<'list' | 'map'>('list');
-    const pane = useAppPaneScope(props.scopeId);
-    const details = pane.scopeState?.details;
+    const pane = useAppPaneScope(props.scopeId, selectSessionWorkDetailsStructure);
+    const details = React.useMemo(
+        () => (pane.scopeState ? buildDetailsWorkspaceStateView({ ...pane.scopeState, tabState: EMPTY_DETAILS_TAB_STATE }) : undefined),
+        [pane.scopeState],
+    );
     const detailsGroups = details?.groups ?? (details ? [{ id: null, tabs: details.tabs, activeTabKey: details.activeTabKey }] : []);
     const expandedMapTab = details?.isOpen ? detailsGroups
         .filter(group => !details.maximizedGroupId || group.id === details.maximizedGroupId)
@@ -283,8 +303,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const retainedDraftKeys = useSessionRetainedLauncherDraftKeys({ sessionId: props.sessionId, serverId: sessionServerId });
     const readComparisonReview = useReadRetainedComparisonReviewDraft({ sessionId: props.sessionId, serverId: sessionServerId });
     const startDrafts = React.useMemo(
-        () => projectAgentStartDrafts(pane.scopeState?.details, retainedDraftKeys),
-        [pane.scopeState?.details, retainedDraftKeys],
+        () => projectAgentStartDrafts(details, retainedDraftKeys),
+        [details, retainedDraftKeys],
     );
     const openLauncherStartDraft = launcher.openStartDraft;
     const openLauncherConversation = launcher.openConversation;
@@ -303,11 +323,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 : undefined);
             return;
         }
-        const details = pane.scopeState?.details;
         const tabs = details?.groups?.flatMap(group => group.tabs) ?? details?.tabs;
         const tab = tabs?.find(candidate => candidate.key === draft.tabKey);
         if (tab) openLauncherStartDraft(tab);
-    }, [openLauncherConversation, openLauncherRun, openLauncherStartDraft, pane.scopeState?.details, readComparisonReview]);
+    }, [details, openLauncherConversation, openLauncherRun, openLauncherStartDraft, readComparisonReview]);
     const hasReports = (projection?.summary.sessions ?? 0) > 0;
     // A workflow step's checks are the workflow's (lab `session-F`): no List | Map, ⤢ or "+".
     const stepRunId = readSessionWorkflowStepRunId(session);
@@ -337,18 +356,20 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // The invitation is for a Session that never started anything: an archived child is something it did.
     const nothingStarted = nothingYet && archivedCount === 0;
     const controlsAvailable = presented && stepRunId === null && !nothingYet;
+    const closeDetailsTab = pane.closeDetailsTab;
+    const openDetailsTab = pane.openDetailsTab;
     const selectWorkView = React.useCallback((next: 'list' | 'map'): CurrentSessionPresentationIntentResultV1 => {
         if (!controlsAvailable) return { status: 'unavailable' };
         if (next === view) return { status: 'unchanged' };
-        if (next === 'map' && expandedMapTab) pane.closeDetailsTab(expandedMapTab.key);
+        if (next === 'map' && expandedMapTab) closeDetailsTab(expandedMapTab.key);
         setView(next);
         return { status: 'applied' };
-    }, [controlsAvailable, expandedMapTab, pane, view]);
+    }, [closeDetailsTab, controlsAvailable, expandedMapTab, view]);
     const openMapInDetails = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!controlsAvailable || !canExpandMap) return { status: 'unavailable' };
-        pane.openDetailsTab(createSessionWorkMapDetailsTab({ sessionId: props.sessionId }), { intent: 'pinned' });
+        openDetailsTab(createSessionWorkMapDetailsTab({ sessionId: props.sessionId }), { intent: 'pinned' });
         return { status: 'applied' };
-    }, [canExpandMap, controlsAvailable, pane, props.sessionId]);
+    }, [canExpandMap, controlsAvailable, openDetailsTab, props.sessionId]);
     // List | Map: in the pane header beside the lead; full width at the top of a phone's pushed page,
     // whose nav bar holds only "+" and ⋯ (lab `convo-P1`). One rule for both widths: the switch exists only
     // while there is live work to list or map; an invitation or archived-only Session has nothing to switch.

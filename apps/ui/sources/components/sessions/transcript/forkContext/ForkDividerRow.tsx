@@ -2,16 +2,24 @@ import { Typography } from '@/constants/Typography';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useSession } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+
+const selectParentForkFacts = (session: Session | null) =>
+  session ? { serverId: session.serverId ?? null, name: getSessionName(session) } : null;
+
+const selectChildForkContinuation = (session: Session | null): boolean =>
+  Boolean(session && readSessionOwnerMetadataView(session)?.forkV1?.continuation);
 
 export function ForkDividerRow(props: Readonly<{
   parentSessionId: string;
@@ -22,19 +30,18 @@ export function ForkDividerRow(props: Readonly<{
 }>): React.ReactElement {
   const { theme } = useUnistyles();
   const transcriptSource = useSessionTranscriptSource();
-  const parentSession = useSession(props.parentSessionId, props.serverId);
-  const childSession = useSession(props.childSessionId, props.serverId);
-  const continuation = childSession ? readSessionOwnerMetadataView(childSession)?.forkV1?.continuation : undefined;
+  const parentFacts = useSessionSelector(props.parentSessionId, props.serverId, useShallow(selectParentForkFacts));
+  const continuation = useSessionSelector(props.childSessionId, props.serverId, selectChildForkContinuation);
   const isSessionVisible = useSessionRecordingVisibility();
   const dividerId = `${props.parentSessionId}:${props.childSessionId}`;
-  const parentName = parentSession && isSessionVisible({ sessionId: props.parentSessionId, serverId: props.serverId ?? parentSession.serverId })
-    ? getSessionName(parentSession) : null;
+  const parentName = parentFacts && isSessionVisible({ sessionId: props.parentSessionId, serverId: props.serverId ?? parentFacts.serverId })
+    ? parentFacts.name : null;
   const title =
     parentName
       ? t(continuation ? 'session.forking.continuedTitleWithParent' : 'session.forking.dividerTitleWithParent', { parent: parentName })
       : t(continuation ? 'session.forking.continuedTitle' : 'session.forking.dividerTitle');
 
-  const parentServerId = props.serverId ?? parentSession?.serverId ?? null;
+  const parentServerId = props.serverId ?? parentFacts?.serverId ?? null;
   const handleOpenParent = React.useCallback(() => {
     const seq = Math.max(0, Math.trunc(props.parentCutoffSeqInclusive));
     transcriptSource.navigate?.(buildScopedSessionRouteHref({

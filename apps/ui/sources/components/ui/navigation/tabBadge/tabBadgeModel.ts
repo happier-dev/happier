@@ -1,4 +1,5 @@
 import type { ScmStatus } from '@/sync/domains/state/storageTypes';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 /** The largest count a badge shows exactly; above it the badge reads `99+`. */
 export const BADGE_COUNT_MAX = 99;
@@ -17,7 +18,7 @@ export function formatBadgeCount(value: number, max = BADGE_COUNT_MAX): string {
  * surface that shows the same count (tooltip, pane header, tab label) shows it exactly.
  */
 export function formatExactCount(value: number): string {
-    return new Intl.NumberFormat().format(normalizeCount(value));
+    return formatWithCachedNumberFormatter(normalizeCount(value));
 }
 
 export type ScmDiffBadgeModel = Readonly<{
