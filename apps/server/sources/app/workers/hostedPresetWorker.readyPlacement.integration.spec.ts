@@ -24,6 +24,7 @@ import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { ManagedMachineError, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { MachineRegistrationReplacementError } from '@/app/machines/applyVerifiedMachineRegistrationReplacement';
 import {
     admitHostedPresetSandbox,
     enrollHostedPresetSandboxInTx,
@@ -43,10 +44,21 @@ import { startHostedPresetWorker } from './hostedPresetWorker';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
 
 const writerSelection = vi.hoisted(() => ({ enabled: false }));
+const readyPlacementReads = vi.hoisted(() => ({ count: 0 }));
 vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
     ...await importOriginal(),
     get pqcWriterActivationEnabled() { return writerSelection.enabled; },
 }));
+vi.mock(import('@/app/machines/managed/hostedPresetController'), async importOriginal => {
+    const actual = await importOriginal();
+    return {
+        ...actual,
+        readHostedPresetReadyPlacementInTx: ((...args: Parameters<typeof actual.readHostedPresetReadyPlacementInTx>) => {
+            readyPlacementReads.count += 1;
+            return actual.readHostedPresetReadyPlacementInTx(...args);
+        }) as typeof actual.readHostedPresetReadyPlacementInTx,
+    };
+});
 const homeId = `srv_${'r'.repeat(32)}`;
 const initialEnv = snapshotEnv();
 let harness: LightSqliteHarness | undefined;
@@ -62,6 +74,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
     writerSelection.enabled = false;
+    readyPlacementReads.count = 0;
     try {
         await harness?.close();
     } finally {
@@ -969,5 +982,310 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             templateVersion: 2,
             placementMode: 'hosted_offline',
         });
+
+        // F3: Invalid signIn passes MachineRegistrationReplacementError through unchanged.
+        await expect(inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+            job,
+            managedId: admitted.machine.id,
+            nativeResource: pinnedResource,
+            installationPublicKey: guestSign.publicKey,
+            restrictedInstallation: {
+                machineId,
+                installation,
+                binding,
+                signIn: { signInId: randomUUID(), tokenEpoch: accountRow.tokenEpoch },
+            },
+        }))).rejects.toBeInstanceOf(MachineRegistrationReplacementError);
+    });
+
+    it('F1+F2: rescanning processJob while a reused stopped Machine boots does not throw request_conflict and retries failed power: start', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'stop');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Reuse Retry Run',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+
+        // Seed a completed first Run with a stopped hosted ManagedMachine + enrolled Machine.
+        const firstRun = await db.automationRun.create({
+            data: {
+                accountId: account.id,
+                automationId: automation.id,
+                state: 'succeeded',
+                causeKind: 'manual',
+                causeOccurredAt: new Date(Date.now() - 60_000),
+                scheduledAt: new Date(Date.now() - 60_000),
+                dueAt: new Date(Date.now() - 60_000),
+                finishedAt: new Date(Date.now() - 30_000),
+            },
+        });
+        const firstJob = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            requestId: firstRun.id,
+            presetId,
+        }));
+        const firstAdmitted = await admitHostedPresetSandbox({ job: firstJob });
+        const firstEnrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+            job: firstJob,
+            managedId: firstAdmitted.machine.id,
+            nativeResource: { vmId: 'stopped-vm-retry' },
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        }));
+        await inTx(async tx => {
+            const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: firstAdmitted.machine.id } });
+            await reportManagedStoppedObservationInTx(tx, current, { observedAt: Date.now() }, { hostedRetentionStop: true });
+        });
+
+        // Admit a second Run targeting the same preset.
+        const now = new Date();
+        const secondAdmitted = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(secondAdmitted.kind).toBe('admitted');
+        if (secondAdmitted.kind !== 'admitted') throw new Error('Expected admitted second run');
+
+        let wakeAttempts = 0;
+        const onError = vi.fn();
+        const readyPlacements: HostedReadyPlacementV1[] = [];
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError,
+            provisionSandbox: async () => {
+                throw new Error('Should not provision a second sandbox');
+            },
+            wakeStoppedMachine: async () => {
+                wakeAttempts += 1;
+                if (wakeAttempts === 1) {
+                    throw new ManagedMachineError('provider_unavailable');
+                }
+            },
+            onReadyPlacement: async placement => {
+                readyPlacements.push(placement);
+            },
+        });
+        try {
+            // Attempt 1: claims stopped Machine, wakeStoppedMachine fails transiently.
+            await worker.settled();
+            expect(wakeAttempts).toBe(1);
+            expect(onError).toHaveBeenCalledTimes(1);
+            expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(ManagedMachineError);
+            expect((onError.mock.calls[0]?.[0] as ManagedMachineError).code).toBe('provider_unavailable');
+
+            // Attempt 2: rescanning processJob while booting must NOT throw request_conflict and MUST retry wakeStoppedMachine.
+            onError.mockClear();
+            worker.wake();
+            await worker.settled();
+            expect(onError).not.toHaveBeenCalled();
+            expect(wakeAttempts).toBe(2);
+            expect(readyPlacements).toEqual([]);
+
+            // Attempt 3: another rescan while still booting must still NOT throw request_conflict.
+            worker.wake();
+            await worker.settled();
+            expect(onError).not.toHaveBeenCalled();
+
+            // Machine comes online -> ready placement emits and binds Run 2.
+            await db.machine.update({
+                where: { id: firstEnrolled.enrolledMachineId },
+                data: { active: true, lastActiveAt: new Date() },
+            });
+            emitHostedPresetWake({ kind: 'machine', machineId: firstEnrolled.enrolledMachineId });
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(readyPlacements).toHaveLength(1);
+            expect(readyPlacements[0]?.runId).toBe(secondAdmitted.run.id);
+            const secondRun = await db.automationRun.findUniqueOrThrow({
+                where: { id: secondAdmitted.run.id },
+                include: { assignments: true },
+            });
+            expect(secondRun.assignments).toHaveLength(1);
+            expect(secondRun.assignments[0]?.machineId).toBe(firstEnrolled.enrolledMachineId);
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('F4: onReadyPlacement refusal in runHostedLifecycleSweep settles the Run and never blocks decision.kind === stop', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'stop');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Sweep Refusal And Stop',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
+
+        const refusal = new ManagedMachineError('permission_denied');
+        const onError = vi.fn();
+        const stoppedManagedIds: string[] = [];
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError,
+            onReadyPlacement: async () => {
+                throw refusal;
+            },
+            stopHostedMachine: async ({ managedId }) => {
+                stoppedManagedIds.push(managedId);
+            },
+            provisionSandbox: async () => ({
+                nativeResource: { vmId: 'vm-sweep-refusal' },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+        });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const enrolled = await db.machine.findUniqueOrThrow({ where: { id: managed.enrolledMachineId! } });
+
+            // Machine comes online (not idle past retention yet) -> onReadyPlacement refuses and settles Run.
+            await db.machine.update({
+                where: { id: enrolled.id },
+                data: { active: true, lastActiveAt: new Date() },
+            });
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+
+            expect(onError).toHaveBeenCalledWith(refusal);
+            const settledRun = await db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.run.id },
+                include: { assignments: true },
+            });
+            expect(settledRun.state).toBe('failed');
+            expect(settledRun.errorCode).toBe('permission_denied');
+            expect(settledRun.assignments).toEqual([]);
+
+            // Now mark Machine idle past retention afterMs (60_000ms) -> retention stop MUST run even if Run were still queued.
+            await db.automationRun.update({
+                where: { id: admitted.run.id },
+                data: { state: 'queued', errorCode: null, finishedAt: null },
+            });
+            await db.managedMachine.update({
+                where: { id: managed.id },
+                data: { createdAt: new Date(Date.now() - 120_000) },
+            });
+            await db.machine.update({
+                where: { id: enrolled.id },
+                data: {
+                    active: true,
+                    lastActiveAt: new Date(),
+                    managedActivityKind: 'idle',
+                    managedActivityIdleSince: new Date(Date.now() - 120_000),
+                },
+            });
+            onError.mockClear();
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(stoppedManagedIds).toEqual([managed.id]);
+            const stoppedManaged = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(stoppedManaged.desired).toBe('stop');
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('F5: already-bound desired: start rows on a sweep trigger 0 readHostedPresetReadyPlacementInTx reads', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'stop');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Already Bound Sweep Perf',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
+
+        const onError = vi.fn();
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError,
+            provisionSandbox: async () => ({
+                nativeResource: { vmId: 'vm-already-bound' },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+        });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const enrolled = await db.machine.findUniqueOrThrow({ where: { id: managed.enrolledMachineId! } });
+
+            // Bring Machine online so Run gets bound.
+            await db.machine.update({
+                where: { id: enrolled.id },
+                data: { active: true, lastActiveAt: new Date() },
+            });
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+
+            const boundRun = await db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.run.id },
+                include: { assignments: true },
+            });
+            expect(boundRun.assignments).toHaveLength(1);
+
+            // Reset counter and trigger both a machine-targeted sweep and a full lifecycle sweep.
+            readyPlacementReads.count = 0;
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+            worker.wake();
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(readyPlacementReads.count).toBe(0);
+        } finally {
+            await worker.stop();
+        }
     });
 });

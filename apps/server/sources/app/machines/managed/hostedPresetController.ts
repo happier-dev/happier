@@ -31,9 +31,20 @@ import {
     requireCurrentMachineInstallationSignInInTx,
 } from '@/app/machines/machineMutations';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
+import { isSandboxPoolEnabled, sandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
-import { ManagedMachineError, invalidateManagedMachineInTx, readManagedOpaquePresetContent, sameManagedInput } from './managedRows';
+import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
+import {
+    ManagedMachineError,
+    invalidateManagedMachineInTx,
+    projectManagedAcquisitionComputeInput,
+    readManagedAdmissionState,
+    readManagedOpaquePresetContent,
+    sameManagedInput,
+} from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
 } from './managedWake';
@@ -171,6 +182,17 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
 }
 
+function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<{
+    homeId: string;
+    requesterAccountId: string;
+    requestId: string;
+    presetId: string;
+}>): string {
+    return createHash('sha256')
+        .update(`hosted_preset_acquire_v1:${input.homeId}:${input.requesterAccountId}:${input.requestId}:${input.presetId}`)
+        .digest('hex');
+}
+
 /**
  * Admits (or idempotently replays by `(homeId, admittedActionRequestId)`) a
  * Home-owned preset sandbox allocation through the canonical `admitManagedAcquire`
@@ -180,9 +202,7 @@ export async function admitHostedPresetSandbox(input: Readonly<{
     job: HostedPresetControllerJobCapability;
 }>) {
     const { job } = input;
-    const requestEnvelopeDigest = createHash('sha256')
-        .update(`hosted_preset_acquire_v1:${job.homeId}:${job.requesterAccountId}:${job.requestId}:${job.presetId}`)
-        .digest('hex');
+    const requestEnvelopeDigest = computeHostedPresetAcquireRequestEnvelopeDigest(job);
     return await admitManagedAcquire({
         hostedPreset: true,
         custodianAccountId: job.requesterAccountId,
@@ -221,7 +241,11 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         machineId: string;
         installation: MachineInstallationPublicFactsV1;
         binding: MachineInstallationBindingV1;
-        /** Current Account sign-in bound into the Restricted Machine row (`e32ce4b1e17` convergence). */
+        /**
+         * Current Account sign-in bound into the Restricted Machine row (`e32ce4b1e17` convergence).
+         * SECURITY: Only a caller that has verified possession of this sign-in (or the daemon's
+         * own authenticated registration path) may supply `signIn`.
+         */
         signIn?: Readonly<{
             signInId: string;
             tokenEpoch: number;
@@ -280,15 +304,11 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         const binding = await verifyMachineInstallationBindingV1({ binding: restricted.binding, expected, accountMlDsa65Pk });
         if (!binding) throw new ManagedMachineError('admission_unavailable');
         if (restricted.signIn) {
-            try {
-                await requireCurrentMachineInstallationSignInInTx(tx, job.requesterAccountId, {
-                    tokenEpoch: restricted.signIn.tokenEpoch,
-                    currentSignInId: restricted.signIn.signInId,
-                    signInId: restricted.signIn.signInId,
-                });
-            } catch {
-                throw new ManagedMachineError('admission_unavailable');
-            }
+            await requireCurrentMachineInstallationSignInInTx(tx, job.requesterAccountId, {
+                tokenEpoch: restricted.signIn.tokenEpoch,
+                currentSignInId: restricted.signIn.signInId,
+                signInId: restricted.signIn.signInId,
+            });
         }
         verifiedRestricted = { expected, binding, accountMlDsa65Pk };
     }
@@ -420,12 +440,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             currentSignInId: restricted.signIn.signInId,
             signInId: restricted.signIn.signInId,
         };
-        try {
-            await bindMachineRegistrationCredentialInTx(tx, createdMachine, credential);
-            await assertMachineInstallationSignInBoundInTx(tx, createdMachine.id, restricted.signIn.signInId);
-        } catch {
-            throw new ManagedMachineError('admission_unavailable');
-        }
+        await bindMachineRegistrationCredentialInTx(tx, createdMachine, credential);
+        await assertMachineInstallationSignInBoundInTx(tx, createdMachine.id, restricted.signIn.signInId);
     }
     const updated = await tx.managedMachine.updateMany({
         where: {
@@ -690,17 +706,36 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         select: { id: true },
     });
     if (existingForRun) return null;
-    const preset = await tx.managedMachinePreset.findUnique({
-        where: { id: input.presetId },
-        select: { id: true, homeId: true, revision: true, archivedAt: true },
+    const selected = await resolveMachinePresetForAcquireInTx(tx, {
+        accountId: input.requesterAccountId,
+        homeId: input.homeId,
+        id: input.presetId,
+        checkCapacity: false,
     });
-    if (!preset || preset.homeId !== input.homeId || preset.archivedAt !== null) return null;
+    if (selected.kind !== 'ready' || selected.preset.controller !== undefined || selected.custodianAccountId !== input.requesterAccountId) {
+        return null;
+    }
+    const hostedContent = selected.presetContent.content.t === 'plain'
+        ? ManagedMachinePresetStoredContentV1Schema.parse(selected.presetContent.content) : undefined;
+    const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
+    if (hostedPresetFacts?.funding && sandboxCredentialSource(hostedPresetFacts.funding) === 'happier_compute_pool') {
+        if (hostedPresetFacts.funding.kind !== 'happierCredits' || !isSandboxPoolEnabled(process.env)) {
+            throw new ManagedMachineError('acquisition_disabled');
+        }
+    }
+    const account = await tx.account.findUnique({ where: { id: input.requesterAccountId }, select: { status: true } });
+    if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
+    await acceptHostedTermsOptInInTx(tx, { accountId: input.requesterAccountId, context: 'cloud_machine', env: process.env });
+
+    const presetRevision = selected.preset.revision;
+    const presetConfigurationRevision = selected.preset.configurationRevision ?? 0;
     const candidates = await tx.managedMachine.findMany({
         where: {
             homeId: input.homeId,
             custodianAccountId: input.requesterAccountId,
             presetId: input.presetId,
-            presetRevision: preset.revision,
+            presetRevision,
+            presetConfigurationRevision,
             controllerMachineId: null,
             controllerInstallationId: null,
             creationState: 'active',
@@ -718,25 +753,58 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
             },
         },
         orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
-        take: 8,
         select: {
             id: true,
             admittedActionRequestId: true,
+            admittedInput: true,
             intentRevision: true,
             enrolledMachineId: true,
             enrolledMachine: { select: { installationId: true } },
         },
     });
     if (candidates.length === 0) return null;
-    const previousRuns = await tx.automationRun.findMany({
-        where: { id: { in: candidates.map(candidate => candidate.admittedActionRequestId) } },
-        select: { id: true, state: true },
+    const runStateById = new Map<string, string>();
+    for (const ids of portableQueryChunks({
+        values: candidates.map(candidate => candidate.admittedActionRequestId),
+        bindingsPerValue: 1,
+        fixedBindings: 4,
+    })) {
+        const previousRuns = await tx.automationRun.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, state: true },
+        });
+        for (const run of previousRuns) runStateById.set(run.id, run.state);
+    }
+    const requestEnvelopeDigest = computeHostedPresetAcquireRequestEnvelopeDigest({
+        homeId: input.homeId,
+        requesterAccountId: input.requesterAccountId,
+        requestId: input.runId,
+        presetId: input.presetId,
     });
-    const runStateById = new Map(previousRuns.map(run => [run.id, run.state] as const));
+    const computeInput = projectManagedAcquisitionComputeInput({
+        selection: {
+            kind: 'preset',
+            homeId: input.homeId,
+            id: input.presetId,
+            revision: presetRevision,
+        },
+    });
     for (const candidate of candidates) {
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) continue;
         const previousState = runStateById.get(candidate.admittedActionRequestId);
         if (previousState !== undefined && !isTerminalAutomationRunState(previousState)) continue;
+        const {
+            currentAdmission: _clearedAdmission,
+            submittedEffect: _clearedEffect,
+            ...retainedAdmitted
+        } = readManagedAdmissionState(candidate.admittedInput);
+        const nextAdmittedInput = {
+            ...retainedAdmitted,
+            computeInput,
+            continuation: null,
+            enrollmentAccountId: input.requesterAccountId,
+            requestEnvelopeDigest,
+        };
         const claimed = await tx.managedMachine.updateMany({
             where: {
                 id: candidate.id,
@@ -750,6 +818,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
                 desired: 'start',
                 desiredWhen: 'now',
                 admittedActionRequestId: input.runId,
+                admittedInput: nextAdmittedInput,
                 intentRevision: { increment: 1 },
             },
         });

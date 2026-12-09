@@ -344,6 +344,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         };
         const plans: RowPlan[] = [];
         const deleteIds: string[] = [];
+        const readyCandidateRunIds: string[] = [];
         for (const row of page) {
             seen.add(row.id);
             if (!row.enrolledMachine || input.signal.aborted) continue;
@@ -360,6 +361,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         activity, retention, presenceTimeoutMs });
                 plans.push({ row, decision });
                 if (decision.kind === 'delete') deleteIds.push(row.id);
+                else if (row.desired === 'start' && row.presetId && decision.kind !== 'stop'
+                    && isMachineReachableV1({ machine: serializeMachinePresence(machine) })) {
+                    readyCandidateRunIds.push(row.admittedActionRequestId);
+                }
             } catch (error) {
                 input.onError(error);
                 consider(Date.now() + input.retryDelayMs);
@@ -369,6 +374,17 @@ async function runHostedLifecycleSweep(input: Readonly<{
             ? new Map((await db.managedMachine.findMany({
                 where: { id: { in: deleteIds }, allocation: 'bound', archivedAt: null },
             })).map(current => [current.id, current] as const))
+            : null;
+        const queuedUnassignedRunIds = readyCandidateRunIds.length > 0
+            ? new Set((await db.automationRun.findMany({
+                where: {
+                    id: { in: readyCandidateRunIds },
+                    state: 'queued',
+                    claimedByMachineId: null,
+                    assignments: { none: {} },
+                },
+                select: { id: true },
+            })).map(run => run.id))
             : null;
         await Promise.all(plans.map(async ({ row, decision }) => {
             if (input.signal.aborted) return;
@@ -394,15 +410,6 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     if (decision.kind === 'retain') consider(decision.nextAt);
                     return;
                 }
-                if (row.desired === 'start' && row.presetId && row.enrolledMachine
-                    && isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })) {
-                    await input.onMachineReady?.({
-                        managedId: row.id,
-                        runId: row.admittedActionRequestId,
-                        requesterAccountId: row.custodianAccountId,
-                        presetId: row.presetId,
-                    });
-                }
                 if (decision.kind === 'stop') {
                     if (input.stopHostedMachine && row.enrolledMachineId) {
                         await input.stopHostedMachine({
@@ -426,6 +433,19 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     }
                     input.nextRenewAt.delete(row.id);
                     return;
+                }
+                if (row.desired === 'start' && row.presetId && queuedUnassignedRunIds?.has(row.admittedActionRequestId)) {
+                    try {
+                        await input.onMachineReady?.({
+                            managedId: row.id,
+                            runId: row.admittedActionRequestId,
+                            requesterAccountId: row.custodianAccountId,
+                            presetId: row.presetId,
+                        });
+                    } catch (error) {
+                        input.onError(error);
+                        consider(Date.now() + input.retryDelayMs);
+                    }
                 }
                 consider(decision.nextAt);
                 const scheduledRenewal = input.nextRenewAt.get(row.id);
@@ -642,43 +662,64 @@ export function startHostedPresetWorker(options: Readonly<{
         presetId: string;
         job?: HostedPresetControllerJobCapability;
         signal?: AbortSignal;
-    }>): Promise<boolean> {
+    }>): Promise<'bound' | 'not_bound'> {
         const signal = input.signal ?? controller.signal;
-        if (signal.aborted) return false;
+        if (signal.aborted) return 'not_bound';
         const placement = await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
             homeId: input.homeId,
             managedId: input.managedId,
             runId: input.runId,
         }));
-        if (!placement || signal.aborted) return false;
-        // Forward any typed refusal from the ready-placement consumer unchanged without fallback.
-        await options.onReadyPlacement?.(placement);
-        if (signal.aborted) return false;
+        if (!placement || signal.aborted) return 'not_bound';
+        try {
+            // Forward any typed refusal from the ready-placement consumer unchanged without fallback.
+            await options.onReadyPlacement?.(placement);
+        } catch (error) {
+            if (signal.aborted) return 'not_bound';
+            const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
+                : readActionErrorCodeV1(error);
+            if (errorCode) {
+                try {
+                    await inTx(tx => failAutomationRunWithoutContentInTx({
+                        tx,
+                        runId: input.runId,
+                        accountId: input.requesterAccountId,
+                        previousState: 'queued',
+                        errorCode,
+                        settleWorkflowCustody: true,
+                        where: { claimedByMachineId: null, assignments: { none: {} } },
+                        now: clockNow(),
+                    }));
+                } catch (settlementError) {
+                    onError(settlementError);
+                }
+            }
+            throw error;
+        }
+        if (signal.aborted) return 'not_bound';
         const job = input.job ?? await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
             homeId: input.homeId,
             requesterAccountId: input.requesterAccountId,
             requestId: input.runId,
             presetId: input.presetId,
         }));
-        const bound = await inTx(async tx => {
-            if (signal.aborted) return false;
+        return await inTx(async tx => {
+            if (signal.aborted) return 'not_bound' as const;
             const current = await readHostedPresetReadyPlacementInTx(tx, {
                 homeId: input.homeId,
                 managedId: input.managedId,
                 runId: input.runId,
             });
             if (!current || current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
-                return false;
+                return 'not_bound' as const;
             }
             const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
                 job,
                 managedId: current.managedId,
                 enrolledMachineId: current.machineId,
             });
-            if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
-            return true;
+            return binding.bound ? 'bound' as const : 'not_bound' as const;
         });
-        return bound;
     }
 
     async function wakeStoppedHostedMachine(input: Readonly<{
@@ -735,7 +776,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     presetId: candidate.presetId,
                     job,
                     signal,
-                })) {
+                }) === 'bound') {
                     wake();
                 }
                 return;
@@ -809,6 +850,26 @@ export function startHostedPresetWorker(options: Readonly<{
                         }
                     }
                 });
+            } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.observation?.power === 'stopped') {
+                if (await tryEmitReadyPlacementAndBind({
+                    homeId,
+                    managedId: admitted.machine.id,
+                    runId: candidate.runId,
+                    requesterAccountId: candidate.requesterAccountId,
+                    presetId: candidate.presetId,
+                    job,
+                    signal,
+                }) === 'bound') {
+                    wake();
+                    return;
+                }
+                if (signal.aborted) return;
+                await wakeStoppedHostedMachine({
+                    homeId,
+                    managedId: admitted.machine.id,
+                    enrolledMachineId: admitted.machine.enrolledMachineId,
+                    signal,
+                });
             }
             if (signal.aborted) return;
             if (await tryEmitReadyPlacementAndBind({
@@ -819,7 +880,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 presetId: candidate.presetId,
                 job,
                 signal,
-            })) {
+            }) === 'bound') {
                 wake();
             }
         } catch (error) {
