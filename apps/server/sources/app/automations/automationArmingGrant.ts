@@ -19,9 +19,12 @@ import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
+import { prismaRuntime } from '@/storage/prisma';
+import type { Prisma } from '@prisma/client';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
 import { hasExplicitAutomationRunTarget, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { AutomationValidationError } from './automationValidation';
 
 async function readGrantCredentialEpochInTx(
@@ -110,6 +113,30 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
 
 const rearmRequired = { status: 'automation_rearm_required' } as const;
 
+export function queuedArmedWorkflowRunsWhere(accountId: string, automationId: string): Prisma.AutomationRunWhereInput {
+    return {
+        accountId, automationId, state: 'queued', attempt: 0, workflowCustodyState: 'pending',
+        startedAt: null, producedSessionId: null, workflowAcceptedSnapshotEnvelope: null,
+        automation: { is: { armedWorkflowGrant: { not: prismaRuntime.DbNull } } },
+    };
+}
+
+/** Retire pending work while the previous arm is still identifiable in its locked definition. */
+export async function withdrawQueuedArmedWorkflowStartsInTx(
+    tx: Tx, input: Readonly<{ accountId: string; automationId: string; now: Date }>,
+): Promise<void> {
+    const { accountId, automationId, now } = input;
+    const where = queuedArmedWorkflowRunsWhere(accountId, automationId);
+    const runs = await tx.automationRun.findMany({ where, select: { id: true, revision: true }, orderBy: { id: 'asc' } });
+    for (const run of runs) {
+        await failAutomationRunWithoutContentInTx({
+            tx, accountId, runId: run.id, previousState: 'queued', now,
+            where: { ...where, revision: run.revision }, errorCode: rearmRequired.status, settleWorkflowCustody: true,
+        });
+    }
+}
+
+
 export type AutomationArmingRunPinV1 = Readonly<{
     homeId: string;
     accountId: string;
@@ -154,7 +181,7 @@ export async function readArmedWorkflowStartForRunInTx(
     const run = await tx.automationRun.findFirst({
         where: { id: runId, accountId },
         select: {
-            automationId: true, state: true, attempt: true, claimedByMachineId: true, leaseExpiresAt: true,
+            automationId: true, state: true, attempt: true, errorCode: true, claimedByMachineId: true, leaseExpiresAt: true,
             admittedPresetPlacement: true,
             executionInputEnvelope: true,
             triggerEvidenceEnvelope: true,
@@ -166,6 +193,7 @@ export async function readArmedWorkflowStartForRunInTx(
         },
     });
     if (!run) return { status: 'no_run' };
+    if (run.state === 'failed' && run.attempt === 0 && run.errorCode === rearmRequired.status) return rearmRequired;
     const row = run.automation;
     if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
     const firstStart = run.state === 'queued' && run.attempt === 0;

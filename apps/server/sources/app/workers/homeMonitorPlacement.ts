@@ -23,6 +23,7 @@ import {
     alwaysOnLimitFailure, countAccountServerMonitorsInTx, hasManagedServerEnrollmentInTx,
     readAccountAlwaysOnCapacityInTx,
 } from '@/app/plans/accountPlanEntitlement';
+import { queuedArmedWorkflowRunsWhere } from '@/app/automations/automationArmingGrant';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { inTx } from '@/storage/inTx';
 
@@ -63,6 +64,7 @@ export async function setHomeMonitor(params: Readonly<{
             await lockAlwaysOnCapacityInTx(tx, [accountId]);
         }
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [input.automationId],
+            runWhere: queuedArmedWorkflowRunsWhere(accountId, input.automationId),
             sourceTriggerWhere: { automationId: input.automationId } });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
         if (fence.status !== 'ready') return { ok: false, error: 'revision_conflict' };

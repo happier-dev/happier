@@ -94,7 +94,7 @@ import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDa
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
-import { prepareArmedWorkflowGrantInTx } from './automationArmingGrant';
+import { prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEntitlement';
@@ -386,6 +386,7 @@ function advanceAutomationDefinitionRevision(existing: Pick<AutomationListItem, 
 }
 
 async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: AutomationListItem, now: Date) {
+    await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: automation.accountId, automationId: automation.id, now });
     const updated = await tx.automation.updateMany({
         where: { id: automation.id, accountId: automation.accountId, deletedAt: null, templateVersion: automation.templateVersion },
         data: { ...advanceAutomationDefinitionRevision(automation), armedWorkflowGrant: prismaRuntime.DbNull, updatedAt: now },
@@ -1226,7 +1227,9 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
 }>> {
     await admitAutomationDeploymentMutationInTx(params.tx, params);
     await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
-        automationIds: [params.automationId], ...requestedLifecycleSourceScope([params.request.trigger]),
+        automationIds: [params.automationId],
+        runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+        ...requestedLifecycleSourceScope([params.request.trigger]),
         sourceTriggerWhere: { automationId: params.automationId } }, { intent: "exclusive" });
     const fence = await acquireAccountEncryptionTransitionFenceInTx(
         params.tx,
@@ -5599,6 +5602,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
         const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
+            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
             sourceTriggerWhere: { automationId: params.automationId },
             automationDefinitionWrite: { id: params.automationId, accountId: params.accountId,
                 workflowDefinitionId: params.input.workflowDefinitionId, scopeSessionId: params.input.scopeSessionId,
@@ -5852,6 +5856,9 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 ? prismaRuntime.DbNull
                 : undefined;
         const observationBoundaryNow = new Date();
+        if (armedWorkflowGrant !== undefined) {
+            await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now: observationBoundaryNow });
+        }
         const automationUpdate = {
             ...dispatchUpdate,
             ...(effectiveWorkflowDefinitionId !== existing.workflowDefinitionId ? { workflowDefinitionId: effectiveWorkflowDefinitionId } : {}),
@@ -6108,6 +6115,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
         const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
+            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
             sourceTriggerWhere: { automationId: params.automationId },
             ...requestedLifecycleSourceScope(params.input.triggers.map(item => item.trigger), params.input.scopeSessionId),
             automationDefinitionWrite: { id: params.automationId, accountId: params.accountId,
@@ -6357,6 +6365,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 templateVersion: revisionUpdate.templateVersion, grant: params.input.restrictedArmingGrant,
             })
             : prismaRuntime.DbNull;
+        await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now });
         const definitionUpdated = await tx.automation.updateMany({
             where: {
                 id: existing.id,
@@ -6755,7 +6764,9 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
             ...(onlyDisables ? { removal: true } : {}) });
         const lockIntent = onlyDisables ? "content" as const : "exclusive" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: [params.automationId], ...requestedLifecycleSourceScope([params.trigger]),
+            automationIds: [params.automationId],
+            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
+            ...requestedLifecycleSourceScope([params.trigger]),
             sourceTriggerWhere: { automationId: params.automationId } }, { intent: lockIntent });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
@@ -6974,7 +6985,8 @@ export async function deleteAutomationTrigger(params: Readonly<{
 }>): Promise<AutomationListItem | null> {
     return await inTx(async (tx) => {
         await admitAutomationDeploymentMutationInTx(tx, { ...params, removal: true });
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId] });
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
+            runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId) });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
             params.accountId, "content",
@@ -7086,6 +7098,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
         }
 
         const deletedAt = new Date();
+        await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now: deletedAt });
         const softDeleted = await tx.automation.updateMany({
             where: {
                 id: existing.id,

@@ -359,6 +359,27 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     .toMatchObject({ attempt: 0, state: 'failed', errorCode: 'automation_rearm_required' });
             }
             await expect(startAfterRevocation()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+
+            expect((await setScope(foreignOwner.id, true)).statusCode).toBe(200);
+            const startAfterDisarming = await queueColdStart();
+            const claimAfterDisarming = cloudMachineDefaultAccess === 'full'
+                ? await inTx(tx => queueForeignRun(tx, controller.id)) : null;
+            const clearArm = await app.inject({
+                method: 'PUT', url: `/v3/automations/${foreignAutomationId}`, headers,
+                payload: { expectedTemplateVersion: 1, name: 'Renamed armed Workflow', description: null,
+                    enabled: true, assignments: [], triggers: [], removedTriggers: [] },
+            });
+            expect(clearArm.statusCode, clearArm.body).toBe(200);
+            expect(await db.automation.findUniqueOrThrow({ where: { id: foreignAutomationId },
+                select: { armedWorkflowGrant: true } })).toEqual({ armedWorkflowGrant: null });
+            await expect(startAfterDisarming()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            if (claimAfterDisarming) {
+                await expect((await queueColdStart())()).resolves.toMatchObject({ kind: 'full' });
+                await expect(claimWithFullMachine()).resolves.toMatchObject({ run: null });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: claimAfterDisarming },
+                    select: { attempt: true, state: true, errorCode: true } }))
+                    .toMatchObject({ attempt: 0, state: 'failed', errorCode: 'automation_rearm_required' });
+            }
             await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess: 'restricted' } });
 
             const armed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });
@@ -586,8 +607,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         select: { revision: true, workflowAcceptedSnapshotEnvelope: true } })).toEqual({
                         revision: pending.revision, workflowAcceptedSnapshotEnvelope: null,
                     });
-                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.run.id }, select: { state: true, attempt: true } }))
-                        .toEqual({ state: 'queued', attempt: 0 });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.run.id },
+                        select: { state: true, attempt: true, errorCode: true } }))
+                        .toEqual({ state: 'failed', attempt: 0, errorCode: 'automation_rearm_required' });
                     const runDataKey = randomBytes(32);
                     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                         mode: 'e2ee', runDataKey, randomBytes,
