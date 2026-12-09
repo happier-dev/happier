@@ -14,6 +14,7 @@ import type { readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview } from '../designPanelCard.js';
 import { DesignIcon } from './designIcons.js';
+import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
 
 /* ───────── presence ───────── */
@@ -110,6 +111,14 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     loadMore?: () => void;
     /** Read the guest comments on the Work's preview link; called when the comment list is shown. */
     openLinkReview?: () => void;
+    /** Read-only review history from rotated/revoked preview links (`public-review-discussions`). */
+    previousLinkReviews?: Readonly<{
+        entries: readonly DesignLinkReviewHistoryEntry[];
+        hasMore: boolean;
+        loading: boolean;
+        error?: string | null;
+        loadMore?: () => void;
+    }>;
 }> | null>(null);
 
 function DesignCommentRow(props: { thread: DesignCommentThread; index: number | null; onOpen: (threadId: string) => void }) {
@@ -135,7 +144,9 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
     useEffect(() => { openLinkReview?.(); }, [openLinkReview]);
     const open = props.threads.filter((thread) => !thread.resolved && !thread.earlier);
     const earlier = props.threads.filter((thread) => !thread.resolved && thread.earlier);
-    if (!open.length && !earlier.length && !demand?.loadMore) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
+    const previousReviews = demand?.previousLinkReviews;
+    const hasPreviousReviews = Boolean(previousReviews && (previousReviews.entries.length > 0 || previousReviews.hasMore || previousReviews.loading || previousReviews.error));
+    if (!open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews) return <div className="dce-empty">No comments yet. Press C and click a layer to leave one.</div>;
     let pinned = 0;
     return (
         <div className="dce-cms" role="list">
@@ -143,6 +154,15 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
             {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>Load more comments</button> : null}
             {earlier.length ? <div className="dce-cmh" role="presentation">On an earlier version</div> : null}
             {earlier.map((thread) => <DesignCommentRow key={thread.id} thread={thread} index={null} onOpen={props.onOpen} />)}
+            {previousReviews ? (
+                <DesignPreviousLinkReviews
+                    entries={previousReviews.entries}
+                    hasMore={previousReviews.hasMore}
+                    loading={previousReviews.loading}
+                    error={previousReviews.error}
+                    onLoadMore={previousReviews.loadMore}
+                />
+            ) : null}
         </div>
     );
 }

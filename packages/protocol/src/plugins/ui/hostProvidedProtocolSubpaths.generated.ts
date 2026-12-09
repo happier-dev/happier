@@ -281,6 +281,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/executor/review/rounds',
     '@happier-dev/protocol/actions/executor/review/settlement',
     '@happier-dev/protocol/actions/executor/reviewEngineInventoryTarget',
+    '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore',
     '@happier-dev/protocol/actions/executor/runs/dispatch',
     '@happier-dev/protocol/actions/executor/scmRefineInputPurpose',
     '@happier-dev/protocol/actions/executor/selectedOutput',

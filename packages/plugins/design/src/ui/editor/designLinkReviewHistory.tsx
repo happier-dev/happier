@@ -1,0 +1,190 @@
+import { useState } from 'react';
+import type { DesignCommentThread } from './designCollaboration.js';
+
+const GUEST_RELATION = 'Guest (unverified)';
+
+export type HistoricalReviewMessageInput = Readonly<{
+    id: string;
+    createdAt: number;
+    replyTo?: string | null;
+    producer?: Readonly<{ v: 1; kind: 'public_share_guest'; shareId: string }> | Readonly<{ kind: string }> | null;
+    content: Readonly<{
+        parts: readonly Readonly<{ t: string; text?: string }>[];
+        publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
+    }> | null;
+}>;
+
+export type DesignLinkReviewHistoryEntry = Readonly<{
+    discussionId: string;
+    threads: readonly DesignCommentThread[];
+}>;
+
+export type PublicReviewDiscussionHistoryPage = Readonly<{
+    discussions: readonly Readonly<{ id: string }>[];
+    next: string | null;
+}>;
+
+function initialsOf(name: string): string {
+    return name.trim().split(/\s+/u).slice(0, 2).map(word => word[0] ?? '').join('').toUpperCase() || '?';
+}
+
+/**
+ * Projects owner-admitted `discussion.read` messages from a rotated or revoked link's review
+ * Discussion into read-only threaded comments (`parent: null`, `resolved: true`).
+ */
+export function projectHistoricalLinkReviewMessages(
+    discussionId: string,
+    messages: readonly HistoricalReviewMessageInput[],
+): DesignCommentThread[] {
+    const byId = new Map(messages.map(message => [message.id, message]));
+    const rootOf = (message: HistoricalReviewMessageInput) => {
+        let current = message;
+        for (const seen = new Set<string>(); current.replyTo && byId.has(current.replyTo) && !seen.has(current.id);) {
+            seen.add(current.id);
+            current = byId.get(current.replyTo)!;
+        }
+        return current;
+    };
+    const grouped = new Map<string, HistoricalReviewMessageInput[]>();
+    for (const message of [...messages].sort((left, right) => left.createdAt - right.createdAt)) {
+        const root = rootOf(message);
+        grouped.set(root.id, [...(grouped.get(root.id) ?? []), message]);
+    }
+    return [...grouped.entries()].map(([rootId, threadMessages]) => ({
+        id: `link-history:${discussionId}:${rootId}`,
+        frameId: '',
+        nodeId: '',
+        where: 'Previous link',
+        resolved: true,
+        parent: null,
+        messages: threadMessages.map(message => {
+            const isGuest = message.producer?.kind === 'public_share_guest';
+            const name = message.content?.publicReview?.name ?? (isGuest ? 'Guest' : 'Owner');
+            const text = message.content?.parts.flatMap(part => part.t === 'text' && part.text ? [part.text] : []).join('')
+                || (isGuest ? 'Unreadable guest comment' : 'Unreadable reply');
+            return {
+                id: message.id,
+                text,
+                author: {
+                    name,
+                    initials: initialsOf(name),
+                    color: 'var(--dce-accent)',
+                    agent: false,
+                    relation: isGuest ? GUEST_RELATION : 'Owner',
+                },
+                at: new Date(message.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+            };
+        }),
+    }));
+}
+
+/**
+ * Loads historical review discussions for an Artifact (`GET /v1/artifacts/:artifactId/public-review-discussions`),
+ * skips any discussion IDs already shown as active link reviews, and opens each historical Discussion through
+ * the owner-admitted Discussion reader (`discussion.read`).
+ */
+export async function loadPreviousLinkReviewHistory(input: Readonly<{
+    artifactId: string;
+    activeDiscussionIds?: ReadonlySet<string>;
+    fetchHistory: (query: Readonly<{ artifactId: string; after?: string; limit?: number }>) => Promise<PublicReviewDiscussionHistoryPage>;
+    readDiscussion: (discussionId: string) => Promise<Readonly<{ messages: readonly HistoricalReviewMessageInput[] }>>;
+    after?: string;
+    limit?: number;
+}>): Promise<Readonly<{ entries: readonly DesignLinkReviewHistoryEntry[]; next: string | null }>> {
+    const page = await input.fetchHistory({
+        artifactId: input.artifactId,
+        after: input.after,
+        limit: input.limit,
+    });
+    const historicalIds = page.discussions
+        .map(discussion => discussion.id)
+        .filter(id => !input.activeDiscussionIds?.has(id));
+    const entries: DesignLinkReviewHistoryEntry[] = [];
+    for (const discussionId of historicalIds) {
+        const read = await input.readDiscussion(discussionId);
+        const threads = projectHistoricalLinkReviewMessages(discussionId, read.messages);
+        if (threads.length > 0) entries.push({ discussionId, threads });
+    }
+    return { entries, next: page.next };
+}
+
+/**
+ * Read-only "Previous link reviews" history section for rotated/revoked preview links inside
+ * the Design collaboration panel.
+ */
+export function DesignPreviousLinkReviews(props: Readonly<{
+    entries: readonly DesignLinkReviewHistoryEntry[];
+    hasMore: boolean;
+    loading: boolean;
+    error?: string | null;
+    onLoadMore?: () => void;
+}>) {
+    const [expandedId, setExpandedId] = useState<string | null>(null);
+    const totalThreads = props.entries.reduce((sum, entry) => sum + entry.threads.length, 0);
+    if (totalThreads === 0 && !props.loading && !props.hasMore && !props.error) return null;
+
+    return (
+        <section className="dce-prev-links" aria-label="Previous link reviews">
+            <div className="dce-cmh" role="presentation">
+                Previous link reviews{totalThreads > 0 ? ` (${totalThreads})` : ''}
+            </div>
+            {props.error ? <div className="dce-empty">{props.error}</div> : null}
+            {props.entries.flatMap(entry => entry.threads.map(thread => {
+                const first = thread.messages[0];
+                if (!first) return null;
+                const expanded = expandedId === thread.id;
+                const replyCount = thread.messages.length - 1;
+                return (
+                    <div key={thread.id} className="dce-prev-item">
+                        <button
+                            type="button"
+                            role="listitem"
+                            data-previous-link-thread={thread.id}
+                            aria-expanded={expanded}
+                            className="dce-cm"
+                            onClick={() => setExpandedId(current => current === thread.id ? null : thread.id)}
+                        >
+                            <span className="n dot" />
+                            <span className="x">
+                                <span className="h">
+                                    <span className="dce-av sm" style={{ background: first.author.color }}>{first.author.initials}</span>
+                                    <b>{first.author.name}</b>
+                                    {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}
+                                    <span className="tm">{first.at}</span>
+                                </span>
+                                <span className="p">{first.text}</span>
+                                <span className="f">
+                                    {thread.where}
+                                    {replyCount > 0 ? <><i>·</i>{replyCount} {replyCount === 1 ? 'reply' : 'replies'}</> : null}
+                                </span>
+                            </span>
+                        </button>
+                        {expanded && replyCount > 0 ? (
+                            <div className="dce-prev-replies" role="list">
+                                {thread.messages.slice(1).map(reply => (
+                                    <div key={reply.id} role="listitem" className="dce-cm">
+                                        <span className="x">
+                                            <span className="h">
+                                                <span className="dce-av sm" style={{ background: reply.author.color }}>{reply.author.initials}</span>
+                                                <b>{reply.author.name}</b>
+                                                {reply.author.relation ? <span className="rel">{reply.author.relation}</span> : null}
+                                                <span className="tm">{reply.at}</span>
+                                            </span>
+                                            <span className="p">{reply.text}</span>
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
+                    </div>
+                );
+            }))}
+            {props.loading ? <div className="dce-empty">Loading previous link reviews…</div> : null}
+            {!props.loading && props.hasMore && props.onLoadMore ? (
+                <button type="button" className="dce-btn ghost" onClick={props.onLoadMore}>
+                    Load older link reviews
+                </button>
+            ) : null}
+        </section>
+    );
+}

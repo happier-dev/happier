@@ -39,6 +39,7 @@ import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/sh
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { openDiscussionContentInAccountContext } from '@/sync/api/discussions/discussionActions';
+import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { decryptBox } from '@/encryption/libsodium';
 import { decodeBase64 } from '@/encryption/base64';
 
@@ -51,6 +52,7 @@ export type ArtifactViewCapture = Readonly<{
 /** Artifact-backed Actions use the captured Account transport and canonical sync codecs. */
 export function createUiArtifactAction(account: LazyActionAccountContext, options?: Readonly<{
     onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+    resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
     consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
     onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
     artifactView?: ArtifactViewCapture;
@@ -159,6 +161,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         return { bytes: file.bytes, mime: input.mime ?? (isArtifactHtmlHeaderV1(input.header)
             ? typeof input.header.mime === 'string' ? input.header.mime : 'text/html' : 'application/octet-stream') };
     };
+    const reviewLinkMaterial = createReviewLinkMaterialRegistry();
+    let pendingIssuedArtifactId: string | null = null;
     const publicLinks = createArtifactPublicLinkActionsV1({
         read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
         shareableServerUrl: resolvePreferredShareableServerUrl({ preferredShareableServerUrl: account.shareableServerUrl,
@@ -168,7 +172,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             account.assertCurrent();
             return encryption?.contentDataKey ?? null;
         },
-        onPublicLinkIssued: options?.onPublicLinkIssued,
+        resolveReviewLinkMaterial: resolveReviewLinkMaterialWithFallback(options?.resolveReviewLinkMaterial, reviewLinkMaterial),
+        onPublicLinkIssued: async link => {
+            if (pendingIssuedArtifactId) reviewLinkMaterial.remember(pendingIssuedArtifactId, link);
+            await options?.onPublicLinkIssued?.(link);
+        },
         request: createArtifactPublicLinkRequest(account),
         openReviewDiscussion: (discussionId, signal) => openDiscussionContentInAccountContext(account, discussionId, signal),
         openOwnerBox: async (box, signal) => {
@@ -392,8 +400,20 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 case 'artifact.public_link.comments.reply':
                 case 'artifact.public_link.list':
                 case 'artifact.public_link.revoke':
-                case 'artifact.public_link.audit':
-                    return await publicLinks({ actionId, input, signal });
+                case 'artifact.public_link.audit': {
+                    const artifactId = actionId === 'artifact.public_link.create' && input && typeof input === 'object' && 'artifactId' in input && typeof input.artifactId === 'string'
+                        ? input.artifactId : null;
+                    pendingIssuedArtifactId = artifactId;
+                    try {
+                        const result = await publicLinks({ actionId, input, signal });
+                        if (actionId === 'artifact.public_link.revoke' && input && typeof input === 'object' && 'shareId' in input && typeof input.shareId === 'string') {
+                            reviewLinkMaterial.forget(input.shareId);
+                        }
+                        return result;
+                    } finally {
+                        if (pendingIssuedArtifactId === artifactId) pendingIssuedArtifactId = null;
+                    }
+                }
                 case 'artifact.public_link.join':
                     return joinSignedInLink ? await joinSignedInLink({ input, signal })
                         : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.public_link.join' };

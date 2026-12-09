@@ -8,6 +8,7 @@ import { PROJECT_SETUP_SET_ACTION_ID_V1, isProjectSetupSetChildActionIdV1 } from
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import type { ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { getRandomBytes } from '@/api/encryption';
@@ -25,6 +26,7 @@ export function createCliArtifactActions(params: Readonly<{
   forwardWorkspacePublication?: (input: ArtifactActionInputV1<'artifact.publish_from_file'> & Readonly<{ workspace: WorkspaceSource }>,
     context: ActionExecutorContext, signal?: AbortSignal) => Promise<unknown>;
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
+  resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1;
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
@@ -84,7 +86,7 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.public_link.revoke':
         case 'artifact.public_link.audit':
           return await params.store.publicLinks({ actionId: args.actionId, input: args.input, signal }, params.onPublicLinkIssued,
-            effectAuthorization?.(args.context, args.actionId));
+            effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
         case 'artifact.public_link.join':
           if (!params.consumeArtifactSignedInLinkSecret || !params.onArtifactSignedInLinkOpened)
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };

@@ -11,6 +11,7 @@ import {
 } from "@happier-dev/protocol/sharing/public-viewer";
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
 import { mountPublicShareReviewPanel } from './publicShareReviewPanel';
+import { createMarkdownReviewAnchorsV1 } from './markdownReviewAnchors';
 import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
@@ -624,7 +625,13 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             reading.setAttribute('data-public-share-reading', '');
             reading.append(content);
             surface.append(reading);
-            mountReviewedSurface(surface);
+            const { controller, presentation, review } = mountReviewedSurface(surface);
+            const anchors = createMarkdownReviewAnchorsV1(content, {
+                onPick: review?.pick ? (anchor, label) => review.pick?.(anchor, label) : undefined,
+                signal: controller.signal,
+            });
+            review?.connect(anchors);
+            presentation.dispose = () => anchors.dispose();
             return;
         }
     } else {

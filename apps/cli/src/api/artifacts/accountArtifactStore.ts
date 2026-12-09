@@ -44,6 +44,7 @@ import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/sk
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, readArtifactPublicLinkHttpFailureV1, readArtifactPublicLinksV1, type ArtifactPublicLinkRequestV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createCliArtifactSignedInLinkJoinAction } from './artifactSignedInLinkJoin';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
@@ -1533,15 +1534,33 @@ export function createAccountArtifactStore(params: Readonly<{
           return { accountId: contentAccountId, mode, contentPublicKey };
         },
       })(args),
-    publicLinks: async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
-      onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => createArtifactPublicLinkActionsV1({
-        randomBytes: getRandomBytes, onPublicLinkIssued, shareableServerUrl: resolveServerHttpBaseUrl(),
-        resolveOwnerContentPublicKey: async () => tweetnacl.box.keyPair.fromSecretKey(
-          resolveAccountContentSecretKey(requireCredentials(contentCredentials).encryption),
-        ).publicKey,
-        read: (artifactId, signal) => readKeyholdingContent(artifactId, { signal, authorizationHeaders }),
-        request: request => requestPublicLink(request, authorizationHeaders),
-      })(args),
+    publicLinks: (() => {
+      const reviewLinkMaterial = createReviewLinkMaterialRegistry();
+      return async (args: Readonly<{ actionId: ArtifactPublicLinkActionIdV1; input: unknown; signal?: AbortSignal }>,
+        onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
+        resolveReviewLinkMaterial?: ReviewLinkMaterialResolverV1) => {
+        const artifactId = args.actionId === 'artifact.public_link.create' && args.input && typeof args.input === 'object' && 'artifactId' in args.input && typeof args.input.artifactId === 'string'
+          ? args.input.artifactId : null;
+        const result = await createArtifactPublicLinkActionsV1({
+          randomBytes: getRandomBytes,
+          onPublicLinkIssued: async link => {
+            if (artifactId) reviewLinkMaterial.remember(artifactId, link);
+            await onPublicLinkIssued?.(link);
+          },
+          resolveReviewLinkMaterial: resolveReviewLinkMaterialWithFallback(resolveReviewLinkMaterial, reviewLinkMaterial),
+          shareableServerUrl: resolveServerHttpBaseUrl(),
+          resolveOwnerContentPublicKey: async () => tweetnacl.box.keyPair.fromSecretKey(
+            resolveAccountContentSecretKey(requireCredentials(contentCredentials).encryption),
+          ).publicKey,
+          read: (id, signal) => readKeyholdingContent(id, { signal, authorizationHeaders }),
+          request: request => requestPublicLink(request, authorizationHeaders),
+        })(args);
+        if (args.actionId === 'artifact.public_link.revoke' && args.input && typeof args.input === 'object' && 'shareId' in args.input && typeof args.input.shareId === 'string') {
+          reviewLinkMaterial.forget(args.input.shareId);
+        }
+        return result;
+      };
+    })(),
     readRevisionContent,
     readKeyholdingContent,
     readScheduledMediaRecipient: async (options?: Readonly<{ signal?: AbortSignal;

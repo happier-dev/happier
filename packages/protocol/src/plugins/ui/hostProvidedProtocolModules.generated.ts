@@ -283,6 +283,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/executor/review/rounds': () => import('../../actions/executor/review/rounds.js'),
     '@happier-dev/protocol/actions/executor/review/settlement': () => import('../../actions/executor/review/settlement.js'),
     '@happier-dev/protocol/actions/executor/reviewEngineInventoryTarget': () => import('../../actions/executor/reviewEngineInventoryTarget.js'),
+    '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore': () => import('../../actions/executor/reviewLinkMaterialStore.js'),
     '@happier-dev/protocol/actions/executor/runs/dispatch': () => import('../../actions/executor/runs/dispatch.js'),
     '@happier-dev/protocol/actions/executor/scmRefineInputPurpose': () => import('../../actions/executor/scmRefineInputPurpose.js'),
     '@happier-dev/protocol/actions/executor/selectedOutput': () => import('../../actions/executor/selectedOutput.js'),
