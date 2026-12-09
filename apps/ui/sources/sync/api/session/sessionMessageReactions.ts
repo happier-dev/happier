@@ -8,6 +8,10 @@ import {
     type OpenedMessageReactionV1,
     type ReactionFactV1,
 } from '@happier-dev/protocol/expressions/reactionsV1';
+import {
+    buildSessionReactionWakeMessageV1,
+    formatMessageReactionV1,
+} from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import {
     openMessageReactions,
@@ -84,6 +88,7 @@ export type SessionReactionEncryption = Readonly<{
         reaction: MessageReactionV1,
     ): Promise<Readonly<{ equalityToken: string; encryptedPayload: { t: 'encrypted'; c: string } | { t: 'plain'; v: MessageReactionV1 } }> | null>;
     openMessageReaction(fact: ReactionFactV1): Promise<MessageReactionV1 | null>;
+    encryptRaw?(data: unknown): Promise<string>;
 }>;
 
 export type SessionMessageReactionMutationOutcome = Readonly<
@@ -114,7 +119,10 @@ export async function publishSessionMessagePageReactions(
 ): Promise<void> {
     await Promise.all(
         messages.map(async (message) => {
-            if (!message.reactions || message.reactions.length === 0) return;
+            if (!message.reactions || message.reactions.length === 0) {
+                setSessionMessageReactions(sessionId, message.id, EMPTY_REACTIONS);
+                return;
+            }
             const opened = await openSessionFacts(message.id, message.reactions, encryption);
             setSessionMessageReactions(sessionId, message.id, opened);
         }),
@@ -135,9 +143,11 @@ export async function mutateSessionMessageReaction(input: Readonly<{
     encryption: SessionReactionEncryption | null;
     request: SessionReactionRequest;
     change: MessageReactionChangeV1;
+    quote?: string;
+    changedFrom?: string;
     signal?: AbortSignal;
 }>): Promise<SessionMessageReactionMutationOutcome> {
-    const { sessionId, messageId, actorId, encryptionMode, encryption, request, change, signal } = input;
+    const { sessionId, messageId, actorId, encryptionMode, encryption, request, change, quote, signal } = input;
     if (encryptionMode === 'e2ee' && !encryption) {
         return { kind: 'failed', errorCode: 'session_content_unavailable' };
     }
@@ -148,10 +158,30 @@ export async function mutateSessionMessageReaction(input: Readonly<{
                 ? await encryption!.sealMessageReaction(messageId, actorId, change.reaction)
                 : await sealReactionWithContentContext({ targetKind: 'session_message', targetId: messageId, actorId }, change.reaction, { mode: 'plain' }, null);
             if (!sealed) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+            const emoji = formatMessageReactionV1(change.reaction);
+            const replacedReaction = change.operation === 'replace'
+                ? readSessionMessageReactions(sessionId, messageId).find((item) => item.equalityToken === change.replacesEqualityToken)?.reaction
+                : undefined;
+            const changedFrom = input.changedFrom ?? (replacedReaction ? formatMessageReactionV1(replacedReaction) : undefined);
+            const wakeMessage = buildSessionReactionWakeMessageV1({
+                emoji,
+                ...(changedFrom ? { changedFrom } : {}),
+                ...(quote ? { quote } : {}),
+            });
+            let wake: { t: 'plain'; v: ReturnType<typeof buildSessionReactionWakeMessageV1> } | { t: 'encrypted'; c: string };
+            if (encryptionMode === 'e2ee') {
+                if (!encryption?.encryptRaw) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+                const encryptedWake = await encryption.encryptRaw(wakeMessage);
+                if (!encryptedWake) return { kind: 'failed', errorCode: 'session_content_unavailable' };
+                wake = { t: 'encrypted', c: encryptedWake };
+            } else {
+                wake = { t: 'plain', v: wakeMessage };
+            }
             body = {
                 operation: 'add',
                 ...sealed,
                 ...(change.operation === 'replace' ? { replacesEqualityToken: change.replacesEqualityToken } : {}),
+                wake,
             };
         }
         const mutation = MessageReactionMutationV1Schema.safeParse(body);

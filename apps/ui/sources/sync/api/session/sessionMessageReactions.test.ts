@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import {
     clearSessionMessageReactions,
@@ -14,7 +15,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
         clearSessionMessageReactions();
     });
 
-    it('seals a plain reaction, PUTs /v1/sessions/:sessionId/messages/:messageId/reactions, opens facts, and updates the per-message store', async () => {
+    it('seals a plain reaction with wake payload, PUTs /v1/sessions/:sessionId/messages/:messageId/reactions, opens facts, and updates the per-message store', async () => {
         const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
         const expectedToken = deriveMessageReactionEqualityTokenV1(
             { targetKind: 'session_message', targetId: 'msg-1', actorId: 'acct-1' },
@@ -40,6 +41,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             encryption: null,
             request,
             change: { operation: 'add', reaction },
+            quote: 'Continue?',
         });
 
         expect(result).toEqual({
@@ -55,10 +57,92 @@ describe('sessionMessageReactions (E-R-02)', () => {
             operation: 'add',
             equalityToken: expectedToken,
             encryptedPayload: { t: 'plain', v: reaction },
+            wake: {
+                t: 'plain',
+                v: buildSessionReactionWakeMessageV1({ emoji: '👍', quote: 'Continue?' }),
+            },
         });
         expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([
             { actorId: 'acct-1', equalityToken: expectedToken, reaction },
         ]);
+    });
+
+    it('seals an E2EE reaction with an encrypted wake envelope and includes changedFrom on replace', async () => {
+        const previousReaction: MessageReactionV1 = { kind: 'unicode', emoji: '👍' };
+        const nextReaction: MessageReactionV1 = { kind: 'unicode', emoji: '👎' };
+        const prevToken = deriveMessageReactionEqualityTokenV1(
+            { targetKind: 'session_message', targetId: 'msg-e2ee', actorId: 'acct-1' },
+            previousReaction,
+            null,
+        );
+        const nextToken = deriveMessageReactionEqualityTokenV1(
+            { targetKind: 'session_message', targetId: 'msg-e2ee', actorId: 'acct-1' },
+            nextReaction,
+            null,
+        );
+        const encryptRaw = vi.fn(async (data: unknown) => `enc:${JSON.stringify(data)}`);
+        const encryption = {
+            sealMessageReaction: vi.fn(async () => ({
+                equalityToken: nextToken,
+                encryptedPayload: { t: 'encrypted' as const, c: 'sealed-reaction-ciphertext' },
+            })),
+            openMessageReaction: vi.fn(async () => nextReaction),
+            encryptRaw,
+        };
+        // Seed prior reaction so replace derives changedFrom from the store.
+        await publishSessionMessagePageReactions('sess-e2ee', [{
+            id: 'msg-e2ee',
+            reactions: [{
+                targetKind: 'session_message',
+                targetId: 'msg-e2ee',
+                actorId: 'acct-1',
+                equalityToken: prevToken,
+                encryptedPayload: { t: 'encrypted', c: 'prev-ciphertext' },
+            }],
+        }], {
+            ...encryption,
+            openMessageReaction: async () => previousReaction,
+        });
+
+        const request = vi.fn(async (_path: string, _init?: RequestInit) =>
+            new Response(JSON.stringify({
+                facts: [{
+                    targetKind: 'session_message',
+                    targetId: 'msg-e2ee',
+                    actorId: 'acct-1',
+                    equalityToken: nextToken,
+                    encryptedPayload: { t: 'encrypted', c: 'sealed-reaction-ciphertext' },
+                }],
+                wakeStatus: 'queued',
+            }), { status: 200 }),
+        );
+
+        const result = await mutateSessionMessageReaction({
+            sessionId: 'sess-e2ee',
+            messageId: 'msg-e2ee',
+            actorId: 'acct-1',
+            encryptionMode: 'e2ee',
+            encryption,
+            request,
+            change: { operation: 'replace', reaction: nextReaction, replacesEqualityToken: prevToken },
+            quote: 'Deploy now?',
+        });
+
+        expect(result.kind).toBe('succeeded');
+        const expectedWake = buildSessionReactionWakeMessageV1({
+            emoji: '👎',
+            changedFrom: '👍',
+            quote: 'Deploy now?',
+        });
+        expect(encryptRaw).toHaveBeenCalledWith(expectedWake);
+        const [, init] = request.mock.calls[0]!;
+        expect(JSON.parse(String(init?.body))).toEqual({
+            operation: 'add',
+            equalityToken: nextToken,
+            encryptedPayload: { t: 'encrypted', c: 'sealed-reaction-ciphertext' },
+            replacesEqualityToken: prevToken,
+            wake: { t: 'encrypted', c: `enc:${JSON.stringify(expectedWake)}` },
+        });
     });
 
     it('preserves typed server refusal codes and fails closed when E2EE session encryption is unavailable', async () => {
@@ -86,7 +170,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
         expect(forbidden).toEqual({ kind: 'failed', errorCode: 'session_reaction_forbidden' });
     });
 
-    it('publishes server-projected reactions from a SessionMessagesPageV1 into the per-message store', async () => {
+    it('publishes server-projected reactions and clears the last removed chip when refresh omits or empties reactions', async () => {
         const reaction: MessageReactionV1 = { kind: 'unicode', emoji: '🎉' };
         const token = deriveMessageReactionEqualityTokenV1(
             { targetKind: 'session_message', targetId: 'msg-9', actorId: 'acct-2' },
@@ -108,5 +192,30 @@ describe('sessionMessageReactions (E-R-02)', () => {
         expect(readSessionMessageReactions('sess-9', 'msg-9')).toEqual([
             { actorId: 'acct-2', equalityToken: token, reaction },
         ]);
+
+        // Refresh with empty reactions array clears the stale chip.
+        await publishSessionMessagePageReactions('sess-9', [
+            { id: 'msg-9', reactions: [] },
+        ], null);
+        expect(readSessionMessageReactions('sess-9', 'msg-9')).toEqual([]);
+
+        // Re-populate then refresh with absent reactions field also clears the stale chip.
+        await publishSessionMessagePageReactions('sess-9', [
+            {
+                id: 'msg-9',
+                reactions: [{
+                    targetKind: 'session_message',
+                    targetId: 'msg-9',
+                    actorId: 'acct-2',
+                    equalityToken: token,
+                    encryptedPayload: { t: 'plain', v: reaction },
+                }],
+            },
+        ], null);
+        expect(readSessionMessageReactions('sess-9', 'msg-9')).toHaveLength(1);
+        await publishSessionMessagePageReactions('sess-9', [
+            { id: 'msg-9' },
+        ], null);
+        expect(readSessionMessageReactions('sess-9', 'msg-9')).toEqual([]);
     });
 });

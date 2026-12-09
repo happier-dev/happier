@@ -1042,6 +1042,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
     hasApprovedOperation?: boolean;
+    cancelCleanup?: true;
     /** Persisted observation fingerprint from the last succeeded Run's checkpoint. */
     previousObservationFingerprint?: Readonly<{ fingerprint: string; workflowRevision?: number }>;
     /** Current Workflow definition revision for revision-scoped fingerprint deduplication. */
@@ -1066,7 +1067,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, previousObservationFingerprint, workflowRevision, bypassObservationDedupe, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, workflowRevision, bypassObservationDedupe, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;

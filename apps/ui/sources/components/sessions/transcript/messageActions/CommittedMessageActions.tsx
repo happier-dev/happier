@@ -75,8 +75,11 @@ export function CommittedMessageActions(props: Props) {
     const anchorRef = React.useRef<View>(null);
     // Save as prompt and Save as decision open from the ⋯ (or the native hold), anchored to it.
     const overflowAnchorRef = React.useRef<View>(null);
+    const reactionAnchorRef = React.useRef<View>(null);
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [saveOpen, setSaveOpen] = React.useState(false);
+    const [quickReactOpen, setQuickReactOpen] = React.useState(false);
+    const [reactPickerOpen, setReactPickerOpen] = React.useState(false);
     const [savedArtifactId, setSavedArtifactId] = React.useState<string | null>(null);
     const [decisionSeedSource, setDecisionSeedSource] = React.useState<SessionMessageRefV1 | null>(null);
     const [decisionSaved, setDecisionSaved] = React.useState(false);
@@ -84,7 +87,7 @@ export function CommittedMessageActions(props: Props) {
         isSelectionMode, observeReadAloudReadiness, setReadAloudReadiness } = useCommittedMessageActions({
         ...props, openSavePrompt: () => setSaveOpen(true), openSaveDecision: setDecisionSeedSource,
     }, { rowVisible: props.showActions, menuVisible: menuOpen });
-    React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
+    React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setQuickReactOpen(false); setReactPickerOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
     const availableActions = actions.filter((action) => action.available);
     const saveAvailable = availableActions.some((action) => action.id === 'savePrompt');
     React.useEffect(() => { if (!saveAvailable) setSaveOpen(false); }, [saveAvailable]);
@@ -206,12 +209,33 @@ export function CommittedMessageActions(props: Props) {
                 onPress={action.onPress} onFocusChange={focusChange}
                 shortcutCommandId={action.id === 'plugins' ? undefined : TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS[action.id]} />;
         })}
+        <View ref={reactionAnchorRef} collapsable={false}>
+            <MessageActionIconButton
+                testID={`transcript-message-react:${props.message.id}`}
+                icon="smiley"
+                accessibilityLabel={t('committedMessageActions.react')}
+                invertedActionsLayout={props.invertTimestampAndActions}
+                onPress={() => setQuickReactOpen((open) => !open)}
+                onFocusChange={focusChange}
+            />
+        </View>
         <PluginMessageActionsView actions={pluginActions} invertedActionsLayout={props.invertTimestampAndActions}
             hostOverflowItems={overflowItems} onSelectHostOverflow={perform} overflowAnchorRef={overflowAnchorRef} />
     </MessageActionRow>;
     // A Discussion started on this answer (lab T3-D) stays under the answer, ahead of its hover actions.
     const markers = <DiscussionSourceMarkers source={committedMessage} navigate={source.navigate} />;
-    const reactionsStrip = <SessionMessageReactionsStrip sessionId={props.sessionId} serverId={props.serverId ?? source.serverId} messageId={props.message.id} />;
+    const reactionsStrip = <SessionMessageReactionsStrip
+        sessionId={props.sessionId}
+        serverId={props.serverId ?? source.serverId}
+        messageId={props.message.id}
+        quote={props.copyText}
+        quickReactOpen={quickReactOpen}
+        onCloseQuickReact={() => setQuickReactOpen(false)}
+        reactPickerOpen={reactPickerOpen}
+        onOpenReactPicker={() => setReactPickerOpen(true)}
+        onCloseReactPicker={() => setReactPickerOpen(false)}
+        reactionAnchorRef={reactionAnchorRef}
+    />;
     const contents = <>
         {props.children(<>{markers}{reactionsStrip}{row}</>)}
         {hasNativeMenu ? <ContextMenu
