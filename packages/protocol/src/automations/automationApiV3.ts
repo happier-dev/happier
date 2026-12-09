@@ -280,7 +280,7 @@ export const AutomationDefinitionCreateRequestSchema: z.ZodMiniUnion<readonly [
     workflowDefinitionId: z.optional(z.null()),
     scopeSessionId: z.optional(z.null()),
   }).check(z.superRefine((value, context) => {
-    if (value.triggers.length === 0 || value.triggers.some(item => item.trigger.kind !== 'pluginEvent')) {
+    if (!value.cloudDataView && (value.triggers.length === 0 || value.triggers.some(item => item.trigger.kind !== 'pluginEvent'))) {
       context.addIssue({ code: 'custom', path: ['triggers'], message: 'Observation-only definitions require plugin Event sources' });
     }
   })),

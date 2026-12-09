@@ -129,14 +129,18 @@ describe('hosted Data View Automation definition', () => {
         await expect(createAutomation({ accountId: outsider.id, input })).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(createAutomation({ accountId: owner.id, input: { ...input,
             cloudDataView: { dataViewId: view.id, revision: 2 } } })).rejects.toBeInstanceOf(AutomationValidationError);
+        const { executionRecipe: _recipe, ...sourceSchedule } = input;
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v3/automations',
-                headers: { 'x-test-user-id': owner.id }, payload: input });
+                headers: { 'x-test-user-id': owner.id }, payload: {
+                    ...sourceSchedule, observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+                } });
             expect(response.statusCode, response.body).toBe(200);
         });
         const created = (await getAutomation({ accountId: owner.id, automationId: input.automationId }))!;
-        expect(await getAutomation({ accountId: owner.id, automationId: created.id })).toMatchObject({
-            cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: 3,
+        expect(created).toMatchObject({
+            cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: 3, workflowDefinitionId: null,
+            assignments: [], triggers: [{ kind: 'schedule' }],
         });
         const due = new Date(Date.now() + 1_100_000);
         await runAutomationScheduleWorkerPass({ now: due });

@@ -4450,15 +4450,15 @@ async function validateRetainedSessionLifecycleTriggerTargetTx(
 }
 
 function assertAutomationTriggerKindsForDefinition(
-    templateCiphertext: string,
+    definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId">,
     triggerKinds: readonly (AutomationTriggerKind | undefined)[],
 ): void {
-    if (parseAutomationObservationOnlyDefinitionV1(templateCiphertext) !== null
+    if (definition.cloudDataViewId === null && parseAutomationObservationOnlyDefinitionV1(definition.templateCiphertext) !== null
         && triggerKinds.some(kind => kind !== "pluginEvent")) {
         throw new AutomationValidationError("Observation-only definitions support plugin Event sources only");
     }
     if (triggerKinds.some(kind => kind !== "action")) {
-        const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
+        const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(definition.templateCiphertext);
         if (recipe.kind === "available" && recipe.recipe.placement === "action_invocation") {
             throw new AutomationValidationError("Invocation placement supports Action triggers only");
         }
@@ -4470,7 +4470,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automation: Pick<AutomationListItem,
-        "id" | "targetType" | "templateCiphertext" | "templateVersion" | "scopeSessionId" | "workflowDefinitionId">;
+        "id" | "targetType" | "templateCiphertext" | "templateVersion" | "scopeSessionId" | "workflowDefinitionId" | "cloudDataViewId">;
     triggerId: string;
     triggerRevision: number;
     input: AutomationTriggerDefinitionInput;
@@ -4480,7 +4480,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     existing?: AutomationTriggerItem | null;
     newbornSession?: AutomationSessionBirthContext;
 }>): Promise<NormalizedAutomationTriggerWrite> {
-    assertAutomationTriggerKindsForDefinition(params.automation.templateCiphertext, [params.input.kind]);
+    assertAutomationTriggerKindsForDefinition(params.automation, [params.input.kind]);
     if (isPullRequestWatchDeadlineId(params.triggerId)) {
         throw new AutomationValidationError("Trigger identity is reserved for a PR watch deadline");
     }
@@ -5320,14 +5320,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             tx,
             accountId: params.accountId,
             authentication: params.authentication,
-            automation: {
-                id: created.id,
-                targetType: definition.targetType,
-                templateCiphertext: definition.templateCiphertext,
-                templateVersion: 1,
-                scopeSessionId: params.input.scopeSessionId ?? null,
-                workflowDefinitionId: params.input.workflowDefinitionId ?? null,
-            },
+            automation: created,
             triggerId,
             triggerRevision: 0,
             input,
@@ -5675,7 +5668,8 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
         const effectiveTemplateCiphertext = currentDefinition?.templateCiphertext
             ?? legacyInput?.templateCiphertext
             ?? existing.templateCiphertext;
-        assertAutomationTriggerKindsForDefinition(effectiveTemplateCiphertext, existing.triggers.map(trigger => trigger.kind));
+        assertAutomationTriggerKindsForDefinition({ cloudDataViewId: existing.cloudDataViewId, templateCiphertext: effectiveTemplateCiphertext },
+            existing.triggers.map(trigger => trigger.kind));
         // A retained predecessor template is a read compatibility shape, not
         // a new writer input. Derive its admission only from the exact loaded
         // row when a target-only edit revalidates that same stored byte string.
@@ -6211,7 +6205,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 ? existing.scopeSessionId : params.input.scopeSessionId,
             ...cloudTargetUpdate,
         };
-        assertAutomationTriggerKindsForDefinition(effectiveAutomation.templateCiphertext,
+        assertAutomationTriggerKindsForDefinition(effectiveAutomation,
             params.input.triggers.map(item => item.trigger?.kind
                 ?? existingTriggersById.get(item.triggerId)?.kind));
         if (params.input.triggers.some((item) => item.kind === "existing"
