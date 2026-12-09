@@ -340,7 +340,13 @@ describe('managed Codex native children', () => {
       const roots = f.nativeEvents.filter((event) => event.kind === 'tool-call' && event.toolName === 'SubAgent');
       expect(roots).toEqual([expect.objectContaining({
         toolCallId: JSON.stringify(['child', 'child-turn']),
-        input: { sidechainId: 'child', threadId: 'child', providerTurnId: 'child-turn', parentThreadId: 'parent' },
+        input: {
+          sidechainId: 'child',
+          threadId: 'child',
+          providerTurnId: 'child-turn',
+          parentThreadId: 'parent',
+          nativeChildControl: { stop: true },
+        },
       })]);
       expect(roots[0]).not.toHaveProperty('sidechainId');
       expect(roots[0]).not.toHaveProperty('turnId');
