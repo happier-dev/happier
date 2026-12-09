@@ -17,8 +17,21 @@ export type HostedRelayLiveActivityDeliveryResult = Readonly<{
     code?: string;
 }>;
 
+export type LiveActivityHostedRelayTarget = Pick<
+    AccountLiveActivityTarget,
+    | "id"
+    | "accountId"
+    | "serverId"
+    | "sessionId"
+    | "activityId"
+    | "activityName"
+    | "bundleId"
+    | "environment"
+    | "rawTokenEncrypted"
+>;
+
 export type SendHostedRelayLiveActivityUpdateParams = Readonly<{
-    target: AccountLiveActivityTarget;
+    target: LiveActivityHostedRelayTarget;
     request: LiveActivityRemoteUpdateRequestV1;
     config: Pick<LiveActivityHostedRelayConfig, "baseUrl" | "accessKey">;
     now: Date;

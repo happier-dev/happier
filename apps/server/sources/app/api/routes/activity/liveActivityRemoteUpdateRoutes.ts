@@ -51,8 +51,30 @@ function resolveBackgroundWakeMinIntervalMs(env: NodeJS.ProcessEnv): number {
     );
 }
 
+const LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT = {
+    id: true,
+    accountId: true,
+    serverId: true,
+    sessionId: true,
+    activityId: true,
+    activityName: true,
+    bundleId: true,
+    environment: true,
+    expoPushToken: true,
+    previewCeiling: true,
+    lastPushedAt: true,
+    lastPayloadHash: true,
+} as const;
+
+type LiveActivityRemoteUpdateTarget = Pick<
+    AccountLiveActivityTarget,
+    keyof typeof LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT
+> & Readonly<{
+    rawTokenEncrypted?: AccountLiveActivityTarget["rawTokenEncrypted"];
+}>;
+
 function shouldCoalesceRemoteUpdate(params: Readonly<{
-    target: AccountLiveActivityTarget;
+    target: Pick<AccountLiveActivityTarget, "lastPayloadHash" | "lastPushedAt">;
     snapshotFingerprint: string;
     now: Date;
     dedupeWindowMs: number;
@@ -65,7 +87,7 @@ function shouldCoalesceRemoteUpdate(params: Readonly<{
     return ageMs >= 0 && ageMs <= params.dedupeWindowMs;
 }
 
-function buildCoalescedDelivery(target: AccountLiveActivityTarget): CoalescedRemoteUpdateDelivery {
+function buildCoalescedDelivery(target: Pick<AccountLiveActivityTarget, "id">): CoalescedRemoteUpdateDelivery {
     return {
         targetId: target.id,
         status: "coalesced",
@@ -75,7 +97,7 @@ function buildCoalescedDelivery(target: AccountLiveActivityTarget): CoalescedRem
 }
 
 function shouldThrottleBackgroundWake(params: Readonly<{
-    target: AccountLiveActivityTarget;
+    target: Pick<AccountLiveActivityTarget, "lastPushedAt">;
     now: Date;
     minIntervalMs: number;
 }>): boolean {
@@ -86,7 +108,7 @@ function shouldThrottleBackgroundWake(params: Readonly<{
     return ageMs >= 0 && ageMs < params.minIntervalMs;
 }
 
-function buildThrottledBackgroundWakeDelivery(target: AccountLiveActivityTarget): ThrottledBackgroundWakeDelivery {
+function buildThrottledBackgroundWakeDelivery(target: Pick<AccountLiveActivityTarget, "id">): ThrottledBackgroundWakeDelivery {
     return {
         targetId: target.id,
         status: "throttled",
@@ -187,7 +209,8 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
         }
 
         const sourceRequest = parsed.data;
-        const targets = await db.accountLiveActivityTarget.findMany({
+        const needsRawToken = sourceRequest.transportMode !== "background_wake_best_effort";
+        const targets: LiveActivityRemoteUpdateTarget[] = await db.accountLiveActivityTarget.findMany({
             where: {
                 accountId: request.userId,
                 serverId: sourceRequest.activityKey.serverId,
@@ -195,6 +218,10 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 activityName: sourceRequest.activityKey.activityName,
                 transportMode: sourceRequest.transportMode,
                 endedAt: null,
+            },
+            select: {
+                ...LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT,
+                ...(needsRawToken ? { rawTokenEncrypted: true } : {}),
             },
         });
         const config = resolveLiveActivityRemoteTransportConfig(requestHomeEnv);
@@ -204,7 +231,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
         const updatesByCeiling = new Map<string, typeof sourceRequest>();
         const pendingBackgroundWakes: Array<Readonly<{
             index: number;
-            target: AccountLiveActivityTarget;
+            target: LiveActivityRemoteUpdateTarget;
             expoPushToken: string;
             updateRequest: typeof sourceRequest;
             now: Date;
@@ -262,7 +289,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 const capturedRequest = updateRequest;
                 pendingConcurrentTasks.push(async () => {
                     deliveriesByIndex[index] = await sendDirectApnsLiveActivityUpdate({
-                        target,
+                        target: { ...target, rawTokenEncrypted: target.rawTokenEncrypted ?? null },
                         request: capturedRequest,
                         config: config.directApns,
                         now,
@@ -344,7 +371,7 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
                 const capturedRequest = updateRequest;
                 pendingConcurrentTasks.push(async () => {
                     deliveriesByIndex[index] = await sendHostedRelayLiveActivityUpdate({
-                        target,
+                        target: { ...target, rawTokenEncrypted: target.rawTokenEncrypted ?? null },
                         request: capturedRequest,
                         config: config.hostedRelay,
                         now,

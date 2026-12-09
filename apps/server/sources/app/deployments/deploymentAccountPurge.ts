@@ -71,7 +71,10 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     if (runningContent) return refused('running_work', { artifactId: runningContent.contentArtifactId });
     const authored = await tx.deploymentEnvironment.findMany({ where: { createdByAccountId: accountId },
         select: { projectSourceId: true } });
-    const ownedSources = await tx.projectSource.findMany({ where: { createdByAccountId: accountId } });
+    const ownedSources = await tx.projectSource.findMany({
+        where: { createdByAccountId: accountId },
+        select: { id: true },
+    });
     const authoredSourceIds = new Set(authored.map(row => row.projectSourceId));
     const sourceIds = new Set([...ownedSources.map(row => row.id), ...authoredSourceIds,
         ...references.map(row => row.projectSourceId)]);

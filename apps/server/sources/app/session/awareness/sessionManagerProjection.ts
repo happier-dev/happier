@@ -9,6 +9,7 @@ import { resolveFollowDeliveryV1, resolveInboxItemAttentionV1, resolveSessionInb
 import { isFollowDeliveryMutedV1, readPersistedFollowDeliveryMutesV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import {
     buildSessionAccessWhere,
@@ -28,17 +29,45 @@ import { createSessionPersonalAttentionProjectionSelect, loadSessionLatestFailur
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { readStoredPolicy } from '@/app/session/follow/storedSessionFollowPolicy';
 
+function countWhereBindParameters(value: unknown): number {
+    if (value === null || value === undefined) return 0;
+    if (typeof value !== 'object' || value instanceof Date) return 1;
+    if (Array.isArray(value)) {
+        let total = 0;
+        for (const item of value) total += countWhereBindParameters(item);
+        return total;
+    }
+    let total = 0;
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+        total += countWhereBindParameters(entry);
+    }
+    return total;
+}
+
 /** Content-free turn-end review barrier; FIN owns the run lifecycle and terminal vocabulary. */
 export async function readSessionPendingReviewRunCountsInTx(tx: Tx, sessionIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
-    if (sessionIds.length === 0) return new Map();
-    const runs = await tx.automationRun.groupBy({
-        by: ['causeSourceSessionId'],
-        where: { causeSourceSessionId: { in: [...sessionIds] }, causeTriggerKind: 'sessionLifecycle',
-            causeSessionLifecycleEvent: { in: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'] },
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
-        _count: { _all: true },
-    });
-    return new Map(runs.flatMap((run) => run.causeSourceSessionId ? [[run.causeSourceSessionId, run._count._all] as const] : []));
+    const uniqueSessionIds = [...new Set(sessionIds)];
+    if (uniqueSessionIds.length === 0) return new Map();
+    const counts = new Map<string, number>();
+    for (const chunk of portableQueryChunks({
+        values: uniqueSessionIds,
+        bindingsPerValue: 1,
+        fixedBindings: 4 + AUTOMATION_RUN_TERMINAL_STATES.length,
+    })) {
+        const runs = await tx.automationRun.groupBy({
+            by: ['causeSourceSessionId'],
+            where: { causeSourceSessionId: { in: [...chunk] }, causeTriggerKind: 'sessionLifecycle',
+                causeSessionLifecycleEvent: { in: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'] },
+                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+            _count: { _all: true },
+        });
+        for (const run of runs) {
+            if (run.causeSourceSessionId) {
+                counts.set(run.causeSourceSessionId, (counts.get(run.causeSourceSessionId) ?? 0) + run._count._all);
+            }
+        }
+    }
+    return counts;
 }
 
 const REPORT_SESSION_SELECT = {
@@ -298,11 +327,19 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
     const ruleCounts = input.ruleReceiverCounts === undefined
         ? await readAccountFollowRuleReceiverCountsInTx(tx, input) : input.ruleReceiverCounts;
     const pendingReviewRuns = await readSessionPendingReviewRunCountsInTx(tx, sessionIds);
-    const edges = await tx.sessionFollowEdge.findMany({
-        where: { relation: 'manager', OR: [{ sourceSessionId: { in: sessionIds } }, { destinationSessionId: { in: sessionIds } }] },
-        select: { sourceSessionId: true, destinationSessionId: true },
-    });
-    const sessionEdges = edges.filter(hasSessionFollowSessionSource);
+    const uniqueSessionIds = [...new Set(sessionIds)];
+    const edgesByKey = new Map<string, Readonly<{ sourceSessionId: string | null; destinationSessionId: string }>>();
+    for (const chunk of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 2, fixedBindings: 2 })) {
+        const chunkIds = [...chunk];
+        const edges = await tx.sessionFollowEdge.findMany({
+            where: { relation: 'manager', OR: [{ sourceSessionId: { in: chunkIds } }, { destinationSessionId: { in: chunkIds } }] },
+            select: { sourceSessionId: true, destinationSessionId: true },
+        });
+        for (const edge of edges) {
+            edgesByKey.set(`${edge.sourceSessionId ?? ''}\u0000${edge.destinationSessionId}`, edge);
+        }
+    }
+    const sessionEdges = [...edgesByKey.values()].filter(hasSessionFollowSessionSource);
     const relatedIds = [...new Set(sessionEdges.flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]))];
     let related: ReportSessionRow[] = [];
     if (relatedIds.length > 0) {
@@ -312,10 +349,15 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
                 tx, accountId: input.accountId, capability: 'readTranscript', mode: 'effective_access_v1',
                 authentication: input.authentication, collectiveAccessSnapshot: input.collectiveAccessSnapshot,
             })).where;
-        related = await tx.session.findMany({
-            where: { AND: [accessWhere, { id: { in: relatedIds } }] },
-            select: withSessionContentSelect(createReportSessionSelect(input.accountId)),
-        }).then(decodeSessionStoredContent);
+        const select = withSessionContentSelect(createReportSessionSelect(input.accountId));
+        const fixedBindings = Math.min(countWhereBindParameters(accessWhere) + 8, 900);
+        for (const chunk of portableQueryChunks({ values: relatedIds, bindingsPerValue: 1, fixedBindings })) {
+            const batch = await tx.session.findMany({
+                where: { AND: [accessWhere, { id: { in: [...chunk] } }] },
+                select,
+            }).then(decodeSessionStoredContent);
+            related.push(...batch);
+        }
     }
     const readable = new Map(related.filter((row) => row.accountId === input.accountId || isSessionTranscriptShareable(row))
         .map((row) => [row.id, row]));

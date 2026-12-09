@@ -22,7 +22,8 @@ import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protoco
 import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
-import { lockScopedAutomationTriggerInTx } from "./automationScopedTrigger";
+import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import {
     buildAutomationRuleOccupancyWhere,
@@ -1096,23 +1097,76 @@ export async function claimAutomationRun(params: {
         };
 
         while (candidates.length > 0) {
-        for (let candidate of candidates) {
+        for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
+            let candidate = candidates[candidateIndex]!;
             const candidateState = candidate.state;
             if (candidate.triggerId) {
                 let triggerState = scopedTriggerState.get(candidate.triggerId);
                 if (triggerState === undefined) {
-                    const scoped = await lockScopedAutomationTriggerInTx(tx, params.accountId, candidate.triggerId);
-                    triggerState = scoped ? "scoped_unchecked" : "unscoped";
-                    scopedTriggerState.set(candidate.triggerId, triggerState);
+                    if (candidate.automation !== null && candidate.automation.scopeSessionId === null) {
+                        triggerState = "unscoped";
+                        scopedTriggerState.set(candidate.triggerId, triggerState);
+                    } else {
+                        const pendingTriggerIds: string[] = [];
+                        for (let j = candidateIndex; j < candidates.length; j += 1) {
+                            const next = candidates[j]!;
+                            if (!next.triggerId || scopedTriggerState.has(next.triggerId)) continue;
+                            if (next.automation !== null && next.automation.scopeSessionId === null) {
+                                scopedTriggerState.set(next.triggerId, "unscoped");
+                                continue;
+                            }
+                            pendingTriggerIds.push(next.triggerId);
+                        }
+                        const lockedScopedIds = await lockScopedAutomationTriggersInTx(tx, params.accountId, pendingTriggerIds);
+                        for (const triggerId of pendingTriggerIds) {
+                            scopedTriggerState.set(triggerId, lockedScopedIds.has(triggerId) ? "scoped_unchecked" : "unscoped");
+                        }
+                        triggerState = scopedTriggerState.get(candidate.triggerId) ?? "unscoped";
+                    }
                 }
                 if (candidateState === "queued") {
                     if (triggerState === "scoped_unchecked") {
-                        const active = await tx.automationRun.findFirst({ where: {
-                            accountId: params.accountId, triggerId: candidate.triggerId,
-                            state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
-                        }, select: { id: true } });
-                        triggerState = active ? "scoped_busy" : "scoped_free";
-                        scopedTriggerState.set(candidate.triggerId, triggerState);
+                        const uncheckedTriggerIds: string[] = [];
+                        for (let j = candidateIndex; j < candidates.length; j += 1) {
+                            const next = candidates[j]!;
+                            if (next.state === "queued" && next.triggerId
+                                && scopedTriggerState.get(next.triggerId) === "scoped_unchecked") {
+                                uncheckedTriggerIds.push(next.triggerId);
+                            }
+                        }
+                        const uniqueUnchecked = [...new Set(uncheckedTriggerIds)];
+                        if (uniqueUnchecked.length === 1) {
+                            const active = await tx.automationRun.findFirst({ where: {
+                                accountId: params.accountId, triggerId: candidate.triggerId,
+                                state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
+                            }, select: { id: true } });
+                            triggerState = active ? "scoped_busy" : "scoped_free";
+                            scopedTriggerState.set(candidate.triggerId, triggerState);
+                        } else {
+                            const busyTriggerIds = new Set<string>();
+                            for (const chunk of portableQueryChunks({
+                                values: uniqueUnchecked,
+                                bindingsPerValue: 1,
+                                fixedBindings: 2 + AUTOMATION_RUN_TERMINAL_STATES.length,
+                            })) {
+                                const activeRows = await tx.automationRun.findMany({
+                                    where: {
+                                        accountId: params.accountId,
+                                        triggerId: { in: [...chunk] },
+                                        state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
+                                    },
+                                    distinct: ["triggerId"],
+                                    select: { triggerId: true },
+                                });
+                                for (const row of activeRows) {
+                                    if (row.triggerId) busyTriggerIds.add(row.triggerId);
+                                }
+                            }
+                            for (const triggerId of uniqueUnchecked) {
+                                scopedTriggerState.set(triggerId, busyTriggerIds.has(triggerId) ? "scoped_busy" : "scoped_free");
+                            }
+                            triggerState = scopedTriggerState.get(candidate.triggerId) ?? "scoped_free";
+                        }
                     }
                     if (triggerState === "scoped_busy") continue;
                 }
@@ -1125,11 +1179,49 @@ export async function claimAutomationRun(params: {
                 const maxConcurrentRuns = candidate.automation.maxConcurrentRuns;
                 let atCapacity = cappedRulesAtCapacity.get(candidate.automationId);
                 if (atCapacity === undefined) {
-                    const activeCount = await tx.automationRun.count({
-                        where: buildAutomationRuleOccupancyWhere(params.accountId, candidate.automationId),
-                    });
-                    atCapacity = activeCount >= maxConcurrentRuns;
-                    cappedRulesAtCapacity.set(candidate.automationId, atCapacity);
+                    const pendingRuleCaps = new Map<string, number>();
+                    for (let j = candidateIndex; j < candidates.length; j += 1) {
+                        const next = candidates[j]!;
+                        if (
+                            next.state === "queued"
+                            && next.automationId !== null
+                            && typeof next.automation?.maxConcurrentRuns === "number"
+                            && !cappedRulesAtCapacity.has(next.automationId)
+                        ) {
+                            pendingRuleCaps.set(next.automationId, next.automation.maxConcurrentRuns);
+                        }
+                    }
+                    if (pendingRuleCaps.size <= 1) {
+                        const activeCount = await tx.automationRun.count({
+                            where: buildAutomationRuleOccupancyWhere(params.accountId, candidate.automationId),
+                        });
+                        atCapacity = activeCount >= maxConcurrentRuns;
+                        cappedRulesAtCapacity.set(candidate.automationId, atCapacity);
+                    } else {
+                        const activeCounts = new Map<string, number>();
+                        const baseOccupancy = buildAutomationRuleOccupancyWhere(params.accountId, candidate.automationId);
+                        for (const chunk of portableQueryChunks({
+                            values: [...pendingRuleCaps.keys()],
+                            bindingsPerValue: 1,
+                            fixedBindings: 5,
+                        })) {
+                            const grouped = await tx.automationRun.groupBy({
+                                by: ["automationId"],
+                                where: {
+                                    ...baseOccupancy,
+                                    automationId: { in: [...chunk] },
+                                },
+                                _count: { _all: true },
+                            });
+                            for (const row of grouped) {
+                                if (row.automationId) activeCounts.set(row.automationId, row._count._all);
+                            }
+                        }
+                        for (const [ruleId, cap] of pendingRuleCaps) {
+                            cappedRulesAtCapacity.set(ruleId, (activeCounts.get(ruleId) ?? 0) >= cap);
+                        }
+                        atCapacity = cappedRulesAtCapacity.get(candidate.automationId) ?? false;
+                    }
                 }
                 if (atCapacity) continue;
             }

@@ -30,8 +30,21 @@ export type EncryptLiveActivityTargetSecretParams = Readonly<{
     value: string;
 }>;
 
+export type LiveActivityDirectApnsTarget = Pick<
+    AccountLiveActivityTarget,
+    | "id"
+    | "accountId"
+    | "serverId"
+    | "sessionId"
+    | "activityId"
+    | "activityName"
+    | "bundleId"
+    | "environment"
+    | "rawTokenEncrypted"
+>;
+
 export type SendDirectApnsLiveActivityUpdateParams = Readonly<{
-    target: AccountLiveActivityTarget;
+    target: LiveActivityDirectApnsTarget;
     request: LiveActivityRemoteUpdateRequestV1;
     config: Omit<LiveActivityDirectApnsConfig, "configured" | "diagnostics">;
     now: Date;
@@ -104,7 +117,7 @@ export function encryptLiveActivityTargetSecret(
 }
 
 export function decryptLiveActivityTargetSecret(
-    target: AccountLiveActivityTarget,
+    target: Pick<AccountLiveActivityTarget, "accountId" | "serverId" | "sessionId" | "activityId" | "rawTokenEncrypted">,
     field: string,
 ): string | null {
     if (!target.rawTokenEncrypted) return null;

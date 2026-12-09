@@ -5,6 +5,7 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { filterDiscussionsWithCurrentReadAccessInTx } from "./access";
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
@@ -358,10 +359,13 @@ export async function loadDiscussionAttentionForAccountsInTx(tx: Tx, params: Rea
         : await listSessionIdsWithDiscussionCursorsInTx(tx, { accountIds });
     if (sessionIds.length === 0) return result;
 
-    const discussions = await tx.discussion.findMany({
-        where: { anchorSessionId: { in: sessionIds }, archivedAt: null },
-        select: { id: true, anchorSessionId: true, lastMessageAt: true },
-    });
+    const discussions: Array<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }> = [];
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        discussions.push(...await tx.discussion.findMany({
+            where: { anchorSessionId: { in: [...chunk] }, archivedAt: null },
+            select: { id: true, anchorSessionId: true, lastMessageAt: true },
+        }));
+    }
     return await loadDiscussionAttentionRowsForAccountsInTx(tx, { ...params, accountIds, discussions, groupBy: "session" });
 }
 
@@ -388,26 +392,37 @@ export async function readDiscussionsWithUnreadCursorPageInTx(tx: Tx, input: Rea
     cursor?: string;
     take: number;
 }>) {
-    if (input.accountIds.length === 0) return [];
-    const rows = await tx.$queryRaw<Array<{ id: string; anchorSessionId: string | null; lastMessageAt: Date | number | bigint }>>(sql.sql`
-        SELECT d.id, d.${name('anchorSessionId')}, d.${name('lastMessageAt')}
-        FROM ${name('Discussion')} d
-        WHERE d.${name('archivedAt')} IS NULL
-            ${input.cursor === undefined ? sql.empty : sql.sql`AND d.id > ${input.cursor}`}
-            AND EXISTS (
-                SELECT 1 FROM ${name('DiscussionReadState')} c
-                WHERE c.${name('discussionId')} = d.id AND c.${name('accountId')} IN (${sql.join(input.accountIds)})
-                    AND ${discussionHasUnreadMessageSql({
-                        discussionId: sql.sql`c.${name('discussionId')}`, accountId: sql.sql`c.${name('accountId')}`,
-                        lastReadSeq: sql.sql`c.${name('lastReadSeq')}`,
-                    })}
-            )
-        ORDER BY d.id ASC LIMIT ${input.take}
-    `);
-    return rows.map(({ lastMessageAt, ...row }) => ({
-        ...row,
-        lastMessageAt: lastMessageAt instanceof Date ? lastMessageAt : new Date(Number(lastMessageAt)),
-    }));
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0 || input.take <= 0) return [];
+    const chunks = portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 8 });
+    const byId = new Map<string, { id: string; anchorSessionId: string | null; lastMessageAt: Date }>();
+    for (const chunk of chunks) {
+        const rows = await tx.$queryRaw<Array<{ id: string; anchorSessionId: string | null; lastMessageAt: Date | number | bigint }>>(sql.sql`
+            SELECT d.id, d.${name('anchorSessionId')}, d.${name('lastMessageAt')}
+            FROM ${name('Discussion')} d
+            WHERE d.${name('archivedAt')} IS NULL
+                ${input.cursor === undefined ? sql.empty : sql.sql`AND d.id > ${input.cursor}`}
+                AND EXISTS (
+                    SELECT 1 FROM ${name('DiscussionReadState')} c
+                    WHERE c.${name('discussionId')} = d.id AND c.${name('accountId')} IN (${sql.join([...chunk])})
+                        AND ${discussionHasUnreadMessageSql({
+                            discussionId: sql.sql`c.${name('discussionId')}`, accountId: sql.sql`c.${name('accountId')}`,
+                            lastReadSeq: sql.sql`c.${name('lastReadSeq')}`,
+                        })}
+                )
+            ORDER BY d.id ASC LIMIT ${input.take}
+        `);
+        for (const { lastMessageAt, ...row } of rows) {
+            if (!byId.has(row.id)) {
+                byId.set(row.id, {
+                    ...row,
+                    lastMessageAt: lastMessageAt instanceof Date ? lastMessageAt : new Date(Number(lastMessageAt)),
+                });
+            }
+        }
+    }
+    if (chunks.length === 1) return [...byId.values()];
+    return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, input.take);
 }
 
 /** First-class private attention, independent of source Session existence/access. */
@@ -441,15 +456,27 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
         for (const discussionId of readable) readableDiscussionIds.add(discussionId);
     }
 
-    const cursorRows = readableDiscussionIds.size === 0
-        ? []
-        : await tx.discussionReadState.findMany({
-            where: {
-                accountId: { in: readableAccounts },
-                discussionId: { in: [...readableDiscussionIds] },
-            },
-            select: { accountId: true, discussionId: true, lastReadSeq: true },
-        });
+    const cursorRows: Array<{ accountId: string; discussionId: string; lastReadSeq: number }> = [];
+    if (readableDiscussionIds.size > 0) {
+        const discussionIdList = [...readableDiscussionIds];
+        const accountChunks = portableQueryChunks({ values: readableAccounts, bindingsPerValue: 1, fixedBindings: 550 });
+        for (const accountChunk of accountChunks) {
+            const discussionChunks = portableQueryChunks({
+                values: discussionIdList,
+                bindingsPerValue: 1,
+                fixedBindings: accountChunk.length + 2,
+            });
+            for (const discussionChunk of discussionChunks) {
+                cursorRows.push(...await tx.discussionReadState.findMany({
+                    where: {
+                        accountId: { in: [...accountChunk] },
+                        discussionId: { in: [...discussionChunk] },
+                    },
+                    select: { accountId: true, discussionId: true, lastReadSeq: true },
+                }));
+            }
+        }
+    }
 
     const counts = cursorRows.length === 0
         ? new Map<string, ReadonlyMap<string, { unreadCount: number; unreadMentionCount: number }>>()
@@ -519,16 +546,42 @@ export async function listSessionIdsWithDiscussionCursorsInTx(tx: Tx, params: Re
     if (accountIds.length === 0) return [];
     const sessionIds = params.sessionIds ? [...new Set(params.sessionIds)] : undefined;
     if (sessionIds !== undefined && sessionIds.length === 0) return [];
-    const rows = await tx.discussion.findMany({
-        where: {
-            archivedAt: null,
-            anchorSessionId: sessionIds === undefined ? { not: null } : { in: sessionIds },
-            readStates: { some: { accountId: { in: accountIds } } },
-        },
-        select: { anchorSessionId: true },
-        distinct: ["anchorSessionId"],
-    });
-    return rows.flatMap((row) => row.anchorSessionId === null ? [] : [row.anchorSessionId]);
+    const matched = new Set<string>();
+    if (sessionIds === undefined) {
+        for (const accountChunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+            const rows = await tx.discussion.findMany({
+                where: {
+                    archivedAt: null,
+                    anchorSessionId: { not: null },
+                    readStates: { some: { accountId: { in: [...accountChunk] } } },
+                },
+                select: { anchorSessionId: true },
+                distinct: ["anchorSessionId"],
+            });
+            for (const row of rows) if (row.anchorSessionId !== null) matched.add(row.anchorSessionId);
+        }
+        return [...matched];
+    }
+    const accountChunks = portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 550 });
+    for (const accountChunk of accountChunks) {
+        for (const sessionChunk of portableQueryChunks({
+            values: sessionIds,
+            bindingsPerValue: 1,
+            fixedBindings: accountChunk.length + 4,
+        })) {
+            const rows = await tx.discussion.findMany({
+                where: {
+                    archivedAt: null,
+                    anchorSessionId: { in: [...sessionChunk] },
+                    readStates: { some: { accountId: { in: [...accountChunk] } } },
+                },
+                select: { anchorSessionId: true },
+                distinct: ["anchorSessionId"],
+            });
+            for (const row of rows) if (row.anchorSessionId !== null) matched.add(row.anchorSessionId);
+        }
+    }
+    return [...matched];
 }
 
 /**
@@ -599,24 +652,34 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
     const empty = { participation: facts, attention: new Map<string, DiscussionAttentionFactsV1>() };
     if (sessionIds.length === 0) return empty;
 
-    const discussions = await tx.discussion.findMany({
-        where: { anchorSessionId: { in: sessionIds } },
-        select: { id: true, anchorSessionId: true, archivedAt: true, lastMessageAt: true },
-    });
+    const discussions: Array<{ id: string; anchorSessionId: string | null; archivedAt: Date | null; lastMessageAt: Date }> = [];
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        discussions.push(...await tx.discussion.findMany({
+            where: { anchorSessionId: { in: [...chunk] } },
+            select: { id: true, anchorSessionId: true, archivedAt: true, lastMessageAt: true },
+        }));
+    }
     if (discussions.length === 0) return empty;
     const readable = (await filterDiscussionsWithCurrentReadAccessInTx(tx, { accountIds: [params.accountId], discussionIds: discussions.map(row => row.id) })).get(params.accountId);
     const anchorByDiscussion = new Map(discussions.filter(row => readable?.has(row.id)).map(row => [row.id, row.anchorSessionId]));
     if (anchorByDiscussion.size === 0) return empty;
-    const authored = await tx.discussionMessage.findMany({
-        where: { discussionId: { in: [...anchorByDiscussion.keys()] }, ...createHumanDiscussionAuthorshipMessageWhere(params.accountId) },
-        select: { discussionId: true },
-        distinct: ["discussionId"],
-    });
-    const mentioned = await tx.discussionMessage.findMany({
-        where: { discussionId: { in: [...anchorByDiscussion.keys()] }, mentions: { some: { accountId: params.accountId } } },
-        select: { discussionId: true },
-        distinct: ["discussionId"],
-    });
+    const readableDiscussionIds = [...anchorByDiscussion.keys()];
+    const humanAuthorshipWhere = createHumanDiscussionAuthorshipMessageWhere(params.accountId);
+    const authored: Array<{ discussionId: string }> = [];
+    const mentioned: Array<{ discussionId: string }> = [];
+    for (const chunk of portableQueryChunks({ values: readableDiscussionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const chunkIds = [...chunk];
+        authored.push(...await tx.discussionMessage.findMany({
+            where: { discussionId: { in: chunkIds }, ...humanAuthorshipWhere },
+            select: { discussionId: true },
+            distinct: ["discussionId"],
+        }));
+        mentioned.push(...await tx.discussionMessage.findMany({
+            where: { discussionId: { in: chunkIds }, mentions: { some: { accountId: params.accountId } } },
+            select: { discussionId: true },
+            distinct: ["discussionId"],
+        }));
+    }
 
     const authoredIds = new Set(authored.flatMap(row => anchorByDiscussion.get(row.discussionId) ?? []));
     const mentionedIds = new Set(mentioned.flatMap(row => anchorByDiscussion.get(row.discussionId) ?? []));
@@ -627,10 +690,17 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
         });
     }
     const activeDiscussions = discussions.filter(row => row.archivedAt === null && readable?.has(row.id));
-    const cursorRows = activeDiscussions.length === 0 ? [] : await tx.discussionReadState.findMany({
-        where: { accountId: params.accountId, discussionId: { in: activeDiscussions.map(row => row.id) } },
-        select: { discussionId: true, lastReadSeq: true },
-    });
+    const cursorRows: Array<{ discussionId: string; lastReadSeq: number }> = [];
+    for (const chunk of portableQueryChunks({
+        values: activeDiscussions.map(row => row.id),
+        bindingsPerValue: 1,
+        fixedBindings: 2,
+    })) {
+        cursorRows.push(...await tx.discussionReadState.findMany({
+            where: { accountId: params.accountId, discussionId: { in: [...chunk] } },
+            select: { discussionId: true, lastReadSeq: true },
+        }));
+    }
     const counts = await countUnreadSummaryInTx(tx, params.accountId, cursorRows);
     return { participation: facts, attention: projectDiscussionAttentionForAccount({
         discussions: activeDiscussions, counts, readable: readable ?? new Set<string>(), groupBy: "session",

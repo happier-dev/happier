@@ -1,4 +1,5 @@
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, type SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -34,15 +35,18 @@ function accessFingerprint(access: EffectiveSessionAccess | null): string {
 export async function resolveAccessTransitionProjectionSessionIdsInTx(tx: Tx, sessionIds: readonly string[]): Promise<string[]> {
     const ids = [...new Set(sessionIds)];
     if (ids.length === 0) return [];
-    const edges = await tx.sessionFollowEdge.findMany({
-        where: { OR: [{ sourceSessionId: { in: ids } }, { destinationSessionId: { in: ids } }] },
-        select: { relation: true, sourceSessionId: true, destinationSessionId: true },
-    });
     const projectionIds = new Set<string>(ids);
-    for (const edge of edges) {
-        projectionIds.add(edge.destinationSessionId);
-        if (edge.relation === "manager" && hasSessionFollowSessionSource(edge)) {
-            projectionIds.add(edge.sourceSessionId);
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const chunkIds = [...chunk];
+        const edges = await tx.sessionFollowEdge.findMany({
+            where: { OR: [{ sourceSessionId: { in: chunkIds } }, { destinationSessionId: { in: chunkIds } }] },
+            select: { relation: true, sourceSessionId: true, destinationSessionId: true },
+        });
+        for (const edge of edges) {
+            projectionIds.add(edge.destinationSessionId);
+            if (edge.relation === "manager" && hasSessionFollowSessionSource(edge)) {
+                projectionIds.add(edge.sourceSessionId);
+            }
         }
     }
     return [...projectionIds];

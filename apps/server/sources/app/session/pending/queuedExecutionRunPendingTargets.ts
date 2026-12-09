@@ -1,5 +1,6 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { ExecutionRunIdSchema, SessionIdSchema } from "@happier-dev/protocol/sessions/idsV1";
 
 export type QueuedExecutionRunPendingTarget = Readonly<{
@@ -20,25 +21,29 @@ export async function listQueuedExecutionRunPendingTargetsForSessions(params: Re
     const sessionIds = [...new Set(params.sessionIds.flatMap((value) => {
         const parsed = SessionIdSchema.safeParse(value);
         return parsed.success ? [parsed.data] : [];
-    }))];
+    }))].sort();
     if (sessionIds.length === 0) return [];
 
-    const rows = await (params.reader ?? db).sessionPendingMessage.findMany({
-        where: {
-            sessionId: { in: sessionIds },
-            session: { is: { accountId: params.accountId } },
-            status: "queued",
-            targetExecutionRunId: { not: null },
-        },
-        orderBy: [
-            { sessionId: "asc" },
-            { position: "asc" },
-        ],
-        select: {
-            sessionId: true,
-            targetExecutionRunId: true,
-        },
-    });
+    const reader = params.reader ?? db;
+    const rows: Array<{ sessionId: string; targetExecutionRunId: string | null }> = [];
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        rows.push(...await reader.sessionPendingMessage.findMany({
+            where: {
+                sessionId: { in: [...chunk] },
+                session: { is: { accountId: params.accountId } },
+                status: "queued",
+                targetExecutionRunId: { not: null },
+            },
+            orderBy: [
+                { sessionId: "asc" },
+                { position: "asc" },
+            ],
+            select: {
+                sessionId: true,
+                targetExecutionRunId: true,
+            },
+        }));
+    }
     const seen = new Set<string>();
     return rows.flatMap((row) => {
         const runId = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);

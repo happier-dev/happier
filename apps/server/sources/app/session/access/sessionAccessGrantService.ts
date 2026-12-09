@@ -1,7 +1,7 @@
 import type { Prisma, SessionGrant } from '@prisma/client';
-import { resolveStructuralSessionAccessForAccountsInTx } from "./sessionAccess";
+import { resolveStructuralSessionAccessForAccountsInTx, resolveStructuralSessionAccessForSessionsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
-import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
+import { resolveCurrentSessionRecipientAccountIdsBySessionInTx, resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { readClassicalRecipientForEnvelopeWriteInTx, readClassicalRecipientsForEnvelopeWriteBatchInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
@@ -1511,36 +1511,88 @@ export async function eraseSessionAccessGrantsForAccountInTx(
     // Surviving Session owners can still remove a captured share, so use the
     // ordinary grant-transition fence before reading access or changing rows.
     // Reread after the fence: a share removed during discovery is already gone.
-    await acquireSessionAccessTransitionCursorLocksInTx(tx,
-        [...new Set(capturedShares.map(share => share.sessionId))], [params.accountId]);
+    const capturedSessionIds = new Set(capturedShares.map(share => share.sessionId));
+    await acquireSessionAccessTransitionCursorLocksInTx(tx, [...capturedSessionIds], [params.accountId]);
     const shares = await readShares();
+    const nonAccountByOwner = new Map<string, string[]>();
+    const accountShares: typeof shares = [];
     for (const share of shares) {
         if (share.principalKind !== 'account') {
-            // Reassigning a Team or Group grant's creator changes no one's access.
-            await tx.sessionGrant.update({
-                where: { id: share.id },
-                data: { createdByAccountId: share.session.accountId },
-            });
-            continue;
-        }
-        const sharedWithUserId = share.accountId!;
-        const accountIds = [sharedWithUserId];
-        const before = await resolveStructuralSessionAccessForAccountsInTx(tx, {
-            sessionId: share.sessionId,
-            accountIds,
-        });
-        if (sharedWithUserId === params.accountId) {
-            await tx.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
+            const list = nonAccountByOwner.get(share.session.accountId);
+            if (list) list.push(share.id);
+            else nonAccountByOwner.set(share.session.accountId, [share.id]);
         } else {
-            await tx.sessionGrant.update({
-                where: { principalKind: 'account', id: share.id },
-                data: { createdByAccountId: share.session.accountId },
+            accountShares.push(share);
+        }
+    }
+    // Reassigning Team or Group grant creators changes no one's access.
+    for (const [ownerAccountId, grantIds] of nonAccountByOwner) {
+        for (const chunk of portableQueryChunks({ values: grantIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await tx.sessionGrant.updateMany({
+                where: { id: { in: [...chunk] } },
+                data: { createdByAccountId: ownerAccountId },
             });
         }
-        const after = await resolveStructuralSessionAccessForAccountsInTx(tx, {
-            sessionId: share.sessionId,
-            accountIds,
-        });
+    }
+    if (accountShares.length === 0) return;
+
+    const accountSessionIds = [...new Set(accountShares.map(share => share.sessionId))];
+    const affectedAccountIds = [...new Set(accountShares.map(share => share.accountId!))];
+    const beforeBySession = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+        sessionIds: accountSessionIds,
+        accountIds: affectedAccountIds,
+    });
+
+    const receivedDirectGrantIds: string[] = [];
+    const authoredDirectByOwner = new Map<string, string[]>();
+    for (const share of accountShares) {
+        if (share.accountId === params.accountId) {
+            receivedDirectGrantIds.push(share.id);
+        } else {
+            const list = authoredDirectByOwner.get(share.session.accountId);
+            if (list) list.push(share.id);
+            else authoredDirectByOwner.set(share.session.accountId, [share.id]);
+        }
+    }
+    for (const chunk of portableQueryChunks({ values: receivedDirectGrantIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        await tx.sessionGrant.deleteMany({ where: { principalKind: 'account', id: { in: [...chunk] } } });
+    }
+    for (const [ownerAccountId, grantIds] of authoredDirectByOwner) {
+        for (const chunk of portableQueryChunks({ values: grantIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.sessionGrant.updateMany({
+                where: { principalKind: 'account', id: { in: [...chunk] } },
+                data: { createdByAccountId: ownerAccountId },
+            });
+        }
+    }
+
+    const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+        sessionIds: accountSessionIds,
+    });
+    const postAccountIds = [
+        ...new Set([
+            ...affectedAccountIds,
+            ...[...recipientsBySession.values()].flat(),
+        ]),
+    ];
+    const afterBySession = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+        sessionIds: accountSessionIds,
+        accountIds: postAccountIds,
+    });
+
+    for (const share of accountShares) {
+        const sharedWithUserId = share.accountId!;
+        const before = new Map<string, EffectiveSessionAccess | null>([
+            [sharedWithUserId, beforeBySession.get(share.sessionId)?.get(sharedWithUserId) ?? null],
+        ]);
+        const sessionAfter = afterBySession.get(share.sessionId);
+        const after = new Map<string, EffectiveSessionAccess | null>([
+            [sharedWithUserId, sessionAfter?.get(sharedWithUserId) ?? null],
+        ]);
+        const currentRosterAccess = new Map<string, EffectiveSessionAccess | null>();
+        for (const recipientId of recipientsBySession.get(share.sessionId) ?? []) {
+            currentRosterAccess.set(recipientId, sessionAfter?.get(recipientId) ?? null);
+        }
         await applyGrantTransitionEffectsInTx(tx, {
             sessionId: share.sessionId,
             actorAccountId: params.accountId,
@@ -1548,6 +1600,8 @@ export async function eraseSessionAccessGrantsForAccountInTx(
             before,
             after,
             directGrantChangedAccountId: sharedWithUserId,
+            currentRosterAccess,
+            ...(capturedSessionIds.has(share.sessionId) ? { audienceFenced: true as const } : {}),
         });
     }
 }
