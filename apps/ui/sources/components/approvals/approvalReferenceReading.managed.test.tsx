@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { flushHookEffects, renderHook } from '@/dev/testkit';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -47,8 +47,11 @@ describe('managed approval references', () => {
         const row = fields.rows.find(row => row.kind === 'value' && row.path === 'managedId');
         if (!row || row.kind !== 'value' || !row.reference) throw new Error('Missing managed reference producer');
         const hook = await renderHook(() => useApprovalReferenceReading(row.reference, machine.id, home), { flushOptions: { cycles: 25 } });
-        await flushHookEffects({ cycles: 25 });
-        expect(hook.getCurrent()).toMatchObject({ subject: 'managedMachine', named: readable });
+        // The first exact Get waits for the lazily loaded Action executor; wait for the settled reading, not a flush count.
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent()).toMatchObject({ subject: 'managedMachine', named: readable });
+            expect(hook.getCurrent().resolving).toBeFalsy();
+        });
         expect(hook.getCurrent().text).not.toContain(machine.id);
         const expectedName = enrolled ? 'lima-happier-studio' : 'Studio guest';
         if (readable) expect(hook.getCurrent().text).toBe(expectedName);
@@ -195,13 +198,12 @@ describe('managed approval references', () => {
         const input = { storedTitle: null, actionId: 'machines.managed.power.set', actionArgs: {
             homeId: 'srv_title', managedId: machine.id, intent: 'start', when: 'now', expectedRevision: 1 } };
         const hook = await renderHook(() => useApprovalRequestTitle(input, home), { flushOptions: { cycles: 25 } });
-        await flushHookEffects({ cycles: 25 });
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/managed/actions/get')).toHaveLength(1));
         const unnamed = resolveApprovalRequestTitle({ ...input, subject: null }).title;
         expect(unnamed).not.toBe(resolveApprovalRequestTitle({ ...input, subject: 'Machine' }).title);
         expect(hook.getCurrent().title).toBe(unnamed);
         release();
-        await flushHookEffects({ cycles: 25 });
-        expect(hook.getCurrent().title).toContain('Studio guest');
+        await waitForHomeGovernance(() => expect(hook.getCurrent().title).toContain('Studio guest'));
         await hook.unmount();
     });
 });

@@ -2062,17 +2062,23 @@ describe('DocumentShareSheet', () => {
                 .every(request => request.home === 'home' && request.accountId === 'owner')).toBe(true);
             host.publicCreateError = null;
             showNetworkConfirmation.mockClear();
-            const retry = await startGenericArtifactDecision(artifactId);
+            // A settled request keeps only its compact receipt (ddbce367980): without retained operands it has
+            // no executor, so another press is refused before any network review or create.
+            const failed = await readStoredApproval(artifactId);
+            expect(failed.actionArgs).toBeNull();
+            const retry = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, failed, '', host.serverId));
             try {
-                await act(async () => { retry.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-                await retry.screen.pressByTestIdAsync('public-link-network-confirm');
-                await expect(retry.decision).rejects.toMatchObject({ code: 'public_share_request_failed' });
+                let handled: boolean | undefined;
+                await act(async () => { handled = await retry.getCurrent()('approve'); });
+                expect(handled).toBe(false);
+                expect(showNetworkConfirmation).not.toHaveBeenCalled();
                 expect(host.documentUpdates).toEqual([]);
                 expect([...host.approvalArtifacts.values()]).toHaveLength(1);
+                expect((await readStoredApproval(artifactId)).status).toBe(failed.status);
                 // A failed original approval retains its outcome; another human press cannot reissue it.
                 expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
                 expect(host.networkAtPublicCreate).toEqual([{ networkOrigins: ['https://api.example.test'] }]);
-            } finally { await retry.screen.unmount(); await retry.hook.unmount(); }
+            } finally { await retry.unmount(); }
         } finally { acknowledge?.(); await decision.screen.unmount(); await decision.hook.unmount(); }
     });
 
