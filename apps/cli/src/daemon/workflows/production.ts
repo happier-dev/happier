@@ -2837,6 +2837,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             directory: record.workspace.descriptor.directory }
         : null;
     };
+    const workflowRevision = accepted.source.kind === 'saved' ? accepted.source.revision : undefined;
     const runStartupScope = createWorkflowRunSessionStartupScope({
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
@@ -3110,7 +3111,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
-    const workflowRevision = accepted.source.kind === 'saved' ? accepted.source.revision : undefined;
     let previousObservationFingerprint: Readonly<{ fingerprint: string; workflowRevision?: number }> | undefined;
     if (accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
       try {

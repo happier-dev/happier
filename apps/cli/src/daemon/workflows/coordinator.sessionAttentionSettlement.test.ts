@@ -1,27 +1,28 @@
 import { describe, expect, it } from 'vitest';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
 describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
   it('settles human-first stale response (permission_request_not_found) as skipped/stale and finish(abstain) as skipped/abstain', async () => {
-    const attentionCause = {
-      kind: 'trigger' as const,
+    const attentionCause = AutomationRunCauseSchema.parse({
+      kind: 'trigger',
       triggerId: 'trig-att-1',
       triggerRevision: 1,
-      triggerKind: 'sessionLifecycle' as const,
+      triggerKind: 'sessionLifecycle',
       occurrenceKey: 'A'.repeat(43),
       occurredAt: 1000,
       evidence: {
-        event: 'userActionRequired' as const,
+        event: 'userActionRequired',
         sourceSessionId: 'sess-1',
         sourceTurnId: 'turn-1',
         requestId: 'req-1',
-        requestKind: 'user_action' as const,
-        attentionKind: 'decision' as const,
-        policy: { kind: 'everyMatch' as const },
+        requestKind: 'user_action',
+        attentionKind: 'decision',
+        policy: { kind: 'everyMatch' },
       },
-    };
+    });
     const capturedInputs: unknown[] = [];
     const staleStore = createInMemoryWorkflowCoordinatorStore();
     const staleCoordinator = createTestWorkflowCoordinator({

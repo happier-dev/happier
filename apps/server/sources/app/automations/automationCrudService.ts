@@ -7379,7 +7379,7 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
             throw new Error("Stored Automation history Run has invalid origin correspondence");
         }
         if (state === null) continue;
-        resultRows.push(run);
+        resultRows.push(run as AutomationRunV3ListItem);
     }
     const nextCursor = hasNext ? rawResultRows[rawResultRows.length - 1]?.id ?? null : null;
 

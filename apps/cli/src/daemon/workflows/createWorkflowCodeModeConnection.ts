@@ -2,6 +2,7 @@ import {
   ActionIdSchema,
   type ActionExecuteResult,
   type ActionExecutorContext,
+  type ActionId,
 } from '@happier-dev/protocol';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -18,7 +19,7 @@ import type {
 
 type WorkflowCodeActionExecutor = Readonly<{
   prepare: (
-    actionId: string,
+    actionId: ActionId,
     input: unknown,
     context: ActionExecutorContext,
   ) => Promise<

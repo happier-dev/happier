@@ -1,6 +1,8 @@
+import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ActionIdSchema,
+  AutomationRunCauseSchema,
   WorkflowDefinitionV1Schema,
   createActionExecutor,
   materializeWorkflowAcceptedSnapshotV1,
@@ -8,6 +10,7 @@ import {
   parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
+  type JsonValue,
   type WorkflowRunStorageOperation,
 } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -18,6 +21,7 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'account-fin-defect';
 const machineId = 'machine-fin-defect';
+const workspaceDir = tmpdir();
 const encryption = {
   witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
 };
@@ -26,7 +30,7 @@ async function materializeWorkflow(params: Readonly<{
   runId: string;
   blocks: readonly Record<string, unknown>[];
   inputs?: readonly Record<string, unknown>[];
-  inputValues?: Readonly<Record<string, unknown>>;
+  inputValues?: Readonly<Record<string, JsonValue>>;
   finalOutput?: Record<string, unknown>;
 }>) {
   const definition = WorkflowDefinitionV1Schema.parse({
@@ -44,7 +48,7 @@ async function materializeWorkflow(params: Readonly<{
       machineId,
       executionTarget: { kind: 'session' },
       workspaceTarget: {
-        project: { machineId, directory: '/repo', checkoutRootPath: '/repo' },
+        project: { machineId, directory: workspaceDir, checkoutRootPath: workspaceDir },
       },
       origin: { kind: 'direct' },
       authorization: { principal: { kind: 'host' } },
@@ -91,7 +95,7 @@ function makeActionExecution(executor: ReturnType<typeof createActionExecutor>) 
 }
 
 function makeCoordinator(params: Readonly<{
-  storage: Pick<ReturnType<typeof createWorkflowRunStorageTestkit>, 'execute'>;
+  storage: Pick<ReturnType<typeof createWorkflowRunStorageTestkit>, 'execute' | 'observeChanges'>;
   executor: ReturnType<typeof createActionExecutor>;
 }>) {
   return createProductionWorkflowRunCoordinator({
@@ -110,8 +114,8 @@ function makeCoordinator(params: Readonly<{
     workspaceScm: {
       realizeWorktree: async () => { throw new Error('unexpected worktree'); },
       inspectLocation: async () => ({
-        inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
-        canonicalPath: '/repo',
+        inspection: { rootPath: workspaceDir, isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+        canonicalPath: workspaceDir,
       }),
       verifyRecordedWorkspace: async () => 'available',
     },
@@ -135,6 +139,7 @@ describe('Workflow code/finish production execution and deterministic executor d
       acceptedEnvelope,
     });
     const throwingStorage = {
+      observeChanges: boundary.observeChanges,
       execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
         if (op.operation === 'invocations.admit') {
           throw new TypeError('context.deps.store.admit is not a function');
@@ -153,7 +158,8 @@ describe('Workflow code/finish production execution and deterministic executor d
       run: {
         id: runId,
         automationId: null,
-        recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' },
+        triggerId: null,
         attempt: 0,
         revision: 0,
         leaseExpiresAt: Date.now() + 60_000,
@@ -227,6 +233,7 @@ describe('Workflow code/finish production execution and deterministic executor d
       acceptedEnvelope,
     });
     const crashingStorage = {
+      observeChanges: boundary.observeChanges,
       execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
         if (op.operation === 'invocations.admit') {
           throw new Error('simulated_transient_worker_crash');
@@ -256,12 +263,14 @@ describe('Workflow code/finish production execution and deterministic executor d
       automation: {
         id: 'automation-fin-1',
         name: 'FIN Test Automation',
+        enabled: true,
         workflowDefinitionId: null,
         scopeSessionId: null,
       },
       run: {
         id: '00000000-0000-4000-8000-00000000f003',
         automationId: 'automation-fin-1',
+        triggerId: null,
         recipeKind: 'workflow-v2',
         attempt: 1,
         revision: 0,
@@ -269,7 +278,8 @@ describe('Workflow code/finish production execution and deterministic executor d
         executionInputEnvelope: '{}',
         workflowAcceptedSnapshotEnvelope: undefined,
         automationEvidenceEnvelope: null,
-        cause: { kind: 'manual', triggeredBy: 'user' },
+        cause: AutomationRunCauseSchema.parse({ kind: 'manual', invokedAt: Date.now() }),
+        resultDelivery: { kind: 'none' },
       },
     };
 

@@ -376,10 +376,6 @@ export type WorkflowActionExecutor = Readonly<{
     signal?: AbortSignal }>) => Promise<ExecutionRunTerminalObservation>;
   observeOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
   observeWorkflow?: (workflow: ActionCompletionWorkflow, context: ActionExecutorContext) => Promise<unknown>;
-  /** Canonical Action & MCP broker connection used by `kind: 'code'` steps on Machine/Sandbox. */
-  codeModeConnection?: ScriptToolConnection;
-  /** Execution placement for `kind: 'code'` steps (`shared_server` is refused). */
-  codeModePlacement?: WorkflowCodeStepPlacement;
 }>;
 
 export type WorkflowAcceptedAuthorizationCurrentness = (params: Readonly<{
@@ -1010,6 +1006,10 @@ type WorkflowCoordinatorDependencies = Readonly<{
   executeStep: WorkflowStepExecutor;
   prepareStep?: WorkflowStepPreparer;
   action?: WorkflowActionExecutor;
+  /** Canonical Action & MCP broker connection used by `kind: 'code'` steps on Machine/Sandbox. */
+  codeModeConnection?: ScriptToolConnection;
+  /** Execution placement for `kind: 'code'` steps (`shared_server` is refused). */
+  codeModePlacement?: WorkflowCodeStepPlacement;
   resolveWorkspace: WorkflowWorkspaceResolver;
   /** Parks fresh effects without preventing observation of accepted native work. */
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
@@ -2313,7 +2313,7 @@ async function executeBlock(
             });
             throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
           }
-          const validated = validateExecutionRunProfileResult(codeResult.output, { kind: 'json', schema: outputSchema });
+          const validated = validateExecutionRunProfileResult(committedOutput, { kind: 'json', schema: outputSchema });
           if (!validated.ok) {
             await context.deps.store.commitFact({
               key: admitted.key,
