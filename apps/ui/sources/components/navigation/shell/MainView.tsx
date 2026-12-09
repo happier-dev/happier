@@ -6,14 +6,14 @@ import { useIsTablet } from '@/utils/platform/responsive';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useLaunchCurtainState, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { HomeHub } from '@/components/hub/HomeHub';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { SessionsListStorageChrome } from '@/components/sessions/shell/SessionsListStorageChrome';
 import { SIDEBAR_NEW_SESSION_INSET_PX, TabBarNewSessionButton } from '@/components/ui/navigation/TabBarNewSessionButton';
 import { SidebarNewSessionSlot, SidebarNewSessionSlotProvider } from '@/components/ui/navigation/sidebarNewSessionSlot';
 import { InboxView } from '@/components/navigation/shell/InboxView';
 import { SessionsListWrapper } from '@/components/sessions/shell/SessionsListWrapper';
-import { ProjectsListView } from '@/components/projects/ProjectsListView';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { ExternalSessionsEmptyState } from '@/components/sessions/shell/ExternalSessionsEmptyState';
 import { Typography } from '@/constants/Typography';
@@ -35,6 +35,13 @@ import { useScreenSafeAreaBackdrop } from '@/components/navigation/safeArea/Hori
 import { useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 
+const LazyHomeHub = retryableLazy(async () => ({
+    default: (await import('@/components/hub/HomeHub')).HomeHub,
+}));
+const LazyProjectsListView = retryableLazy(async () => ({
+    default: (await import('@/components/projects/ProjectsListView')).ProjectsListView,
+}));
+
 /**
  * The Sessions column's own rows (pinned boards, its destinations). The list draws them under its title, so the
  * title leads the column on the shell's title row. One element, so the list's memo boundaries hold across renders.
@@ -47,7 +54,11 @@ const SIDEBAR_COLUMN_ROWS = <SessionsListStorageChrome column="sessions" />;
  * mounted, which cascaded ~500 empty commits (web phone viewport) and never drained under act.
  */
 const PHONE_SESSIONS_TAB = <SessionsListWrapper pathname="/" />;
-const PHONE_PROJECTS_TAB = <ProjectsListView />;
+const PHONE_PROJECTS_TAB = (
+    <React.Suspense fallback={null}>
+        <LazyProjectsListView />
+    </React.Suspense>
+);
 const PHONE_INBOX_TAB = <InboxView />;
 
 interface MainViewProps {
@@ -160,7 +171,13 @@ function TabletSessionHome(props: Readonly<{ backgroundColor: string }>) {
     if (direct) {
         return <View style={[styles.container, { backgroundColor: props.backgroundColor }]}><ExternalSessionsEmptyState /></View>;
     }
-    if (showsHome) return <HomeHub />;
+    if (showsHome) {
+        return (
+            <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>
+                <LazyHomeHub />
+            </React.Suspense>
+        );
+    }
     return (
         <View testID="mainview-tablet-primary-pane-fallback" style={[styles.primaryPaneFallback, { backgroundColor: props.backgroundColor }]}>
             <Text style={styles.primaryPaneFallbackText}>{t('components.emptyMainScreen.readyToCode')}</Text>
