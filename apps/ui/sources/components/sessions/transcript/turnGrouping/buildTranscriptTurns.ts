@@ -57,6 +57,17 @@ type TranscriptTurnsLastTurnState =
     | Readonly<{ kind: 'consecutive_tools'; openActivityIndex: number | null }>
     | Readonly<{ kind: 'all_tools_in_turn'; activityIndex: number | null }>;
 
+type TranscriptTurnsBuildCacheMeta = Readonly<{
+    messagesBuf: (Message | undefined)[];
+    length: number;
+    planSteps: TranscriptPlanSteps | null | undefined;
+}>;
+
+// Tracks per-index message object references and planSteps alongside each cache instance so
+// append-only streaming arrivals validate unchanged prefix rows in O(1) reference equality
+// without recomputing grouping keys or allocating per-message { key, stepId } records.
+const cacheMetaByCache = new WeakMap<TranscriptTurnsBuildCache, TranscriptTurnsBuildCacheMeta>();
+
 function isUserMessage(m: Message): m is UserTextMessage {
     return m.kind === 'user-text';
 }
@@ -108,6 +119,17 @@ function getMessageGroupingKeyWithStep(
     return stepId === null ? { key, stepId } : { key: `${key}|step:${stepId}`, stepId };
 }
 
+function getMessageGroupingKeyForStep(
+    message: Message | undefined,
+    planSteps: TranscriptPlanSteps | null | undefined,
+): string {
+    const key = getMessageGroupingKey(message);
+    if (!planSteps || !message || isUserMessage(message)) return key;
+    if (isToolMessage(message) && isTranscriptPlanWriteToolCall(message)) return PLAN_WRITE_KEY;
+    const stepId = resolveTranscriptPlanStepIdForSeq(planSteps, message.seq);
+    return stepId === null ? key : `${key}|step:${stepId}`;
+}
+
 function withStepId<T extends TranscriptTurnContent>(content: T, stepId: string | null): T {
     return stepId === null ? content : { ...content, stepId };
 }
@@ -131,8 +153,17 @@ function createTurn(params: Readonly<{ baseId: string; userMessageId: string | n
     };
 }
 
+/**
+ * Appends one non-user message to `turn`. When `turnOwned` is true, `turn.content` is already
+ * freshly owned by the current build and mutated in place; when `toolGroupOwned` is also true,
+ * the active `tool_calls` entry's `toolMessageIds` is mutated in place as well, eliminating O(K^2)
+ * array copies across full rebuilds and multi-message incremental batches while preserving
+ * immutability of any previously published cache snapshot.
+ */
 function appendNonUserToTurn(params: Readonly<{
     turn: TranscriptTurn;
+    turnOwned: boolean;
+    toolGroupOwned: boolean;
     lastTurnState: TranscriptTurnsLastTurnState;
     messageId: string;
     /** From the message's grouping key, decided once per build. */
@@ -141,13 +172,14 @@ function appendNonUserToTurn(params: Readonly<{
     stepId: string | null;
     groupToolCalls: boolean;
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
-}>): { turn: TranscriptTurn; lastTurnState: TranscriptTurnsLastTurnState } {
-    const turn = params.turn;
-    const content = turn.content.slice();
+}>): { turn: TranscriptTurn; toolGroupOwned: boolean; lastTurnState: TranscriptTurnsLastTurnState } {
+    const turn = params.turnOwned ? params.turn : { ...params.turn, content: params.turn.content.slice() };
+    const content = turn.content;
+    const toolGroupOwned = params.turnOwned && params.toolGroupOwned;
 
     if (!params.groupToolCalls) {
         content.push({ kind: 'message', messageId: params.messageId });
-        return { turn: { ...turn, content }, lastTurnState: { kind: 'none' } };
+        return { turn, toolGroupOwned: false, lastTurnState: { kind: 'none' } };
     }
 
     if (params.toolCallsGroupStrategy === 'all_tools_in_turn') {
@@ -163,7 +195,7 @@ function appendNonUserToTurn(params: Readonly<{
                     id: `toolCalls:${turn.id}:${params.messageId}`,
                     toolMessageIds: [params.messageId],
                 });
-                return { turn: { ...turn, content }, lastTurnState: { kind: 'all_tools_in_turn', activityIndex: idx } };
+                return { turn, toolGroupOwned: true, lastTurnState: { kind: 'all_tools_in_turn', activityIndex: idx } };
             }
             const prev = content[state.activityIndex];
             if (prev?.kind !== 'tool_calls') {
@@ -174,11 +206,16 @@ function appendNonUserToTurn(params: Readonly<{
                     id: `toolCalls:${turn.id}:${params.messageId}`,
                     toolMessageIds: [params.messageId],
                 });
-                return { turn: { ...turn, content }, lastTurnState: { kind: 'all_tools_in_turn', activityIndex: idx } };
+                return { turn, toolGroupOwned: true, lastTurnState: { kind: 'all_tools_in_turn', activityIndex: idx } };
             }
-            const nextToolMessageIds = [...prev.toolMessageIds, params.messageId];
-            content[state.activityIndex] = { ...prev, toolMessageIds: nextToolMessageIds };
-            return { turn: { ...turn, content }, lastTurnState: state };
+            if (toolGroupOwned) {
+                prev.toolMessageIds.push(params.messageId);
+            } else {
+                const nextToolMessageIds = prev.toolMessageIds.slice();
+                nextToolMessageIds.push(params.messageId);
+                content[state.activityIndex] = { ...prev, toolMessageIds: nextToolMessageIds };
+            }
+            return { turn, toolGroupOwned: true, lastTurnState: state };
         }
 
         content.push({ kind: 'message', messageId: params.messageId });
@@ -186,7 +223,7 @@ function appendNonUserToTurn(params: Readonly<{
             params.lastTurnState.kind === 'all_tools_in_turn'
                 ? params.lastTurnState
                 : ({ kind: 'all_tools_in_turn', activityIndex: null } as const);
-        return { turn: { ...turn, content }, lastTurnState: nextState };
+        return { turn, toolGroupOwned, lastTurnState: nextState };
     }
 
     // consecutive_tools, and by_plan_step: the same runs, which a step boundary also ends.
@@ -199,8 +236,14 @@ function appendNonUserToTurn(params: Readonly<{
         if (state.openActivityIndex != null) {
             const prev = content[state.openActivityIndex];
             if (prev?.kind === 'tool_calls' && (prev.stepId ?? null) === params.stepId) {
-                content[state.openActivityIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, params.messageId] };
-                return { turn: { ...turn, content }, lastTurnState: state };
+                if (toolGroupOwned) {
+                    prev.toolMessageIds.push(params.messageId);
+                } else {
+                    const nextToolMessageIds = prev.toolMessageIds.slice();
+                    nextToolMessageIds.push(params.messageId);
+                    content[state.openActivityIndex] = { ...prev, toolMessageIds: nextToolMessageIds };
+                }
+                return { turn, toolGroupOwned: true, lastTurnState: state };
             }
         }
 
@@ -210,19 +253,11 @@ function appendNonUserToTurn(params: Readonly<{
             id: `toolCalls:${turn.id}:${params.messageId}`,
             toolMessageIds: [params.messageId],
         }, params.stepId));
-        return { turn: { ...turn, content }, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: idx } };
+        return { turn, toolGroupOwned: true, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: idx } };
     }
 
     content.push(withStepId({ kind: 'message', messageId: params.messageId }, params.stepId));
-    return { turn: { ...turn, content }, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: null } };
-}
-
-function isPrefix(params: Readonly<{ prefix: readonly string[]; full: readonly string[] }>): boolean {
-    if (params.prefix.length > params.full.length) return false;
-    for (let i = 0; i < params.prefix.length; i += 1) {
-        if (params.prefix[i] !== params.full[i]) return false;
-    }
-    return true;
+    return { turn, toolGroupOwned: false, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: null } };
 }
 
 function collectTurnMessageIds(turn: TranscriptTurn): string[] {
@@ -372,7 +407,8 @@ export function buildTranscriptTurnsCached(opts: {
     // Keep user anchors as turn boundaries even when Pending owns their presentation.
     // projectPendingTranscriptItems replaces their visible row after grouping.
     const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts);
-    if (opts.forkBoundaryBeforeMessageIds?.size && visibleMessageIdsOldestFirst.length < opts.messageIdsOldestFirst.length) {
+    let forkBoundaryBeforeMessageIds = opts.forkBoundaryBeforeMessageIds;
+    if (forkBoundaryBeforeMessageIds?.size && visibleMessageIdsOldestFirst.length < opts.messageIdsOldestFirst.length) {
         // A filtered first child event still separates its origin from the parent.
         // Carry that existing boundary to the next visible row using the canonical
         // filters' result before grouping.
@@ -380,105 +416,186 @@ export function buildTranscriptTurnsCached(opts: {
         const visibleBoundaries = new Set<string>();
         let boundaryPending = false;
         for (const id of opts.messageIdsOldestFirst) {
-            boundaryPending ||= opts.forkBoundaryBeforeMessageIds.has(id);
+            boundaryPending ||= forkBoundaryBeforeMessageIds.has(id);
             if (!visibleIds.has(id)) continue;
             if (boundaryPending) visibleBoundaries.add(id);
             boundaryPending = false;
         }
-        opts = { ...opts, forkBoundaryBeforeMessageIds: visibleBoundaries };
+        forkBoundaryBeforeMessageIds = visibleBoundaries;
     }
     const planSteps = opts.groupToolCalls && opts.toolCallsGroupStrategy === 'by_plan_step' ? opts.planSteps : null;
-    const nextMessageStepIdsOldestFirst: (string | null)[] = [];
-    const nextMessageGroupingKeysOldestFirst = visibleMessageIdsOldestFirst.map((id) => {
-        const { key, stepId } = getMessageGroupingKeyWithStep(opts.messagesById[id], planSteps);
-        nextMessageStepIdsOldestFirst.push(stepId);
-        return key;
-    });
-    const canReuse =
-        opts.cache != null &&
-        opts.cache.groupToolCalls === opts.groupToolCalls &&
-        opts.cache.toolCallsGroupStrategy === opts.toolCallsGroupStrategy &&
-        opts.cache.forkBoundarySignature === opts.forkBoundarySignature &&
-        isPrefix({ prefix: opts.cache.messageIdsOldestFirst, full: visibleMessageIdsOldestFirst }) &&
-        isPrefix({ prefix: opts.cache.messageGroupingKeysOldestFirst, full: nextMessageGroupingKeysOldestFirst });
+    const prev = opts.cache;
+    const nextLen = visibleMessageIdsOldestFirst.length;
 
-    // Append-only incremental path.
-    if (canReuse && opts.cache!.messageIdsOldestFirst.length <= visibleMessageIdsOldestFirst.length) {
-        const prev = opts.cache!;
-        const prevLen = prev.messageIdsOldestFirst.length;
-        const nextLen = visibleMessageIdsOldestFirst.length;
-        if (prevLen === nextLen) {
-            return prev;
-        }
+    // Fast append-only prefix check: validate unchanged prefix entries via reference equality
+    // before computing keys for the appended suffix only.
+    if (
+        prev != null &&
+        prev.groupToolCalls === opts.groupToolCalls &&
+        prev.toolCallsGroupStrategy === opts.toolCallsGroupStrategy &&
+        prev.forkBoundarySignature === opts.forkBoundarySignature &&
+        prev.messageIdsOldestFirst.length <= nextLen
+    ) {
+        const prevIds = prev.messageIdsOldestFirst;
+        const prevKeys = prev.messageGroupingKeysOldestFirst;
+        const prevLen = prevIds.length;
+        const prevMeta = cacheMetaByCache.get(prev);
+        const prevMessages = prevMeta?.messagesBuf;
+        const samePlanSteps = prevMeta !== undefined && prevMeta.planSteps === planSteps;
+        let canReuse = true;
+        let changedPrefixIndices: number[] | null = null;
 
-        let nextTurns = prev.turns;
-        let didCopyTurns = false;
-        let lastTurnState = prev.lastTurnState;
-
-        const ensureCopiedTurns = () => {
-            if (!didCopyTurns) {
-                nextTurns = prev.turns.slice();
-                didCopyTurns = true;
-            }
-        };
-
-        const pushNewTurn = (turn: TranscriptTurn, state: TranscriptTurnsLastTurnState) => {
-            ensureCopiedTurns();
-            nextTurns.push(turn);
-            lastTurnState = state;
-        };
-
-        const replaceLastTurn = (turn: TranscriptTurn, state: TranscriptTurnsLastTurnState) => {
-            ensureCopiedTurns();
-            nextTurns[nextTurns.length - 1] = turn;
-            lastTurnState = state;
-        };
-
-        for (let i = prevLen; i < nextLen; i += 1) {
+        for (let i = 0; i < prevLen; i += 1) {
             const id = visibleMessageIdsOldestFirst[i]!;
-            const message = opts.messagesById[id];
-            if (!message) continue;
-
-            if (isUserMessage(message)) {
-                pushNewTurn(createTurn({ baseId: message.id, userMessageId: message.id }), createEmptyLastTurnState(opts));
+            if (id !== prevIds[i]) {
+                canReuse = false;
+                break;
+            }
+            const msg = opts.messagesById[id];
+            if (samePlanSteps && prevMessages && msg === prevMessages[i]) {
                 continue;
             }
-            if (nextMessageGroupingKeysOldestFirst[i] === PLAN_WRITE_KEY) continue;
-
-            if (nextTurns.length === 0 || opts.forkBoundaryBeforeMessageIds?.has(id) === true) {
-                pushNewTurn(createTurn({ baseId: message.id, userMessageId: null }), createEmptyLastTurnState(opts));
+            const key = getMessageGroupingKeyForStep(msg, planSteps);
+            if (key !== prevKeys[i]) {
+                canReuse = false;
+                break;
             }
-
-            const last = nextTurns[nextTurns.length - 1]!;
-            const updated = appendNonUserToTurn({
-                turn: last,
-                lastTurnState,
-                messageId: message.id,
-                groupable: isGroupableKey(nextMessageGroupingKeysOldestFirst[i]),
-                stepId: nextMessageStepIdsOldestFirst[i] ?? null,
-                groupToolCalls: opts.groupToolCalls,
-                toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
-            });
-            replaceLastTurn(updated.turn, updated.lastTurnState);
+            if (prevMessages && msg !== prevMessages[i]) {
+                (changedPrefixIndices ??= []).push(i);
+            }
         }
 
-        return {
-            messageIdsOldestFirst: visibleMessageIdsOldestFirst,
-            messageGroupingKeysOldestFirst: nextMessageGroupingKeysOldestFirst,
-            groupToolCalls: opts.groupToolCalls,
-            toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
-            forkBoundarySignature: opts.forkBoundarySignature,
-            turns: nextTurns,
-            lastTurnState,
-        };
+        if (canReuse) {
+            if (prevLen === nextLen) {
+                if (prevMeta && samePlanSteps && changedPrefixIndices) {
+                    for (const idx of changedPrefixIndices) {
+                        prevMeta.messagesBuf[idx] = opts.messagesById[visibleMessageIdsOldestFirst[idx]!];
+                    }
+                }
+                return prev;
+            }
+
+            const nextMessageGroupingKeysOldestFirst = prevKeys.slice();
+            let nextMessagesBuf: (Message | undefined)[];
+            if (prevMeta && prevMessages && prevMessages.length === prevLen && changedPrefixIndices === null) {
+                // Linear streaming fast path: append directly to the private persistent-tail buffer.
+                nextMessagesBuf = prevMessages;
+            } else if (prevMessages) {
+                nextMessagesBuf = prevMessages.slice(0, prevLen);
+                if (changedPrefixIndices) {
+                    for (const idx of changedPrefixIndices) {
+                        nextMessagesBuf[idx] = opts.messagesById[visibleMessageIdsOldestFirst[idx]!];
+                    }
+                }
+            } else {
+                nextMessagesBuf = new Array<Message | undefined>(prevLen);
+                for (let i = 0; i < prevLen; i += 1) {
+                    nextMessagesBuf[i] = opts.messagesById[visibleMessageIdsOldestFirst[i]!];
+                }
+            }
+
+            let nextTurns = prev.turns;
+            let didCopyTurns = false;
+            let lastTurnOwned = false;
+            let lastToolGroupOwned = false;
+            let lastTurnState = prev.lastTurnState;
+
+            const ensureCopiedTurns = () => {
+                if (!didCopyTurns) {
+                    nextTurns = prev.turns.slice();
+                    didCopyTurns = true;
+                }
+            };
+
+            const pushNewTurn = (turn: TranscriptTurn, state: TranscriptTurnsLastTurnState) => {
+                ensureCopiedTurns();
+                nextTurns.push(turn);
+                lastTurnOwned = true;
+                lastToolGroupOwned = false;
+                lastTurnState = state;
+            };
+
+            for (let i = prevLen; i < nextLen; i += 1) {
+                const id = visibleMessageIdsOldestFirst[i]!;
+                const message = opts.messagesById[id];
+                nextMessagesBuf.push(message);
+                let key: string;
+                let stepId: string | null = null;
+                if (planSteps) {
+                    const resolved = getMessageGroupingKeyWithStep(message, planSteps);
+                    key = resolved.key;
+                    stepId = resolved.stepId;
+                } else {
+                    key = getMessageGroupingKey(message);
+                }
+                nextMessageGroupingKeysOldestFirst.push(key);
+
+                if (!message) continue;
+
+                if (isUserMessage(message)) {
+                    pushNewTurn(createTurn({ baseId: message.id, userMessageId: message.id }), createEmptyLastTurnState(opts));
+                    continue;
+                }
+                if (key === PLAN_WRITE_KEY) continue;
+
+                if (nextTurns.length === 0 || forkBoundaryBeforeMessageIds?.has(id) === true) {
+                    pushNewTurn(createTurn({ baseId: message.id, userMessageId: null }), createEmptyLastTurnState(opts));
+                }
+
+                const last = nextTurns[nextTurns.length - 1]!;
+                const updated = appendNonUserToTurn({
+                    turn: last,
+                    turnOwned: lastTurnOwned,
+                    toolGroupOwned: lastToolGroupOwned,
+                    lastTurnState,
+                    messageId: message.id,
+                    groupable: isGroupableKey(key),
+                    stepId,
+                    groupToolCalls: opts.groupToolCalls,
+                    toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
+                });
+                ensureCopiedTurns();
+                nextTurns[nextTurns.length - 1] = updated.turn;
+                lastTurnOwned = true;
+                lastToolGroupOwned = updated.toolGroupOwned;
+                lastTurnState = updated.lastTurnState;
+            }
+
+            const result: TranscriptTurnsBuildCache = {
+                messageIdsOldestFirst: visibleMessageIdsOldestFirst,
+                messageGroupingKeysOldestFirst: nextMessageGroupingKeysOldestFirst,
+                groupToolCalls: opts.groupToolCalls,
+                toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
+                forkBoundarySignature: opts.forkBoundarySignature,
+                turns: nextTurns,
+                lastTurnState,
+            };
+            cacheMetaByCache.set(result, { messagesBuf: nextMessagesBuf, length: nextLen, planSteps });
+            return result;
+        }
     }
 
-    // Full rebuild.
+    // Full rebuild: all turns and tool groups created here are freshly owned, so append in place (O(N)).
+    const nextMessageGroupingKeysOldestFirst = new Array<string>(nextLen);
+    const nextMessagesOldestFirst = new Array<Message | undefined>(nextLen);
     const turns: TranscriptTurn[] = [];
     let lastTurnState = createEmptyLastTurnState(opts);
 
-    for (const [index, id] of visibleMessageIdsOldestFirst.entries()) {
+    for (let index = 0; index < nextLen; index += 1) {
+        const id = visibleMessageIdsOldestFirst[index]!;
         const message = opts.messagesById[id];
+        nextMessagesOldestFirst[index] = message;
+        let key: string;
+        let stepId: string | null = null;
+        if (planSteps) {
+            const resolved = getMessageGroupingKeyWithStep(message, planSteps);
+            key = resolved.key;
+            stepId = resolved.stepId;
+        } else {
+            key = getMessageGroupingKey(message);
+        }
+        nextMessageGroupingKeysOldestFirst[index] = key;
+
         if (!message) continue;
 
         if (isUserMessage(message)) {
@@ -486,9 +603,9 @@ export function buildTranscriptTurnsCached(opts: {
             lastTurnState = createEmptyLastTurnState(opts);
             continue;
         }
-        if (nextMessageGroupingKeysOldestFirst[index] === PLAN_WRITE_KEY) continue;
+        if (key === PLAN_WRITE_KEY) continue;
 
-        if (turns.length === 0 || opts.forkBoundaryBeforeMessageIds?.has(id) === true) {
+        if (turns.length === 0 || forkBoundaryBeforeMessageIds?.has(id) === true) {
             turns.push(createTurn({ baseId: message.id, userMessageId: null }));
             lastTurnState = createEmptyLastTurnState(opts);
         }
@@ -496,10 +613,12 @@ export function buildTranscriptTurnsCached(opts: {
         const last = turns[turns.length - 1]!;
         const updated = appendNonUserToTurn({
             turn: last,
+            turnOwned: true,
+            toolGroupOwned: true,
             lastTurnState,
             messageId: message.id,
-            groupable: isGroupableKey(nextMessageGroupingKeysOldestFirst[index]),
-            stepId: nextMessageStepIdsOldestFirst[index] ?? null,
+            groupable: isGroupableKey(key),
+            stepId,
             groupToolCalls: opts.groupToolCalls,
             toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
         });
@@ -507,11 +626,11 @@ export function buildTranscriptTurnsCached(opts: {
         lastTurnState = updated.lastTurnState;
     }
 
-    const stickyTurns = opts.cache
-        ? applyStickyTurnIdsFromPreviousBuild({ previousTurns: opts.cache.turns, turns })
+    const stickyTurns = prev
+        ? applyStickyTurnIdsFromPreviousBuild({ previousTurns: prev.turns, turns })
         : turns;
 
-    return {
+    const result: TranscriptTurnsBuildCache = {
         messageIdsOldestFirst: visibleMessageIdsOldestFirst,
         messageGroupingKeysOldestFirst: nextMessageGroupingKeysOldestFirst,
         groupToolCalls: opts.groupToolCalls,
@@ -520,6 +639,8 @@ export function buildTranscriptTurnsCached(opts: {
         turns: stickyTurns,
         lastTurnState,
     };
+    cacheMetaByCache.set(result, { messagesBuf: nextMessagesOldestFirst, length: nextLen, planSteps });
+    return result;
 }
 
 export function buildTranscriptTurns(opts: {

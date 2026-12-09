@@ -28,12 +28,118 @@ export type TranscriptFindSnapshot = Readonly<{ open: boolean; query: string; op
 export type TranscriptFindOverview = Readonly<{ messageIds: readonly string[]; currentMessageId: string | null }>;
 const EMPTY_OVERVIEW: TranscriptFindOverview = { messageIds: [], currentMessageId: null };
 
+type PrecomputedMatchSpans = Readonly<{
+    start: number;
+    end: number;
+    spans: readonly Readonly<{ start: number; end: number }>[];
+}>;
+
+type PrecomputedBlockMatches = Readonly<{
+    blockId: string;
+    matches: readonly PrecomputedMatchSpans[];
+    baseRanges: readonly TranscriptFindSourceRange[];
+}>;
+
+type MessageProjection = Readonly<{
+    message: Message;
+    context: TranscriptFindTextContext | undefined;
+    blocks: readonly TranscriptFindTextBlock[];
+    hasIncompleteBlock: boolean;
+    matchKey: string;
+    ranges: readonly (readonly (readonly [number, number])[])[];
+    matchedBlocks: readonly PrecomputedBlockMatches[];
+    baseRow: TranscriptFindRowSnapshot | null;
+}>;
+
+function computeMatchSpans(
+    block: TranscriptFindTextBlock,
+    matchStart: number,
+    matchEnd: number,
+): readonly Readonly<{ start: number; end: number }>[] {
+    // Markup can interrupt visible text. Publish the distinct source spans, never
+    // highlight a link destination or a Markdown delimiter between visible glyphs.
+    const spans: { start: number; end: number }[] = [];
+    let start: number | null = null;
+    let end = 0;
+    for (let i = matchStart; i < matchEnd; i += 1) {
+        const nextStart = block.sourceOffsets[i]!;
+        const nextEnd = block.sourceEnds[i]!;
+        if (start !== null && nextStart !== end) {
+            spans.push({ start, end });
+            start = null;
+        }
+        if (start === null) start = nextStart;
+        end = nextEnd;
+    }
+    if (start !== null) spans.push({ start, end });
+    return spans;
+}
+
+function buildMessageMatchData(
+    blocks: readonly TranscriptFindTextBlock[],
+    ranges: readonly (readonly (readonly [number, number])[])[],
+): Readonly<{ matchedBlocks: readonly PrecomputedBlockMatches[]; baseRow: TranscriptFindRowSnapshot | null }> {
+    const matchedBlocks: PrecomputedBlockMatches[] = [];
+    const rowBlocks: { id: string; sourceRanges: readonly TranscriptFindSourceRange[] }[] = [];
+    for (let index = 0; index < blocks.length; index += 1) {
+        const blockRanges = ranges[index];
+        if (!blockRanges || blockRanges.length === 0) continue;
+        const block = blocks[index]!;
+        const matchesForBlock: PrecomputedMatchSpans[] = [];
+        const baseRanges: TranscriptFindSourceRange[] = [];
+        for (let r = 0; r < blockRanges.length; r += 1) {
+            const [start, end] = blockRanges[r]!;
+            const spans = computeMatchSpans(block, start, end);
+            matchesForBlock.push({ start, end, spans });
+            for (let s = 0; s < spans.length; s += 1) {
+                const span = spans[s]!;
+                baseRanges.push({ start: span.start, end: span.end, current: false });
+            }
+        }
+        matchedBlocks.push({ blockId: block.id, matches: matchesForBlock, baseRanges });
+        rowBlocks.push({ id: block.id, sourceRanges: baseRanges });
+    }
+    return {
+        matchedBlocks,
+        baseRow: rowBlocks.length > 0 ? { blocks: rowBlocks } : null,
+    };
+}
+
+function buildHighlightedRow(
+    projection: MessageProjection,
+    activeMatch: TranscriptFindMatch,
+    requestId: number,
+): TranscriptFindRowSnapshot | null {
+    if (projection.matchedBlocks.length === 0) return null;
+    const blocks = projection.matchedBlocks.map((entry) => {
+        if (entry.blockId !== activeMatch.blockId) {
+            return { id: entry.blockId, sourceRanges: entry.baseRanges };
+        }
+        const sourceRanges: TranscriptFindSourceRange[] = [];
+        for (let m = 0; m < entry.matches.length; m += 1) {
+            const item = entry.matches[m]!;
+            const isCurrent = item.start === activeMatch.start && item.end === activeMatch.end;
+            for (let s = 0; s < item.spans.length; s += 1) {
+                const span = item.spans[s]!;
+                sourceRanges.push({ start: span.start, end: span.end, current: isCurrent });
+            }
+        }
+        return { id: entry.blockId, sourceRanges };
+    });
+    return {
+        blocks,
+        reveal: { blockId: activeMatch.blockId, requestId },
+    };
+}
+
 /** One mounted transcript owns Find; messages and paging remain owned by its source. */
 export function createTranscriptFindModel(input: TranscriptFindModelInput) {
     let snapshot: TranscriptFindSnapshot = { open: false, query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' } };
     let matches: readonly TranscriptFindMatch[] = [];
     let current: TranscriptFindMatch | null = null;
+    let currentIndex = -1;
     let overview = EMPTY_OVERVIEW;
+    let overviewMessageIds: readonly string[] = [];
     let seedTarget: TranscriptJumpTarget | null = null;
     let operation = 0;
     let revealRequest = 0;
@@ -55,12 +161,40 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
     const listeners = new Set<() => void>();
     const rowStore = createTranscriptFindRowStore();
     // Per message: its display blocks and, for the query they were last matched with, each block's
-    // ranges. A refresh (an arrival, an older page) re-matches only messages that changed, so its
-    // cost follows the change rather than the loaded transcript length.
-    const projections = new Map<string, Readonly<{
-        message: Message; context: TranscriptFindTextContext | undefined; blocks: readonly TranscriptFindTextBlock[];
-        matchKey: string; ranges: readonly (readonly (readonly [number, number])[])[];
-    }>>();
+    // ranges and precomputed non-current row snapshot. A refresh (an arrival, an older page)
+    // re-matches only messages that changed, and stepping updates only the previous and new
+    // current message rows in O(1).
+    const projections = new Map<string, MessageProjection>();
+    let incompleteProjectionCount = 0;
+    const publishedRows = new Map<string, TranscriptFindRowSnapshot>();
+    let publishedCurrentMessageId: string | null = null;
+
+    function setProjection(messageId: string, nextProjection: MessageProjection) {
+        const previous = projections.get(messageId);
+        if (previous?.hasIncompleteBlock) incompleteProjectionCount -= 1;
+        if (nextProjection.hasIncompleteBlock) incompleteProjectionCount += 1;
+        projections.set(messageId, nextProjection);
+    }
+    function deleteProjection(messageId: string) {
+        const previous = projections.get(messageId);
+        if (previous?.hasIncompleteBlock) incompleteProjectionCount -= 1;
+        projections.delete(messageId);
+    }
+    function clearProjections() {
+        projections.clear();
+        incompleteProjectionCount = 0;
+    }
+
+    function setCurrent(match: TranscriptFindMatch | null, index?: number) {
+        current = match;
+        if (match === null) {
+            currentIndex = -1;
+        } else if (index !== undefined && matches[index] === match) {
+            currentIndex = index;
+        } else {
+            currentIndex = matches.indexOf(match);
+        }
+    }
 
     const sameMatch = (a: TranscriptFindMatch | null, b: TranscriptFindMatch) => a?.messageId === b.messageId
         && a.blockId === b.blockId && a.start === b.start && a.end === b.end;
@@ -80,101 +214,67 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
     }
     function coverage(history: TranscriptFindCorpus['history']): FindCoverage {
         const corpus = input.readCorpus();
-        const omittedDisplayText = [...projections.values()].some(({ blocks }) => blocks.some((block) => block.incomplete));
         return resolveTranscriptFindCoverage({ ...corpus, history, stopped, partialErrors,
-            hasUnreadableText: corpus.hasUnreadableText || omittedDisplayText });
+            hasUnreadableText: corpus.hasUnreadableText || incompleteProjectionCount > 0 });
     }
-    function publishRows() {
-        const blocksByMessage = new Map<string, Map<string, TranscriptFindSourceRange[]>>();
-        for (const match of matches) {
-            const block = projections.get(match.messageId)?.blocks.find((candidate) => candidate.id === match.blockId);
-            if (!block) continue;
-            const blocks = blocksByMessage.get(match.messageId) ?? new Map<string, TranscriptFindSourceRange[]>();
-            blocksByMessage.set(match.messageId, blocks);
-            const ranges = blocks.get(match.blockId) ?? [];
-            blocks.set(match.blockId, ranges);
-            // Markup can interrupt visible text. Publish the distinct source spans, never
-            // highlight a link destination or a Markdown delimiter between visible glyphs.
-            let start: number | null = null;
-            let end = 0;
-            for (let i = match.start; i < match.end; i += 1) {
-                const nextStart = block.sourceOffsets[i];
-                const nextEnd = block.sourceEnds[i];
-                if (start !== null && nextStart !== end) { ranges.push({ start, end, current: sameMatch(current, match) }); start = null; }
-                if (start === null) start = nextStart;
-                end = nextEnd;
-            }
-            if (start !== null) ranges.push({ start, end, current: sameMatch(current, match) });
-        }
-        const rows = new Map<string, TranscriptFindRowSnapshot>();
-        for (const [messageId, blocks] of blocksByMessage) {
-            rows.set(messageId, {
-                blocks: [...blocks].map(([id, sourceRanges]) => ({ id, sourceRanges })),
-                ...(current?.messageId === messageId ? { reveal: { blockId: current.blockId, requestId: revealRequest } } : {}),
-            });
-        }
-        rowStore.publish(rows);
-        publishOverview();
-    }
-    function clearRows() { rowStore.clear(); overview = EMPTY_OVERVIEW; }
-    function publishOverview() {
-        const messageIds: string[] = [];
-        for (const match of matches) if (messageIds.at(-1) !== match.messageId) messageIds.push(match.messageId);
+    function publishOverviewForIds(messageIds: readonly string[]) {
         const currentMessageId = current?.messageId ?? null;
         // A stable reference while the set and the current message hold, so the ruler skips the render.
         if (currentMessageId === overview.currentMessageId && messageIds.length === overview.messageIds.length
-            && messageIds.every((id, index) => id === overview.messageIds[index])) return;
+            && messageIds.every((id, index) => id === overview.messageIds[index])) {
+            overviewMessageIds = overview.messageIds;
+            return;
+        }
+        overviewMessageIds = messageIds;
         overview = messageIds.length ? { messageIds, currentMessageId } : EMPTY_OVERVIEW;
     }
-    function recompute(selectFirst: boolean) {
-        if (!snapshot.open || snapshot.query === '') { matches = []; current = null; clearRows(); emit({ kind: 'idle' }); return; }
-        const corpus = input.readCorpus();
-        const next: TranscriptFindMatch[] = [];
-        const present = new Set<string>();
-        const matchKey = `${snapshot.options.matchCase ? 'c' : '-'}${snapshot.options.regex ? 'r' : '-'}${snapshot.query}`;
-        for (const message of corpus.messages) {
-            present.add(message.id);
-            const previous = projections.get(message.id);
-            const context = corpus.displayContexts?.get(message.id);
-            const unchanged = previous?.message === message && sameDisplayContext(previous.context, context);
-            const blocks = unchanged ? previous.blocks : projectTranscriptFindText(message, context);
-            let ranges = unchanged && previous.matchKey === matchKey ? previous.ranges : null;
-            if (ranges === null) {
-                const matched: (readonly (readonly [number, number])[])[] = [];
-                for (const block of blocks) {
-                    const result = matchFindText(block.text, snapshot.query, snapshot.options);
-                    if ('invalidPattern' in result) { matches = []; current = null; clearRows(); emit({ kind: 'invalidPattern' }); return; }
-                    matched.push(result.ranges);
-                }
-                ranges = matched;
-            }
-            projections.set(message.id, { message, context, blocks, matchKey, ranges });
-            for (let index = 0; index < blocks.length; index += 1) {
-                const block = blocks[index]!;
-                for (const [start, end] of ranges[index] ?? []) next.push({ messageId: message.id, blockId: block.id, start, end, message });
-            }
-        }
-        // Validate even an empty corpus, so an invalid pattern is never misreported as zero.
-        if ('invalidPattern' in matchFindText('', snapshot.query, snapshot.options)) { matches = []; current = null; clearRows(); emit({ kind: 'invalidPattern' }); return; }
-        for (const id of projections.keys()) if (!present.has(id)) projections.delete(id);
-        matches = next;
-        if (seedTarget) {
-            const target = seedTarget;
-            current = matches.find((match) => messageMatchesTarget(match.message, target)) ?? null;
-            if (current) seedTarget = null;
-        } else {
-            current = matches.find((match) => sameMatch(current, match)) ?? (selectFirst ? matches[0] ?? null : null);
-        }
-        publishRows();
-        const currentIndex = current ? matches.indexOf(current) + 1 : null;
-        emit(searching ? { kind: 'searching', current: currentIndex, total: matches.length } : {
-            kind: 'results', current: currentIndex, total: matches.length, coverage: coverage(corpus.history),
-        });
+    function publishOverviewCurrentOnly() {
+        const currentMessageId = current?.messageId ?? null;
+        if (currentMessageId === overview.currentMessageId) return;
+        overview = overviewMessageIds.length ? { messageIds: overviewMessageIds, currentMessageId } : EMPTY_OVERVIEW;
     }
-    function revealSelected() {
+    function publishAllRows(matchedMessageIds: readonly string[]) {
+        publishedRows.clear();
+        const activeMessageId = current?.messageId ?? null;
+        for (let i = 0; i < matchedMessageIds.length; i += 1) {
+            const messageId = matchedMessageIds[i]!;
+            const projection = projections.get(messageId);
+            if (!projection) continue;
+            const row = activeMessageId === messageId && current !== null
+                ? buildHighlightedRow(projection, current, revealRequest)
+                : projection.baseRow;
+            if (row) publishedRows.set(messageId, row);
+        }
+        publishedCurrentMessageId = activeMessageId;
+        rowStore.publish(publishedRows);
+        publishOverviewForIds(matchedMessageIds);
+    }
+    function publishCurrentRowOnly() {
+        const nextCurrentMessageId = current?.messageId ?? null;
+        if (publishedCurrentMessageId !== null && publishedCurrentMessageId !== nextCurrentMessageId) {
+            const prevBase = projections.get(publishedCurrentMessageId)?.baseRow;
+            if (prevBase) publishedRows.set(publishedCurrentMessageId, prevBase);
+            else publishedRows.delete(publishedCurrentMessageId);
+        }
+        if (current !== null) {
+            const projection = projections.get(current.messageId);
+            const row = projection ? buildHighlightedRow(projection, current, revealRequest) : null;
+            if (row) publishedRows.set(current.messageId, row);
+            else publishedRows.delete(current.messageId);
+        }
+        publishedCurrentMessageId = nextCurrentMessageId;
+        rowStore.publish(publishedRows);
+        publishOverviewCurrentOnly();
+    }
+    function clearRows() {
+        publishedRows.clear();
+        publishedCurrentMessageId = null;
+        overviewMessageIds = [];
+        rowStore.clear();
+        overview = EMPTY_OVERVIEW;
+    }
+    function startReveal(): Promise<void> {
         if (!current) return Promise.resolve();
-        revealRequest += 1;
-        publishRows();
         const match = current;
         const context = startNavigation();
         // Revealing is navigation, not search: a match that cannot be scrolled to was still searched and
@@ -182,12 +282,104 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         pending = input.reveal(match, context).catch(() => {});
         return pending;
     }
-    function select(match: TranscriptFindMatch | null) {
-        current = match;
+    function recompute(selectFirst: boolean, shouldReveal: boolean | (() => boolean) = false): Promise<void> {
+        if (!snapshot.open || snapshot.query === '') {
+            matches = [];
+            setCurrent(null);
+            clearRows();
+            emit({ kind: 'idle' });
+            return Promise.resolve();
+        }
+        const corpus = input.readCorpus();
+        const next: TranscriptFindMatch[] = [];
+        const matchedMessageIds: string[] = [];
+        const present = new Set<string>();
+        const matchKey = `${snapshot.options.matchCase ? 'c' : '-'}${snapshot.options.regex ? 'r' : '-'}${snapshot.query}`;
+        for (const message of corpus.messages) {
+            present.add(message.id);
+            const previous = projections.get(message.id);
+            const context = corpus.displayContexts?.get(message.id);
+            const unchanged = previous?.message === message && sameDisplayContext(previous.context, context);
+            let projection: MessageProjection;
+            if (unchanged && previous.matchKey === matchKey) {
+                projection = previous;
+            } else {
+                const blocks = unchanged ? previous.blocks : projectTranscriptFindText(message, context);
+                const hasIncompleteBlock = unchanged ? previous.hasIncompleteBlock : blocks.some((block) => block.incomplete);
+                const matched: (readonly (readonly [number, number])[])[] = [];
+                for (const block of blocks) {
+                    const result = matchFindText(block.text, snapshot.query, snapshot.options);
+                    if ('invalidPattern' in result) {
+                        matches = [];
+                        setCurrent(null);
+                        clearRows();
+                        emit({ kind: 'invalidPattern' });
+                        return Promise.resolve();
+                    }
+                    matched.push(result.ranges);
+                }
+                const { matchedBlocks, baseRow } = buildMessageMatchData(blocks, matched);
+                projection = { message, context, blocks, hasIncompleteBlock, matchKey, ranges: matched, matchedBlocks, baseRow };
+                setProjection(message.id, projection);
+            }
+            if (projection.matchedBlocks.length > 0) {
+                matchedMessageIds.push(message.id);
+                for (let b = 0; b < projection.matchedBlocks.length; b += 1) {
+                    const blockEntry = projection.matchedBlocks[b]!;
+                    for (let m = 0; m < blockEntry.matches.length; m += 1) {
+                        const spanEntry = blockEntry.matches[m]!;
+                        next.push({ messageId: message.id, blockId: blockEntry.blockId, start: spanEntry.start, end: spanEntry.end, message });
+                    }
+                }
+            }
+        }
+        // Validate even an empty corpus, so an invalid pattern is never misreported as zero.
+        if ('invalidPattern' in matchFindText('', snapshot.query, snapshot.options)) {
+            matches = [];
+            setCurrent(null);
+            clearRows();
+            emit({ kind: 'invalidPattern' });
+            return Promise.resolve();
+        }
+        for (const id of projections.keys()) if (!present.has(id)) deleteProjection(id);
+        matches = next;
+        if (seedTarget) {
+            const target = seedTarget;
+            const foundIndex = matches.findIndex((match) => messageMatchesTarget(match.message, target));
+            setCurrent(foundIndex >= 0 ? matches[foundIndex]! : null, foundIndex);
+            if (current) seedTarget = null;
+        } else {
+            const prevCurrent = current;
+            const foundIndex = prevCurrent ? matches.findIndex((match) => sameMatch(prevCurrent, match)) : -1;
+            if (foundIndex >= 0) {
+                setCurrent(matches[foundIndex]!, foundIndex);
+            } else if (selectFirst && matches.length > 0) {
+                setCurrent(matches[0]!, 0);
+            } else {
+                setCurrent(null);
+            }
+        }
+        const willReveal = current !== null && (typeof shouldReveal === 'function' ? shouldReveal() : shouldReveal);
+        if (willReveal) revealRequest += 1;
+        publishAllRows(matchedMessageIds);
+        const currentPos = currentIndex >= 0 ? currentIndex + 1 : null;
+        emit(searching ? { kind: 'searching', current: currentPos, total: matches.length } : {
+            kind: 'results', current: currentPos, total: matches.length, coverage: coverage(corpus.history),
+        });
+        return willReveal ? startReveal() : Promise.resolve();
+    }
+    function revealSelected() {
+        if (!current) return Promise.resolve();
+        revealRequest += 1;
+        publishCurrentRowOnly();
+        return startReveal();
+    }
+    function select(match: TranscriptFindMatch | null, index?: number) {
+        setCurrent(match, index);
         // Stepping changes selection, not the admitted corpus. Source changes
-        // rematch through refresh; reveal publishes the changed rows once.
+        // rematch through refresh; reveal publishes only the changed rows once.
         revealSelected();
-        if (snapshot.status.kind === 'results') emit({ ...snapshot.status, current: current ? matches.indexOf(current) + 1 : null });
+        if (snapshot.status.kind === 'results') emit({ ...snapshot.status, current: currentIndex >= 0 ? currentIndex + 1 : null });
     }
     function search(direction: 'older' | 'newer', stepFrom: TranscriptFindMatch | null) {
         if (!input.loadPage || searching || !snapshot.open || snapshot.query === '' || snapshot.status.kind === 'invalidPattern') return;
@@ -195,7 +387,7 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         stopped = false;
         partialErrors = false;
         searching = true;
-        emit({ kind: 'searching', current: current ? matches.indexOf(current) + 1 : null, total: matches.length });
+        emit({ kind: 'searching', current: currentIndex >= 0 ? currentIndex + 1 : null, total: matches.length });
         pending = (async () => {
             while (snapshot.open && token === operation) {
                 const result = await input.loadPage!(direction);
@@ -205,9 +397,11 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
                 if (result.status === 'in_flight' || result.status === 'not_ready') break;
                 recompute(false);
                 const index = stepFrom ? matches.findIndex((match) => sameMatch(stepFrom, match)) : -1;
-                const next = direction === 'older' ? (index > 0 ? matches[index - 1] : stepFrom ? null : matches.at(-1))
-                    : (index >= 0 ? matches[index + 1] : matches[0]);
-                if (next) { current = next; revealSelected(); break; }
+                const nextIndex = direction === 'older'
+                    ? (index > 0 ? index - 1 : stepFrom ? -1 : matches.length - 1)
+                    : (index >= 0 ? (index + 1 < matches.length ? index + 1 : -1) : (matches.length > 0 ? 0 : -1));
+                const next = nextIndex >= 0 ? matches[nextIndex] : undefined;
+                if (next) { setCurrent(next, nextIndex); revealSelected(); break; }
                 if (!result.hasMore) break;
             }
             if (!snapshot.open || token !== operation) return;
@@ -228,28 +422,33 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         setQuery(query) {
             if (snapshot.query === query && snapshot.open) return;
             seedTarget = null;
-            invalidateOperation(); searching = false; stopped = false; partialErrors = false; current = null;
+            invalidateOperation(); searching = false; stopped = false; partialErrors = false; setCurrent(null);
             snapshot = { ...snapshot, query, open: true };
-            recompute(true); revealSelected();
+            recompute(true, true);
         },
         setOptions(options) {
             if (snapshot.options.matchCase === options.matchCase && snapshot.options.regex === options.regex) return;
             seedTarget = null;
-            invalidateOperation(); searching = false; stopped = false; partialErrors = false; current = null;
-            snapshot = { ...snapshot, options }; recompute(true); revealSelected();
+            invalidateOperation(); searching = false; stopped = false; partialErrors = false; setCurrent(null);
+            snapshot = { ...snapshot, options };
+            recompute(true, true);
         },
         step(direction) {
             if (!snapshot.open || searching) return;
             seedTarget = null;
-            const index = current ? matches.findIndex((match) => sameMatch(current, match)) : -1;
-            const next = index < 0 ? (direction === 1 ? matches[0] : matches.at(-1)) : matches[index + direction];
-            if (next) { select(next); return; }
+            const index = currentIndex;
+            const nextIndex = index < 0 ? (direction === 1 ? 0 : matches.length - 1) : index + direction;
+            const next = nextIndex >= 0 && nextIndex < matches.length ? matches[nextIndex] : undefined;
+            if (next) { select(next, nextIndex); return; }
             const history = input.readCorpus().history;
             if ((direction === -1 && history.hasOlder) || (direction === 1 && history.hasNewer)) { search(direction === -1 ? 'older' : 'newer', current); return; }
-            if (coverage(history) === 'complete' && matches.length) select(direction === 1 ? matches[0] : matches.at(-1) ?? null);
+            if (coverage(history) === 'complete' && matches.length) {
+                const wrapIndex = direction === 1 ? 0 : matches.length - 1;
+                select(matches[wrapIndex] ?? null, wrapIndex);
+            }
         },
         stop() { invalidateOperation(); searching = false; stopped = true; seedTarget = null; recompute(false); },
-        close() { invalidateOperation(); searching = false; stopped = false; partialErrors = false; seedTarget = null; snapshot = { ...snapshot, open: false }; matches = []; current = null; projections.clear(); clearRows(); emit({ kind: 'idle' }); },
+        close() { invalidateOperation(); searching = false; stopped = false; partialErrors = false; seedTarget = null; snapshot = { ...snapshot, open: false }; matches = []; setCurrent(null); clearProjections(); clearRows(); emit({ kind: 'idle' }); },
     };
     return {
         get query() { return controller.query; }, get options() { return controller.options; }, get status() { return controller.status; }, get capabilities() { return controller.capabilities; },
@@ -262,20 +461,19 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         refresh() {
             const pendingSeed = seedTarget !== null;
             const hadCurrent = current !== null;
-            recompute(true);
             // A query can arrive before its corpus hydrates. Reveal its first selected result
             // through the same navigation owner; later appends keep the existing selection seated.
-            if (current && !searching && !stopped && (pendingSeed || !hadCurrent)) revealSelected();
+            recompute(true, () => !searching && !stopped && (pendingSeed || !hadCurrent));
         },
         searchOlder() { seedTarget = null; search('older', matches[0] ?? null); },
         applySeed(seed: Readonly<{ query: string; options: FindOptions; target: TranscriptJumpTarget }>) {
-            invalidateOperation(); searching = false; stopped = false; partialErrors = false; current = null;
+            invalidateOperation(); searching = false; stopped = false; partialErrors = false; setCurrent(null);
             seedTarget = seed.target;
             snapshot = { ...snapshot, query: seed.query, options: seed.options, open: true };
             const targetLoaded = input.readCorpus().messages.some((message) => messageMatchesTarget(message, seed.target));
             searching = !targetLoaded;
-            recompute(false);
-            if (targetLoaded) return pending = revealSelected();
+            const revealPromise = recompute(false, targetLoaded);
+            if (targetLoaded) return pending = revealPromise;
             const token = operation;
             const context = startNavigation();
             pending = (async () => {
@@ -286,8 +484,7 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
                 searching = false;
                 const unavailable = result.status === 'not-found' || result.status === 'aborted';
                 if (unavailable) seedTarget = null;
-                recompute(unavailable);
-                await revealSelected();
+                await recompute(unavailable, true);
             })().catch(() => {
                 if (!snapshot.open || token !== operation) return;
                 searching = false;

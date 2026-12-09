@@ -9,6 +9,49 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 const StoredSessionForkVisualsV1Schema = createStoredReadSchema(SessionForkVisualsV1Schema);
 const StoredSessionForkVisualOriginV1Schema = createStoredReadSchema(SessionForkVisualOriginV1Schema);
 
+type ParsedForkVisualOriginV1 = ReturnType<typeof StoredSessionForkVisualOriginV1Schema.parse>;
+
+const EMPTY_VISUAL_COPIES: readonly SessionForkVisualCopyV1[] = Object.freeze([]);
+const parsedForkVisualOriginByRaw = new WeakMap<object, ParsedForkVisualOriginV1 | null>();
+const parsedForkVisualsByRaw = new WeakMap<object, readonly SessionForkVisualCopyV1[] | null>();
+const parsedOwnerVisualCopiesByRaw = new WeakMap<object, readonly SessionForkVisualCopyV1[] | null>();
+
+function parseForkVisualOrigin(message: Message | undefined): ParsedForkVisualOriginV1 | null {
+  const raw = message?.meta?.forkVisualOriginV1;
+  if (!raw || typeof raw !== 'object') return null;
+  const cached = parsedForkVisualOriginByRaw.get(raw);
+  if (cached !== undefined) return cached;
+  const parsed = StoredSessionForkVisualOriginV1Schema.safeParse(raw);
+  const value = parsed.success ? parsed.data : null;
+  parsedForkVisualOriginByRaw.set(raw, value);
+  return value;
+}
+
+function parseForkVisuals(raw: unknown): readonly SessionForkVisualCopyV1[] | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const cached = parsedForkVisualsByRaw.get(raw);
+  if (cached !== undefined) return cached;
+  const parsed = StoredSessionForkVisualsV1Schema.safeParse(raw);
+  const value = parsed.success ? parsed.data.copies : null;
+  parsedForkVisualsByRaw.set(raw, value);
+  return value;
+}
+
+function parseOwnerVisualCopies(rawCopies: unknown): readonly SessionForkVisualCopyV1[] | null {
+  if (!rawCopies || typeof rawCopies !== 'object') return null;
+  const cached = parsedOwnerVisualCopiesByRaw.get(rawCopies);
+  if (cached !== undefined) return cached;
+  const parsed = StoredSessionForkVisualsV1Schema.safeParse({ v: 1, copies: rawCopies });
+  const value = parsed.success ? parsed.data.copies : null;
+  parsedOwnerVisualCopiesByRaw.set(rawCopies, value);
+  return value;
+}
+
+function buildForkOriginKey(serverId: string | null, sessionId: string, sourceKey: string): string {
+  const serverPart = serverId === null ? '0:' : `1:${serverId.length}:${serverId}`;
+  return `${serverPart}|${sessionId.length}:${sessionId}|${sourceKey}`;
+}
+
 export type ForkedTranscriptSegment = Readonly<{
   sessionId: string;
   isReadOnlyContext: boolean;
@@ -68,7 +111,7 @@ export function readForkedTranscriptLineage(state: Pick<MinimalState, 'sessions'
 }> | null {
   const childFork = readForkV1(state, childSessionId);
   if (!childFork) {
-    return StoredSessionForkVisualsV1Schema.safeParse(state.sessions[childSessionId]?.metadata?.forkVisualsV1).success
+    return parseForkVisuals(state.sessions[childSessionId]?.metadata?.forkVisualsV1) !== null
       ? [{ sessionId: childSessionId, isReadOnlyContext: false, cutoffSeqInclusive: null }]
       : null;
   }
@@ -114,9 +157,9 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
 
   const childSession = state.sessions[childSessionId];
   const ownerFork = readForkV1(state, childSessionId);
-  const sharedVisuals = StoredSessionForkVisualsV1Schema.safeParse(childSession?.metadata?.forkVisualsV1);
-  const ownerVisuals = StoredSessionForkVisualsV1Schema.safeParse({ v: 1, copies: ownerFork?.visualCopies });
-  const visualCopies = sharedVisuals.success ? sharedVisuals.data.copies : ownerVisuals.success ? ownerVisuals.data.copies : [];
+  const sharedVisuals = parseForkVisuals(childSession?.metadata?.forkVisualsV1);
+  const ownerVisuals = sharedVisuals === null ? parseOwnerVisualCopies(ownerFork?.visualCopies) : null;
+  const visualCopies = sharedVisuals ?? ownerVisuals ?? EMPTY_VISUAL_COPIES;
 
   const keyParts: string[] = [];
   const reducers: Array<MinimalState['sessionMessages'][string]['reducerState'] | undefined> = [];
@@ -132,7 +175,8 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
     const historyStartLoaded = state.sessionMessagesHistoryStartLoaded?.[seg.sessionId] === true;
     keyParts.push(`${state.sessions[seg.sessionId]?.serverId ?? state.sessionLocalStateScope?.serverId ?? ''}:${seg.sessionId}:${seg.cutoffSeqInclusive ?? 'full'}:${version}:${idsLen}:${historyStartLoaded}:${sessionMessages?.isLoaded === true}`);
   }
-  const key = `${keyParts.join('|')}|${JSON.stringify(visualCopies)}`;
+  const visualCopiesKey = visualCopies.length === 0 ? '[]' : JSON.stringify(visualCopies);
+  const key = `${keyParts.join('|')}|${visualCopiesKey}`;
 
   const mode = options?.textUpdates === false ? 'structure' : 'live';
   const existing = cacheByChildSessionId.get(childSessionId)?.[mode];
@@ -191,55 +235,129 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
   // Imported visual rows live in the child's transcript. Prefer them over the
   // ancestor's original provider-native row so reads never depend on its grant.
   const importedOrigins = new Map<string, { id: string; message: Message; storageSessionId: string }>();
+  const importedOriginSessionKeys = new Set<string>();
   for (const segment of segmentDrafts) {
-    for (const id of segment.messageIdsOldestFirst) {
-      const origin = StoredSessionForkVisualOriginV1Schema.safeParse(segment.allMessagesById[id]?.meta?.forkVisualOriginV1);
-      if (origin.success) {
-        const message = segment.allMessagesById[id];
-        if (message) importedOrigins.set(JSON.stringify([origin.data.serverId, origin.data.sessionId,
-          message.kind === 'tool-call' && message.tool.id ? `tool:${message.tool.sourceToolId ?? message.tool.id}` : origin.data.sourceMessageId]),
-          { id, message, storageSessionId: segment.sessionId });
+    const ids = segment.messageIdsOldestFirst;
+    const byId = segment.allMessagesById;
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i]!;
+      const message = byId[id];
+      const origin = parseForkVisualOrigin(message);
+      if (origin && message) {
+        const sourceKey = message.kind === 'tool-call' && message.tool.id
+          ? `tool:${message.tool.sourceToolId ?? message.tool.id}`
+          : origin.sourceMessageId;
+        importedOrigins.set(
+          buildForkOriginKey(origin.serverId, origin.sessionId, sourceKey),
+          { id, message, storageSessionId: segment.sessionId },
+        );
+        importedOriginSessionKeys.add(`${origin.serverId}\0${origin.sessionId}`);
       }
     }
   }
-  const placedImportedOrigins = new Set<string>();
   const importedStorageOrigins = new Map<string, string>();
-  for (const segment of segmentDrafts) {
-    const projectedIds: string[] = [];
-    let replacementMessages: Record<string, Message> | null = null;
-    for (const id of segment.messageIdsOldestFirst) {
-      const message = segment.allMessagesById[id];
-      const origin = StoredSessionForkVisualOriginV1Schema.safeParse(message?.meta?.forkVisualOriginV1);
-      const key = JSON.stringify([
-        origin.success ? origin.data.serverId : state.sessions[segment.sessionId]?.serverId ?? state.sessionLocalStateScope?.serverId ?? null,
-        origin.success ? origin.data.sessionId : segment.sessionId,
-        message?.kind === 'tool-call' && message.tool.id ? `tool:${message.tool.sourceToolId ?? message.tool.id}` : origin.success ? origin.data.sourceMessageId : message?.realID ?? id,
-      ]);
-      const imported = importedOrigins.get(key);
-      if (!imported) {
-        projectedIds.push(id);
-        continue;
+  if (importedOrigins.size > 0) {
+    const placedImportedOrigins = new Set<string>();
+    const defaultServerId = state.sessionLocalStateScope?.serverId ?? null;
+    for (const segment of segmentDrafts) {
+      const segmentServerId = state.sessions[segment.sessionId]?.serverId ?? defaultServerId;
+      const segmentMayMatchImported = importedOriginSessionKeys.has(`${segmentServerId ?? ''}\0${segment.sessionId}`);
+      const ids = segment.messageIdsOldestFirst;
+      const byId = segment.allMessagesById;
+      let replacementMessages: Record<string, Message> | null = null;
+
+      if (!segment.isReadOnlyContext) {
+        const inherited: Array<{ id: string; serverId: string; sessionId: string; sourceSeq: number }> = [];
+        const own: string[] = [];
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i]!;
+          const message = byId[id];
+          const origin = parseForkVisualOrigin(message);
+          if (!origin && !segmentMayMatchImported) {
+            own.push(id);
+            continue;
+          }
+          const sourceKey = message?.kind === 'tool-call' && message.tool.id
+            ? `tool:${message.tool.sourceToolId ?? message.tool.id}`
+            : origin ? origin.sourceMessageId : (message?.realID ?? id);
+          const originKey = buildForkOriginKey(
+            origin ? origin.serverId : segmentServerId,
+            origin ? origin.sessionId : segment.sessionId,
+            sourceKey,
+          );
+          const imported = importedOrigins.get(originKey);
+          if (!imported) {
+            own.push(id);
+            continue;
+          }
+          if (placedImportedOrigins.has(originKey)) continue;
+          placedImportedOrigins.add(originKey);
+          const placedOrigin = origin ?? parseForkVisualOrigin(imported.message);
+          if (placedOrigin) {
+            inherited.push({
+              id: imported.id,
+              serverId: placedOrigin.serverId,
+              sessionId: placedOrigin.sessionId,
+              sourceSeq: placedOrigin.sourceSeq,
+            });
+          } else {
+            own.push(imported.id);
+          }
+          if (byId[imported.id] !== imported.message) {
+            replacementMessages ??= { ...byId };
+            replacementMessages[imported.id] = imported.message;
+          }
+          importedStorageOrigins.set(imported.id, imported.storageSessionId);
+        }
+        if (replacementMessages) segment.allMessagesById = replacementMessages;
+        if (inherited.length > 1) {
+          inherited.sort((a, b) =>
+            a.serverId === b.serverId && a.sessionId === b.sessionId ? a.sourceSeq - b.sourceSeq : 0,
+          );
+        }
+        if (inherited.length > 0) {
+          const merged = new Array<string>(inherited.length + own.length);
+          for (let i = 0; i < inherited.length; i += 1) merged[i] = inherited[i]!.id;
+          for (let i = 0; i < own.length; i += 1) merged[inherited.length + i] = own[i]!;
+          segment.messageIdsOldestFirst = merged;
+        } else {
+          segment.messageIdsOldestFirst = own;
+        }
+      } else {
+        const projectedIds: string[] = [];
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i]!;
+          const message = byId[id];
+          const origin = parseForkVisualOrigin(message);
+          if (!origin && !segmentMayMatchImported) {
+            projectedIds.push(id);
+            continue;
+          }
+          const sourceKey = message?.kind === 'tool-call' && message.tool.id
+            ? `tool:${message.tool.sourceToolId ?? message.tool.id}`
+            : origin ? origin.sourceMessageId : (message?.realID ?? id);
+          const originKey = buildForkOriginKey(
+            origin ? origin.serverId : segmentServerId,
+            origin ? origin.sessionId : segment.sessionId,
+            sourceKey,
+          );
+          const imported = importedOrigins.get(originKey);
+          if (!imported) {
+            projectedIds.push(id);
+            continue;
+          }
+          if (placedImportedOrigins.has(originKey)) continue;
+          placedImportedOrigins.add(originKey);
+          projectedIds.push(imported.id);
+          if (byId[imported.id] !== imported.message) {
+            replacementMessages ??= { ...byId };
+            replacementMessages[imported.id] = imported.message;
+          }
+          importedStorageOrigins.set(imported.id, imported.storageSessionId);
+        }
+        if (replacementMessages) segment.allMessagesById = replacementMessages;
+        segment.messageIdsOldestFirst = projectedIds;
       }
-      if (placedImportedOrigins.has(key)) continue;
-      placedImportedOrigins.add(key);
-      projectedIds.push(imported.id);
-      if (segment.allMessagesById[imported.id] !== imported.message) {
-        replacementMessages ??= { ...segment.allMessagesById };
-        replacementMessages[imported.id] = imported.message;
-      }
-      importedStorageOrigins.set(imported.id, imported.storageSessionId);
-    }
-    if (replacementMessages) segment.allMessagesById = replacementMessages;
-    segment.messageIdsOldestFirst = projectedIds;
-    if (!segment.isReadOnlyContext) {
-      const inherited = segment.messageIdsOldestFirst.filter(id => StoredSessionForkVisualOriginV1Schema.safeParse(segment.allMessagesById[id]?.meta?.forkVisualOriginV1).success);
-      inherited.sort((a, b) => {
-        const aOrigin = StoredSessionForkVisualOriginV1Schema.parse(segment.allMessagesById[a]!.meta!.forkVisualOriginV1);
-        const bOrigin = StoredSessionForkVisualOriginV1Schema.parse(segment.allMessagesById[b]!.meta!.forkVisualOriginV1);
-        return aOrigin.serverId === bOrigin.serverId && aOrigin.sessionId === bOrigin.sessionId ? aOrigin.sourceSeq - bOrigin.sourceSeq : 0;
-      });
-      const own = segment.messageIdsOldestFirst.filter(id => !StoredSessionForkVisualOriginV1Schema.safeParse(segment.allMessagesById[id]?.meta?.forkVisualOriginV1).success);
-      segment.messageIdsOldestFirst = [...inherited, ...own];
     }
   }
 
@@ -261,6 +379,7 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
   const combinedMessageIdsOldestFirst: string[] = [];
   const combinedMessagesById: Record<string, Message> = {};
   const messageOriginById: Record<string, { sessionId: string; isReadOnlyContext: boolean }> = {};
+  const hasImportedOrigins = importedOrigins.size > 0;
 
   for (const seg of segmentDrafts) {
     segments.push({
@@ -276,8 +395,11 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
       if (!message) continue;
       combinedMessageIdsOldestFirst.push(id);
       combinedMessagesById[id] = message;
-      messageOriginById[id] = { sessionId: importedStorageOrigins.get(id) ?? seg.sessionId, isReadOnlyContext: seg.isReadOnlyContext
-        || StoredSessionForkVisualOriginV1Schema.safeParse(message.meta?.forkVisualOriginV1).success };
+      const importedSessionId = importedStorageOrigins.get(id);
+      messageOriginById[id] = {
+        sessionId: importedSessionId ?? seg.sessionId,
+        isReadOnlyContext: seg.isReadOnlyContext || (hasImportedOrigins && importedSessionId !== undefined),
+      };
     }
   }
 
