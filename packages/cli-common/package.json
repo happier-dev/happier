@@ -6,6 +6,12 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./net/addressPolicy": {
+      "happier-source": "./src/net/addressPolicy.ts",
+      "types": "./dist/net/addressPolicy.d.ts",
+      "import": "./dist/net/addressPolicy.js",
+      "default": "./dist/net/addressPolicy.js"
+    },
     "./deploymentHealth": {
       "happier-source": "./src/deploymentHealth/index.ts",
       "types": "./dist/deploymentHealth/index.d.ts",

@@ -4753,6 +4753,9 @@ importers:
 
   packages/plugins/seo:
     dependencies:
+      '@happier-dev/cli-common':
+        specifier: 0.0.0
+        version: link:../../cli-common
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk

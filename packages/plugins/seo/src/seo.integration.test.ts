@@ -706,7 +706,7 @@ describe('crawler network boundaries and sitemap limits', () => {
         expect(JSON.stringify(pages)).not.toContain('fixture-password');
         expect(JSON.stringify(await action('audit/run', { siteId: site.id }))).not.toContain('fixture-password');
     });
-    it.each(['http://127.0.0.1', 'http://169.254.169.254', 'http://[::ffff:5db8:d822]', 'http://LOCALHOST.', 'http://foo.local', 'http://foo.internal'])(
+    it.each(['http://127.0.0.1', 'http://169.254.169.254', 'http://168.63.129.16', 'http://[::ffff:5db8:d822]', 'http://LOCALHOST.', 'http://foo.local', 'http://foo.internal'])(
         'refuses a disallowed site address before HTTP (%s)', async baseUrl => {
             const request = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 404));
             const { site, action } = await hostFixture(baseUrl, { request });
