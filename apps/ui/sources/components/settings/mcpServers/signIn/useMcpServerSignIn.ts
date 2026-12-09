@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import type { ConnectedAccountRevokedResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -287,8 +287,12 @@ export function useMcpServerSignIn(
       // A declined press or retired page is handled without presenting a failed sign-out.
       if (!result.ok && (isActionApprovalDeclinedErrorCode(result.errorCode)
         || result.errorCode === 'action_account_scope_changed')) return true;
-      const revoked = result.ok ? CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.accounts.revoke'].safeParse(result.result) : null;
-      if (!revoked?.success || revoked.data.status !== 'revoked' || revoked.data.account.accountId !== grant.ref.accountId
+      if (!result.ok) throw createActionExecuteFailureError(result);
+      const revoked = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.accounts.revoke'].safeParse(result.result);
+      if (!revoked.success) return false;
+      if (revoked.data.status === 'unavailable' || revoked.data.status === 'conflict') throw revoked.data;
+      if (revoked.data.status === 'outcomeUnknown') throw { ...revoked.data, code: 'connected_account_revoke_outcome_unknown' };
+      if (revoked.data.status !== 'revoked' || revoked.data.account.accountId !== grant.ref.accountId
         || revoked.data.account.service.pluginId !== grant.ref.service.pluginId || revoked.data.account.service.localId !== grant.ref.service.localId) return false;
       setRevocation({ key: targetKey, receipt: revoked.data, credentialRevision: grant.credentialRevision });
       return true;

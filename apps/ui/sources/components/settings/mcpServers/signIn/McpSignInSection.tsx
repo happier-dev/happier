@@ -7,6 +7,7 @@ import { CapabilityStatusChip } from '@/components/capabilities/status/Capabilit
 import type { CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { QRCode } from '@/components/qr/QRCode';
 import { ConnectedAccountOAuthForm } from '@/components/settings/connectedServices/account/ConnectedAccountOAuthForm';
+import { alertConnectedServiceSettingsFailure } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -342,11 +343,15 @@ export function McpSignInSection(props: Props) {
     }
   }, [view.state]);
   const signOut = React.useCallback(async () => {
-    if (!(await signIn.signOut()))
-      Modal.alert(
-        t('capabilities.mcpSignIn.signOut'),
-        t('capabilities.mcpSignIn.signOutFailed'),
-      );
+    try {
+      if (!(await signIn.signOut()))
+        Modal.alert(
+          t('capabilities.mcpSignIn.signOut'),
+          t('capabilities.mcpSignIn.signOutFailed'),
+        );
+    } catch (error) {
+      alertConnectedServiceSettingsFailure(error);
+    }
   }, [signIn]);
 
   let body: React.ReactNode;

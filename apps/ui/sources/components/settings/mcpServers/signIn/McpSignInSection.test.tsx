@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 as service, MCP_OAUTH_CALLBACK_URL_V1 as callbackUrl } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 
@@ -33,6 +34,7 @@ const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/ma
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { McpSignInSection } = await import('./McpSignInSection');
 const { useMcpServerSignIn } = await import('./useMcpServerSignIn');
+const { Modal } = await import('@/modal');
 
 const server = McpServerCatalogEntryV1Schema.parse({ id: 'linear', name: 'linear', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
   remote: { url: 'https://mcp.linear.app/mcp', headers: {}, auth: { kind: 'oauth' } } });
@@ -60,8 +62,10 @@ beforeEach(async () => {
     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
   const state = getStorage().getState();
   getStorage().setState({ settingsScope: scope, profileScope: scope, isDataReady: true,
+    profile: { ...state.profile, connectedAccountsV4: [] },
     settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: {
       'mcp.servers.signIn.start': ['ui'],
+      'connectedServices.accounts.revoke': ['ui'],
     } }) } });
   harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
     actionsSettingsV1: getStorage().getState().settings.actionsSettingsV1,
@@ -80,6 +84,56 @@ afterEach(async () => {
 afterAll(() => browser.restore());
 
 describe('MCP signing display lifecycle', () => {
+  it.each(['revoked', 'unavailable', 'outcomeUnknown'] as const)('presents the admitted sign-out disposition and typed cause (%s)', async status => {
+    const grant = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service, accountId: server.id }, status: 'connected', authenticationModeId: 'oauth',
+      configurationReady: true, configurationRevision: 'configuration-1', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0000000000000000000001', scopes: ['read', 'write'],
+    });
+    getStorage().setState(state => ({ profile: { ...state.profile, connectedAccountsV4: [grant] } }));
+    vi.mocked(Modal.alert).mockClear();
+    let revoked = false;
+    boundary.rpc.mockImplementation(async request => {
+      const operation = request.payload.command.operation;
+      if (operation === 'readConfiguration') return { status: 'configuration',
+        occurrenceId: 'host-mcp-runtime', sourceCustody: { kind: 'host' },
+        target: { kind: 'account', account: grant.ref, modeId: 'oauth' },
+        mode: { id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl, pkce: 'required', outcomeReconciliation: 'none' },
+        configuration: { status: 'ready', revision: 'configuration-1',
+          values: { serverId: server.id, resource: server.remote!.url, grantedScopes: ['read', 'write'], stepUpScopes: [] },
+          configuredSecretFieldIds: [], missingFieldIds: [] } };
+      if (operation === 'revokeAccount') {
+        revoked = true;
+        return status === 'revoked' ? { status, account: grant.ref, remoteStatus: 'remoteRevoked' }
+          : status === 'outcomeUnknown' ? { status, account: grant.ref }
+          : { status, code: 'issuer_revoke_refused', diagnostic: {
+            code: 'issuer_revoke_refused', severity: 'error', message: 'Issuer refused to revoke this sign-in.',
+          } };
+      }
+      throw new Error(`Unexpected sign-out RPC operation: ${operation}`);
+    });
+    const tree = await renderScreen(<SigningLifecycle />);
+    await waitForHomeGovernance(() => expect(tree.findByTestId('mcp.server.signin:connected:action'), JSON.stringify({ text: tree.getTextContent(), operations: boundary.rpc.mock.calls.map(([request]) => request.payload.command.operation) })).not.toBeNull());
+    await tree.pressByTestIdAsync('mcp.server.signin:connected:action');
+    await waitForHomeGovernance(() => expect(revoked, JSON.stringify({ alerts: vi.mocked(Modal.alert).mock.calls,
+      modals: vi.mocked(Modal.show).mock.calls.map(([config]) => config.chrome),
+      operations: boundary.rpc.mock.calls.map(([request]) => request.payload.command.operation) })).toBe(true));
+    if (status === 'revoked') {
+      await waitForHomeGovernance(() => expect(tree.findByTestId('mcp.server.signin:revoked')).not.toBeNull());
+      expect(Modal.alert).not.toHaveBeenCalled();
+    } else {
+      await waitForHomeGovernance(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(status === 'outcomeUnknown'
+        ? 'connectedServices.errors.accountStateUncertain' : 'Issuer refused to revoke this sign-in.'));
+      expect(tree.findByTestId('mcp.server.signin:connected')).not.toBeNull();
+      const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
+      const details = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+      expect(details).toBeDefined();
+      details?.onPress?.();
+      expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(status === 'outcomeUnknown'
+        ? 'connected_account_revoke_outcome_unknown' : 'issuer_revoke_refused');
+    }
+  });
+
   it.each(['layout', 'document'] as const)('keeps signing display quiet while %s is hidden without extending authorization', async hiddenOwner => {
     const expiresAtMs = Date.now() + 60_000;
     boundary.rpc.mockImplementation(async request => {

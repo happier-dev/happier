@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ConnectedAccountServiceKeySchema, ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -18,10 +18,11 @@ export function resolveConnectedServiceHomesDir(activeServerDir: string, pathJoi
 }
 
 function serviceHomeSegment(serviceId: ConnectedAccountServiceKey): string {
+  const legacy = ConnectedServiceIdSchema.safeParse(serviceId);
+  if (legacy.success) return legacy.data;
   const qualified = parseQualifiedPluginContributionKey(serviceId);
-  if (!qualified) return ConnectedServiceIdSchema.parse(serviceId);
-  return readBuiltInLegacyConnectedServiceIdForQualifiedService(qualified)
-    ?? `qualified-${normalizeMaterializationKeyForPath(serviceId)}`;
+  return (qualified ? readBuiltInLegacyConnectedServiceIdForQualifiedService(qualified) : null)
+    ?? `qualified-${normalizeMaterializationKeyForPath(ConnectedAccountServiceKeySchema.parse(serviceId))}`;
 }
 
 export function resolveConnectedServiceAccountHomesDir(params: Readonly<{
