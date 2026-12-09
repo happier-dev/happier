@@ -1,8 +1,10 @@
 import { encodeBase64 } from '@/encryption/base64';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { AES256Encryption, SecretBoxEncryption } from '../encryptor';
 import { cryptoWorkerBase64ToBytes } from './nativeCryptoWorkerBridgePayload';
+import { openOtherDataKeyEnvelopeBatch } from './openOtherDataKeyEnvelopeBatch';
 import {
     NATIVE_CRYPTO_WORKER_OPERATION,
     NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON,
@@ -38,6 +40,18 @@ export function createFakeCryptoWorker(): NativeCryptoWorker {
         async decryptDataKeyEnvelopeV1(request: NativeCryptoWorkerDataKeyEnvelopeRequest) {
             const cancelledResult = cancelled<string | null>(request);
             if (cancelledResult) return cancelledResult;
+
+            // Mirrors the native worker: an OTHER batch opens only Protocol-validated OTHER
+            // envelopes with the one carried X-Wing recipient seed; any other suite is refused.
+            if (request.other) {
+                const seed = cryptoWorkerBase64ToBytes(request.other.recipientSeedBase64);
+                if (!seed) return { status: 'ok', source: 'reference', items: request.items.map(() => null) };
+                const opened = await openOtherDataKeyEnvelopeBatch(request.items.map(({ envelopeBase64 }) => {
+                    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(envelopeBase64);
+                    return envelope?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG ? envelope : null;
+                }), seed, request.other.purpose, request.signal);
+                return { status: 'ok', source: 'reference', items: opened.map(key => key ? encodeBase64(key, 'base64') : null) };
+            }
 
             const encodedLegacyKey = request.material.recipientSecretKeyOrSeedBase64;
             const recipientSecretKeyOrSeed = encodedLegacyKey === undefined ? null : cryptoWorkerBase64ToBytes(encodedLegacyKey);

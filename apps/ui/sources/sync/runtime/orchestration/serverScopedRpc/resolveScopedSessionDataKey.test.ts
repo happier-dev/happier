@@ -43,8 +43,11 @@ const validSessionById = {
 };
 
 describe('resolveScopedSessionDataKey', () => {
-  it.each(['ios', 'android'] as const)('opens a recipient OTHER envelope for exact %s Session demand in JS', async platform => {
+  // docs/encryption.md: a shipped phone opens exact-demand OTHER only through the native worker
+  // (9960de415f7, a72574abd6e); the JavaScript opener is for development builds.
+  it.each(['ios', 'android'] as const)('opens a recipient OTHER envelope for exact %s Session demand through the native worker', async platform => {
     Object.defineProperty(Platform, 'OS', { ...originalPlatform, value: platform });
+    vi.stubGlobal('__DEV__', false);
     const { Encryption } = await import('@/sync/encryption/encryption');
     const { createFakeCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker');
     const { encodeBase64 } = await import('@/encryption/base64');
@@ -71,12 +74,16 @@ describe('resolveScopedSessionDataKey', () => {
     const message = { text: 'shared content' };
     const ciphertext = encodeBase64(await sealSessionDataKeyBundleV0(message, dataKey), 'base64');
     await expect(result.decryptRaw(ciphertext)).resolves.toEqual(message);
-    expect(decryptDataKeyEnvelopeV1).not.toHaveBeenCalled();
+    // One worker open carries the recipient's X-Wing seed for the Session purpose and no Account key.
+    expect(decryptDataKeyEnvelopeV1).toHaveBeenCalledTimes(1);
+    expect(decryptDataKeyEnvelopeV1.mock.calls[0]![0]).toMatchObject({ material: {},
+      other: { purpose: 'session', recipientSeedBase64: encodeBase64(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)), 'base64') } });
     expect(runtimeFetchMock).not.toHaveBeenCalled();
   });
 
   afterEach(async () => {
     Object.defineProperty(Platform, 'OS', originalPlatform);
+    vi.unstubAllGlobals();
     runtimeFetchMock.mockReset();
     resetSessionByIdHttpReadsForTests();
     try {
