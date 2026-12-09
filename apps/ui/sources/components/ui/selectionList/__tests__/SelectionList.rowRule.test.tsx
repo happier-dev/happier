@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -71,6 +72,15 @@ async function render(
   );
 }
 
+async function focusFirstChoice(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  // Inherited focus does not paint a highlight (988d40bf9df). Reach b through
+  // the real keyboard owner before asserting the rules around its filled row.
+  for (const key of ['ArrowDown', 'ArrowUp']) {
+    const host = screen.findAllByTestId('sl').find(node => typeof node.props.onKeyDown === 'function')!;
+    await act(async () => host.props.onKeyDown({ key, nativeEvent: { key }, preventDefault() {}, stopPropagation() {} }));
+  }
+}
+
 describe('the one list-row rule in a selection list (owner 2026-11-17 23:52Z, DESIGN.md 2026-11-15)', () => {
   it.each(['row', 'menu'] as const)(
     'parts two-line %s rows by a rule under every row another follows',
@@ -92,13 +102,15 @@ describe('the one list-row rule in a selection list (owner 2026-11-17 23:52Z, DE
   );
 
   it('keeps the rule under chosen rows of a multiple-choice list, which mark their choice with the check alone', async () => {
-    // The list's one highlight lands on the first choice (b); the second choice (c) is checked but not filled.
+    // Reach the first choice (b); the second choice (c) is checked but not filled.
     const screen = await render(2, 'row', new Set(['b', 'c']));
+    await focusFirstChoice(screen);
     expect(ruled(screen)).toEqual(['c']);
   });
 
   it('states the same order on the virtualized path', async () => {
     const screen = await render(2, 'row', new Set(['b', 'c']), 'force');
+    await focusFirstChoice(screen);
     expect(ruled(screen)).toEqual(['c']);
   });
 });

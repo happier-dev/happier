@@ -16,6 +16,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionStatus } from '@/utils/sessions/sessionUtils';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { buildSessionListRowViewModel } from './sessionListRowViewModels';
+import { SESSION_LIST_ROW_IDENTITY_METRICS } from './resolveSessionListDensityViewState';
 import {
     createModelBackedSessionItemTestComponent,
     createSessionItemRowViewModel,
@@ -579,7 +580,7 @@ describe('SessionItem activity time', () => {
         expect(rowViewModel.sessionStatus?.isConnected).toBe(false);
         expect(screen.findByType(Avatar)?.props.monochrome).toBe(true);
         expect(screen.findByTestId(`session-row-request-peek-${id}`)).toBeNull();
-        const { t: translate } = await vi.importActual<typeof import('@/text')>('@/text');
+        const translate = t;
         if (labelKey) {
             const label = translate(labelKey);
             expect(spokenText(screen)).toContain(label);
@@ -720,7 +721,7 @@ describe('SessionItem activity time', () => {
         expect(titleStyle.lineHeight).toBe(18);
     });
 
-    it('renders a 16px micro avatar in very compact web rows', async () => {
+    it('renders the shared compact identity slot in very compact web rows', async () => {
         platformOs = 'web';
         const SessionItem = await importSessionItem();
 
@@ -737,7 +738,7 @@ describe('SessionItem activity time', () => {
 
         expect(screen.findByType(Avatar)?.props).toMatchObject({
             id: 'sess_compact_avatar_web',
-            size: 16,
+            size: SESSION_LIST_ROW_IDENTITY_METRICS.minimal.slotSize,
         });
     });
 

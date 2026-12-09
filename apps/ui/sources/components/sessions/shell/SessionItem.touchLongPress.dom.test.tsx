@@ -57,6 +57,8 @@ installSessionShellCommonModuleMocks({
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
 vi.doUnmock('@/agents/registry/registryUiBehavior');
 vi.doUnmock('@/hooks/session/useDraft');
 
