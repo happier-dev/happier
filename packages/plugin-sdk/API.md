@@ -2935,6 +2935,12 @@
 | `./protocol` | `GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID` | value | any |
 | `./protocol` | `GITHUB_WEBHOOK_ACTION_ID` | value | any |
 | `./protocol` | `GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID` | value | any |
+| `./protocol` | `GrowthGscRowV1` | type | any |
+| `./protocol` | `GrowthPlacementDestination` | type | any |
+| `./protocol` | `GrowthPlacementRecord` | type | any |
+| `./protocol` | `GrowthPlacementResult` | type | any |
+| `./protocol` | `GrowthRow` | type | any |
+| `./protocol` | `HAPPIER_CLOUD_TERMS_VERSION` | value | any |
 | `./protocol` | `INTERNAL_TASK_SOURCE_V1` | value | any |
 | `./protocol` | `LaunchProfileCheckoutPreferenceV1` | type | any |
 | `./protocol` | `LaunchProfilePlacementPreferenceV1` | type | any |
@@ -3095,6 +3101,10 @@
 | `./protocol` | `forgeCiRepositoryIdentityV1Schema` | value | any |
 | `./protocol` | `formatExpressionFallbackV1` | value | any |
 | `./protocol` | `formatSharedSavedSecretRefV1` | value | any |
+| `./protocol` | `growthGscRowV1Schema` | value | any |
+| `./protocol` | `growthPlacementHasCloudHistory` | value | any |
+| `./protocol` | `growthRowKindSchema` | value | any |
+| `./protocol` | `growthRowSchema` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
 | `./protocol` | `isInternalTaskReferenceV1` | value | any |
@@ -3268,6 +3278,7 @@
 | `./resources` | `PluginTranscriptActivitySnapshotV1` | type | any |
 | `./resources` | `PluginTranscriptActivitySnapshotV1Schema` | value | any |
 | `./resources` | `PromptAssetContribution` | type | any |
+| `./resources` | `PublicShareReviewOwnerOpenedCommentsV1Schema` | value | any |
 | `./resources` | `RegistryItemPointerV1Schema` | value | any |
 | `./resources` | `RegistryItemSummaryV1` | type | any |
 | `./resources` | `RegistryListPageV1` | type | any |
@@ -3276,6 +3287,7 @@
 | `./resources` | `ResourceDescriptor` | type | any |
 | `./resources` | `ResourcesRegistrationApi` | type | any |
 | `./resources` | `ResourcesService` | type | any |
+| `./resources` | `StoredContentPublicSharesListResponseV1Schema` | value | any |
 | `./resources` | `createDeploymentTargetOptionsResource` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
@@ -4359,6 +4371,10 @@
 | `./ui` | `ArtifactHtmlBundleV1` | type | any |
 | `./ui` | `ArtifactReadOnlyViewerInputV1` | type | any |
 | `./ui` | `ArtifactReadOnlyViewerV1` | type | any |
+| `./ui` | `ArtifactReviewAnchorV1` | type | any |
+| `./ui` | `ArtifactReviewAnchorsV1` | type | any |
+| `./ui` | `ArtifactReviewLayerV1` | type | any |
+| `./ui` | `ArtifactReviewPinV1` | type | any |
 | `./ui` | `COMPOSER_CONTROL_STATE_CONTENT_TYPE_V1` | value | any |
 | `./ui` | `CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1` | value | any |
 | `./ui` | `CompilableEntityFilterFieldV1` | type | any |

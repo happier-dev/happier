@@ -292,8 +292,6 @@ export {
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
 
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
-export { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-export { growthPlacementHasCloudHistory, growthRowKindSchema, growthRowSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
-export type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
-export { growthGscRowV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
-export type { GrowthGscRowV1 } from '@happier-dev/protocol/growth/gscRowsV1';
+export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
+export { growthGscRowV1Schema, growthPlacementHasCloudHistory, growthRowKindSchema, growthRowSchema } from './growth.js';
+export type { GrowthGscRowV1, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
