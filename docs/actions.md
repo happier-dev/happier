@@ -8921,6 +8921,9 @@ only by the Board adapter, never trusted from agent input. A host without the Bo
 transport reports `unsupported_action`.
 
 `reports.board.digest` is a Machine-placed Action in 0.3 development source.
+At capture, the Boards owner admits the digest under the Workflow starter's
+identity, or the direct caller's identity, and the selected notification
+channels are that person's choice of where to share it.
 It reads one Board revision, captures machine-available declarative Widget
 results under that Board's context, and saves an immutable
 `report-snapshot.v1` Artifact. Each Widget contributes a frozen preview or a

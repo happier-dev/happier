@@ -102,9 +102,11 @@ describe('createCliReportBoardDigestAction', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it('uses the admitted requester host rather than the installed Account for a cross-person digest', async () => {
+  it('uses the admitted requester host and refuses Boards visible only to the installed Account', async () => {
     const release = vi.fn(async () => {});
-    const installedRead = vi.fn(async () => { throw new Error('installed Account must not read the requester Board'); });
+    const boardAccess = { board, revision: { headerVersion: 4, bodyVersion: 7 } };
+    const installedRead = vi.fn(async () => boardAccess);
+    const requesterBoardRead = vi.fn<() => Promise<typeof boardAccess | null>>().mockResolvedValue(boardAccess);
     const requesterRead = vi.fn(async () => ({
       kind: 'json', contentType: 'application/json', digest: 'requester-resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
     }));
@@ -113,7 +115,7 @@ describe('createCliReportBoardDigestAction', () => {
     const resolveRequesterHost = vi.fn();
     const requesterHost = {
       accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
-      boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      boardArtifacts: { readBoardAccess: requesterBoardRead },
       widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: requesterCreate },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource: requesterRead }, release })) as never,
@@ -140,6 +142,16 @@ describe('createCliReportBoardDigestAction', () => {
     expect(requesterCreate).toHaveBeenCalledOnce();
     expect(axios.post).toHaveBeenCalledWith('https://member-home.example/v1/reports/board-digest/render', expect.anything(), expect.anything());
     expect(release).toHaveBeenCalledOnce();
+
+    const rendersBeforeRefusal = vi.mocked(axios.post).mock.calls.length;
+    requesterBoardRead.mockResolvedValueOnce(null);
+    await expect(action({ boardId: 'revenue', discloseSnapshotToHomeForRender: true }, {
+      ...context, actionRequestId: 'inaccessible-board-digest',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'board_not_found' });
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(requesterRead).toHaveBeenCalledOnce();
+    expect(requesterCreate).toHaveBeenCalledOnce();
+    expect(axios.post).toHaveBeenCalledTimes(rendersBeforeRefusal);
   });
 
   it('keeps an undisclosed snapshot out of the Home render request and preserves its typed E2EE refusal', async () => {
