@@ -246,11 +246,11 @@ export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictOb
   limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
 }));
 export type SharedSavedSecretListInputV1 = z.infer<typeof SharedSavedSecretListInputV1Schema>;
-/** Value-free chooser for exact references and explicitly selected standalone grants. */
-export const SharedHostedCredentialListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  purpose: HostedWorkerSecretPurposeV1Schema,
-  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
-}));
+/** Value-free chooser by qualified reference or exact pin by owned standalone resource ID. */
+export const SharedHostedCredentialListInputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+  z.strictObject({ purpose: HostedWorkerSecretPurposeV1Schema, resourceId: ResourceIdSchema }),
+]));
 export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   resources: z.array(z.strictObject({
     resourceId: ResourceIdSchema,
@@ -574,6 +574,7 @@ export const SavedSecretResourceActionErrorCodeV1Schema = lazyZodSchema(() => z.
   'references_conflict', 'references_invalid', 'resource_in_use', 'account_mode_mismatch',
   'team_authentication_required', 'team_authentication_unavailable',
   'terms_acceptance_required',
+  'secret_requires_home_managed_storage', 'external_secret_unsupported', 'hosted_worker_use_not_allowed',
 ]));
 export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.union([SavedSecretBackupRekeyRequiredV1Schema, z.strictObject({
   error: SavedSecretResourceActionErrorCodeV1Schema,

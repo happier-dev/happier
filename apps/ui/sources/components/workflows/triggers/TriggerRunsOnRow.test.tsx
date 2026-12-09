@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { SelectionList } from '@/components/ui/selectionList';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storage';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -38,6 +39,24 @@ afterEach(async () => {
 });
 
 describe('trigger Runs on', () => {
+    it('offers Happier Cloud beside Machine for a supported source schedule', async () => {
+        const target = { machineId: 'studio', directory: '/repo' };
+        const onChange = vi.fn();
+        function Harness() {
+            const [selected, setSelected] = React.useState(false);
+            return <TriggerRunsOnRow testID="data-view-runs-on" target={target} onChange={onChange}
+                description="Where this trigger runs" cloudPlacement={{ selected, onChange: setSelected }} />;
+        }
+        const screen = await renderScreen(<Harness />);
+        const placement = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.testID === 'data-view-runs-on-placement');
+        expect(placement()?.props.items.map(({ id }: { id: string }) => id)).toEqual(['machine', 'cloud']);
+        expect(screen.findAllByTestId('agent-input-machine-chip')).not.toHaveLength(0);
+        await act(async () => placement()?.props.onSelect('cloud'));
+        expect(placement()?.props.selectedId).toBe('cloud');
+        expect(screen.findAllByTestId('agent-input-machine-chip')).toHaveLength(0);
+        expect(onChange).not.toHaveBeenCalled();
+    });
     it('discloses trigger credential retention at the shared placement review used by Workflow and guided saves', async () => {
         const machine = createMachineFixture({ id: 'studio', access: {
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },

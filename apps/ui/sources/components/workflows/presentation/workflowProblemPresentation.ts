@@ -293,6 +293,10 @@ function resolveWorkflowProblemCopy(
     };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
     if (code === null && error instanceof WorkflowActionError) {
+        if (error.rawCode === 'hosted_worker_use_not_allowed' || error.rawCode === 'secret_requires_home_managed_storage'
+            || error.rawCode === 'external_secret_unsupported') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.triggers.hosted.cloudReadableLogin', repair: 'none',
+        });
         const discussionCode = DiscussionErrorCodeV1Schema.safeParse(error.rawCode);
         if (discussionCode.success) return {
             ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),

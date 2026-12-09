@@ -11974,6 +11974,17 @@ that supply it require the matching strict runtime event reader. The Session
 host consumes the correlation before publishing the boundary. Existing
 provider-turn events and persisted checkpoints keep their shapes.
 
+The unreleased 0.3 Analytics Views hosted-consent Action takes a closed request
+with the Artifact's exact `viewRef`, explicit Cloud source and database-login
+consent, and the current Cloud Terms acceptance when required. Analytics Views
+resolves the Verified saved query and the existing login pin under the
+requester's authority. The Saved Secret hosted-credentials Action accepts an
+exact standalone resource ID for `data_view_query` alongside its existing
+qualified Connected Account request. Source consent returns the hosted view
+ID and revision for Automation placement. Home's typed delivery refusal
+passes through the View Action. Use matching UI, daemon, Protocol, plugin, and
+Home builds for this development cut.
+
 The unreleased 0.3 Database Workbench saved-query `statement.run` read input
 accepts an optional `range` with integer `from` and `to` epoch milliseconds.
 The Workbench reads the pinned revision for the requester and binds the range

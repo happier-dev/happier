@@ -22096,7 +22096,15 @@ const fr: WorkflowTriggersCopy = {
         at: 'À',
         expression: 'Horaire',
         tryAgain: 'Réessayer',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'Nouvelle planification',
+        view: 'Vue de données',
+        noViews: 'Vous ne possédez encore aucune vue de données',
+        consent: ({ title }) => `Autorisez Happier Cloud à lire la requête enregistrée et les identifiants de base de données de « ${title} » et à exécuter cette vue selon le calendrier.`,
+        cloudReadableLogin: 'Enregistrez pour cette vue des identifiants de base de données que le cloud peut lire, puis réessayez.',
+    },
+    editor: {
         runsOn: 'S\'exécute sur',
         runsOnDescription: 'Tous les déclencheurs de ce workflow s’exécutent ici.',
         runsOnAccountDescription: 'Où ce flux de travail s’exécute.',

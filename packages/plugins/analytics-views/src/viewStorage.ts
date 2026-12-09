@@ -1,10 +1,14 @@
 import {
-    SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
+    bindSavedDatabaseQueryParametersV1, DatabaseConnectionSavedSecretReadResultV1Schema, SavedDatabaseQueryReadResultV1Schema,
+    type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { isPluginActionApprovalRequestCreated, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { parseSavedSecretRefV1, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import {
+    isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+    type ActionsService, type PluginActionResultById,
+} from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
@@ -14,20 +18,8 @@ import {
 import {
     ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewHostedConsentInputV1, type AnalyticsViewHostedTrustRefusalV1,
-    type AnalyticsViewUpdateInputV1, type AnalyticsViewUpdateResultV1, type SavedAnalyticsViewV1,
+    type AnalyticsViewUpdateInputV1, type AnalyticsViewUpdateResultV1,
 } from './viewContract.js';
-
-type HostedConsentPublication = AnalyticsViewHostedConsentInputV1 & { hostedDataViewId: string };
-
-export type HostedAnalyticsViewsTransport = Readonly<{
-    invalidate(input: Readonly<{ hostedDataViewId: string; viewRevision: number }>, context: PluginInvocationContext): Promise<void>;
-    publish(
-        input: HostedConsentPublication,
-        definition: SavedDatabaseQueryReadResultV1 & Readonly<{ sql: string }>,
-        parameters: NonNullable<SavedAnalyticsViewV1['parameters']>,
-        context: PluginInvocationContext,
-    ): Promise<Readonly<{ id: string; revision: number }>>;
-}>;
 
 type ViewStorageContext = Readonly<{
     services: Readonly<{ actions: Pick<ActionsService, 'execute'> }>;
@@ -87,7 +79,6 @@ async function writeAnalyticsView(
 export async function updateAnalyticsView(
     context: PluginInvocationContext,
     input: AnalyticsViewUpdateInputV1,
-    hosted?: HostedAnalyticsViewsTransport,
 ): Promise<AnalyticsViewUpdateResultV1> {
     const { artifactId, expectedRevision, ...definition } = input;
     const current = await readAnalyticsView(context, artifactId);
@@ -95,19 +86,7 @@ export async function updateAnalyticsView(
     const executableChanged = !pluginJsonValuesEqual(current.source, definition.source) ||
         !pluginJsonValuesEqual(current.parameters ?? [], parameters ?? []);
     const { hostedDataViewId } = current;
-    if (executableChanged && hostedDataViewId !== undefined) {
-        // An already stale edit must not stop the hosted copy. The Artifact writer still owns CAS.
-        if (!pluginJsonValuesEqual(current.revision, expectedRevision)) {
-            throw new PluginError({ code: 'version_mismatch' });
-        }
-        if (!hosted) throw new PluginError({ code: 'analytics_view_hosted_invalidation_unavailable' });
-        try {
-            await hosted.invalidate({ hostedDataViewId, viewRevision: expectedRevision.bodyVersion + 1 }, context);
-        } catch (error) {
-            // A linked id is persisted before initial hosted publication can create its row.
-            if (!(error instanceof PluginError) || error.code !== 'data_view_not_found') throw error;
-        }
-    }
+    // The Artifact owner invalidates the hosted row in the same transaction as the body write.
     const updated = await writeAnalyticsView(context, artifactId, expectedRevision, { ...definition, parameters, hostedDataViewId });
     return { ...updated, executableChanged };
 }
@@ -116,19 +95,19 @@ export async function consentToHostedAnalyticsView(
     context: PluginInvocationContext,
     input: AnalyticsViewHostedConsentInputV1,
     queryReadAction: PluginContributionRef,
-    hosted?: HostedAnalyticsViewsTransport,
+    connectionReadAction: PluginContributionRef,
 ) {
     const { artifactId, revision } = input.viewRef;
+    const { consent, termsAcceptance, deliveryIntent } = input;
+    if (!consent.cloudMayReadSource || !consent.cloudMayReadDatabaseLogin) {
+        throw new PluginError({ code: 'data_view_consent_required' });
+    }
     const current = await readAnalyticsView(context, artifactId);
-    if (current.access !== 'owner' || current.ownerAccountId !== input.artifactAccess.ownerAccountId) {
+    if (current.access !== 'owner') {
         throw new PluginError({ code: 'data_view_access_denied' });
     }
     if (!pluginJsonValuesEqual(current.revision, revision)) {
         throw new PluginError({ code: 'version_mismatch' });
-    }
-    if (!pluginJsonValuesEqual(current.source.savedQuery, input.sourceRef) ||
-        (input.hostedDataViewId !== undefined && input.hostedDataViewId !== current.hostedDataViewId)) {
-        throw new PluginError({ code: 'data_view_revision_conflict' });
     }
     const definition = await readAnalyticsViewSourceDefinition(context, queryReadAction, current.source.savedQuery);
     if (isPluginActionApprovalRequestCreated(definition)) {
@@ -139,17 +118,51 @@ export async function consentToHostedAnalyticsView(
             code: ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1, details: { status: definition.status },
         } satisfies AnalyticsViewHostedTrustRefusalV1);
     }
-    if (definition.contentDigest !== input.contentDigest) {
-        throw new PluginError({ code: 'data_view_revision_conflict' });
-    }
     const { sql } = definition;
     if (sql === undefined) {
         throw new PluginError({ code: 'analytics_view_source_definition_unavailable' });
     }
-    if (!hosted) throw new PluginError({ code: 'analytics_view_hosted_publication_unavailable' });
+    const { connectionRef, statement } = bindSavedDatabaseQueryParametersV1(
+        { parameters: current.parameters ?? [] }, { ...definition, sql },
+    );
+    const { actions } = context.services;
+    const options = { signal: context.signal };
+    const referencedConnection = await actions.execute(connectionReadAction, connectionRef, options);
+    if (isPluginActionApprovalRequestCreated(referencedConnection)) {
+        throw new PluginError({ code: 'approval_required', details: referencedConnection });
+    }
+    const { engine, secretId, sharedSecretRef } = DatabaseConnectionSavedSecretReadResultV1Schema.parse(referencedConnection);
+    if (engine !== 'postgresql' && engine !== 'mysql') throw new PluginError({ code: 'data_view_invalid_request' });
+    const reference = sharedSecretRef === undefined ? undefined : parseSavedSecretRefV1(sharedSecretRef);
+    const resourceId = reference?.kind === 'shared_resource' ? reference.resourceId : secretId;
+    if (resourceId === undefined) throw new PluginError({ code: 'data_view_access_denied' });
+    const request = parsePluginHostActionInvocation(SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, { purpose: 'data_view_query', resourceId });
+    const eligibility = await actions.execute(request.actionId, request.input, options);
+    if (isPluginActionApprovalRequestCreated(eligibility)) {
+        throw new PluginError({ code: 'approval_required', details: eligibility });
+    }
+    // The exact selector returns one eligible pin or the Saved Secret owner's typed refusal.
+    const { resources } = eligibility as PluginActionResultById[typeof SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1];
+    const credential = resources[0]!;
+
     const hostedDataViewId = current.hostedDataViewId ?? crypto.randomUUID();
-    const viewRef = current.hostedDataViewId === undefined
+    // Delivery requests go to Home's existing refusal before any View link is written.
+    const viewRef = current.hostedDataViewId === undefined && deliveryIntent === undefined
         ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
         : input.viewRef;
-    return hosted.publish({ ...input, viewRef, hostedDataViewId }, { ...definition, sql }, current.parameters ?? [], context);
+    const publication = {
+        id: hostedDataViewId, viewArtifactId: artifactId, viewRevision: viewRef.revision.bodyVersion,
+        consent,
+        ...(termsAcceptance === undefined ? {} : { termsAcceptance }),
+        ...(deliveryIntent === undefined ? {} : { deliveryIntent }),
+        sourceJson: JSON.stringify({
+            kind: 'database_query', savedQuery: current.source.savedQuery, contentDigest: definition.contentDigest,
+            engine, credentialResourceId: credential.resourceId, credentialRevision: credential.revision,
+            definition: { statement, connectionRef, parameters: definition.parameters },
+        }),
+    };
+    const result = await actions.execute('dataViews.hosted.publish', publication, options);
+    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required', details: result });
+    if (!result.ok) throw new PluginError({ code: result.code });
+    return { id: result.id, revision: result.revision };
 }

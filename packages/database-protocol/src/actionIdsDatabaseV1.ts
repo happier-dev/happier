@@ -1,3 +1,10 @@
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+
+export const DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1 = {
+    pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'connections/read-personal-secret',
+} as const;
+
 export {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,

@@ -22021,7 +22021,15 @@ const pt: WorkflowTriggersCopy = {
         at: 'Às',
         expression: 'Horário',
         tryAgain: 'Tentar novamente',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'Novo agendamento',
+        view: 'Vista de dados',
+        noViews: 'Ainda não tem vistas de dados próprias',
+        consent: ({ title }) => `Permita que a Happier Cloud leia a consulta guardada e as credenciais da base de dados de «${title}» e execute esta vista conforme o agendamento.`,
+        cloudReadableLogin: 'Guarde para esta vista credenciais da base de dados que a nuvem possa ler e tente de novo.',
+    },
+    editor: {
         runsOn: 'Executa em',
         runsOnDescription: 'Todos os gatilhos deste fluxo executam aqui.',
         runsOnAccountDescription: 'Onde este fluxo de trabalho executa.',

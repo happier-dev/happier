@@ -21537,7 +21537,15 @@ const de: WorkflowTriggersCopy = {
         at: 'Um',
         expression: 'Zeitplan',
         tryAgain: 'Erneut versuchen',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'Neuer Zeitplan',
+        view: 'Datenansicht',
+        noViews: 'Noch keine eigenen Datenansichten',
+        consent: ({ title }) => `Erlaube Happier Cloud, die gespeicherte Abfrage und den Datenbankzugang für „${title}“ zu lesen und diese Datenansicht nach Zeitplan auszuführen.`,
+        cloudReadableLogin: 'Speichere für diese Datenansicht einen Datenbankzugang, den die Cloud lesen kann, und versuche es erneut.',
+    },
+    editor: {
         runsOn: 'Läuft auf',
         runsOnDescription: 'Alle Auslöser dieses Workflows laufen hier.',
         runsOnAccountDescription: 'Wo dieser Workflow läuft.',

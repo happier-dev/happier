@@ -2,9 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import { decryptString, encryptString } from '@/modules/encrypt';
+import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import type { HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 
 type DatabaseSource = Readonly<{
     kind: 'database_query';
@@ -29,6 +32,7 @@ export type PublishHostedDataViewInput = Readonly<{
     source: HostedDataViewSource;
     deliveryIntent?: HostedDataViewPublishInputV1['deliveryIntent'];
     consent: Readonly<{ cloudMayReadSource: boolean; cloudMayReadDatabaseLogin?: boolean }>;
+    termsAcceptance?: HostedTermsAcceptance;
 }>;
 
 type PublicationError = 'data_view_invalid_request' | 'data_view_consent_required' | 'data_view_access_denied' | 'data_view_not_found'
@@ -40,25 +44,34 @@ const ROW_LIMIT = 1000;
 const OUTPUT_BYTES_LIMIT = 65536;
 
 /** Publishes a client-admitted definition to the Cloud after its explicit consent. */
-export async function publishHostedDataView(input: PublishHostedDataViewInput): Promise<PublicationResult> {
+export async function publishHostedDataView(input: PublishHostedDataViewInput, env = process.env): Promise<PublicationResult> {
     if (!input.id) return { ok: false, code: 'data_view_invalid_request' };
     // Source read consent grants no outgoing delivery for a rule or destination.
     if (input.deliveryIntent !== undefined) return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
     if (!input.consent.cloudMayReadSource || (input.source.kind === 'database_query' && !input.consent.cloudMayReadDatabaseLogin)) {
         return { ok: false, code: 'data_view_consent_required' };
     }
+    const sourceContentDigest = input.source.kind === 'database_query'
+        ? computeSavedDatabaseQueryContentDigestV1({
+            connectionRef: input.source.definition.connectionRef,
+            sql: input.source.definition.statement.sql,
+            parameters: input.source.definition.parameters,
+        })
+        : null;
+    if (input.source.kind === 'database_query' && sourceContentDigest !== input.source.contentDigest) {
+        return { ok: false, code: 'data_view_revision_conflict' };
+    }
     return inTx(async tx => {
+        const confirmPublication = async (): Promise<PublicationResult> => {
+            if (input.source.kind === 'database_query') {
+                await acceptHostedTermsOptInInTx(tx, {
+                    accountId: input.actorAccountId, context: 'hosted_secret_delegation',
+                    acceptance: input.termsAcceptance, env,
+                });
+            }
+            return { ok: true, id: input.id, revision: input.viewRevision };
+        };
         await acquireArtifactPublicationLocksInTx(tx, input.viewArtifactId, [input.actorAccountId]);
-        const sourceContentDigest = input.source.kind === 'database_query'
-            ? computeSavedDatabaseQueryContentDigestV1({
-                connectionRef: input.source.definition.connectionRef,
-                sql: input.source.definition.statement.sql,
-                parameters: input.source.definition.parameters,
-            })
-            : null;
-        if (input.source.kind === 'database_query' && sourceContentDigest !== input.source.contentDigest) {
-            return { ok: false, code: 'data_view_revision_conflict' };
-        }
         const existing = await tx.dataView.findUnique({ where: { id: input.id } });
         if (existing && existing.accountId !== input.actorAccountId) return { ok: false, code: 'data_view_access_denied' };
         const artifact = await resolveArtifactAccessWithTimestampsInTx(tx, {
@@ -99,7 +112,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput): 
             if (opened !== proposed) {
                 return { ok: false, code: 'data_view_revision_conflict' };
             }
-            return { ok: true, id: existing.id, revision: existing.revision };
+            return confirmPublication();
         }
         if (existing && (existing.invalidatedAt === null || input.expectedRevision !== existing.revision
             || input.viewRevision <= existing.revision)) return { ok: false, code: 'data_view_revision_conflict' };
@@ -132,31 +145,34 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput): 
         } else {
             await tx.dataView.create({ data: { id, ...data } });
         }
-        return { ok: true, id, revision: input.viewRevision };
+        return confirmPublication();
     });
 }
 
 export async function readHostedDataView(input: Readonly<{ actorAccountId: string; id: string }>) {
-    return inTx(async tx => {
-        const view = await tx.dataView.findUnique({ where: { id: input.id } });
-        if (!view) return { ok: false as const, code: 'data_view_not_found' as const };
-        const access = await resolveArtifactAccessInTx(tx, {
-            actorAccountId: input.actorAccountId, artifactId: view.viewArtifactId,
-        });
-        if (!access || access.ownerAccountId !== view.accountId) {
-            return { ok: false as const, code: 'data_view_access_denied' as const };
-        }
-        return { ok: true as const, view: {
-            id: view.id,
-            accountId: view.accountId,
-            viewArtifactId: view.viewArtifactId,
-            visibleTeamId: view.visibleTeamId,
-            sourceKind: view.sourceKind,
-            sourceRef: view.sourceRef,
-            sourceContentDigest: view.sourceContentDigest,
-            revision: view.revision,
-            status: view.invalidatedAt ? 'invalidated' as const : 'active' as const,
-            consentedAt: view.consentedAt.toISOString(),
-        } };
+    const view = await db.dataView.findUnique({ where: { id: input.id }, select: {
+        id: true,
+        accountId: true,
+        viewArtifactId: true,
+        visibleTeamId: true,
+        sourceKind: true,
+        sourceRef: true,
+        sourceContentDigest: true,
+        revision: true,
+        invalidatedAt: true,
+        consentedAt: true,
+    } });
+    if (!view) return { ok: false as const, code: 'data_view_not_found' as const };
+    const access = await resolveArtifactAccessInTx(db, {
+        actorAccountId: input.actorAccountId, artifactId: view.viewArtifactId,
     });
+    if (!access || access.ownerAccountId !== view.accountId) {
+        return { ok: false as const, code: 'data_view_access_denied' as const };
+    }
+    const { invalidatedAt, consentedAt, ...metadata } = view;
+    return { ok: true as const, view: {
+        ...metadata,
+        status: invalidatedAt ? 'invalidated' as const : 'active' as const,
+        consentedAt: consentedAt.toISOString(),
+    } };
 }

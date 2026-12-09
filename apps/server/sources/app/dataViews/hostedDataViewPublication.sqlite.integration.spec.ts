@@ -16,11 +16,16 @@ import { inTx } from '@/storage/inTx';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { publishHostedDataView, readHostedDataView } from './hostedDataViewPublication';
 
 describe('hosted Data View publication', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-view-publication-', initEncrypt: true }); });
+    let observeStatement: ((sql: string) => void) | undefined;
+    beforeAll(async () => { harness = await createLightSqliteHarness({
+        tempDirPrefix: 'hosted-view-publication-', initEncrypt: true,
+        onSqliteStatementAttempt: sql => observeStatement?.(sql),
+    }); });
     afterAll(async () => { await harness?.close(); });
 
     async function viewArtifact(accountId: string, bodyVersion = 1) {
@@ -84,6 +89,35 @@ describe('hosted Data View publication', () => {
         expect(await publishHostedDataView({ ...input, viewRevision: 2 }))
             .toMatchObject({ ok: false, code: 'data_view_revision_conflict' });
         expect(await db.dataView.count()).toBe(0);
+        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (request: FastifyRequest) => { request.userId = owner.id; request.authTokenKind = 'account'; });
+        registerHostedDataViewRoutes(app, { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' });
+        try {
+            const { actorAccountId: _actorAccountId, source, ...body } = input;
+            const payload = { ...body, sourceJson: JSON.stringify(source) };
+            const malformed = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
+                payload: { ...payload, sourceJson: '{' } });
+            expect(malformed.statusCode, malformed.body).toBe(400);
+            expect(malformed.json()).toEqual({ ok: false, code: 'data_view_invalid_request' });
+            const refused = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ ok: false, code: 'terms_acceptance_required' });
+            expect(await db.dataView.findUnique({ where: { id: input.id } })).toBeNull();
+            const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
+            const stale = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
+                payload: { ...payload, viewRevision: 2, termsAcceptance } });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
+            const accepted = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload: { ...payload, termsAcceptance } });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.accountLegalAcceptance.findFirst({ where: { accountId: owner.id } }))
+                .toMatchObject({ context: 'hosted_secret_delegation', termsVersion: HAPPIER_CLOUD_TERMS_VERSION });
+            const replay = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload });
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ ok: true, id: input.id });
+        } finally { await app.close(); }
         let artifactReads = 0;
         const stopObserving = observeSqliteRequests({ before(request) {
             if (request.model === 'Artifact' && request.action.startsWith('find')) artifactReads++;
@@ -101,22 +135,70 @@ describe('hosted Data View publication', () => {
             .toMatchObject({ ok: false, code: 'data_view_access_denied' });
         expect(await readHostedDataView({ actorAccountId: owner.id, id: row.id }))
             .toMatchObject({ ok: true, view: { sourceContentDigest: contentDigest, revision: 3, status: 'active' } });
-        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        app.decorate('authenticate', async (request: FastifyRequest) => { request.userId = owner.id; request.authTokenKind = 'account'; });
-        registerHostedDataViewRoutes(app);
+    });
+
+    it('reads hosted View metadata without an interactive transaction or a ciphertext column', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const id = randomUUID();
+        await expect(publishHostedDataView({
+            actorAccountId: owner.id, id, viewArtifactId: artifact.id, viewRevision: 1,
+            source: { kind: 'analytics_view', definition: { operation: 'trend' } },
+            consent: { cloudMayReadSource: true },
+        })).resolves.toEqual({ ok: true, id, revision: 1 });
+
+        const statements: string[] = [];
+        observeStatement = sql => statements.push(sql);
         try {
-            const { actorAccountId: _actorAccountId, ...body } = input;
-            const replay = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
-                payload: { ...body, source: undefined, sourceJson: JSON.stringify(body.source) } });
-            expect(replay.statusCode, replay.body).toBe(200);
-            expect(replay.json()).toMatchObject({ ok: true, id: row.id });
-            const malformed = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
-                payload: { ...body, source: undefined, sourceJson: '{' } });
-            expect(malformed.statusCode, malformed.body).toBe(400);
-            expect(malformed.json()).toEqual({ ok: false, code: 'data_view_invalid_request' });
-        } finally { await app.close(); }
+            await expect(readHostedDataView({ actorAccountId: owner.id, id })).resolves.toMatchObject({
+                ok: true, view: { id, viewArtifactId: artifact.id, status: 'active' },
+            });
+            expect.soft(statements.filter(sql => /^BEGIN\b/i.test(sql))).toHaveLength(0);
+            const viewReads = statements.filter(sql => /^\s*SELECT\b/i.test(sql) && /\bDataView\b/i.test(sql));
+            expect(viewReads).toHaveLength(1);
+            expect(viewReads[0]).not.toContain('hostedSourceCiphertext');
+        } finally {
+            observeStatement = undefined;
+        }
+    });
+
+    it('validates the database query digest before entering the publication transaction', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const id = randomUUID();
+        const connectionRef = { ownerAccountId: owner.id, connectionId: 'connection-1' };
+        const sql = 'select count(*) from orders';
+        const digest = computeSavedDatabaseQueryContentDigestV1({ connectionRef, sql, parameters: [] });
+        let transactions = 0;
+        observeStatement = sql => { if (/^BEGIN\b/i.test(sql)) transactions++; };
+        let transactionsAtFirstSqlRead: number | undefined;
+        const statement = {
+            get sql() {
+                transactionsAtFirstSqlRead ??= transactions;
+                return sql;
+            },
+            parameters: [],
+        };
+        const input = {
+            actorAccountId: owner.id, id, viewArtifactId: artifact.id, viewRevision: 1,
+            source: { kind: 'database_query' as const, savedQuery: { ownerAccountId: owner.id, rowId: 'query-1', revision: 1 },
+                contentDigest: digest, engine: 'postgresql' as const, credentialResourceId: 'secret-1', credentialRevision: 1,
+                definition: { statement, connectionRef, parameters: [] } },
+            consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
+        };
+        try {
+            await expect(publishHostedDataView({ ...input, source: { ...input.source, contentDigest: 'forged-digest' } }))
+                .resolves.toEqual({ ok: false, code: 'data_view_revision_conflict' });
+            expect.soft(transactions).toBe(0);
+            transactions = 0;
+            transactionsAtFirstSqlRead = undefined;
+
+            await expect(publishHostedDataView(input)).resolves.toEqual({ ok: true, id, revision: 1 });
+            expect(transactions).toBe(1);
+            expect(transactionsAtFirstSqlRead).toBe(0);
+        } finally {
+            observeStatement = undefined;
+        }
     });
 
     it('grants Cloud consent only for a person credential, refusing API tokens and attributing agent calls', async () => {

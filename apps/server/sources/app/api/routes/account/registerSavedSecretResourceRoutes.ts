@@ -20,6 +20,7 @@ import {
     listSavedSecretResourcePageForAccountInTx,
     listHostedCredentialResourcesInTx,
     promoteSavedSecretResourceInTx,
+    readOwnedHostedCredentialPinInTx,
     repairSavedSecretResourceKeyEnvelopesInTx,
     SavedSecretResourceTransactionAbort,
     setSavedSecretResourceGrantsInTx,
@@ -102,13 +103,25 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: { body: SharedHostedCredentialListInputV1Schema, response: {
             200: SharedHostedCredentialListOutputV1Schema,
+            400: SavedSecretResourceActionErrorV1Schema,
+            403: SavedSecretResourceActionErrorV1Schema,
+            404: SavedSecretResourceActionErrorV1Schema,
             500: SavedSecretResourceActionErrorV1Schema,
         } },
     }, async (request, reply) => {
         try {
+            const selection = request.body;
+            if ('resourceId' in selection) {
+                const pin = await inReadSnapshot(tx => readOwnedHostedCredentialPinInTx(tx, {
+                    ...selection, requesterAccountId: request.userId,
+                }), { singleStatementRead: true });
+                if (pin.ok) return reply.send({ resources: [pin.value] });
+                const status = pin.error === 'resource_not_found' ? 404 : pin.error === 'hosted_worker_use_not_allowed' ? 403 : 400;
+                return reply.code(status).send({ error: pin.error });
+            }
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             return reply.send(await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
-                ...request.body, requesterAccountId: request.userId, authentication,
+                ...selection, requesterAccountId: request.userId, authentication,
             })));
         } catch {
             return reply.code(500).send({ error: 'internal' });

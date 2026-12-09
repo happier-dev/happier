@@ -21911,7 +21911,15 @@ const zhHant: WorkflowTriggersCopy = {
         at: '時間',
         expression: '排程',
         tryAgain: '重試',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: '新增排程',
+        view: '資料檢視',
+        noViews: '你還沒有自己的資料檢視',
+        consent: ({ title }) => `允許 Happier Cloud 讀取「${title}」已儲存的查詢和資料庫登入憑證，並按排程執行此資料檢視。`,
+        cloudReadableLogin: '請為此資料檢視儲存雲端可讀取的資料庫登入憑證，然後重試。',
+    },
+    editor: {
         runsOn: '執行機器',
         runsOnDescription: '此工作流程的所有觸發器都在這裡執行。',
         runsOnAccountDescription: '此工作流程的執行位置。',

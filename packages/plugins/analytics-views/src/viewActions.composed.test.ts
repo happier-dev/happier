@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseStatementReadSavedQueryInputV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
-import type { JsonValue, PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -14,7 +14,6 @@ import { WidgetInstanceActionInputSchemasV1 } from '../../../protocol/src/widget
 import { resolveWidgetBindingsV1 } from '../../../protocol/src/widgets/widgetInstanceV1.js';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
 import { createRegisteredWorkbenchFixture, definitionRead, sourceRefusalCode } from './databaseWorkbench.testkit.js';
-import { defineAnalyticsViewsPlugin } from './defineAnalyticsViewsPlugin.js';
 import { plugin as registeredPlugin } from './manifest.js';
 import { ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 } from './viewContract.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
@@ -30,34 +29,16 @@ const repinnedSource = { ...source, savedQuery: { ...savedQuery, rowId: 'query:4
 const statementRequest = (savedQueryRef: SavedDatabaseQueryRefV1 = savedQuery, parameters: JsonValue = []) =>
     ({ operation: 'statement.run', mode: 'read', savedQuery: savedQueryRef, parameters });
 
-describe('hosted copy invalidation through the analytics view update Action', () => {
-    it.each([
-        { linked: true, mode: 'success', writes: true },
-        { linked: true, mode: 'unreachable', writes: false },
-        { linked: true, mode: 'data_view_access_denied', writes: false },
-        { linked: true, mode: 'data_view_not_found', writes: true },
-        { linked: true, mode: 'data_view_revision_conflict', writes: false },
-        { linked: false, mode: 'success', writes: true },
-    ])('applies the admitted edit with copy linked=$linked and $mode', async ({ linked, mode, writes }) => {
+describe('hosted view edits through the Artifact transaction', () => {
+    it.each([false, true])('preserves the hosted link and uses only the Artifact owner, stale=%s', async stale => {
         const admittedAccount = 'team-editor';
         const agentSession = 'editor-agent-session';
         const hostedDataViewId = 'hosted-orders';
-        const calls: unknown[] = [];
         const originalBody = JSON.stringify({
-            v: 1, source, presentation: { kind: 'table' }, ...(linked ? { hostedDataViewId } : {}),
+            v: 1, source, presentation: { kind: 'table' }, hostedDataViewId,
         });
         let body = originalBody;
-        let hostedCopyStopped = false;
-        const invalidator = async (input: { hostedDataViewId: string; viewRevision: number }, context: PluginInvocationContext) => {
-            calls.push(['invalidate', context.requesterAccount?.accountId, context.session?.id, input]);
-            if (mode === 'unreachable') throw new PluginError({ code: 'analytics_view_hosted_invalidation_unavailable' });
-            if (mode !== 'success') throw new PluginError({ code: mode });
-            hostedCopyStopped = true;
-        };
-        const plugin = defineAnalyticsViewsPlugin(definitionRead, {
-            invalidate: invalidator,
-            async publish() { throw new Error('View updates must not publish'); },
-        });
+        const plugin = registeredPlugin;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         const execute = async (action: string, input: unknown): Promise<unknown> => {
@@ -71,9 +52,8 @@ describe('hosted copy invalidation through the analytics view update Action', ()
             if (action === 'artifact.update') {
                 const update = ArtifactActionInputSchemasV1['artifact.update'].parse(input);
                 expect(update.expectedRevision).toEqual(revision);
+                if (stale) throw new PluginError({ code: 'version_mismatch' });
                 if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected the new view definition');
-                expect(hostedCopyStopped).toBe(linked && mode !== 'data_view_not_found');
-                calls.push('write');
                 body = update.body;
                 return { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } };
             }
@@ -94,22 +74,15 @@ describe('hosted copy invalidation through the analytics view update Action', ()
                     executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
                 } },
             });
-            if (writes) {
+            if (!stale) {
                 await expect(result).resolves.toEqual({
                     artifactId, revision: { headerVersion: 2, bodyVersion: 2 }, executableChanged: true,
                 });
                 expect(JSON.parse(body)).toEqual({ ...JSON.parse(originalBody), parameters });
             } else {
-                await expect(result).rejects.toMatchObject({
-                    code: mode === 'unreachable' ? 'analytics_view_hosted_invalidation_unavailable' : mode,
-                });
+                await expect(result).rejects.toMatchObject({ code: 'version_mismatch' });
                 expect(body).toBe(originalBody);
             }
-            expect(hostedCopyStopped).toBe(linked && mode === 'success');
-            expect(calls).toEqual([
-                ...(linked ? [['invalidate', admittedAccount, agentSession, { hostedDataViewId, viewRevision: 2 }]] : []),
-                ...(writes ? ['write'] : []),
-            ]);
         } finally {
             await kit.dispose();
         }
@@ -214,12 +187,11 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             expect(statementRequests).toEqual([]);
             expect(definitionRequests).toEqual([]);
             expect(workbench.readSecretsFor).toEqual([]);
-            const consent = async (status: 'draft' | 'deprecated', ref: SavedDatabaseQueryRefV1 = savedQuery, requester = owner) => {
-                const definition = await workbench.definition(ref);
+            const consent = async (status: 'draft' | 'deprecated') => {
                 await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
-                    viewRef: { artifactId, revision: savedRevision }, sourceRef: ref,
-                    contentDigest: definition.contentDigest, artifactAccess: { ownerAccountId: surface.accountId },
-                }, requester)).rejects.toMatchObject({
+                    viewRef: { artifactId, revision: savedRevision },
+                    consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
+                }, { ...owner, authority: 'present_user' })).rejects.toMatchObject({
                     code: ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1, details: { status },
                 });
             };
@@ -317,7 +289,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('agent-account', 'agent-session'));
             expect(statementRequests.at(-1)?.input).toEqual(statementRequest(repinnedSource.savedQuery, parameters));
             await workbench.deprecate(repinnedSource.savedQuery);
-            await consent('deprecated', repinnedSource.savedQuery, bindRequester(surface.accountId, 'owner-agent-session'));
+            await consent('deprecated');
             expect(artifactWrites).toBe(5);
             await expect(document()).resolves.toMatchObject({ root: { children: expect.arrayContaining([
                 expect.objectContaining({ kind: 'status', value: 'Deprecated' }),

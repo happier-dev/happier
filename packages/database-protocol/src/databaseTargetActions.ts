@@ -3,6 +3,7 @@ import { type ProtocolSchemaOutput, defineProtocolLiteral, defineProtocolObject,
 import {
     DatabaseAgentAccessV1Schema,
     DatabaseConnectionTargetV1Schema,
+    DatabaseEngineIdV1Schema,
     DatabaseTargetV1Schema,
     DatabaseTargetsConnectScopeV1Schema,
     DatabaseWorktreeTargetV1Schema,
@@ -15,6 +16,14 @@ export const DatabaseTargetsConnectInputV1Schema = defineProtocolObject({
     label: defineProtocolString(),
 }, { policy: 'closed' });
 export type DatabaseTargetsConnectInputV1 = ProtocolSchemaOutput<typeof DatabaseTargetsConnectInputV1Schema>;
+
+/** Value-free association from the owned Connection to its existing login. */
+export const DatabaseConnectionSavedSecretReadResultV1Schema = defineProtocolObject({
+    engine: DatabaseEngineIdV1Schema,
+    secretId: defineProtocolString({ minLength: 1 }).optional(),
+    sharedSecretRef: defineProtocolString({ minLength: 1 }).optional(),
+    teamReadSecretRef: defineProtocolString({ minLength: 1 }).optional(),
+}, { policy: 'closed' });
 
 /** Whether the database now refuses a connection's Team read-only login; the shared Saved Secret is retired separately. */
 export const DatabaseTeamLoginRetirementV1Schema = defineProtocolUnion([

@@ -22063,7 +22063,15 @@ const pl: WorkflowTriggersCopy = {
         at: 'O',
         expression: 'Harmonogram',
         tryAgain: 'Spróbuj ponownie',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'Nowy harmonogram',
+        view: 'Widok danych',
+        noViews: 'Nie masz jeszcze własnych widoków danych',
+        consent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania i danych logowania do bazy dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,
+        cloudReadableLogin: 'Zapisz dla tego widoku dane logowania do bazy dostępne w chmurze i spróbuj ponownie.',
+    },
+    editor: {
         runsOn: 'Działa na',
         runsOnDescription: 'Wszystkie wyzwalacze tego przepływu działają tutaj.',
         runsOnAccountDescription: 'Gdzie działa ten przepływ pracy.',

@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 
 const id = z.string().check(z.minLength(1));
 const positiveInt = z.number().check(z.int(), z.positive());
@@ -36,6 +37,7 @@ export const HostedDataViewPublishInputV1Schema = z.strictObject({
   visibleTeamId: z.optional(z.nullable(id)),
   sourceJson: id,
   deliveryIntent: z.optional(z.enum(['alert', 'digest'])),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
   consent: z.strictObject({ cloudMayReadSource: z.boolean(), cloudMayReadDatabaseLogin: z.optional(z.boolean()) }),
 });
 export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
@@ -43,7 +45,7 @@ export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishI
 export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([
   'data_view_invalid_request', 'data_view_consent_required', 'data_view_access_denied',
   'needs_machine_or_cloud_delivery_consent',
-  'data_view_not_found', 'data_view_revision_conflict',
+  'data_view_not_found', 'data_view_revision_conflict', 'terms_acceptance_required',
 ]) });
 export const HostedDataViewPublishSuccessV1Schema = z.strictObject({
   ok: z.literal(true), id, revision: positiveInt,

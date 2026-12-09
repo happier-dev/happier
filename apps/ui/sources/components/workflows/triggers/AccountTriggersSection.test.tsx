@@ -1995,6 +1995,38 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
+    it('keeps a Cloud Data View schedule in the draft when the person declines its consent', async () => {
+        const { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
+        const id = 'view-revenue';
+        const header = { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Revenue by day' };
+        await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
+            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: 'view-definition' }),
+        }) });
+        const screen = await renderAccountScreen(<WorkflowsColumnActions canCreate />);
+        const menu = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID);
+        const view = () => menu('workflows-column-new-trigger-data-view');
+        const submit = 'workflows-column-new-trigger-popover-submit';
+        const addMenu = menu('workflows-column:add:menu');
+        expect(addMenu?.props.items).toContainEqual(expect.objectContaining({ id: 'schedule' }));
+        await act(async () => addMenu?.props.onSelect('schedule'));
+        await waitForHomeGovernance(() => expect(menu('workflows-column-new-trigger-runs-on-placement')).toBeDefined());
+        await act(async () => menu('workflows-column-new-trigger-runs-on-placement')?.props.onSelect('cloud'));
+        expect(view()).toBeDefined();
+        expect(menu('workflows-column-new-trigger-popover-then')).toBeUndefined();
+        expect(screen.findByTestId(submit)?.props.disabled).toBe(true);
+        await act(async () => view()?.props.onOpenChange(true));
+        await waitForHomeGovernance(() => expect(view()?.props.items).toMatchObject([{ id: `view:${id}` }]));
+        await act(async () => view()?.props.onSelect(`view:${id}`));
+        await screen.pressByTestIdAsync(submit);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-cancel')).not.toBeNull());
+        await screen.pressByTestIdAsync('hosted-terms-cancel');
+        expect(view()?.props.selectedId).toBe(`view:${id}`);
+        expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations')).toEqual([]);
+    });
+
     it('settles acknowledged trigger creation while the unrelated Automation listing refresh is pending', async () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);

@@ -5,7 +5,8 @@ import {
     parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
 } from '@happier-dev/databases';
 import {
-    DatabaseTeamLoginRetirementV1Schema, type DatabaseTargetsForgetResultV1, type DatabaseTeamLoginRetirementV1,
+    DatabaseConnectionSavedSecretReadResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
+    type DatabaseTargetsForgetResultV1, type DatabaseTeamLoginRetirementV1,
 } from '@happier-dev/database-protocol';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
@@ -164,13 +165,13 @@ export const readConnectionSavedSecretAction = {
     ...connectionAdministration,
     title: 'Read the connection’s Saved Secret reference', dangerLevel: 'safe', readOnly: true, personOnly: true,
     inputSchema: DatabaseConnectionRefV1Schema,
-    resultSchema: defineProtocolObject({ secretId: text.optional(), sharedSecretRef: text.optional(), teamReadSecretRef: text.optional() }, closed),
+    resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
     async run(input: JsonValue, context: PluginInvocationContext): Promise<JsonValue> {
         const { row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
-        const ref = parseSavedSecretRefV1(row.value.savedSecretRef);
-        const result: Record<string, string> = ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: row.value.savedSecretRef };
-        if (row.value.teamReadSecretRef) result.teamReadSecretRef = row.value.teamReadSecretRef;
-        return result;
+        const { engine, savedSecretRef, teamReadSecretRef } = row.value;
+        const ref = parseSavedSecretRefV1(savedSecretRef);
+        return { engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
+            ...(teamReadSecretRef ? { teamReadSecretRef } : {}) };
     },
 } satisfies PluginActionDefinition;
 

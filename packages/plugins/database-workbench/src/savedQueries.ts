@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-    computeSavedDatabaseQueryContentDigestV1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
+    bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryRefV1Schema,
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
@@ -8,7 +8,7 @@ import { PluginError, type JsonValue, type PluginInvocationContext } from '@happ
 import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
-    DatabaseConnectionRefV1Schema, DatabaseValueV1Schema, SavedDatabaseQueryRevisionContentV1Schema, type DatabaseStatementV1, type DatabaseValueV1,
+    DatabaseConnectionRefV1Schema, DatabaseValueV1Schema, SavedDatabaseQueryRevisionContentV1Schema,
 } from '@happier-dev/plugin-sdk/database';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -147,48 +147,13 @@ async function appendEvent(
     return { ...revision, status: kind };
 }
 
-function rangeParameter(defaultValue: DatabaseValueV1 | undefined, instant: number): DatabaseValueV1 | undefined {
-    if (defaultValue?.type === 'integer') return { type: 'integer', value: String(instant) };
-    if (defaultValue?.type === 'temporal') {
-        return { type: 'temporal', nativeType: defaultValue.nativeType, value: new Date(instant).toISOString() };
-    }
-    return undefined;
-}
-
-function bindSavedDatabaseQueryParameters(input: DatabaseStatementReadSavedQueryInputV1, value: AssembledRevision['value']): Readonly<{
-    connectionRef: SavedDatabaseQueryV1['connectionRef']; statement: DatabaseStatementV1;
-}> {
-    const { range } = input;
-    if (!range && input.parameters.length > value.parameters.length) {
-        throw new PluginError({ code: 'database_saved_query_parameters_unexpected' });
-    }
-    let bindings: Map<number, DatabaseValueV1> | undefined;
-    if (range) {
-        bindings = new Map();
-        for (const name of ['from', 'to'] as const) {
-            const index = value.parameters.findIndex(parameter => parameter.name === name);
-            const binding = rangeParameter(value.parameters[index]?.defaultValue, range[name]);
-            if (binding === undefined || value.parameters.some((parameter, position) => position !== index && parameter.name === name)) {
-                throw new PluginError({ code: 'range_parameters_not_declared' });
-            }
-            bindings.set(index, binding);
-        }
-    }
-    const parameters = value.parameters.map((definition, index) => {
-        const parameter = bindings?.get(index) ?? input.parameters[index] ?? definition.defaultValue;
-        if (parameter === undefined) throw new PluginError({ code: 'database_saved_query_parameter_missing' });
-        return parameter;
-    });
-    return { connectionRef: value.connectionRef, statement: { sql: value.sql, parameters } };
-}
-
 export async function resolveSavedDatabaseQueryStatementForRequester(input: DatabaseStatementReadSavedQueryInputV1, context: PluginInvocationContext) {
     const { range } = input;
     if (range && (range.from >= range.to || !Number.isFinite(new Date(range.to).getTime()))) {
         throw new PluginError({ code: 'range_out_of_bounds' });
     }
     const { revision: { value, status } } = await readRevisionForRequester(input.savedQuery, context);
-    return { ...bindSavedDatabaseQueryParameters(input, value), status };
+    return { ...bindSavedDatabaseQueryParametersV1(input, value), status };
 }
 
 const queryAction = {

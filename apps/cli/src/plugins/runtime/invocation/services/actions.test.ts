@@ -1,7 +1,10 @@
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it, vi } from 'vitest';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { logger } from '@/ui/logger';
 import {
     ApiTokenGrantV1Schema,
@@ -16,6 +19,7 @@ import {
 } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/plugin-sdk/resources';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { resolveActionSessionTargets } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -24,6 +28,12 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import {
+    HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
+} from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 
 import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
@@ -34,6 +44,9 @@ import { createBrowserAutomationCdpAdapter } from '@/daemon/browser/automation/a
 import { createControlAdapterAutomationTransport } from '@/daemon/browser/automation/adapters/controlBridge';
 import { createBrowserSidecarCdpControlAdapter } from '@/daemon/browser/sidecar/controlAdapter';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 import {
     createPluginInvocationActionsService,
@@ -168,6 +181,68 @@ function withHostActionsSettings(executor: ReturnType<typeof createActionExecuto
 }
 
 describe('plugin invocation ActionsService', () => {
+    it('sends a reviewed Hosted Data View publication as the requester and carries the Home delivery refusal', async () => {
+        const app = fastify();
+        const origin = 'http://hosted-view-home.test';
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+        const accountId = 'view-requester';
+        const serverId = 'view-home';
+        const serverIdentityId = 'srv_view_home';
+        const machineId = 'view-machine';
+        const installationId = 'view-installation';
+        const requestId = 'view-consent';
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+        const parentAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
+        const parentInput = { action: parentAction, input: { viewRef: { artifactId: 'view', revision: { headerVersion: 1, bodyVersion: 2 } },
+            consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true }, deliveryIntent: 'digest' } };
+        const input = HostedDataViewPublishInputV1Schema.parse({ id: 'hosted-view', viewArtifactId: 'view', viewRevision: 2,
+            sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'fixture' } } }),
+            consent: parentInput.input.consent, deliveryIntent: 'digest' });
+        const requests: unknown[] = [];
+        try {
+            registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
+            app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, async (request, reply) => {
+                requests.push(HostedDataViewPublishInputV1Schema.parse(request.body));
+                expect(request.headers.authorization).toBe(`Bearer ${token}`);
+                expect(request.headers[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+                return reply.code(409).send({ ok: false, code: 'needs_machine_or_cloud_delivery_consent' });
+            });
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'view-relay-proof', binding: {
+                serverIdentityId, accountId, custodianAccountId: 'machine-owner', authentication: { kind: 'account', tokenEpoch: 0 },
+                accountEncryptionMode: 'plain', machineId, installationId, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+            } });
+            const authorization = await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId,
+                bootstrap: { credentials: { token, encryption: null }, attribution: { accountId, serverId, machineId, installationId },
+                    serverHttpBaseUrl: origin, isCurrent: async () => true } });
+            if (!authorization) throw new Error('Requester custody did not project');
+            const context: ActionExecutorContext = { runtimeAccountId: accountId, serverId, serverIdentityId,
+                actionRequestId: requestId, externalActionTarget: root.binding.target, externalActionExecutionAuthorization: authorization };
+            const reviewedParent = createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+                input: parentInput, context, reviewAdmitted: true }).parent;
+            const home = createAccountServerActionDeps({ token: 'installed-custodian', serverId, serverIdentityId,
+                serverHttpBaseUrl: origin, externalActionMachineInstallationId: installationId,
+                externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), homeDomainAction: home.homeDomainAction,
+                actionAutomations: createEmptyActionAutomationPort(accountId) });
+            const invoke = (runtimeAccountId: string) => createPluginInvocationActionsService({
+                seed: { plugin: { id: parentAction.pluginId, version: '1.0.0' }, occurrenceId: 'view-fixture', surface: 'ui',
+                    contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                    sourceCustody: { kind: 'development', registeredRootId: 'view-fixture' },
+                    resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(parentAction.pluginId).resolveCurrentPluginMaterializationRef,
+                    approvalContext: { ...context, runtimeAccountId }, reviewedParentByPress: true, reviewedParent,
+                    signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+                actionExecutor: executor, invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+            }).execute(HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1, input);
+            await expect(invoke(accountId)).rejects.toMatchObject({ code: 'needs_machine_or_cloud_delivery_consent' });
+            await expect(invoke('another-account')).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            expect(requests).toEqual([input]);
+        } finally {
+            restoreHttp();
+            await app.close();
+        }
+    });
+
     it('admits only the repository and Team credential from a local deployment setup press as a reviewed child', async () => {
         const { pluginId, deploymentReview, repository } = GITHUB_EVENT_SETUP_ACTIONS_V1;
         const parentAction = { pluginId, localId: deploymentReview };

@@ -1,6 +1,6 @@
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it } from 'vitest';
-import { AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema } from './index.js';
+import { AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema } from './index.js';
 
 const revision = { headerVersion: 3, bodyVersion: 2 };
 const input = {
@@ -42,20 +42,5 @@ describe('the public Analytics View update contract', () => {
         });
         expect(AnalyticsViewUpdateResultV1Schema.safeParse({ artifactId: 'view', revision }).success).toBe(false);
         expect(AnalyticsViewUpdateResultV1Schema.safeParse({ artifactId: 'view', executableChanged: true }).success).toBe(false);
-    });
-});
-
-describe('the public Analytics View hosted consent contract', () => {
-    it('admits the same explicit assertion for opt-in and renewal', () => {
-        const assertion = {
-            viewRef: { artifactId: 'view', revision },
-            sourceRef: input.source.savedQuery,
-            contentDigest: 'database-definition-digest',
-            artifactAccess: { ownerAccountId: 'owner', teamId: 'team' },
-        };
-        expect(AnalyticsViewHostedConsentInputV1Schema.parse(assertion)).toEqual(assertion);
-        expect(AnalyticsViewHostedConsentInputV1Schema.safeParse({ ...assertion, hostedDataViewId: 'hosted-view' }).success).toBe(true);
-        expect(AnalyticsViewHostedConsentInputV1Schema.safeParse({ ...assertion, contentDigest: '' }).success).toBe(false);
-        expect(AnalyticsViewHostedConsentInputV1Schema.safeParse({ ...assertion, sql: 'SELECT 1' }).success).toBe(false);
     });
 });

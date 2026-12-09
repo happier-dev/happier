@@ -1008,7 +1008,7 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
 }
 
 /** Value-free chooser; the same requester/Team qualifier owns discovery and acquisition. */
-export async function listHostedCredentialResourcesInTx(tx: Tx, input: SharedHostedCredentialListInputV1 & Readonly<{
+export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<SharedHostedCredentialListInputV1, { ref: unknown }> & Readonly<{
     requesterAccountId: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
     const candidates = await tx.savedSecretResource.findMany({
@@ -1028,6 +1028,22 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: SharedHos
         return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName,
             source: content.v.v === 1 ? 'standalone' as const : 'qualified_connected_account' as const }];
     }) };
+}
+
+/** Pin an explicitly selected owned standalone credential for one hosted purpose. */
+export async function readOwnedHostedCredentialPinInTx(tx: Tx, input: Extract<SharedHostedCredentialListInputV1, { resourceId: string }> & Readonly<{
+    requesterAccountId: string;
+}>) {
+    const row = await tx.savedSecretResource.findUnique({
+        where: { id: input.resourceId, ownerAccountId: input.requesterAccountId },
+        select: { id: true, revision: true, displayName: true, encryptionMode: true, storedContent: true },
+    });
+    if (!row) return { ok: false as const, error: 'resource_not_found' as const };
+    const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: input.purpose });
+    if (!admitted.ok) return admitted;
+    return { ok: true as const, value: {
+        resourceId: row.id, revision: row.revision, displayName: row.displayName, source: 'standalone' as const,
+    } };
 }
 
 /** Lists only resources currently authorized for the Account. */

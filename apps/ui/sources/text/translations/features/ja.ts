@@ -21971,7 +21971,15 @@ const ja: WorkflowTriggersCopy = {
         at: '時刻',
         expression: 'スケジュール',
         tryAgain: '再試行',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: '新しいスケジュール',
+        view: 'データビュー',
+        noViews: '所有しているデータビューはまだありません',
+        consent: ({ title }) => `Happier Cloud が「${title}」の保存済みクエリとデータベースの認証情報を読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,
+        cloudReadableLogin: 'このデータビュー用にクラウドから読み取れるデータベースの認証情報を保存してから、再試行してください。',
+    },
+    editor: {
         runsOn: '実行マシン',
         runsOnDescription: 'このワークフローのすべてのトリガーがここで実行されます。',
         runsOnAccountDescription: 'このワークフローの実行場所。',

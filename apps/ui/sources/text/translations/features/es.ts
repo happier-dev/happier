@@ -21975,7 +21975,15 @@ const es: WorkflowTriggersCopy = {
         at: 'A las',
         expression: 'Horario',
         tryAgain: 'Reintentar',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'Nuevo horario',
+        view: 'Vista de datos',
+        noViews: 'Todavía no tienes vistas de datos propias',
+        consent: ({ title }) => `Permite que Happier Cloud lea la consulta guardada y las credenciales de la base de datos de «${title}» y ejecute esta vista según el horario.`,
+        cloudReadableLogin: 'Guarda para esta vista unas credenciales de base de datos que la nube pueda leer y vuelve a intentarlo.',
+    },
+    editor: {
         runsOn: 'Se ejecuta en',
         runsOnDescription: 'Todos los disparadores de este flujo se ejecutan aquí.',
         runsOnAccountDescription: 'Dónde se ejecuta este flujo de trabajo.',

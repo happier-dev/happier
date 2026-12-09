@@ -14,6 +14,7 @@ import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewSource';
 import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { readHostedDataViewRunResult } from '@/app/dataViews/readHostedDataViewRunResult';
+import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 
 const positiveInt = z.number().check(z.int(), z.positive());
 const nonempty = z.string().check(z.minLength(1));
@@ -49,7 +50,7 @@ function refusalStatus(code: string): 400 | 403 | 404 | 409 {
     }
 }
 
-export function registerHostedDataViewRoutes(app: Fastify): void {
+export function registerHostedDataViewRoutes(app: Fastify, env = process.env): void {
     app.get(HOSTED_DATA_VIEW_RESULT_PATH_V1, {
         preHandler: app.authenticate,
         config: { allowApiToken: true, allowScopedApiToken: true },
@@ -85,8 +86,15 @@ export function registerHostedDataViewRoutes(app: Fastify): void {
         const parsed = SourceSchema.safeParse(source);
         if (!parsed.success) return reply.code(400).send({ ok: false, code: 'data_view_invalid_request' });
         const { sourceJson: _sourceJson, ...intent } = request.body;
-        const result = await publishHostedDataView({ actorAccountId: request.userId, ...intent, source: parsed.data });
-        return reply.code(result.ok ? 200 : refusalStatus(result.code)).send(result);
+        try {
+            const result = await publishHostedDataView({ actorAccountId: request.userId, ...intent, source: parsed.data }, env);
+            return reply.code(result.ok ? 200 : refusalStatus(result.code)).send(result);
+        } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return reply.code(403).send({ ok: false, code: 'terms_acceptance_required' });
+            }
+            throw error;
+        }
     });
     app.get('/v3/data-views/hosted/:id', {
         preHandler: app.authenticate,

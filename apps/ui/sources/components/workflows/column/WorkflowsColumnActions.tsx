@@ -10,17 +10,20 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { t } from '@/text';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { WorkflowExamplesPopover } from '../library/WorkflowExamplesPopover';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE } from '../workflowsRoutes';
 
 const LazyWorkflowSentenceBuilder = retryableLazy(async () => ({
     default: (await import('../sentence/WorkflowSentenceBuilder')).WorkflowSentenceBuilder,
 }));
-import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
-import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE } from '../workflowsRoutes';
+const LazyNewAccountTriggerPopover = retryableLazy(async () => ({
+    default: (await import('../triggers/AccountTriggersSection')).NewAccountTriggerPopover,
+}));
 
 /**
  * The column exposes each existing start directly (lab N1m); each editor owns its next step.
@@ -40,6 +43,7 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
     const [addOpen, setAddOpen] = React.useState(false);
     const [moreOpen, setMoreOpen] = React.useState(false);
     const [examplesOpen, setExamplesOpen] = React.useState(false);
+    const [scheduleLifetime, setScheduleLifetime] = React.useState<ServerAccountScopeLifetime | null>(null);
     const addAnchorRef = React.useRef<View>(null);
     const addOpenerRef = props.addOpenerRef;
     const canCreate = props.canCreate;
@@ -58,6 +62,10 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
         addOpenerRef.current = () => setAddOpen(true);
         return () => { addOpenerRef.current = null; };
     }, [addOpenerRef, canCreate]);
+    React.useEffect(() => {
+        const retirement = scheduleLifetime?.onRetire(() => setScheduleLifetime(null));
+        return () => retirement?.dispose();
+    }, [scheduleLifetime]);
 
     const newTriggerItem: DropdownMenuItem = {
         id: 'trigger',
@@ -86,7 +94,12 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
             icon: <Icon name="download" />,
         },
     ];
-    const addItems: readonly DropdownMenuItem[] = [workflowItems[0]!, newTriggerItem, ...workflowItems.slice(1)];
+    const addItems: readonly DropdownMenuItem[] = [workflowItems[0]!, newTriggerItem, {
+        id: 'schedule',
+        testID: 'workflows-column:add:schedule',
+        title: t('workflows.triggers.hosted.newSchedule'),
+        icon: <Icon name="calendar" />,
+    }, ...workflowItems.slice(1)];
     const moreItems: readonly DropdownMenuItem[] = [
         ...(!props.canCreate ? [newTriggerItem] : []),
         {
@@ -139,6 +152,7 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                     onSelect={(id) => {
                         setAddOpen(false);
                         if (id === 'trigger') { openTrigger(); return; }
+                        if (id === 'schedule') { setScheduleLifetime(captureActiveServerAccountScopeLifetime()); return; }
                         if (id === 'example') { setExamplesOpen(true); return; }
                         if (id === 'agent') { openAgent(buildWorkflowAgentAuthoringSeed({ kind: 'create' })); return; }
                         if (id === 'import') router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
@@ -166,6 +180,12 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                 />
             </View> : null}
             {examplesOpen ? <WorkflowExamplesPopover anchorRef={addAnchorRef} onRequestClose={() => setExamplesOpen(false)} /> : null}
+            {scheduleLifetime === null ? null : (
+                <React.Suspense fallback={null}>
+                    <LazyNewAccountTriggerPopover anchorRef={addAnchorRef} accountLifetime={scheduleLifetime}
+                        scheduleOnly onRequestClose={() => setScheduleLifetime(null)} />
+                </React.Suspense>
+            )}
             {builder === null ? null : (
                 <React.Suspense fallback={null}>
                     <LazyWorkflowSentenceBuilder key={builder.key} anchorRef={addAnchorRef} accountLifetime={builder.lifetime}

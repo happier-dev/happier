@@ -123,6 +123,8 @@ type TriggerPopoverBaseProps = Readonly<{
      * has none (07 S4) and its write carries no target.
      */
     showThen?: boolean;
+    /** A placement with a fixed zone for recurring schedules shows the same zone it submits. */
+    recurringScheduleTimezone?: string;
     /** The title of a new trigger's popover; defaults to "New trigger". */
     newTitle?: string;
     /** The line under the title (a saved trigger's next occurrence), when its owner knows it. */
@@ -172,7 +174,7 @@ type TriggerPopoverBaseProps = Readonly<{
     /** Route-local retained observation for a non-executing draft test. Never re-admitted. */
     activityEvent?: AutomationRunPluginEventTriggerEvidenceV1;
     /** Host rows under When (the set's Runs on), and after Then (a workflow's Inputs and Roles). */
-    setRows?: React.ReactNode;
+    setRows?: React.ReactNode | ((when: TriggerWhenValue) => React.ReactNode);
     afterRows?: React.ReactNode | ((when: TriggerWhenValue) => React.ReactNode);
     /** False while a host row the write needs (Runs on) is unresolved. */
     hostComplete?: boolean;
@@ -243,7 +245,7 @@ type TriggerPopoverWrite<Trigger> = Readonly<{
 
 export type TriggerPopoverProps = TriggerPopoverBaseProps & (
     | Readonly<{ creatingSession?: false;
-        onSubmit: (value: ExecutableTriggerFormValue, write: TriggerPopoverWrite<ReturnType<typeof buildTriggerDefinition>>, context?: ActionExecutorContext) => Promise<void> }>
+        onSubmit: (value: ExecutableTriggerFormValue, write: TriggerPopoverWrite<ReturnType<typeof buildTriggerDefinition>>, context?: ActionExecutorContext) => Promise<void | false> }>
     | Readonly<{ creatingSession: true; sessionId: null;
         onSubmit: (value: ExecutableTriggerFormValue, write: TriggerPopoverWrite<ReturnType<typeof buildInitialTriggerDefinition>>, context?: ActionExecutorContext) => Promise<void> }>
 );
@@ -416,7 +418,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         const initial = props.initialWhen ?? createDefaultWhen(props.whenKinds[0] ?? 'turnEnds', props.pullRequestLinks);
         return savedWhen ?? seedContextualWhen(initial) ?? initial;
     });
-    const contextualWhen = isNew ? seedContextualWhen(when) : when;
+    const displayedWhen = when.kind === 'schedule' && when.once === undefined && props.recurringScheduleTimezone
+        ? { ...when, timezone: props.recurringScheduleTimezone } : when;
+    const contextualWhen = isNew ? seedContextualWhen(displayedWhen) : displayedWhen;
     function changeWhenKind(kind: SessionTriggerWhenKind): void {
         const next = createDefaultWhen(kind, props.pullRequestLinks);
         if (isSessionLifecycleWhen(when) && isSessionLifecycleWhen(next)) {
@@ -513,12 +517,12 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                 ? when.eventRef ? formatTriggerSummary({ kind: 'pluginEvent', eventRef: when.eventRef }) : t('workflows.triggers.kind.pluginEvent')
                 : t('workflows.triggers.summary.schedule') : formatTriggerSummary(displayedTrigger);
 
-    const run = React.useCallback((operation: () => Promise<void>, close = true) => {
+    const run = React.useCallback((operation: () => Promise<void | false>, close = true) => {
         if (pending) return;
         setPending(true);
         setFailure(null);
         return operation()
-            .then(() => { if (close) props.onRequestClose(); })
+            .then((result) => { if (close && result !== false) props.onRequestClose(); })
             .catch((error: unknown) => setFailure(resolveWorkflowProblemPresentation(error)))
             .finally(() => setPending(false));
     }, [pending, props]);
@@ -537,7 +541,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         const submittedSchedule = submittedTrigger?.kind === 'schedule' ? submittedTrigger.schedule
             : submittedInitialTrigger?.kind === 'schedule' ? submittedInitialTrigger.schedule : null;
         const submittedWhen = submittedSchedule?.kind === 'once' ? readScheduleWhen(submittedSchedule) : contextualWhen ?? when;
-        if (submittedWhen !== when) setWhen(submittedWhen);
+        if (submittedWhen !== when && (!props.recurringScheduleTimezone || submittedSchedule?.kind === 'once')) setWhen(submittedWhen);
         const inputs = observationOnly ? {} : then.kind === 'runWorkflow' || inlineDefinition !== null ? buildSessionTriggerWorkflowInputs({ when,
             fields: inputFields, declarations: inlineDefinition?.inputs ?? workflow.definition?.inputs ?? [],
             retainedInputs: then.kind === 'runWorkflow' || then.kind === 'kept' ? then.inputs : {} })
@@ -727,8 +731,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 testID={`${props.testID}-current-turn`}
                                 mode="info" title={t('workflows.triggers.card.howOften')}
                                 detail={t('workflows.triggers.card.howOftenKind.thisTurn')} showChevron={false} /> : null}
-                            {!props.manual && when.kind === 'schedule' ? <ScheduleRows testID={props.testID}
-                                currentUiContextCommandScope={commandScope} when={when} onChange={setWhen} /> : null}
+                            {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
+                                currentUiContextCommandScope={commandScope} when={displayedWhen}
+                                onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
+                                    && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
                             {!props.manual && when.kind === 'pluginEvent' ? <TriggerPluginEventRows
                                 testID={props.testID} when={when} onChange={setWhen} machineId={props.machineId ?? null}
                                 serverId={props.serverId ?? null} eventEdit={props.eventEdit} activityEvent={props.activityEvent} initialEventSeed={props.initialEventSeed}
@@ -744,7 +750,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     onSelect={(pullRequest) => setWhen({ kind: when.kind, pullRequest })}
                                 />
                             ) : null}
-                            {observationOnly ? null : props.setRows ?? null}
+                            {observationOnly ? null : typeof props.setRows === 'function' ? props.setRows(when) : props.setRows ?? null}
                             {needsTarget ? (
                                 <>
                                     <FieldSelect

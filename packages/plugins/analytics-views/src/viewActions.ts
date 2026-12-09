@@ -16,7 +16,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
-    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewParametersV1Schema,
+    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema, AnalyticsViewParametersV1Schema,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
@@ -24,7 +24,6 @@ import {
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import {
     consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
-    type HostedAnalyticsViewsTransport,
 } from './viewStorage.js';
 
 type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
@@ -45,7 +44,7 @@ const common = {
 const readOnly = { ...common, dangerLevel: 'safe', readOnly: true } as const;
 const write = { ...common, dangerLevel: 'writesRemote' } as const;
 
-export function createAnalyticsViewActions(queryReadAction: PluginContributionRef, hosted?: HostedAnalyticsViewsTransport) {
+export function createAnalyticsViewActions(queryReadAction: PluginContributionRef, connectionReadAction: PluginContributionRef) {
     const listInput = defineProtocolObject({
         audience: defineProtocolLiteral('received').optional(),
         sharedWithTeamId: text.optional(),
@@ -115,15 +114,17 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             inputSchema: AnalyticsViewUpdateInputV1Schema,
             resultSchema: AnalyticsViewUpdateResultV1Schema,
             run(input: AnalyticsViewUpdateInputV1, context: PluginInvocationContext) {
-                return updateAnalyticsView(context, input, hosted);
+                return updateAnalyticsView(context, input);
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {
-            ...common, dangerLevel: 'externalSideEffect' as const, title: 'Consent to host analytics view',
+            ...common, surfaces: ['ui', 'cli', 'plugin'] as const, personOnly: true as const,
+            dangerLevel: 'externalSideEffect' as const, title: 'Consent to host analytics view',
             confirmation: { title: 'Let Happier Cloud read this query and database login?' },
             inputSchema: AnalyticsViewHostedConsentInputV1Schema,
+            resultSchema: AnalyticsViewHostedConsentResultV1Schema,
             run(input: AnalyticsViewHostedConsentInputV1, context: PluginInvocationContext) {
-                return consentToHostedAnalyticsView(context, input, queryReadAction, hosted);
+                return consentToHostedAnalyticsView(context, input, queryReadAction, connectionReadAction);
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.place]: {

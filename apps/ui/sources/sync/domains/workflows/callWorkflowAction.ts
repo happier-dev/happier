@@ -66,6 +66,8 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Supplied by tests and by callers that own their executor lifetime. */
     execute?: WorkflowActionExecute;
+    /** A designed confirmation approved this exact input. */
+    confirmed?: true;
     /** Used only for the fallback message when the owner returned none. */
     fallbackMessage?: string;
 }> & WorkflowActionOperation): Promise<TResult> {
@@ -79,7 +81,8 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
         throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
     }
     const { executeChildAction, ...context } = params.context ?? {};
-    const execute = params.execute ?? executeChildAction ?? resolveExecute();
+    const execute = params.confirmed ? (params.execute ?? resolveExecute()).confirmed
+        : params.execute ?? executeChildAction ?? resolveExecute();
     const surface = params.context && 'surface' in params.context ? params.context.surface : 'ui';
     const resolvesOptions = params.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
     // A child Action owns its request identity. An options read retains that

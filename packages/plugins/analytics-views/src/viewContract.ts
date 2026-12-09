@@ -2,7 +2,7 @@ import { SavedDatabaseQueryRefV1Schema, type SavedDatabaseQueryTrustStatusV1 } f
 import { DatabaseValueV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
-    type ProtocolSchemaOutput,
+    HAPPIER_CLOUD_TERMS_VERSION, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import type { ArtifactDocumentV1Schema, ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -76,15 +76,18 @@ export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
 }, closed);
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
 
-/** Content-owner assertion supplied under explicit hosted opt-in or renewed consent. */
+const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
+
+/** A person's consent for this View revision. The source and login come from their owners. */
 export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
     viewRef,
-    sourceRef: SavedDatabaseQueryRefV1Schema,
-    contentDigest: id,
-    artifactAccess: defineProtocolObject({ ownerAccountId: id, teamId: id.optional() }, closed),
-    hostedDataViewId: id.optional(),
+    consent: defineProtocolObject({ cloudMayReadSource: consentFlag, cloudMayReadDatabaseLogin: consentFlag }, closed),
+    termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) }, closed).optional(),
+    deliveryIntent: defineProtocolUnion([defineProtocolLiteral('alert'), defineProtocolLiteral('digest')]).optional(),
 }, closed);
 export type AnalyticsViewHostedConsentInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewHostedConsentInputV1Schema>;
+
+export const AnalyticsViewHostedConsentResultV1Schema = defineProtocolObject({ id, revision: artifactVersion }, closed);
 
 export const ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 = 'hosted_requires_verified_revision';
 export type AnalyticsViewHostedTrustRefusalV1 = Readonly<{

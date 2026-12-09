@@ -427,7 +427,15 @@ export const en = {
         at: 'At',
         expression: 'Schedule',
         tryAgain: 'Try again',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'New schedule',
+        view: 'Data View',
+        noViews: 'No owned Data Views yet',
+        consent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved query and database login for “${title}” and run this Data View on schedule.`,
+        cloudReadableLogin: 'Save a Cloud-readable database login for this Data View, then try again.',
+    },
+    editor: {
         runsOn: 'Runs on',
         runsOnDescription: 'All of this workflow\'s triggers run here.',
         runsOnAccountDescription: 'Where this workflow runs.',

@@ -1,6 +1,7 @@
 export {
     ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1,
     AnalyticsViewHostedConsentInputV1Schema,
+    AnalyticsViewHostedConsentResultV1Schema,
     type AnalyticsViewHostedTrustRefusalV1,
     type AnalyticsViewHostedConsentInputV1,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewSeriesMappingV1Schema,

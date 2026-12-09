@@ -343,7 +343,7 @@ describe('WorkflowsColumn', () => {
         await pressView(screen, 'runs');
         expect(screen.findHostByTestId('workflows-column:view:runs')?.props.accessibilityState).toMatchObject({ selected: true });
     });
-    it('offers all four workflow starts plus automatic setup directly (FIN-JOURNEY F10)', async () => {
+    it('offers the four Workflow starts, automatic setup, and schedule creation directly (FIN-JOURNEY F10)', async () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { WorkflowsColumnActions } = await import('./WorkflowsColumnActions');
         const { WORKFLOWS_NEW_ROUTE } = await import('../workflowsRoutes');
@@ -352,7 +352,7 @@ describe('WorkflowsColumn', () => {
         });
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'workflows-column:add:menu')!;
         const items = menu.props.items as readonly import('@/components/ui/forms/dropdown/DropdownMenu').DropdownMenuItem[];
-        expect(items.map(item => item.id)).toEqual(['blank', 'trigger', 'agent', 'example', 'import']);
+        expect(items.map(item => item.id)).toEqual(['blank', 'trigger', 'schedule', 'agent', 'example', 'import']);
         await act(async () => menu.props.onSelect('blank'));
         expect(routerPush).toHaveBeenCalledWith(WORKFLOWS_NEW_ROUTE);
         await act(async () => menu.props.onSelect('trigger'));

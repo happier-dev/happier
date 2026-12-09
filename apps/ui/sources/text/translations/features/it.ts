@@ -22035,7 +22035,15 @@ const it: WorkflowTriggersCopy = {
         at: 'Alle',
         expression: 'Orario',
         tryAgain: 'Riprova',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: 'Nuova pianificazione',
+        view: 'Vista dati',
+        noViews: 'Non hai ancora viste dati di tua proprietà',
+        consent: ({ title }) => `Consenti a Happier Cloud di leggere la query salvata e le credenziali del database di «${title}» e di eseguire questa vista dati secondo la pianificazione.`,
+        cloudReadableLogin: 'Salva per questa vista dati le credenziali del database leggibili dal cloud, poi riprova.',
+    },
+    editor: {
         runsOn: 'Viene eseguito su',
         runsOnDescription: 'Tutti i trigger di questo workflow vengono eseguiti qui.',
         runsOnAccountDescription: 'Dove viene eseguito questo flusso di lavoro.',

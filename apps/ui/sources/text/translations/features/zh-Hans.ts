@@ -21911,7 +21911,15 @@ const zhHans: WorkflowTriggersCopy = {
         at: '时间',
         expression: '计划',
         tryAgain: '重试',
-    },    editor: {
+    },
+    hosted: {
+        newSchedule: '新建计划',
+        view: '数据视图',
+        noViews: '你还没有自己的数据视图',
+        consent: ({ title }) => `允许 Happier Cloud 读取“${title}”的已保存查询和数据库登录凭据，并按计划运行此数据视图。`,
+        cloudReadableLogin: '为此数据视图保存云端可读取的数据库登录凭据，然后重试。',
+    },
+    editor: {
         runsOn: '运行机器',
         runsOnDescription: '此工作流的所有触发器都在这里运行。',
         runsOnAccountDescription: '此工作流的运行位置。',

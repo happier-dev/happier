@@ -4,12 +4,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import {
     SavedSecretResourceStoredContentV1Schema,
     type HostedWorkerSecretConsentV1,
 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import * as logModule from "@/utils/logging/log";
 
 import {
@@ -19,7 +21,7 @@ import {
     mintDataViewSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
-import { createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx } from "./savedSecretResourceService";
+import { createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -78,7 +80,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-hosted-worker-secret-",
-            initAuth: false,
+            initAuth: true,
             initEncrypt: true,
             initFiles: false,
         });
@@ -86,6 +88,98 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('pins exactly one owned standalone hosted credential without revealing its value', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' } });
+        const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
+        const id = randomUUID();
+        const otherEligibleId = randomUUID();
+        const encryptedId = randomUUID();
+        const externalId = randomUUID();
+        const missingConsentId = randomUUID();
+        const value = 'postgres://reader:password@db.example/app';
+        const purpose = 'data_view_query';
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' };
+        const displayName = 'Database login';
+        const eligible = (resourceId: string) => encodePlainV1(resourceId, displayName, value, {
+            hostedWorkerConsents: [{ service: 'always_on', purpose }],
+        });
+        await db.savedSecretResource.createMany({ data: [
+            { id, revision: 3, encryptionMode: 'plain', storedContent: eligible(id) },
+            { id: otherEligibleId, revision: 1, encryptionMode: 'plain', storedContent: eligible(otherEligibleId) },
+            { id: encryptedId, revision: 1, encryptionMode: 'e2ee',
+                storedContent: JSON.stringify({ v: 1, storage: 'json_v1', content: { t: 'encrypted', c: 'AAAA' } }) },
+            { id: externalId, revision: 1, encryptionMode: 'plain', storedContent: encodePlainV2External(externalId, displayName) },
+            { id: missingConsentId, revision: 1, encryptionMode: 'plain',
+                storedContent: encodePlainV1(missingConsentId, displayName, value, {
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+                }) },
+        ].map(row => ({ ...row, ownerAccountId: owner.id, displayName, kind: 'token' })) });
+        await db.savedSecretAccountGrant.create({ data: { resourceId: id, accountId: outsider.id, createdByAccountId: owner.id } });
+
+        const tokenOptions = { kind: 'account', authority: 'present_user' } as const;
+        const ownerToken = await createAccountTokenForTests(owner.id, tokenOptions);
+        const outsiderToken = await createAccountTokenForTests(outsider.id, tokenOptions);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerSavedSecretResourceRoutes(app);
+        const route = homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST');
+        const request = (token: string, selection: { resourceId?: string; ref?: typeof ref }) => app.inject({
+            method: 'POST', url: route, headers: { authorization: `Bearer ${token}` }, payload: { purpose, ...selection },
+        });
+        try {
+            const control = await request(ownerToken, { ref });
+            expect(control.statusCode, control.body).toBe(200);
+            expect(control.json().resources).toEqual(expect.arrayContaining([
+                { resourceId: id, revision: 3, displayName, source: 'standalone' },
+                { resourceId: otherEligibleId, revision: 1, displayName, source: 'standalone' },
+            ]));
+
+            const exact = await request(ownerToken, { resourceId: id });
+            expect(exact.statusCode, exact.body).toBe(200);
+            const pin = { resourceId: id, revision: 3, displayName, source: 'standalone' };
+            expect(exact.json()).toEqual({ resources: [pin] });
+
+            // The route's read-only SQLite connection owns its own instrumentation.
+            // Capture the exact reader's statements on the client the assertion supplies.
+            const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+            const queries: string[] = [];
+            onDbClientQuery(client, event => queries.push(event.query));
+            try {
+                expect(await readOwnedHostedCredentialPinInTx(client, { requesterAccountId: owner.id, resourceId: id, purpose }))
+                    .toEqual({ ok: true, value: pin });
+                const reads = queries.filter(query => /^\s*SELECT\b/i.test(query));
+                expect(reads).toHaveLength(1);
+                expect(reads[0]).toMatch(/\bWHERE\b.*["`]id["`]\s*=.*["`]ownerAccountId["`]\s*=/is);
+            } finally {
+                await client.$disconnect();
+            }
+
+            const missing = await request(ownerToken, { resourceId: randomUUID() });
+            const foreign = await request(outsiderToken, { resourceId: id });
+            for (const response of [missing, foreign]) {
+                expect.soft(response.statusCode).toBe(404);
+                expect.soft(response.json()).toEqual({ error: 'resource_not_found' });
+                expect.soft(readHomeDomainActionErrorV1(response.json())?.code).toBe('resource_not_found');
+            }
+            for (const [resourceId, statusCode, error] of [
+                [encryptedId, 400, 'secret_requires_home_managed_storage'],
+                [externalId, 400, 'external_secret_unsupported'],
+                [missingConsentId, 403, 'hosted_worker_use_not_allowed'],
+            ] as const) {
+                const response = await request(ownerToken, { resourceId });
+                expect.soft(response.statusCode).toBe(statusCode);
+                expect.soft(response.json()).toEqual({ error });
+                expect.soft(readHomeDomainActionErrorV1(response.json())?.code).toBe(error);
+            }
+            for (const selection of [{}, { resourceId: id, ref }]) {
+                const response = await request(ownerToken, selection);
+                expect(response.statusCode).toBe(400);
+                expect(response.json()).toEqual({ error: 'invalid-params' });
+            }
+        } finally {
+            await app.close();
+        }
     });
 
     it('mints a consented Data View login only for its admitted requester, Run and revision', async () => {
