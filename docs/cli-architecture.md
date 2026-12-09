@@ -551,9 +551,9 @@ waits use a provider check with the Session's own launch credentials. Group wait
 use the existing group recovery policy for the failed account, organization,
 allowance and generation. Passive hydration leaves the recovery schedule alone.
 
-The installed Codex app-server 0.162.1 protocol has no account or organization
-identity on turn/error events. Its current-account and quota reads cannot attest
-an earlier turn. The 0.3 request owner captures accepted auth after asynchronous
+Codex app-server 0.162.1 was observed to omit account and organization identity
+from turn/error events. Current-account and quota reads describe the current
+account. The 0.3 request owner captures accepted auth after asynchronous
 request preparation; an in-turn auth change invalidates attribution until the next
 request rather than restoring a previous account's proof.
 

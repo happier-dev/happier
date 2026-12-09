@@ -2515,11 +2515,6 @@ A retained profile can be recovered on its original target through
 session before removing its named QA profile beneath the target's temporary directory. A failed
 close retains the profile and reports failure.
 
-Codex's managed release recipe retains its native-file allowance and uses the plugin manifest schema's
-512 MiB total expansion ceiling. The digest-verified `rust-v0.161.0` Linux package includes resources
-beyond the installed executables and exceeds the former 384 MiB total. Digest verification, declared
-runtime-member publication and the shared path/compression/extraction guards remain enforced.
-
 In 0.3 development, the managed Codex Linux recipe also publishes the selected
 stable release's `codex-resources/bwrap` with executable permissions. Codex resolves
 this bundled helper beside the package's `bin` directory when system bubblewrap
