@@ -432,6 +432,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             signInId: true,
             deploymentAppDeploymentId: true,
             replacedByMachineId: true,
+            installationId: true,
+            installationPublicKey: true,
         },
     });
     if (restricted?.signIn) {
