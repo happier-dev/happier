@@ -167,6 +167,16 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             kind: "account",
             authority: "present_user",
         });
+        const machineToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "terminal",
+            authority: "account_automation",
+        });
+        const machineSignInId = (await auth.verifyToken(machineToken))?.signIn?.id;
+        if (!machineSignInId) throw new Error("Machine fixture requires a recorded sign-in");
+        await db.machine.create({ data: {
+            id: "mcp-oauth-machine", accountId: account.id, signInId: machineSignInId, metadata: "{}",
+        } });
 
         const fetchClientMetadata = vi.fn(async (clientIdUrl: string) => {
             expect(clientIdUrl).toBe(VALID_CLIENT_ID);
@@ -229,12 +239,10 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 actions: { families: [], ids: ["projects.list"] },
                 targets: null,
             });
-            const consentPost = await app.inject({
+            const approveConsent = (token: string) => app.inject({
                 method: "POST",
                 url: "/oauth/mcp/authorize",
-                headers: {
-                    authorization: `Bearer ${userSessionToken}`,
-                },
+                headers: { authorization: `Bearer ${token}` },
                 payload: {
                     decision: "approve",
                     response_type: "code",
@@ -248,6 +256,10 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     grant: consentGrant,
                 },
             });
+            const machineConsent = await approveConsent(machineToken);
+            expect(machineConsent.statusCode).toBe(403);
+            expect(machineConsent.json()).toEqual({ error: "present_user_required" });
+            const consentPost = await approveConsent(userSessionToken);
             expect(consentPost.statusCode).toBe(200);
             const consentBody = consentPost.json();
             expect(typeof consentBody.code).toBe("string");

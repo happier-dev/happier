@@ -210,6 +210,8 @@ and `account.apiTokens.update` with `--input-json`. Creation needs a fresh UUID
 in `tokenId` and a `label`; add the exact `grant` and `expiresAt` you want reviewed.
 For interactive creation that prepares encryption access, use
 `hdev auth api-tokens create --label <label> --encryption`.
+In 0.3 development, create API tokens from the app or an interactive CLI sign-in.
+A credential bound to a Machine cannot create an API token.
 
 To renew unattended Team access in this development flow, a signed-in person
 can invoke `account.apiTokens.update` with `tokenId` and

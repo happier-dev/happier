@@ -20,6 +20,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
+import { registerPrivateLabelRecipientCensusRoute } from '../account/registerPrivateLabelRecipientCensusRoute';
 import { featuresRoutes } from '../features/featuresRoutes';
 import { registerAccountApiTokenManagementRoutes } from './registerAccountApiTokenManagementRoutes';
 import { registerApiTokenIntrospectionRoute } from './registerApiTokenIntrospectionRoute';
@@ -94,6 +95,7 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
         enableAuthentication(app);
         registerAccountProfileRoute(app);
         registerAccountEncryptionRoutes(app);
+        registerPrivateLabelRecipientCensusRoute(app);
         registerAccountApiTokenManagementRoutes(app);
         registerApiTokenIntrospectionRoute(app);
         registerExternalActionRoutes(app);

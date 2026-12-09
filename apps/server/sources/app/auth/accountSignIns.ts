@@ -22,6 +22,11 @@ function accountSignInSql() {
 
 export const CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 
+/** Whether the verifier found a live Machine binding for the signed credential. */
+export function hasVerifiedMachineBinding(machineId: string | null | undefined): boolean {
+    return typeof machineId === "string";
+}
+
 export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     id?: string;
     accountId: string;

@@ -4,7 +4,7 @@ import { auth } from "@/app/auth/auth";
 import { inTx } from "@/storage/inTx";
 import {
     PresentUserRequiredResponseSchema,
-    requirePresentUser,
+    requireAccountSecurityMutation,
 } from "@/app/api/utils/requirePresentUser";
 
 import { type Fastify } from "../../types";
@@ -17,7 +17,7 @@ export function registerAccountSessionsSignOutEverywhereRoute(app: Fastify): voi
     app.post(
         ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1,
         {
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireAccountSecurityMutation],
             attachValidation: true,
             schema: {
                 body: AccountSessionsSignOutEverywhereActionInputV1Schema,

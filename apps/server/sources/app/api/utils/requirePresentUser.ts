@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { hasVerifiedMachineBinding } from "@/app/auth/accountSignIns";
 import { PRESENT_USER_REQUIRED_ERROR } from "./apiTokenRouteAdmission";
 
 export { PRESENT_USER_REQUIRED_ERROR } from "./apiTokenRouteAdmission";
@@ -30,6 +31,17 @@ export function isPresentUserAuthTokenKind(authTokenKind: unknown): boolean {
     return authTokenKind === "account" || authTokenKind === "terminal";
 }
 
+/** Account Security changes require a sign-in without a verified Machine binding. */
+export async function requireAccountSecurityMutation(
+    request: AuthenticatedRouteRequest & Readonly<{ authMachineId?: string | null }>,
+    reply: AuthenticatedRouteReply,
+): Promise<unknown> {
+    if (hasVerifiedMachineBinding(request.authMachineId)) {
+        return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+    }
+    return requirePresentUser(request, reply);
+}
+
 /**
  * Admits only a person-class credential: an Account (app) or terminal (CLI
  * login) credential, whatever its per-invocation authority. An
@@ -49,11 +61,12 @@ export async function requirePresentUser(
 /** Machine custody cannot exercise the app's administrative authority. */
 export function isNonMachinePresentUserSignIn(request: AuthenticatedRouteRequest & Readonly<{
     authAuthority?: unknown;
-    authMachineId?: unknown;
+    authMachineId?: string | null;
     authTokenLegacy?: unknown;
 }>): boolean {
     return request.authTokenKind === 'account' && request.authAuthority === 'present_user'
-        && request.authTokenLegacy === false && request.authMachineId === null;
+        && request.authTokenLegacy === false
+        && request.authMachineId !== undefined && !hasVerifiedMachineBinding(request.authMachineId);
 }
 
 export async function requireNonMachinePresentUserSignIn(

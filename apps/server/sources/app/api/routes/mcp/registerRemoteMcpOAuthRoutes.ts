@@ -8,7 +8,7 @@ import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protoc
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { requireAccountSecurityMutation } from "@/app/api/utils/requirePresentUser";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
@@ -304,7 +304,7 @@ export function registerRemoteMcpOAuthRoutes(
             config: {
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
             },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireAccountSecurityMutation],
         },
         async (request, reply) => {
             const parsedBody = AuthorizeConsentBodySchema.safeParse(request.body);

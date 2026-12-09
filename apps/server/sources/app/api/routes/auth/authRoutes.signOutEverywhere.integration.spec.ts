@@ -3,6 +3,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { io as ioClient } from "socket.io-client";
 import { AccountSessionsSignOutEverywhereServerOutputV1Schema } from "@happier-dev/protocol/auth/accountSessions";
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
+import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1 } from "@happier-dev/protocol/auth/accountSecurity";
 
 import { auth } from "@/app/auth/auth";
 import { startSocket } from "@/app/api/socket";
@@ -210,6 +213,64 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
                 where: { id: account.id },
                 select: { tokenEpoch: true },
             })).resolves.toEqual({ tokenEpoch: 0 });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lets a Machine sign out itself while preserving the Account and its other sign-ins", async () => {
+        const account = await db.account.create({ data: { publicKey: "machine-account-security", encryptionMode: "plain" } });
+        const ownerToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const machineToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const ownerSignIn = (await auth.verifyToken(ownerToken))?.signIn;
+        const machineSignIn = (await auth.verifyToken(machineToken))?.signIn;
+        if (!ownerSignIn || !machineSignIn) throw new Error("Expected recorded sign-ins for both credentials");
+        await db.machine.create({ data: {
+            id: "account-security-machine",
+            accountId: account.id,
+            signInId: machineSignIn.id,
+            metadata: "{}",
+        } });
+        const app = createTestApp();
+        await app.ready();
+        const post = (url: string, payload: object) => app.inject({
+            method: "POST", url, payload, headers: { authorization: `Bearer ${machineToken}` },
+        });
+        try {
+            const label = await preparePlainAccountApiTokenLabel(account.id, "Account Security policy");
+            const interactive = await app.inject({
+                method: "POST",
+                url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { tokenId: crypto.randomUUID(), label },
+            });
+            expect(interactive.statusCode).toBe(200);
+            const machinePing = await app.inject({
+                method: "GET", url: "/v1/auth/ping", headers: { authorization: `Bearer ${machineToken}` },
+            });
+            expect(machinePing.statusCode).toBe(200);
+            const responses = await Promise.all([
+                post(ACCOUNT_PASSWORD_CHANGE_PATH_V1, {
+                    v: 1, kind: "plain", expectedCredentialRevision: 1,
+                    currentPassword: "fixture-current-password", newPassword: "fixture-new-password",
+                }),
+                post(ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, { v: 1, email: "machine@example.test" }),
+                post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId: crypto.randomUUID(), label }),
+                post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, { signInId: ownerSignIn.id }),
+                post(ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, {}),
+            ]);
+            expect(responses.map((response) => response.statusCode)).toEqual([403, 403, 403, 403, 403]);
+            expect(responses.map((response) => response.json())).toEqual(
+                Array.from({ length: responses.length }, () => ({ error: "present_user_required" })),
+            );
+            const everywhere = await post(SIGN_OUT_EVERYWHERE_PATH, { revokeApiTokens: true });
+            expect(everywhere.statusCode).toBe(403);
+            expect(everywhere.json()).toEqual({ error: "present_user_required" });
+
+            const logout = await post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, {});
+            expect(logout.statusCode).toBe(200);
+            await expect(auth.verifyToken(machineToken)).resolves.toBeNull();
+            await expect(auth.verifyToken(ownerToken)).resolves.toMatchObject({ userId: account.id });
         } finally {
             await app.close();
         }

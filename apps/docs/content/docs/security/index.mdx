@@ -108,6 +108,10 @@ device. If your Home is unreachable, local logout still completes and you are
 told that Home sign-out could not be confirmed. Another signed-in device can
 revoke that sign-in.
 
+In the 0.3 development app, a credential bound to a Machine can sign out only
+its own sign-in. Use your app sign-in or an interactive CLI sign-in to revoke
+other devices or sign out everywhere.
+
 Signing out a device also stops Sessions, Workflows and wakes it started on
 other people's Machines the next time they contact Home.
 

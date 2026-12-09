@@ -1,4 +1,4 @@
-import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import { issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import * as privacyKit from "privacy-kit";
@@ -1716,7 +1716,8 @@ class AuthModule {
             if (params.signedCredential) {
                 const credential = await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential });
                 if (!credential) throw new ApiTokenOperationError("credential_scope_denied");
-                if (encryption && credential.signIn?.machineId !== null) {
+                // Recheck the recorded binding under the mint fence, including deferred OAuth exchange.
+                if (hasVerifiedMachineBinding(credential.signIn?.machineId)) {
                     throw new ApiTokenOperationError("present_user_required");
                 }
             }

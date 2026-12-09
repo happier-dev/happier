@@ -247,6 +247,8 @@ Mail-dependent actions (account creation by email, **Forgot password?**, sign-in
 
 Trusted interactive CLI hosts expose the same journeys with direct user confirmation. Password and recovery-key operations stay local to the host and are unavailable to agents, MCP, generic API callers, and plugins. The read-only `happier auth security get` command also works with an authenticated API token; password and sign-in-email mutations reject API tokens.
 
+In 0.3 development, change your password or sign-in email from the app or an interactive CLI sign-in. A credential bound to a Machine cannot make those changes.
+
 ```bash
 # Plain account sign-in and creation on the selected Home (--server/--server-url select the Home)
 happier auth email login --email ada@example.com # prompts without echo

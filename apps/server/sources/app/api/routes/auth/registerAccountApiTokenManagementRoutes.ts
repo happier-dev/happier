@@ -13,7 +13,7 @@ import {
 } from "@/app/auth/auth";
 import {
     PresentUserRequiredResponseSchema,
-    requireNonMachinePresentUserSignIn,
+    requireAccountSecurityMutation,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -56,7 +56,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
         {
             config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireAccountSecurityMutation],
             attachValidation: true,
             schema: {
                 body: AccountApiTokensCreateHttpInputV1Schema,
@@ -79,11 +79,6 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 || request.headers[AUTHORITY_CEILING_HEADER_V1] === "account_automation"
             )) {
                 return await reply.code(403).send({ error: "credential_scope_denied" });
-            }
-
-            if (request.body.encryption) {
-                await requireNonMachinePresentUserSignIn(request, reply);
-                if (reply.sent) return;
             }
 
             const now = new Date();
