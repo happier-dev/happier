@@ -19,7 +19,7 @@ import {
     growthPlacementTransferSchema,
 } from '@/app/growth/growthStore';
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
-import { runHostedGrowthJob, runHostedGrowthSeoCrawl } from '@/app/workers/growthWorker';
+import { runHostedGrowthSeoCrawl } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
 
 const [machineDestination, cloudDestination] = growthPlacementDestinationSchema.options;
@@ -49,39 +49,6 @@ export function growthPlacementRoutes(app: Fastify): void {
         if (!result.ok) return reply.code(409).send(result);
         return reply.code(200).send(result);
     });
-    app.post('/v1/growth/sites/:siteId/gsc-sync', {
-        preHandler: app.authenticate,
-        schema: {
-            params: z.strictObject({ siteId: z.string().min(1) }),
-            body: z.strictObject({ gscProperty: z.string().min(1), connectedAccountId: z.string().min(1).optional(),
-                secret: z.strictObject({ resourceId: z.string().min(1), revision: z.number().int().positive() }) }),
-            response: {
-                200: z.object({ ok: z.literal(true), latestFinalDate: z.string().nullable(),
-                    dailyRows: z.number().int(), queries: z.number().int(), pages: z.number().int(),
-                    usageSettlementError: z.literal('usage_settlement_failed').optional() }),
-                403: syncFailure, 409: syncFailure, 429: syncFailure, 502: syncFailure, 503: syncFailure,
-            },
-        },
-    }, async (request, reply) => {
-        const result = await runHostedGrowthJob({ kind: 'gsc_sync', requesterAccountId: request.userId,
-            siteId: request.params.siteId, ...request.body, signal: new AbortController().signal });
-        if (!result.ok) {
-            const status = result.error === 'bucket_limit_exceeded' ? 429
-                : result.error === 'placement_conflict' ? 409
-                : result.error === 'growth_worker_unavailable' ? 503
-                : result.error === 'binding_not_found' || result.error === 'hosted_worker_use_not_allowed'
-                    || result.error === 'resource_changed' || result.error === 'secret_requires_home_managed_storage'
-                    || result.error === 'reauth_required' || result.error === 'cloud_credential_missing' ? 403 : 502;
-            return reply.code(status).send({ ok: false, error: result.error,
-                ...('usageSettlementError' in result ? { usageSettlementError: result.usageSettlementError } : {}) });
-        }
-        if (!('daily' in result.value)) return reply.code(502).send({ ok: false, error: 'growth_execution_failed' });
-        return reply.code(200).send({ ok: true, latestFinalDate: result.value.latestFinalDate,
-            dailyRows: result.value.daily.length, queries: result.value.queries.length,
-            pages: result.value.pages.length,
-            ...('usageSettlementError' in result ? { usageSettlementError: result.usageSettlementError } : {}) });
-    });
-
     app.post('/v1/growth/sites/:siteId/seo-crawl', {
         preHandler: app.authenticate,
         schema: {

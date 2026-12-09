@@ -23,7 +23,8 @@ import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/conn
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
-import { runHostedGrowthJob, startGrowthWorker } from '@/app/workers/growthWorker';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -54,6 +55,39 @@ afterAll(async () => {
     registerAuthEmailApplicationLinkTarget(null);
     await harness?.close();
 });
+
+it('does not expose inline Cloud Search Console execution', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const response = await app.inject({ method: 'POST', url: `/v1/growth/sites/${randomUUID()}/gsc-sync`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { gscProperty: 'sc-domain:example.com', secret: { resourceId: randomUUID(), revision: 1 } },
+    });
+    expect(response.statusCode).toBe(404);
+});
+
+async function scheduleGsc(accountId: string, siteId: string, target: {
+    gscProperty: string; connectedAccountId: string; secret: { resourceId: string; revision: number };
+}) {
+    const due = new Date(Date.now() - 1_000);
+    const automation = await db.automation.create({ data: {
+        accountId, name: 'Scheduled Search Console sync', templateCiphertext: 'opaque-gsc-definition',
+        templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
+        cloudGscTarget: { siteId, jobKind: 'gsc_sync', ...target },
+        triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+            scheduledAt: due, nextRunAt: due } },
+    } });
+    const pass = await runAutomationScheduleWorkerPass({ now: new Date() });
+    expect(pass.failed).toBe(false);
+    const where = { automationId: automation.id };
+    const select = { state: true, errorCode: true } as const;
+    if (!await db.automationRun.findFirst({ where, select: { id: true } })) return null;
+    return vi.waitFor(async () => {
+        const run = await db.automationRun.findFirstOrThrow({ where, select });
+        expect(['succeeded', 'failed']).toContain(run.state);
+        return run;
+    }, { timeout: 10_000 });
+}
 
 it('syncs Cloud Search Console through the admitted worker, reads stored rows, and refuses quota and Machine placement', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
@@ -101,47 +135,45 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
         teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
     }) } });
-    const body = { gscProperty: 'sc-domain:example.com', secret: { resourceId, revision: 1 } };
-    const sync = (target: string, bearer: string, payload = body) => app.inject({ method: 'POST', url: `/v1/growth/sites/${target}/gsc-sync`,
-        headers: { authorization: `Bearer ${bearer}` }, payload });
+    const body = { gscProperty: 'sc-domain:example.com', connectedAccountId: 'service-account',
+        secret: { resourceId, revision: 1 } };
+    const sync = (target: string, accountId: string, payload = body) => scheduleGsc(accountId, target, payload);
     const read = (bearer: string) => app.inject({ method: 'GET', url: `/v1/growth/sites/${siteId}/gsc-rows?kind=gscDay&take=10`,
         headers: { authorization: `Bearer ${bearer}` } });
     try {
-        expect((await sync(siteId, strangerToken)).statusCode).toBe(409);
-        const synced = await sync(siteId, token);
-        expect(synced.statusCode, synced.body).toBe(200);
+        expect(await sync(siteId, stranger.id)).toBeNull();
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         expect((await read(token)).json()).toMatchObject({ rows: [{ kind: 'gscDay', value: { clicks: 4 } }] });
         const dimensions = () => app.inject({ method: 'GET',
             url: `/v1/growth/sites/${siteId}/gsc-rows?kind=gscDimension&take=10`,
             headers: { authorization: `Bearer ${token}` } });
         expect((await dimensions()).json().rows).toHaveLength(2);
-        expect((await sync(siteId, token)).statusCode).toBe(200);
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         const refreshed = (await dimensions()).json().rows;
         expect(refreshed).toHaveLength(2);
         expect(refreshed).toEqual(expect.arrayContaining([
             expect.objectContaining({ value: expect.objectContaining({ key: 'happier-2' }) }),
         ]));
-        expect((await sync(siteId, token, { ...body, gscProperty: 'sc-domain:other.example' })).statusCode).toBe(200);
+        expect(await sync(siteId, owner.id, { ...body, gscProperty: 'sc-domain:other.example' }))
+            .toEqual({ state: 'succeeded', errorCode: null });
         expect((await dimensions()).json().rows).toHaveLength(4);
-        expect((await sync(siteId, token)).statusCode).toBe(200);
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         expect((await dimensions()).json().rows).toHaveLength(4);
         expect((await read(strangerToken)).statusCode).toBe(409);
         const strangerSite = randomUUID();
         await createHostedGrowthStore(stranger.id).createPlacement(strangerSite, { kind: 'cloud' });
-        const foreignCredential = await sync(strangerSite, strangerToken);
-        expect(foreignCredential.statusCode, foreignCredential.body).toBe(403);
-        expect(foreignCredential.json()).toEqual({ ok: false, error: 'binding_not_found' });
+        expect(await sync(strangerSite, stranger.id)).toEqual({ state: 'failed', errorCode: 'binding_not_found' });
         const bucket = await db.hostedUsageBucket.findFirstOrThrow({ where: { ownerId: owner.id, metric: 'growth_gsc_syncs' } });
         expect(bucket).toMatchObject({ reserved: 0, settled: 4 });
         await db.hostedUsageBucket.update({ where: { ownerKind_ownerId_period_metric: {
             ownerKind: bucket.ownerKind, ownerId: bucket.ownerId, period: bucket.period, metric: bucket.metric,
         } }, data: { settled: 31 } });
         const callsBeforeExhaustion = provider.mock.calls.length;
-        expect((await sync(siteId, token)).statusCode).toBe(429);
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
         expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
         const machineId = randomUUID();
         await store.createPlacement(machineId, { kind: 'machine', machineId: 'machine-1' });
-        expect((await sync(machineId, token)).statusCode).toBe(409);
+        expect(await sync(machineId, owner.id)).toBeNull();
         const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'machine-1' });
         expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving', from: { kind: 'cloud' } } });
         expect((await read(token)).json().rows).toEqual(expect.arrayContaining([
@@ -155,9 +187,7 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
 
 it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Console secret', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
-    const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
-    const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
     const client = { clientId: 'home-gsc-web', clientSecret: 'home-only-gsc-secret' };
     harness.resetEnv({ HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
     const store = createHostedGrowthStore(owner.id);
@@ -219,21 +249,17 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
             pluginId: 'happier.seo', localId: 'gsc' }, modeId: 'oauth', clientId,
             grant: { kind: 'authorizationCode', code: 'code', verifier: 'verifier',
                 redirectUri: 'https://worker.example/oauth/connected-account/callback' } } });
-    const sync = (value: string, selected = secret) => app.inject({ method: 'POST',
-        url: `/v1/growth/sites/${siteId}/gsc-sync`, headers: bearer(value),
-        payload: { gscProperty: 'sc-domain:example.com', connectedAccountId: ref.accountId, secret: selected } });
+    const sync = (selected = secret, connectedAccountId = ref.accountId) => scheduleGsc(owner.id, siteId, {
+        gscProperty: 'sc-domain:example.com', connectedAccountId, secret: selected,
+    });
     try {
         expect((await exchange('')).statusCode).toBe(401);
         expect((await exchange(token, 'other-client')).statusCode).toBe(403);
         expect((await exchange(token)).json()).toMatchObject({ accessToken: 'code-access', refreshToken: 'refresh-gsc' });
-        expect((await sync(strangerToken)).statusCode).toBe(409);
-        expect((await sync(token, unconsented)).json()).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
-        expect((await app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/gsc-sync`, headers: bearer(token),
-            payload: { gscProperty: 'sc-domain:example.com', connectedAccountId: 'other-account', secret } })).json())
-            .toEqual({ ok: false, error: 'cloud_credential_missing' });
-        const synced = await sync(token);
-        expect(synced.statusCode, synced.body).toBe(200);
-        expect(synced.json()).toMatchObject({ ok: true, dailyRows: 1 });
+        expect(await sync(unconsented)).toEqual({ state: 'failed', errorCode: 'hosted_worker_use_not_allowed' });
+        expect(await sync(secret, 'other-account')).toEqual({ state: 'failed', errorCode: 'cloud_credential_missing' });
+        expect(await sync()).toEqual({ state: 'succeeded', errorCode: null });
+        expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toHaveLength(1);
     } finally {
         await worker.stop();
         vi.unstubAllGlobals();

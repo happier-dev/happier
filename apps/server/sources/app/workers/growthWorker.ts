@@ -42,9 +42,8 @@ type SeoCrawlJob = Readonly<{
 type GscSyncJob = Readonly<{
     requesterAccountId: string;
     siteId: string;
-    jobId?: string;
     gscProperty: string;
-    connectedAccountId?: string;
+    connectedAccountId: string;
     secret: Readonly<{ resourceId: string; revision: number }>;
     signal: AbortSignal;
 }>;
@@ -54,8 +53,7 @@ type SeoCrawlEntry = ReturnType<typeof selectVerifiedCloudGrowthJob<'seo_crawl'>
 type CrawlResult = (Readonly<{ ok: true; value: Awaited<ReturnType<SeoCrawlEntry['execute']>> }>
     | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
 type GscSyncEntry = ReturnType<typeof selectVerifiedCloudGrowthJob<'gsc_sync'>>;
-type GscSyncResult = (Readonly<{ ok: true; value: Awaited<ReturnType<GscSyncEntry['execute']>> }>
-    | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
+type GscSyncResult = Readonly<{ ok: true; value: Awaited<ReturnType<GscSyncEntry['execute']>> }> | GrowthFailure;
 type SocialPublishJob = Readonly<{
     claim: CloudAutomationClaim;
     workerId: string;
@@ -63,10 +61,6 @@ type SocialPublishJob = Readonly<{
     occurrenceSignal: AbortSignal;
 }>;
 type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>;
-export type HostedGrowthJob = (Readonly<{ kind: 'seo_crawl' }> & SeoCrawlJob)
-    | (Readonly<{ kind: 'gsc_sync' }> & GscSyncJob)
-    | (Readonly<{ kind: 'social_publish' }> & SocialPublishJob);
-
 let active: ReturnType<typeof createGrowthWorker> | undefined;
 
 function growthFailure(error: unknown, signal: AbortSignal) {
@@ -151,7 +145,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const target = claim.gscTarget;
                 const result = target ? await worker.syncGsc({
                     requesterAccountId: claim.requesterAccountId, siteId: claim.siteId,
-                    jobId: claim.runId, gscProperty: target.gscProperty,
+                    gscProperty: target.gscProperty,
                     connectedAccountId: target.connectedAccountId, secret: target.secret, signal,
                 }, { runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt }) : { ok: false as const, error: 'invalid_input' };
                 if (signal.aborted) return;
@@ -278,7 +272,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
 
     const worker = {
         crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
-        syncGsc: (job: GscSyncJob, attempt?: CloudGrowthAttempt) =>
+        syncGsc: (job: GscSyncJob, attempt: CloudGrowthAttempt) =>
             run(job.signal, signal => executeGscSync(job, env, signal, attempt)),
         publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
@@ -332,7 +326,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
 
 /** Execute one consented Search Console sync for the requester's Cloud site. */
 async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: AbortSignal,
-    attempt?: CloudGrowthAttempt): Promise<GscSyncResult> {
+    attempt: CloudGrowthAttempt): Promise<GscSyncResult> {
     const entry = selectVerifiedCloudGrowthJob('gsc_sync');
     const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty: job.gscProperty, secret: job.secret });
     if (!parsed.success) return { ok: false, error: 'invalid_input' };
@@ -342,20 +336,14 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     const grant = await inTx(async tx => {
         const minted = await mintGrowthWorkerSecretUseInTx(tx, {
             requesterAccountId: job.requesterAccountId, resourceId: parsed.data.secret.resourceId,
-            expectedRevision: parsed.data.secret.revision, purpose: 'growth_gsc_sync', jobId: job.jobId ?? randomUUID(),
+            expectedRevision: parsed.data.secret.revision, purpose: 'growth_gsc_sync', jobId: attempt.runId,
             expiresAt: new Date(Date.now() + 30_000),
         });
         return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
     });
     if (!grant.ok) return grant;
-    const reservation = attempt
-        ? await reserveCloudGrowthOccurrenceUsage(attempt, env, signal)
-        : await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-            accountId: job.requesterAccountId, env, now: new Date(), metric: entry.metric, units: 1,
-        }), { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
+    const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, signal);
     if (!reservation.ok) return reservation;
-    let settled = 0;
-    let result: GscSyncResult;
     try {
         signal.throwIfAborted();
         const previous = await store.readSiteRow(job.siteId, 'site', `gsc-sync-state:${job.gscProperty}`);
@@ -369,13 +357,13 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
         if ('ref' in grant.value) {
             const ref = grant.value.ref;
             if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
-                || !job.connectedAccountId || ref.accountId !== job.connectedAccountId) {
+                || ref.accountId !== job.connectedAccountId) {
                 throw new PluginError({ code: 'cloud_credential_missing' });
             }
             const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
             const client = readGscOAuthWebClient(env);
             const acquired = await acquireHostedQualifiedCredential({
-                ownerAccountId: grant.value.ownerAccountId, ref, jobId: job.jobId ?? randomUUID(), signal,
+                ownerAccountId: grant.value.ownerAccountId, ref, jobId: attempt.runId, signal,
                 invoke: value => invokeHostedGscCredential({ ...value,
                     ...(client ? { exchangeConfidentialOAuth: async ({ clientId, grant: oauthGrant }, options) => {
                         if (client.clientId !== clientId) throw new PluginError({ code: 'reconnect_required' });
@@ -413,21 +401,10 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
                 })),
         ];
         const written = await store.writeGscSnapshot(job.siteId, placement.revision, job.gscProperty, rows);
-        if (written.ok) settled = 1;
-        result = written.ok ? { ok: true, value } : written;
+        return written.ok ? { ok: true, value } : written;
     } catch (error) {
-        result = growthFailure(error, signal);
+        return growthFailure(error, signal);
     }
-    if (!('bucket' in reservation)) return result;
-    try {
-        await inTx(tx => settleHostedUsageBucketInTx(tx, {
-            ...reservation.bucket, accountId: job.requesterAccountId,
-            reservedDelta: 1, settledDelta: settled,
-        }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
-    } catch {
-        return { ...result, usageSettlementError: 'usage_settlement_failed' };
-    }
-    return result;
 }
 
 /** Execute the deployed crawl for the requester's Cloud placement and settle its page usage. */
@@ -476,11 +453,4 @@ async function executeSeoCrawl(job: SeoCrawlJob, env: NodeJS.ProcessEnv, signal:
 
 export function runHostedGrowthSeoCrawl(job: SeoCrawlJob): Promise<CrawlResult> {
     return active?.crawl(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
-}
-
-/** Dispatch any verified hosted Growth job through the active growth_worker lifecycle. */
-export function runHostedGrowthJob(job: HostedGrowthJob): Promise<CrawlResult | GscSyncResult | SocialPublishResult> {
-    if (job.kind === 'seo_crawl') return runHostedGrowthSeoCrawl(job);
-    if (job.kind === 'gsc_sync') return active?.syncGsc(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
-    return active?.publish(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
 }

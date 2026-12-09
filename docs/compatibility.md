@@ -24,7 +24,11 @@ The next claim releases the expired Search Console attempt's unit. Social
 recovery keeps its reservation for an existing provider effect and settles
 once with the terminal occurrence. Current workers read older rows with a null
 reservation. Older aggregate reservations lack a Run identity and remain in
-their original usage period. API and SDK request shapes do not change.
+their original usage period.
+
+Search Console sync now starts only through scheduled Automation admission.
+The unused inline `POST /v1/growth/sites/:siteId/gsc-sync` endpoint is
+removed in unreleased 0.3. Existing Search Console row reads stay available.
 
 ## Session reverse Action routing (unreleased 0.3)
 
