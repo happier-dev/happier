@@ -201,7 +201,8 @@ export function normalizeGithubPullRequestLifecycle(
     actor: unknown;
   }>,
 ): GithubPullRequestLifecycleV1 | null {
-  const parsedAction = GithubPullRequestLifecycleActionV1Schema.safeParse(action);
+  const lifecycleAction = action === 'ready_for_review' || action === 'converted_to_draft' ? 'synchronize' : action;
+  const parsedAction = GithubPullRequestLifecycleActionV1Schema.safeParse(lifecycleAction);
   if (!parsedAction.success) return null;
   const pullRequest = readObject(value, 'pull_request');
   const head = readObject(pullRequest.head, 'pull_request.head');

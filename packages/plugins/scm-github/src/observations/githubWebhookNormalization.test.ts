@@ -37,6 +37,23 @@ describe('GitHub webhook normalization', () => {
     expect(unavailable).not.toHaveProperty('draft');
   });
 
+  it.each([['ready_for_review', false], ['converted_to_draft', true]] as const)(
+    'publishes %s as a lifecycle update with the reported draft status', (action, draft) => {
+      const delivery = normalizeGithubWebhookDelivery({
+        eventType: 'pull_request', providerDeliveryId: `pr-${action}`, receivedAtMs: defaultReceivedAtMs,
+        rawBody: new TextEncoder().encode(JSON.stringify({
+          action, repository: { id: 77, full_name: 'acme/widgets' },
+          pull_request: { ...pullRequestSourceFacts, id: 455, number: 33, draft, updated_at: '2026-08-10T12:04:05Z' },
+        })),
+      });
+
+      expect(delivery.automationEvents).toContainEqual(expect.objectContaining({
+        eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' },
+        payload: expect.objectContaining({ pullRequest: expect.objectContaining({ action: 'synchronize', draft }) }),
+      }));
+    },
+  );
+
   it.each([
     ['OWNER', 'internal'], ['MEMBER', 'internal'], ['COLLABORATOR', 'internal'],
     ['CONTRIBUTOR', 'external'], ['FIRST_TIMER', 'external'], ['FIRST_TIME_CONTRIBUTOR', 'external'], ['NONE', 'external'],
