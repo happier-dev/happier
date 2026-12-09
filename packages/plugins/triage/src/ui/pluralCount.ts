@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { getTriagePluralRules } from './triageIntlCache.js';
 
 /** A count sentence: the catalog key under `plugins.triage.`, the count, and its English one/other forms. */
 export type TriagePluralCountV1 = (
@@ -12,13 +13,7 @@ export type TriagePluralCountV1 = (
 export function useTriagePluralCount(): TriagePluralCountV1 {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
-  const rules = React.useMemo(() => {
-    try {
-      return new Intl.PluralRules(locale);
-    } catch {
-      return new Intl.PluralRules('en');
-    }
-  }, [locale]);
+  const rules = React.useMemo(() => getTriagePluralRules(locale), [locale]);
   return React.useCallback(
     (key, count, english) => {
       const values = { count: String(count) };

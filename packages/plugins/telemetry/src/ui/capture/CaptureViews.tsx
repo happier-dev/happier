@@ -8,6 +8,28 @@ import {
 } from '@happier-dev/plugin-ui/components';
 
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
+const MAX_CAPTURE_TIME_FORMATTERS = 32;
+let lastCaptureTimeCtor: typeof Intl.DateTimeFormat | undefined;
+const captureTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatCaptureTime(locale: string, atMs: number): string {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') return new Date(atMs).toISOString();
+  if (lastCaptureTimeCtor !== Ctor) {
+    captureTimeFormatters.clear();
+    lastCaptureTimeCtor = Ctor;
+  }
+  let formatter = captureTimeFormatters.get(locale);
+  if (formatter === undefined) {
+    if (captureTimeFormatters.size >= MAX_CAPTURE_TIME_FORMATTERS) {
+      const oldest = captureTimeFormatters.keys().next().value;
+      if (oldest !== undefined) captureTimeFormatters.delete(oldest);
+    }
+    formatter = new Ctor(locale, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    captureTimeFormatters.set(locale, formatter);
+  }
+  return formatter.format(atMs);
+}
 
 /** A retained App LLM call (J4): the span its app reported, with the model and token fields the collector kept. */
 export type CaptureAppLlmCallV1 = DatabaseCaptureSummaryV1 & Readonly<{
@@ -38,7 +60,6 @@ export function CaptureAppLlmCalls(
       const id = item.genAi?.modelId ?? item.genAi?.requestedModel;
       return id ? modelLabel?.(id) ?? id : requestLabelOf(item);
     };
-    const time = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
     // Line 2 says which request made the call and when, so two calls to one model read as two calls.
     const facts = (item: CaptureAppLlmCallV1) => {
       const tokens = item.genAi?.tokens.total ?? null;
@@ -47,7 +68,7 @@ export function CaptureAppLlmCalls(
       const route = item.endpointMethod && item.endpointRoute ? `${item.endpointMethod} ${item.endpointRoute}` : null;
       return [
         route,
-        time.format(item.at),
+        formatCaptureTime(locale, item.at),
         item.serviceName || null,
         item.serviceVersion ?? null,
         provider ? providerLabel?.(provider) ?? provider : null,

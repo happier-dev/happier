@@ -26,6 +26,7 @@ import {
   applySocialConditionEdit,
   countSocialNeedsYou,
   countUnansweredReplies,
+  formatSocialDateTime,
   projectSocialCampaigns,
   socialCalendarDays,
   socialConditionRowId,
@@ -585,6 +586,17 @@ function publishedFacts(t: SocialTranslate, post: SocialPublishedPost, locale: s
   return [metrics, replies].filter(Boolean).join(' · ');
 }
 
+const PUBLISHED_GROUP_DAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: 'short',
+  month: 'short',
+  day: 'numeric',
+};
+
+const PUBLISHED_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  hour: 'numeric',
+  minute: '2-digit',
+};
+
 function PublishedTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
   const { clock, intents, networkMark } = props;
@@ -601,20 +613,22 @@ function PublishedTab(props: TabProps): ReactElement {
   );
   const groups = useMemo(() => {
     const days = new Map<string, number>();
-    for (const post of props.published)
-      if (!days.has(dayKey(post.publishedAt, clock)))
-        days.set(dayKey(post.publishedAt, clock), post.publishedAt);
+    for (const post of props.published) {
+      const k = dayKey(post.publishedAt, clock);
+      if (!days.has(k)) days.set(k, post.publishedAt);
+    }
     return {
       axis: [...days]
         .sort((left, right) => right[1] - left[1])
         .map(([key, at]) => ({
           key,
-          title: new Intl.DateTimeFormat(clock.locale, {
-            timeZone: clock.timeZone,
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-          }).format(at),
+          title: formatSocialDateTime(
+            clock.locale,
+            clock.timeZone,
+            'publishedGroupDay',
+            PUBLISHED_GROUP_DAY_OPTIONS,
+            at,
+          ),
         })),
       groupOf: (post: SocialPublishedPost) => dayKey(post.publishedAt, clock),
     };
@@ -648,11 +662,13 @@ function PublishedTab(props: TabProps): ReactElement {
           </Badge>
         ) : null,
       titleMeta: (post) =>
-        new Intl.DateTimeFormat(clock.locale, {
-          timeZone: clock.timeZone,
-          hour: 'numeric',
-          minute: '2-digit',
-        }).format(post.publishedAt),
+        formatSocialDateTime(
+          clock.locale,
+          clock.timeZone,
+          'publishedTime',
+          PUBLISHED_TIME_OPTIONS,
+          post.publishedAt,
+        ),
       description: (post) => post.parts[0]?.text ?? null,
       card: {
         description: (post) => (

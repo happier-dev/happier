@@ -8,6 +8,7 @@ import {
   type TriageSourceDetailTabV1,
   type TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
+import { formatTriageNumber } from '../triageIntlCache.js';
 
 /**
  * Which tabs the entry detail shows, and whose source renders each (r0.42).
@@ -153,8 +154,7 @@ export function readTriageDetailTabSummaryV1(
 ): Readonly<{ value: string; tone: TriageRowFactStatusPresentationToneV1 }> | null {
   switch (value.kind) {
     case 'number': {
-      const formatted = new Intl.NumberFormat(locale, value.format === 'compact' ? { notation: 'compact' } : {})
-        .format(value.value);
+      const formatted = formatTriageNumber(locale, value.format === 'compact', value.value);
       return { value: value.approximate === true ? `~${formatted}` : formatted, tone: 'secondary' };
     }
     case 'status':

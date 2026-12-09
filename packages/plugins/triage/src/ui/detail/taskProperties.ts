@@ -25,6 +25,12 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import type { HostTaskShareRef } from '@happier-dev/plugin-ui/hostApi';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type { TriagePluralCountV1 } from '../pluralCount.js';
+import { formatTriageDateTime } from '../triageIntlCache.js';
+
+const UTC_MEDIUM_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  dateStyle: 'medium',
+  timeZone: 'UTC',
+};
 
 type Text = ReturnType<typeof usePluginTranslation>;
 
@@ -170,10 +176,12 @@ function formatDay(day: string, locale: string | undefined): string {
     number,
   ];
   try {
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: 'medium',
-      timeZone: 'UTC',
-    }).format(new Date(Date.UTC(year, month - 1, date)));
+    return formatTriageDateTime(
+      locale,
+      'utcDateMedium',
+      UTC_MEDIUM_DATE_OPTIONS,
+      new Date(Date.UTC(year, month - 1, date)),
+    );
   } catch {
     return day;
   }

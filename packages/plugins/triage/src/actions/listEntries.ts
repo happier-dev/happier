@@ -392,10 +392,13 @@ export async function assembleTriageListPass(
     // An explicitly selected new lane starts before existing walks deepen.
     // Other unfinished lanes keep the rotation order returned by scanPass;
     // configured-row ordering must not restart the rotation on every window.
-    const orderedLanes = input.resume === undefined ? admittedLanes : [
+    const admittedByInstance = input.resume === undefined
+        ? null
+        : new Map(admittedLanes.map((lane) => [lane.sourceInstanceId, lane]));
+    const orderedLanes = admittedByInstance === null ? admittedLanes : [
         ...admittedLanes.filter((lane) => !resumeByInstance.has(lane.sourceInstanceId)),
         ...[...resumeByInstance.keys()].flatMap((sourceInstanceId) => {
-            const lane = admittedLanes.find((candidate) => candidate.sourceInstanceId === sourceInstanceId);
+            const lane = admittedByInstance.get(sourceInstanceId);
             return lane === undefined ? [] : [lane];
         }),
     ];

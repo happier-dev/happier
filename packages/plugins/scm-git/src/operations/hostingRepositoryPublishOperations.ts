@@ -519,10 +519,12 @@ export function createGitHostingRepositoryPublishOperation(
 
             try {
                 const defaultRepositoryName = basename(context.detection.rootPath ?? context.cwd) || 'repository';
-                const results = [];
-                for (const { provider, adapter } of publishProviders) {
-                    results.push(await adapter.describePublishTargets({ provider, defaultRepositoryName, runtimeServices: readRuntimeServices() }));
-                }
+                const runtimeServices = readRuntimeServices();
+                const results = await Promise.all(
+                    publishProviders.map(({ provider, adapter }) =>
+                        adapter.describePublishTargets({ provider, defaultRepositoryName, runtimeServices }),
+                    ),
+                );
                 return {
                     success: true,
                     auth: (results.find((result) => result.targets.length > 0) ?? results[0]).auth,

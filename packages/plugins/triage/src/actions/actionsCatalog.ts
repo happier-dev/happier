@@ -218,8 +218,10 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
             ? input.subject === undefined ? [] : planTriageOfferedActionsV1(read.value.actions, input.subject)
             : [...new Set(source.callers.flatMap(caller => caller.contribution.descriptor.kinds.map(kind => kind.workflowSubject)))]
                 .flatMap(subject => planTriageOfferedActionsV1(read.value.actions, subject));
+        const sharedSet = new Set(shared);
+        const ownSet = new Set(own);
         const actions: Extract<TriageSessionHandoffChoicesV1, { kind: 'choices' }>['actions'] = read.value.actions
-            .filter(action => action.target.kind === 'agent' && (shared.includes(action) || own.includes(action)))
+            .filter(action => action.target.kind === 'agent' && (sharedSet.has(action) || ownSet.has(action)))
             .flatMap(action => {
                 const startable = applyTriageActionLaunchModeV1(action, 'start') !== null;
                 if (source !== null && !startable) return [];
@@ -230,7 +232,7 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
                 }, launchMode: readTriageActionLaunchModeV1(action),
                 startable,
                 ...(titleKey === null ? {} : { titleKey }),
-                ...(own.includes(action) ? { forSubject: true as const } : {}) }];
+                ...(ownSet.has(action) ? { forSubject: true as const } : {}) }];
             });
         const defaultActionId = input.task === 'investigate' ? TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 : TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
         return { v: 1, kind: 'choices', actions,

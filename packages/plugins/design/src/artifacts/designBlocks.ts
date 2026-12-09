@@ -61,6 +61,16 @@ export function designBlockInstanceTree(tree: DesignLayerTreeV1, viewport?: Elem
 type Element = Extract<DesignLayerV1, { kind: 'element' }>;
 type SlotValue = { kind: 'text'; text: string } | { kind: 'image'; assetId?: string; alt?: string; objectPosition?: string };
 
+function sameSlotValue(left: SlotValue | undefined, right: SlotValue | undefined): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.kind !== right.kind) return false;
+    if (left.kind === 'text' && right.kind === 'text') return left.text === right.text;
+    if (left.kind === 'image' && right.kind === 'image') {
+        return left.assetId === right.assetId && left.alt === right.alt && left.objectPosition === right.objectPosition;
+    }
+    return false;
+}
+
 function slotNames(layer: DesignLayerV1): string[] {
     if (layer.kind !== 'element') return [];
     const key = layer.attributes[parameterAttribute]?.trim();
@@ -255,11 +265,12 @@ export function refreshDesignBlockInstance(
     const base = readBase(oldRoot);
     let localChangesKept = 0;
     if (base && preserveParameters) {
+        const basePaths = nodePaths(base.tree);
         const localPaths = nodePaths(oldTree);
         const nextPaths = nodePaths(replacement);
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
         const claimedNextIds = new Set(nextBySource.values());
-        for (const [path, baseId] of nodePaths(base.tree)) {
+        for (const [path, baseId] of basePaths) {
             const directLocal = oldTree.nodes[baseId];
             let local = directLocal;
             if (!local) {
@@ -268,7 +279,7 @@ export function refreshDesignBlockInstance(
                 if (positionalLocalId && !Object.hasOwn(base.tree.nodes, positionalLocalId)) {
                     const candidate = oldTree.nodes[positionalLocalId];
                     const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : null;
-                    const baseParentId = parentPath ? nodePaths(base.tree).get(parentPath) : undefined;
+                    const baseParentId = parentPath ? basePaths.get(parentPath) : undefined;
                     if (!baseParentId || Object.hasOwn(oldTree.nodes, baseParentId)) {
                         local = candidate;
                     }
@@ -290,10 +301,10 @@ export function refreshDesignBlockInstance(
     const baseValues = base && readSlots(base.tree);
     const slots = preserveParameters ? new Map([...oldValues].filter(([key, value]) => {
         const initial = baseValues?.get(key);
-        return !initial || JSON.stringify(initial) !== JSON.stringify(value);
+        return !initial || !sameSlotValue(initial, value);
     })) : new Map<string, SlotValue>();
     const alreadyMerged = base ? readSlots(replacement) : undefined;
-    const merged = new Set([...slots].flatMap(([key, value]) => JSON.stringify(alreadyMerged?.get(key)) === JSON.stringify(value) ? [key] : []));
+    const merged = new Set([...slots].flatMap(([key, value]) => sameSlotValue(alreadyMerged?.get(key), value) ? [key] : []));
     const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), allocateId);
     for (const key of merged) preserved.add(key);
     const operations: DesignLayerEditV1[] = [

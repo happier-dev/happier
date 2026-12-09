@@ -128,18 +128,43 @@ function occurrenceLine(occurrence: ExceptionOccurrenceV1): string {
     .join(' · ');
 }
 
+const MAX_OCCURRENCE_FORMATTERS = 64;
+let lastOccurrenceDateTimeCtor: typeof Intl.DateTimeFormat | undefined;
+const occurrenceDateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function getOccurrenceDateTimeFormatter(locale: string, sameDay: boolean): Intl.DateTimeFormat | null {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (lastOccurrenceDateTimeCtor !== Ctor) {
+    occurrenceDateTimeFormatters.clear();
+    lastOccurrenceDateTimeCtor = Ctor;
+  }
+  const key = `${locale}\0${sameDay ? '1' : '0'}`;
+  let formatter = occurrenceDateTimeFormatters.get(key);
+  if (formatter === undefined) {
+    if (occurrenceDateTimeFormatters.size >= MAX_OCCURRENCE_FORMATTERS) {
+      const oldest = occurrenceDateTimeFormatters.keys().next().value;
+      if (oldest !== undefined) occurrenceDateTimeFormatters.delete(oldest);
+    }
+    formatter = new Ctor(locale, {
+      ...(sameDay ? {} : { month: 'short', day: 'numeric' }),
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    occurrenceDateTimeFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 /**
  * An occurrence's time: the clock alone, with its day only where the day changes (the first row when it is not
  * today, then the first row of each earlier day), so a column of one day never repeats its date.
  */
 function occurrenceWhen(locale: string, atMs: number, previousMs: number): string {
   const sameDay = new Date(atMs).toDateString() === new Date(previousMs).toDateString();
-  return new Intl.DateTimeFormat(locale, {
-    ...(sameDay ? {} : { month: 'short', day: 'numeric' }),
-    hour: 'numeric',
-    minute: '2-digit',
-    second: '2-digit',
-  }).format(atMs);
+  const formatter = getOccurrenceDateTimeFormatter(locale, sameDay);
+  return formatter ? formatter.format(atMs) : new Date(atMs).toISOString();
 }
 
 /** The lifecycle sentence under the exception: what changed, never a second copy of the frame's state word. */

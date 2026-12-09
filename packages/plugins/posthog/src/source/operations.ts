@@ -462,9 +462,13 @@ export const readPosthogConfigurationDirectory: PosthogConfigurationDirectoryRea
 function configuredScopeUnits(configuration: PosthogConfigurationToken, origin: PosthogApiOrigin): readonly TriageSourceScopeUnitV1[] {
     const selection = readPosthogEnvironmentSelection(configuration);
     if (selection?.kind !== 'selected') return [];
+    const environmentsByUuid = new Map(configuration.environments.map((entry) => [entry.teamUuid, entry]));
+    const scopeUnitsById = configuration.scopeUnits === undefined
+        ? null
+        : new Map(configuration.scopeUnits.map((entry) => [entry.id, entry]));
     return selection.unitIds.map((id) => {
-        const environment = configuration.environments.find((entry) => entry.teamUuid === id);
-        const retained = configuration.scopeUnits?.find((entry) => entry.id === id);
+        const environment = environmentsByUuid.get(id);
+        const retained = scopeUnitsById?.get(id);
         const collision = buildPosthogCollisionScope(origin, id);
         return { id, label: retained?.label ?? environment?.displayName ?? id,
             ...(collision.ok ? { collisionScope: collision.value } : {}) };
@@ -490,7 +494,8 @@ export async function readPosthogScopeUnits(input: unknown, context: PosthogSour
     }, context);
     if (result.kind === 'unavailable') return { kind: 'failed', failure: result.failure };
     if (result.kind !== 'environments') return failed(POSTHOG_FAILURE_CODES.responseUnreadable);
-    const units = result.rows.filter((row) => row.displayName.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((row) => {
+    const normalizedQuery = query.toLocaleLowerCase();
+    const units = result.rows.filter((row) => row.displayName.toLocaleLowerCase().includes(normalizedQuery)).map((row) => {
         const collision = buildPosthogCollisionScope(scope.origin, row.teamUuid);
         return { id: row.teamUuid, label: row.displayName, ...(collision.ok ? { collisionScope: collision.value } : {}) };
     });
@@ -1127,13 +1132,17 @@ async function resolveInvokedInstance(
     }
     const selection = readPosthogEnvironmentSelection(scope.configuration);
     if (selection === null) return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.configurationUndecodable) };
-    if (selection.kind === 'selected' && selection.unitIds.every((id) => scope.configuration.environments.some((entry) => entry.teamUuid === id))) {
-        return { ok: true, origin: scope.origin, organizationUuid: scope.organizationUuid,
-            configuration: { ...scope.configuration, environments: scope.configuration.environments.filter((entry) => selection.unitIds.includes(entry.teamUuid)) } };
+    const selectedUnitIds = selection.kind === 'selected' ? new Set(selection.unitIds) : null;
+    if (selection.kind === 'selected' && selectedUnitIds !== null) {
+        const configuredEnvIds = new Set(scope.configuration.environments.map((entry) => entry.teamUuid));
+        if (selection.unitIds.every((id) => configuredEnvIds.has(id))) {
+            return { ok: true, origin: scope.origin, organizationUuid: scope.organizationUuid,
+                configuration: { ...scope.configuration, environments: scope.configuration.environments.filter((entry) => selectedUnitIds.has(entry.teamUuid)) } };
+        }
     }
     if (!isTriageSourceConnectedAccountInstanceV1(instance)) return { ok: false, failure: sourceFailure('unsupportedContract', 'unsupported-credential-source') };
-    const environments = new Map((selection.kind === 'all' ? [] : scope.configuration.environments
-        .filter((entry) => selection.unitIds.includes(entry.teamUuid))).map((entry) => [entry.teamUuid, entry]));
+    const environments = new Map((selectedUnitIds === null ? [] : scope.configuration.environments
+        .filter((entry) => selectedUnitIds.has(entry.teamUuid))).map((entry) => [entry.teamUuid, entry]));
     let next: string | undefined;
     let incomplete = false;
     do {
@@ -1141,7 +1150,7 @@ async function resolveInvokedInstance(
             organizationUuid: scope.organizationUuid, page: next === undefined ? { kind: 'initial' } : { kind: 'continuation', next } }, context);
         if (page.kind === 'unavailable') return { ok: false, failure: page.failure };
         if (page.kind !== 'environments') return { ok: false, failure: sourceFailure('unsupportedContract', POSTHOG_FAILURE_CODES.responseUnreadable) };
-        for (const row of page.rows) if (selection.kind === 'all' || selection.unitIds.includes(row.teamUuid)) environments.set(row.teamUuid, row);
+        for (const row of page.rows) if (selectedUnitIds === null || selectedUnitIds.has(row.teamUuid)) environments.set(row.teamUuid, row);
         incomplete ||= page.incomplete === true;
         next = page.next;
     } while (next !== undefined);

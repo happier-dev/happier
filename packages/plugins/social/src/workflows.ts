@@ -108,6 +108,30 @@ async function feedbackMetrics(account: QualifiedConnectedAccountRef, postId: st
     }
 }
 
+const WEEKLY_LEARNING_METRICS_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>,
+    signal?: AbortSignal,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            signal?.throwIfAborted();
+            const index = nextIndex;
+            if (index >= items.length) return;
+            nextIndex = index + 1;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
+
 export async function weeklyLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
     const { invokedAtMs, signal, services } = context;
     const min = invokedAtMs - (request.lookbackDays ?? 21) * day;
@@ -118,14 +142,26 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
     let cursor: string | undefined;
     do {
         const page = await store.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor }, { signal });
+        const pagePosts: Array<Readonly<{ account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
         for (const { value } of page.rows) {
             if (request.campaign && value.campaign !== request.campaign) continue;
             const outcome = asObject(value.outcome);
             if (typeof outcome.publishedAt !== 'number' || outcome.publishedAt < min || outcome.publishedAt > max) continue;
+            const readMetrics = outcome.publishedAt >= earliestFeedback;
             for (const post of recordedPosts(outcome)) {
-                const metrics = outcome.publishedAt >= earliestFeedback ? await feedbackMetrics(value.account, post.id, context) : [];
-                entries.push(`- ${post.url} \u00b7 ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
+                pagePosts.push({ account: value.account, id: post.id, url: post.url, readMetrics });
             }
+        }
+        const metricsByPost = await mapWithConcurrency(
+            pagePosts,
+            WEEKLY_LEARNING_METRICS_CONCURRENCY,
+            (item) => item.readMetrics ? feedbackMetrics(item.account, item.id, context) : Promise.resolve<string[]>([]),
+            signal,
+        );
+        for (let index = 0; index < pagePosts.length; index += 1) {
+            const post = pagePosts[index]!;
+            const metrics = metricsByPost[index]!;
+            entries.push(`- ${post.url} \u00b7 ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);

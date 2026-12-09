@@ -80,12 +80,19 @@ export function createTriageRunConfiguredActionHandler() {
                 ...(result.recovery === undefined ? {} : { recovery: { ...result.recovery, handoff: input.handoff } }),
             });
         if (context.signal.aborted) return finish({ v: 1, status: 'cancelled' });
+        const selectedIndexByRowKey = new Map<string, number>();
+        const selectedEntryKeys = new Set<string>();
+        for (let index = 0; index < selectedEntries.length; index += 1) {
+            const entry = selectedEntries[index]!;
+            const rowKey = triageEntryRowKey(entry.entryRef);
+            if (!selectedIndexByRowKey.has(rowKey)) selectedIndexByRowKey.set(rowKey, index);
+            selectedEntryKeys.add(`${entry.sourceInstanceId.length}:${entry.sourceInstanceId}|${rowKey}`);
+        }
         if (input.singleIntent !== undefined && destination !== 'single'
             || input.handoff.sessionChoice.kind !== 'configured' || input.handoff.agentChoice.kind !== 'configured'
             || input.handoff.delivery !== 'configured' || input.handoff.evidence.some(evidence =>
-                (evidence.kind !== 'entry' && evidence.kind !== 'alertEntry') || !selectedEntries.some(entry =>
-                    triageEntryRowKey(entry.entryRef) === triageEntryRowKey(evidence.entry.entryRef)
-                    && entry.sourceInstanceId === evidence.entry.sourceInstanceId))) {
+                (evidence.kind !== 'entry' && evidence.kind !== 'alertEntry')
+                || !selectedEntryKeys.has(`${evidence.entry.sourceInstanceId.length}:${evidence.entry.sourceInstanceId}|${triageEntryRowKey(evidence.entry.entryRef)}`))) {
             return finish({ v: 1, status: 'unavailable', reason: 'scopeMismatch' });
         }
         if (input.resumeStart?.state.kind === 'handoff'
@@ -133,7 +140,7 @@ export function createTriageRunConfiguredActionHandler() {
             ...(resumeStart === undefined ? {} : { resumeStart }),
             ...(input.drafts === undefined ? {} : { settlements: entries.map((entry) => {
                 const draft = input.drafts?.[destination === 'oneSessionForAllEntries' ? 0
-                    : selectedEntries.findIndex((selected) => triageEntryRowKey(selected.entryRef) === entry.key)];
+                    : (selectedIndexByRowKey.get(entry.key) ?? -1)];
                 return draft;
             }) }),
         }, { signal: context.signal });

@@ -12,6 +12,7 @@ type Lane = {
     offset: number;
     ended: boolean;
     rows: PosthogIssueRow[];
+    head: number;
 };
 type Frontier = {
     v: 1;
@@ -36,14 +37,17 @@ function decode(token: string, scope: string, environments: readonly PosthogConf
         || typeof raw.window !== 'object' || raw.window === null || !('from' in raw.window) || typeof raw.window.from !== 'string'
         || !('to' in raw.window) || (raw.window.to !== null && typeof raw.window.to !== 'string') || !Array.isArray(raw.lanes))
         return null;
+    const environmentIds = new Set(environments.map((environment) => environment.teamUuid));
+    const seenLaneIds = new Set<string>();
     const lanes: Lane[] = [];
     for (const value of raw.lanes) {
         if (typeof value !== 'object' || value === null || typeof value.teamUuid !== 'string'
-            || !environments.some((environment) => environment.teamUuid === value.teamUuid)
-            || lanes.some((lane) => lane.teamUuid === value.teamUuid)
+            || !environmentIds.has(value.teamUuid)
+            || seenLaneIds.has(value.teamUuid)
             || typeof value.offset !== 'number' || !Number.isSafeInteger(value.offset) || value.offset < 0
             || typeof value.ended !== 'boolean' || !Array.isArray(value.rows))
             return null;
+        seenLaneIds.add(value.teamUuid);
         const rows: PosthogIssueRow[] = [];
         for (const row of value.rows) {
             const parsed = parsePosthogIssueRow(row);
@@ -51,7 +55,7 @@ function decode(token: string, scope: string, environments: readonly PosthogConf
                 return null;
             rows.push(parsed);
         }
-        lanes.push({ teamUuid: value.teamUuid, offset: value.offset, ended: value.ended, rows });
+        lanes.push({ teamUuid: value.teamUuid, offset: value.offset, ended: value.ended, rows, head: 0 });
     }
     if (lanes.length !== environments.length)
         return null;
@@ -90,10 +94,11 @@ export async function scanSortedPosthogPage(input: Readonly<{
     malformed: boolean;
     nonAdvancing: boolean;
 }>> {
+    const environmentsByTeamUuid = new Map(input.environments.map((entry) => [entry.teamUuid, entry]));
     const scope = JSON.stringify([input.sourceInstanceDigest, input.sort.field, input.sort.direction]);
     const frontier = input.page.kind === 'initial'
         ? { v: 1 as const, scope, limit: input.page.limit, window: input.window, malformed: input.incomplete, nonAdvancing: false,
-            lanes: input.environments.map((environment) => ({ teamUuid: environment.teamUuid, offset: 0, ended: false, rows: [] as PosthogIssueRow[] })) }
+            lanes: input.environments.map((environment) => ({ teamUuid: environment.teamUuid, offset: 0, ended: false, rows: [] as PosthogIssueRow[], head: 0 })) }
         : decode(input.page.continuation.token, scope, input.environments);
     if (frontier === null)
         return { ok: false };
@@ -108,22 +113,22 @@ export async function scanSortedPosthogPage(input: Readonly<{
     const key = (row: PosthogIssueRow) => (input.sort.field === 'created' ? row.firstSeenMs : row.lastSeenMs);
     // Native APIs expose one ordering field; equal-key rows keep native order within a stream.
     const compare = (left: Lane, right: Lane) => {
-        const a = key(left.rows[0]!);
-        const b = key(right.rows[0]!);
+        const a = key(left.rows[left.head]!);
+        const b = key(right.rows[right.head]!);
         const primary = a === b ? 0 : a === undefined ? 1 : b === undefined ? -1 : (a - b) * (input.sort.direction === 'asc' ? 1 : -1);
-        const leftId = left.teamUuid + '/' + left.rows[0]!.id;
-        const rightId = right.teamUuid + '/' + right.rows[0]!.id;
+        const leftId = left.teamUuid + '/' + left.rows[left.head]!.id;
+        const rightId = right.teamUuid + '/' + right.rows[right.head]!.id;
         return primary || (leftId < rightId ? -1 : leftId > rightId ? 1 : 0);
     };
     while (output.length < frontier.limit) {
         // Establish every open stream's head before selecting one. A hidden environment can contain the next global row.
-        const eligible = frontier.lanes.filter((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane));
+        const eligible = frontier.lanes.filter((lane) => !lane.ended && lane.head >= lane.rows.length && !queried.has(lane));
         const maxSlots = Math.floor(remaining / nativeLimit);
         const batch = maxSlots > 0 ? eligible.slice(0, maxSlots) : [];
         if (batch.length > 0) {
             for (const lane of batch) queried.add(lane);
             const pages = await Promise.all(batch.map((lane) => {
-                const environment = input.environments.find((entry) => entry.teamUuid === lane.teamUuid)!;
+                const environment = environmentsByTeamUuid.get(lane.teamUuid)!;
                 return scanPosthogIssuePage(input.client, { origin: input.origin, environment: { teamRouteId: environment.teamPathId, teamUuid: environment.teamUuid }, window: frontier.window, nativeLimit, offset: lane.offset, sort: input.sort }, { signal: input.signal });
             }));
             for (let index = 0; index < batch.length; index += 1) {
@@ -133,29 +138,43 @@ export async function scanSortedPosthogPage(input: Readonly<{
                     return { ok: false, failure: page.failure };
                 remaining = Math.max(0, remaining - page.rawRowCount);
                 frontier.malformed ||= page.malformedRowCount > 0;
-                lane.rows.push(...page.observations.map((observation) => observation.row));
+                for (let obsIndex = 0; obsIndex < page.observations.length; obsIndex += 1) {
+                    lane.rows.push(page.observations[obsIndex]!.row);
+                }
                 const advances = page.nextOffsetCandidate !== null && Number.isSafeInteger(page.nextOffsetCandidate) && page.nextOffsetCandidate > lane.offset;
                 frontier.nonAdvancing ||= page.hasMore && !advances;
                 lane.ended = !page.hasMore || !advances;
                 if (advances)
                     lane.offset = page.nextOffsetCandidate!;
             }
-            if (frontier.lanes.some((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane)) && remaining >= nativeLimit) {
+            if (frontier.lanes.some((lane) => !lane.ended && lane.head >= lane.rows.length && !queried.has(lane)) && remaining >= nativeLimit) {
                 continue;
             }
         }
         // Unknown native heads must be established by a later page before any lower buffered row is returned.
-        if (frontier.lanes.some((lane) => !lane.ended && lane.rows.length === 0)) break;
-        const lane = frontier.lanes.filter((entry) => entry.rows.length > 0).reduce<Lane | null>((best, entry) => best === null || compare(entry, best) < 0 ? entry : best, null);
+        if (frontier.lanes.some((lane) => !lane.ended && lane.head >= lane.rows.length)) break;
+        let lane: Lane | null = null;
+        for (let index = 0; index < frontier.lanes.length; index += 1) {
+            const entry = frontier.lanes[index]!;
+            if (entry.head >= entry.rows.length) continue;
+            if (lane === null || compare(entry, lane) < 0) lane = entry;
+        }
         if (lane === null)
             break;
-        const row = lane.rows.shift()!;
+        const row = lane.rows[lane.head]!;
+        lane.head += 1;
         const locator = buildPosthogEntryLocator(input.origin, lane.teamUuid, row.id);
         if (!locator.ok)
             return { ok: false };
-        output.push({ observation: { locator: locator.value, row }, environment: input.environments.find((entry) => entry.teamUuid === lane.teamUuid)! });
+        output.push({ observation: { locator: locator.value, row }, environment: environmentsByTeamUuid.get(lane.teamUuid)! });
     }
-    const open = frontier.lanes.some((lane) => !lane.ended || lane.rows.length > 0);
-    const token = open ? encodeTriagePagingTokenV1({ ...frontier, lanes: frontier.lanes.map((lane) => ({ ...lane, rows: lane.rows.map(wireRow) })) }) : null;
+    const open = frontier.lanes.some((lane) => !lane.ended || lane.head < lane.rows.length);
+    const token = open ? encodeTriagePagingTokenV1({
+        ...frontier,
+        lanes: frontier.lanes.map(({ head, rows, ...rest }) => ({
+            ...rest,
+            rows: (head === 0 ? rows : rows.slice(head)).map(wireRow),
+        })),
+    }) : null;
     return { ok: true, observations: output, token, open, malformed: frontier.malformed, nonAdvancing: frontier.nonAdvancing };
 }

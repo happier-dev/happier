@@ -1,4 +1,3 @@
-import { metricSeriesKey } from '../store/metrics.js';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import type { DatabaseTelemetryMetricIntervalV1 } from '@happier-dev/database-protocol';
 export type MetricInterval = DatabaseTelemetryMetricIntervalV1;
@@ -12,6 +11,39 @@ export type MetricWindowAnalysis = Readonly<{
 
 type IntervalPoint = { point: NormalizedMetricPoint; since: number; until: number };
 const time = (value:string) => Number(BigInt(value)) / 1_000_000;
+function sameNumberArray(left:readonly number[],right:readonly number[]):boolean {
+ if(left===right)return true;
+ if(left.length!==right.length)return false;
+ for(let index=0;index<left.length;index++)if(left[index]!==right[index])return false;
+ return true;
+}
+function producerIdentityKey(point:NormalizedMetricPoint):string {
+ const name=point.serviceName===undefined?'0':`1:${point.serviceName.length}:${point.serviceName}`;
+ const version=point.serviceVersion===undefined?'0':`1:${point.serviceVersion.length}:${point.serviceVersion}`;
+ const instance=point.serviceInstanceId===undefined?'0':`1:${point.serviceInstanceId.length}:${point.serviceInstanceId}`;
+ return `${name}|${version}|${instance}`;
+}
+function encodeOptionalField(value:string|undefined):string {
+ return value===undefined?'0':`1:${value.length}:${value}`;
+}
+function inMemorySeriesKey(point:NormalizedMetricPoint):string {
+ let key=`${encodeOptionalField(point.name)}|${encodeOptionalField(point.unit)}|${point.metricType}|${point.temporality}|`+
+  `${encodeOptionalField(point.scopeName)}|${encodeOptionalField(point.scopeVersion)}|`+
+  `${encodeOptionalField(point.resourceSchemaUrl)}|${encodeOptionalField(point.scopeSchemaUrl)}|`+
+  `${encodeOptionalField(point.serviceName)}|${encodeOptionalField(point.serviceVersion)}|`+
+  `${encodeOptionalField(point.serviceInstanceId)}|${encodeOptionalField(point.streamIdentity)}|`+
+  `${point.metricType==='sum'?String(point.isMonotonic):'-'}`;
+ const dimKeys=Object.keys(point.dimensions);
+ if(dimKeys.length>0) {
+  dimKeys.sort((a,b)=>a.localeCompare(b));
+  for(let i=0;i<dimKeys.length;i++) {
+   const k=dimKeys[i]!;
+   const v=String(point.dimensions[k]);
+   key+=`|${k.length}:${k}=${v.length}:${v}`;
+  }
+ }
+ return key;
+}
 function numeric(value:number|string,reasons:Set<string>):number|undefined {
  const result=Number(value);
  if(!Number.isFinite(result)||(typeof value==='string'&&!Number.isSafeInteger(result))){reasons.add('numeric_precision');return undefined;}
@@ -51,7 +83,7 @@ function summarize(intervals:readonly IntervalPoint[],statistic:MetricWindowOpti
   const count=numeric(histograms.reduce((total,point)=>total+BigInt(point.count),0n).toString(),reasons);
   return count===undefined?{}:{value:count,count};
  }
- if(histograms.some(point=>JSON.stringify(point.explicitBounds)!==JSON.stringify(first.explicitBounds))){reasons.add('incompatible_histograms');return {};}
+ if(histograms.some(point=>!sameNumberArray(point.explicitBounds,first.explicitBounds))){reasons.add('incompatible_histograms');return {};}
  if(histograms.some(point=>point.bucketCounts.length!==point.explicitBounds.length+1)){reasons.add('missing_histogram_buckets');return {};}
  const counts=first.bucketCounts.map((_count,index)=>numeric(histograms.reduce((count,point)=>count+BigInt(point.bucketCounts[index]!),0n).toString(),reasons));
  if(counts.some(count=>count===undefined))return {};
@@ -81,7 +113,14 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
  const first=inWindow[0];
  const unit=first?.unit??'';
  const outputUnit=options.statistic==='count'?'1':unit;
- const producers=[...new Map(inWindow.map(point=>{const producer={...(point.serviceName!==undefined?{serviceName:point.serviceName}:{}),...(point.serviceVersion!==undefined?{serviceVersion:point.serviceVersion}:{}),...(point.serviceInstanceId!==undefined?{serviceInstanceId:point.serviceInstanceId}:{})};return [JSON.stringify(producer),producer];})).values()];
+ const producersMap=new Map<string,Readonly<{serviceName?:string;serviceVersion?:string;serviceInstanceId?:string}>>();
+ for(const point of inWindow) {
+  const key=producerIdentityKey(point);
+  if(!producersMap.has(key)) {
+   producersMap.set(key,{...(point.serviceName!==undefined?{serviceName:point.serviceName}:{}),...(point.serviceVersion!==undefined?{serviceVersion:point.serviceVersion}:{}),...(point.serviceInstanceId!==undefined?{serviceInstanceId:point.serviceInstanceId}:{})});
+  }
+ }
+ const producers=[...producersMap.values()];
  const result=(measurements:Pick<MetricInterval,'value'|'p50'|'p95'|'count'>,intervals:readonly MetricInterval[]):MetricWindowAnalysis=> {
   const inconclusive=[...reasons].some(reason=>reason!=='boundary_gap');
   const {value,...otherMeasurements}=measurements;
@@ -93,12 +132,14 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
  if(!unit&&statistic!=='count')reasons.add('unknown_unit');
  if(inWindow.some(point=>point.name!==first.name||(statistic!=='count'&&point.unit!==unit)||point.metricType!==first.metricType))reasons.add('incompatible_series');
  const series=new Map<string,NormalizedMetricPoint[]>();
- for(const point of selected){const key=metricSeriesKey(point);const group=series.get(key)??[];group.push(point);series.set(key,group);}
- if(first.metricType==='gauge'&&statistic==='latest'&&new Set(inWindow.map(metricSeriesKey)).size>1)reasons.add('multiple_gauge_series');
+ for(const point of selected){const key=inMemorySeriesKey(point);const group=series.get(key)??[];group.push(point);series.set(key,group);}
+ if(first.metricType==='gauge'&&statistic==='latest'&&new Set(inWindow.map(inMemorySeriesKey)).size>1)reasons.add('multiple_gauge_series');
  const intervals:IntervalPoint[]=[];
  const naturalIntervals:IntervalPoint[]=[];
- for(const group of series.values()) {
-  group.sort((a,b)=>BigInt(a.timeUnixNano)<BigInt(b.timeUnixNano)?-1:BigInt(a.timeUnixNano)>BigInt(b.timeUnixNano)?1:0);
+ for(const rawGroup of series.values()) {
+  const ordered=rawGroup.map(point=>({point,ns:BigInt(point.timeUnixNano)}));
+  ordered.sort((a,b)=>a.ns<b.ns?-1:a.ns>b.ns?1:0);
+  const group=ordered.map(entry=>entry.point);
   const observed=group.filter(point=>time(point.timeUnixNano)>options.since);
   if(!observed.length)continue;
   if(observed.some(point=>point.incompleteBuckets)){reasons.add('missing_histogram_buckets');continue;}
@@ -127,7 +168,7 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
      if(previous.startTimeUnixNano!==point.startTimeUnixNano){reasons.add('reset');continue;}
      since=time(previous.timeUnixNano);
      if(point.metricType==='histogram'&&previous.metricType==='histogram') {
-      if(previous.bucketCounts.length!==point.bucketCounts.length||JSON.stringify(previous.explicitBounds)!==JSON.stringify(point.explicitBounds)){reasons.add('incompatible_histograms');continue;}
+      if(previous.bucketCounts.length!==point.bucketCounts.length||!sameNumberArray(previous.explicitBounds,point.explicitBounds)){reasons.add('incompatible_histograms');continue;}
       const bucketCounts=point.bucketCounts.map((count,i)=>BigInt(count)-BigInt(previous.bucketCounts[i]??'0'));
       const count=BigInt(point.count)-BigInt(previous.count);
       if(count<0n||bucketCounts.some(count=>count<0n)){reasons.add('reset');continue;}
@@ -165,7 +206,7 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
  if(statistic==='latest'&&new Set(intervals.map(interval=>interval.until)).size>1)reasons.add('incomparable_intervals');
  const measurements=summarize(intervals,statistic,reasons);
  const grouped=new Map<string,IntervalPoint[]>();
- for(const interval of naturalIntervals){const key=JSON.stringify([interval.since,interval.until]);const group=grouped.get(key)??[];group.push(interval);grouped.set(key,group);}
+ for(const interval of naturalIntervals){const key=`${interval.since}:${interval.until}`;const group=grouped.get(key)??[];group.push(interval);grouped.set(key,group);}
  const trend:MetricInterval[]=[];
  for(const group of grouped.values()) {
   const intervalReasons=new Set<string>();

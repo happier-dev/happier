@@ -29,9 +29,33 @@ import { WorkbenchOperationError } from '../../operationError.js';
 const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
 const emptyQueries: readonly DatabaseCaptureSummaryV1[] = [];
 const queryKey = (item: DatabaseCaptureSummaryV1) => item.id;
+const utf8Decoder = new TextDecoder();
+const MAX_CAPTURE_NUMBER_FORMATTERS = 32;
+let lastCaptureNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+const captureNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function formatLostObservationsCount(locale: string, count: number): string {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return String(count);
+  if (lastCaptureNumberFormatCtor !== Ctor) {
+    captureNumberFormatters.clear();
+    lastCaptureNumberFormatCtor = Ctor;
+  }
+  let formatter = captureNumberFormatters.get(locale);
+  if (formatter === undefined) {
+    if (captureNumberFormatters.size >= MAX_CAPTURE_NUMBER_FORMATTERS) {
+      const oldest = captureNumberFormatters.keys().next().value;
+      if (oldest !== undefined) captureNumberFormatters.delete(oldest);
+    }
+    formatter = new Ctor(locale);
+    captureNumberFormatters.set(locale, formatter);
+  }
+  return formatter.format(count);
+}
+
 const queryListProjection = {
   decode({ bytes }: Readonly<{ bytes: Uint8Array }>) {
-    const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+    const snapshot = DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(utf8Decoder.decode(bytes)));
     if (snapshot.view !== 'queries') throw new Error('Expected the Capture Queries snapshot');
     return snapshot;
   },
@@ -134,7 +158,7 @@ function CaptureQueryList({ selection }: Readonly<{ selection: Selection }>) {
   const gap = coverage && coverage.lostObservations > 0
     ? [
       t('plugins.database.capture.lost', '{count} observations were missed',
-        { count: new Intl.NumberFormat(locale).format(coverage.lostObservations) }),
+        { count: formatLostObservationsCount(locale, coverage.lostObservations) }),
       coverage.reason === 'store_busy'
         ? t('plugins.database.capture.lastGapStoreBusy', 'The latest gap occurred while Capture was saving another batch.')
         : null,

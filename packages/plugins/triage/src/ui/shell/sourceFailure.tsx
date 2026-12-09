@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Button, Text, type CollectionToolbarProps, type usePluginTranslation } from '@happier-dev/plugin-ui';
+import { formatTriageNumber } from '../triageIntlCache.js';
 
 /** The press beside a failure line: it never outweighs the sentence it serves. */
 export function TriageFailureLineAction(props: Readonly<{
@@ -25,7 +26,7 @@ export function readTriageSourceAttention(props: Readonly<{
   locale: string;
 }>): NonNullable<CollectionToolbarProps['sectionAttention']> {
   const { text } = props;
-  const count = new Intl.NumberFormat(props.locale).format(props.count);
+  const count = formatTriageNumber(props.locale, false, props.count);
   const one = props.count === 1;
   const label = (one
     ? text('plugins.triage.surface.sources.attention.one', '1 source needs attention')

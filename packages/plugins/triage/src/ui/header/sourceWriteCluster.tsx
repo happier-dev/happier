@@ -17,6 +17,9 @@ import {
 } from '@happier-dev/plugin-ui';
 import { TriageSourceReadFailureDetails, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { useTriagePluralCount } from '../pluralCount.js';
+import { formatTriageDateTime } from '../triageIntlCache.js';
+
+const TIME_SHORT_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
 
 import {
   presentTriageMergeReadinessV1,
@@ -97,7 +100,7 @@ function ReadinessLine({
   const checked =
     view.checkedAtMs === null
       ? null
-      : new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(view.checkedAtMs);
+      : formatTriageDateTime(locale, 'timeShort', TIME_SHORT_OPTIONS, view.checkedAtMs);
   const footer =
     view.stale && checked !== null
       ? text(

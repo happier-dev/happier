@@ -219,6 +219,39 @@ export function intervalMetricValue(
   return (interval) => interval.value;
 }
 
+const MAX_TELEMETRY_NUMBER_FORMATTERS = 64;
+let lastTelemetryNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+const telemetryNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function formatTelemetryNumber(
+  locale: string | undefined,
+  fractionDigits: number,
+  input: number,
+): string {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    return fractionDigits === 0 ? String(Math.round(input)) : input.toFixed(fractionDigits);
+  }
+  if (lastTelemetryNumberFormatCtor !== Ctor) {
+    telemetryNumberFormatters.clear();
+    lastTelemetryNumberFormatCtor = Ctor;
+  }
+  const key = `${locale ?? ''}\0${fractionDigits}`;
+  let formatter = telemetryNumberFormatters.get(key);
+  if (formatter === undefined) {
+    if (telemetryNumberFormatters.size >= MAX_TELEMETRY_NUMBER_FORMATTERS) {
+      const oldest = telemetryNumberFormatters.keys().next().value;
+      if (oldest !== undefined) telemetryNumberFormatters.delete(oldest);
+    }
+    formatter = new Ctor(locale, {
+      maximumFractionDigits: fractionDigits,
+      minimumFractionDigits: 0,
+    });
+    telemetryNumberFormatters.set(key, formatter);
+  }
+  return formatter.format(input);
+}
+
 /** Format the selected metric in its own unit; null is "—". */
 export function formatTelemetryMetric(
   metric: TelemetryWidgetMetricDefinition['value'],
@@ -227,10 +260,7 @@ export function formatTelemetryMetric(
 ): string {
   if (value === null || !Number.isFinite(value)) return '—';
   const number = (fractionDigits: number, input: number) =>
-    new Intl.NumberFormat(locale, {
-      maximumFractionDigits: fractionDigits,
-      minimumFractionDigits: 0,
-    }).format(input);
+    formatTelemetryNumber(locale, fractionDigits, input);
   if (metric === 'errorRate' || metric === 'funnelConversion') return formatCaptureShare(value, locale);
   if (metric === 'requests') return `${number(value < 10 ? 1 : 0, value)}/s`;
   if (metric === 'heap') {

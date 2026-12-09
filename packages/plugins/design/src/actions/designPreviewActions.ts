@@ -46,6 +46,30 @@ const previewPage = z.object({
     nextCursor: z.string().min(1).optional(),
 });
 
+const DESIGN_PREVIEW_SOURCE_READ_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>,
+    signal?: AbortSignal,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            signal?.throwIfAborted();
+            const index = nextIndex;
+            if (index >= items.length) return;
+            nextIndex = index + 1;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
+
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: designArtifactRef }), false,
@@ -61,9 +85,14 @@ export const designPreviewActions = {
                 const page = previewPage.parse(completed(await context.services.actions.execute('artifact.list', {
                     kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
                 }, { signal })));
-                for (const item of page.items) {
-                    const association = await sources.get(item.artifactId, { signal });
-                    if (association?.value.workArtifactId === ref.artifactId) previews.push(item);
+                const associations = await mapWithConcurrency(
+                    page.items,
+                    DESIGN_PREVIEW_SOURCE_READ_CONCURRENCY,
+                    (item) => sources.get(item.artifactId, { signal }),
+                    signal,
+                );
+                for (let index = 0; index < page.items.length; index += 1) {
+                    if (associations[index]?.value.workArtifactId === ref.artifactId) previews.push(page.items[index]!);
                 }
                 cursor = page.nextCursor;
             } while (cursor);

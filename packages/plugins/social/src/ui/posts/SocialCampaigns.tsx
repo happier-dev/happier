@@ -12,6 +12,7 @@ import {
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui';
 import {
+  formatSocialDateTime,
   projectSocialCampaigns,
   type SocialCampaign,
   type SocialOptionalPlugin,
@@ -46,13 +47,14 @@ export type SocialCampaignsProps = Readonly<{
 const MIN_LIST = 320;
 const MIN_DETAIL = 440;
 
+const CAMPAIGN_DAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+};
+
 function dateRange(campaign: SocialCampaign, clock: SocialClock): string {
   const day = (at: number) =>
-    new Intl.DateTimeFormat(clock.locale, {
-      timeZone: clock.timeZone,
-      month: 'short',
-      day: 'numeric',
-    }).format(at);
+    formatSocialDateTime(clock.locale, clock.timeZone, 'campaignDay', CAMPAIGN_DAY_OPTIONS, at);
   return campaign.first === campaign.last
     ? day(campaign.first)
     : `${day(campaign.first)} – ${day(campaign.last)}`;

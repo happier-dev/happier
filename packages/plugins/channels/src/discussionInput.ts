@@ -74,18 +74,37 @@ async function postDiscussionInput(input: Readonly<{
   const files = await readChannelFileInputs(input.attachments, context);
   const directory = createSecureTempDirectorySync({ prefix: 'channel-attachments' });
   try {
-    const sources: NonNullable<PluginActionInputById['discussion.post']['attachmentSources']> = [];
-    for (const [index, file] of files.entries()) {
+    const prepared = files.map((file, index) => {
       context.signal.throwIfAborted();
       // A native retry must keep the same leaf identities and authored content.
       const hash = createHash('sha256').update(JSON.stringify(['discussion-file', input.localId, file.key])).digest('hex');
       const blobId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
       const path = join(directory.path, String(index));
-      await writeAtomicFile({ path, contents: file.bytes, mode: 0o600 });
-      content.parts.push({ t: 'attachment', attachment: { kind: 'file', id: blobId, name: file.descriptor.name.normalize('NFC'),
-        file: { blobId, mime: file.descriptor.mediaType, sizeBytes: file.bytes.byteLength,
-          sha256: createHash('sha256').update(file.bytes).digest('hex') } } });
-      sources.push({ blobId, path });
+      return {
+        blobId,
+        path,
+        bytes: file.bytes,
+        part: {
+          t: 'attachment' as const,
+          attachment: {
+            kind: 'file' as const,
+            id: blobId,
+            name: file.descriptor.name.normalize('NFC'),
+            file: {
+              blobId,
+              mime: file.descriptor.mediaType,
+              sizeBytes: file.bytes.byteLength,
+              sha256: createHash('sha256').update(file.bytes).digest('hex'),
+            },
+          },
+        },
+      };
+    });
+    await Promise.all(prepared.map((item) => writeAtomicFile({ path: item.path, contents: item.bytes, mode: 0o600 })));
+    const sources: NonNullable<PluginActionInputById['discussion.post']['attachmentSources']> = [];
+    for (const item of prepared) {
+      content.parts.push(item.part);
+      sources.push({ blobId: item.blobId, path: item.path });
     }
     return await post(sources);
   } finally { directory.cleanup(); }

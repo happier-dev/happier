@@ -177,32 +177,56 @@ export type SocialPublishedPost = Readonly<{
 
 const DAY = 86_400_000;
 const MAX_FORMATTER_CACHE = 64;
+let lastDateTimeFormatCtor: typeof Intl.DateTimeFormat | undefined;
 const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
 
 function getDateTimeFormatter(
   key: string,
   locale: string,
   options: Intl.DateTimeFormatOptions,
-): Intl.DateTimeFormat {
+): Intl.DateTimeFormat | null {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (lastDateTimeFormatCtor !== Ctor) {
+    dateTimeFormatters.clear();
+    lastDateTimeFormatCtor = Ctor;
+  }
   let formatter = dateTimeFormatters.get(key);
   if (!formatter) {
     if (dateTimeFormatters.size >= MAX_FORMATTER_CACHE) {
       const oldest = dateTimeFormatters.keys().next().value;
       if (oldest !== undefined) dateTimeFormatters.delete(oldest);
     }
-    formatter = new Intl.DateTimeFormat(locale, options);
+    formatter = new Ctor(locale, options);
     dateTimeFormatters.set(key, formatter);
   }
   return formatter;
 }
 
+export function formatSocialDateTime(
+  locale: string,
+  timeZone: string,
+  styleKey: string,
+  options: Intl.DateTimeFormatOptions,
+  atMs: number,
+): string {
+  const formatter = getDateTimeFormatter(
+    `${styleKey}\0${locale}\0${timeZone}`,
+    locale,
+    { ...options, timeZone },
+  );
+  return formatter ? formatter.format(atMs) : new Date(atMs).toISOString();
+}
+
 function zonedDayFormatter(timeZone: string): Intl.DateTimeFormat {
-  return getDateTimeFormatter(`ymd\0${timeZone}`, 'en-US', {
+  const formatter = getDateTimeFormatter(`ymd\0${timeZone}`, 'en-US', {
     timeZone,
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',
   });
+  if (!formatter) throw new Error('Intl.DateTimeFormat is unavailable');
+  return formatter;
 }
 
 function zonedDate(
@@ -256,7 +280,7 @@ export function formatSocialDate(
     weekday: 'short',
     month: 'short',
     day: 'numeric',
-  }).format(at);
+  })?.format(at) ?? new Date(at).toISOString();
 }
 
 export function formatSocialTime(
@@ -268,7 +292,7 @@ export function formatSocialTime(
     timeZone,
     hour: 'numeric',
     minute: '2-digit',
-  }).format(at);
+  })?.format(at) ?? new Date(at).toISOString();
 }
 
 export function formatSocialMonthYear(
@@ -280,7 +304,7 @@ export function formatSocialMonthYear(
     timeZone,
     month: 'long',
     year: 'numeric',
-  }).format(at);
+  })?.format(at) ?? new Date(at).toISOString();
 }
 
 export function formatSocialMonthDay(
@@ -292,7 +316,7 @@ export function formatSocialMonthDay(
     timeZone,
     month: 'short',
     day: 'numeric',
-  }).format(at);
+  })?.format(at) ?? new Date(at).toISOString();
 }
 
 export function formatSocialWeekday(
@@ -303,7 +327,7 @@ export function formatSocialWeekday(
   return getDateTimeFormatter(`weekday\0${locale}\0${timeZone}`, locale, {
     timeZone,
     weekday: 'short',
-  }).format(at);
+  })?.format(at) ?? new Date(at).toISOString();
 }
 
 function fileParts(
