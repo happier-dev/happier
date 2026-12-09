@@ -12,6 +12,24 @@ vi.mock("crypto", async (importOriginal) => {
     return { ...actual, pbkdf2: vi.fn(actual.pbkdf2) };
 });
 
+const verifySignature = vi.hoisted(() => vi.fn());
+vi.mock("privacy-kit", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("privacy-kit")>();
+    return {
+        ...actual,
+        createPersistentTokenVerifier: async (...args: Parameters<typeof actual.createPersistentTokenVerifier>) => {
+            const verifier = await actual.createPersistentTokenVerifier(...args);
+            return {
+                ...verifier,
+                verify: (...input: Parameters<typeof verifier.verify>) => {
+                    verifySignature();
+                    return verifier.verify(...input);
+                },
+            };
+        },
+    };
+});
+
 const dbAccountFindUniqueMock = vi.hoisted(() => vi.fn());
 vi.mock("@/storage/db", async () => {
     const { createDbTransactionMock, inTxPostgresControlStatementMock } = await import("@/app/api/testkit/dbMocks");
@@ -74,6 +92,7 @@ describe("auth persistent token compatibility", () => {
             authTokenMintedAuthority: "present_user",
             tokenEpoch: 0,
             legacy: true,
+            legacySignIn: true,
         });
         expect(derivations).toHaveBeenCalledTimes(2);
 
@@ -87,6 +106,7 @@ describe("auth persistent token compatibility", () => {
             authTokenMintedAuthority: "present_user",
             tokenEpoch: 0,
             legacy: true,
+            legacySignIn: true,
         });
         await expect(concurrentLegacy).resolves.toMatchObject({ userId: "legacy-bun-user" });
         console.info("auth first legacy KDF measurement", {
@@ -100,6 +120,13 @@ describe("auth persistent token compatibility", () => {
         });
         await expect(auth.verifyLegacyHomeToken("malformed")).resolves.toBeNull();
         expect(derivations).toHaveBeenCalledTimes(8);
+
+        verifySignature.mockClear();
+        await expect(auth.verifyTokenForRoute(LEGACY_NODE_TOKEN)).resolves.toMatchObject({
+            userId: "legacy-node-user", legacy: true,
+        });
+        expect(verifySignature).toHaveBeenCalledTimes(1);
+        await expect(auth.verifyToken(LEGACY_NODE_TOKEN)).resolves.toBeNull();
 
         const attemptZero = await privacyKit.createPersistentTokenGenerator({
             service: "handy",

@@ -2114,7 +2114,7 @@ class AuthModule {
      * accepted on this canonical route-auth path.
      */
     async verifyToken(token: string): Promise<VerifiedAuthToken | null> {
-        const result = await this.verifyTokenInternal(token, { allowLegacyHome: false });
+        const result = await this.verifyTokenInternal(token, { provenance: "current" });
         return isRejectedRestrictedCredential(result) ? null : result;
     }
 
@@ -2125,7 +2125,7 @@ class AuthModule {
      * route admission.
      */
     async verifyLegacyHomeToken(token: string): Promise<VerifiedAuthToken | null> {
-        const verified = await this.verifyTokenInternal(token, { allowLegacyHome: true });
+        const verified = await this.verifyTokenInternal(token, { provenance: "legacy" });
         if (
             isRejectedRestrictedCredential(verified)
             || !verified
@@ -2137,8 +2137,7 @@ class AuthModule {
         return verified;
     }
 
-    /** Route/socket compatibility boundary: strict current tokens first, then
-     * the explicitly named pre-marker ordinary-Home reader. */
+    /** Route/socket compatibility boundary for current and pre-marker ordinary Home tokens. */
     async verifyTokenForRoute(token: string): Promise<VerifiedAuthToken | null> {
         const disposition = await this.verifyTokenDisposition(token, { allowLegacyHome: true });
         return disposition.status === "verified" ? disposition.credential : null;
@@ -2147,7 +2146,7 @@ class AuthModule {
     /** Expired account bearers may only identify a still-current sign-in during
      * a freshly signed key challenge. They never authorize ordinary requests. */
     async verifyExpiredAccountTokenForKeyChallengeReplacement(token: string): Promise<VerifiedAuthToken | null> {
-        const verified = await this.verifyTokenInternal(token, { allowLegacyHome: false, allowExpired: true });
+        const verified = await this.verifyTokenInternal(token, { provenance: "current", allowExpired: true });
         return verified && !isRejectedRestrictedCredential(verified)
             && verified.authTokenKind === "account" && verified.signIn?.id ? verified : null;
     }
@@ -2162,26 +2161,16 @@ class AuthModule {
         token: string,
         options: Readonly<{ allowLegacyHome: boolean }>,
     ): Promise<AuthTokenVerificationDisposition> {
-        const strict = await this.verifyTokenInternal(token, { allowLegacyHome: false });
-        if (isRejectedRestrictedCredential(strict)) return strict;
-        if (strict) return { status: "verified", credential: strict };
-        if (!options.allowLegacyHome) return { status: "invalid" };
-
-        const legacy = await this.verifyTokenInternal(token, { allowLegacyHome: true });
-        if (isRejectedRestrictedCredential(legacy)) return legacy;
-        if (
-            legacy
-            && legacy.legacy
-            && (legacy.authTokenKind === "account" || legacy.authTokenKind === "terminal")
-        ) {
-            return { status: "verified", credential: legacy };
-        }
-        return { status: "invalid" };
+        const result = await this.verifyTokenInternal(token, {
+            provenance: options.allowLegacyHome ? "current_or_legacy" : "current",
+        });
+        if (isRejectedRestrictedCredential(result)) return result;
+        return result ? { status: "verified", credential: result } : { status: "invalid" };
     }
 
     private async verifyTokenInternal(
         token: string,
-        options: Readonly<{ allowLegacyHome: boolean; allowExpired?: boolean }>,
+        options: Readonly<{ provenance: "current" | "legacy" | "current_or_legacy"; allowExpired?: boolean }>,
     ): Promise<AuthTokenInternalVerification> {
         if (!this.tokens) {
             throw new Error('Auth module not initialized');
@@ -2190,7 +2179,7 @@ class AuthModule {
         // API tokens have a reserved bearer prefix. A malformed token must not
         // fall through to the signed-token verifier or gain a second auth path.
         if (isApiTokenCandidate(token)) {
-            if (options.allowLegacyHome) return null;
+            if (options.provenance === "legacy") return null;
             const verifiedPat = await this.verifyPat(token);
             if (!verifiedPat.ok) {
                 return null;
@@ -2220,7 +2209,7 @@ class AuthModule {
             try {
                 const verified = await this.tokens.verifier.verify(token,
                     options.allowExpired ? { allowExpired: true } : undefined);
-                decoded = this.decodeAuthToken(verified, options);
+                decoded = this.decodeAuthToken(verified, { allowLegacyHome: options.provenance !== "current" });
             } catch {
                 log({ module: "auth", level: "error" }, "Token verification failed");
                 return null;
@@ -2232,7 +2221,7 @@ class AuthModule {
             if (!options.allowExpired) this.tokenCache?.set(token, decoded);
         }
 
-        if (decoded.legacy !== options.allowLegacyHome) return null;
+        if (decoded.legacy ? options.provenance === "current" : options.provenance === "legacy") return null;
         // A cached signature must retain the verifier's expiry boundary.
         if (!options.allowExpired && decoded.expiresAt !== undefined
             && decoded.expiresAt <= Math.floor(Date.now() / 1000)) return null;
