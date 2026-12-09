@@ -197,7 +197,7 @@ import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, type LocalDaemonServiceActionId } from './specs/localDaemonService.js';
 import { AutomationEventTestInputV1Schema, testAutomationEventV1 } from '../automations/automationEventTestV1.js';
 import { getWorkflowStarterExamplesV1, materializeWorkflowStarterExample } from '../workflows/builtins/examples.js';
-import { WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/starterActionsV1.js';
+import { listWorkflowStarterExamplesV1, WorkflowStartersListInputV1Schema, WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/starterActionsV1.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '../workflows/workflowMetricSeriesV1.js';
 import { backtestMetricAnomaly, deriveMetricSeriesRange } from '../workflows/workflowMetricAnomalyV1.js';
@@ -7597,7 +7597,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return completeActionResult(testAutomationEventV1((parsed.data as z.infer<typeof AutomationEventTestInputV1Schema>)));
         }
         if (actionId === 'workflow.starters.list') {
-          return completeActionResult({ examples: getWorkflowStarterExamplesV1() });
+          return completeActionResult(listWorkflowStarterExamplesV1(parsed.data as z.infer<typeof WorkflowStartersListInputV1Schema>));
         }
         if (actionId === 'workflow.starters.resolve') {
           const input = (parsed.data as z.infer<typeof WorkflowStartersResolveInputV1Schema>);

@@ -1,18 +1,43 @@
-import type { WorkflowStarterExampleKeyV1, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
-import { WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from '@happier-dev/protocol/workflows/builtins/starterActionsV1';
+import type { WorkflowStarterExampleKeyV1, WorkflowStarterExampleV1, WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
+import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from '@happier-dev/protocol/workflows/builtins/starterActionsV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-import { callWorkflowAction } from './callWorkflowAction';
+import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
 
-export function listWorkflowStarters(accountLifetime: ServerAccountScopeLifetime | null | undefined, signal: AbortSignal) {
-    return callWorkflowAction({
-        actionId: 'workflow.starters.list',
-        input: {},
-        parseResult: WorkflowStartersListResultV1Schema.parse,
-        accountLifetime,
-        signal,
-    });
+export async function listWorkflowStarters(
+    accountLifetime: ServerAccountScopeLifetime | null | undefined,
+    signal: AbortSignal,
+    options?: Readonly<{ execute?: WorkflowActionExecute }>,
+) {
+    const examples: WorkflowStarterExampleV1[] = [];
+    let cursor: number | undefined;
+    for (;;) {
+        const page = await callWorkflowAction({
+            actionId: 'workflow.starters.list',
+            input: {
+                includeDefinitions: true,
+                ...(cursor === undefined ? {} : { cursor }),
+            },
+            parseResult: WorkflowStartersListResultV1Schema.parse,
+            accountLifetime,
+            signal,
+            ...(options?.execute === undefined ? {} : { execute: options.execute }),
+        });
+        for (const entry of page.examples) {
+            examples.push(WorkflowStarterExampleV1Schema.parse(entry));
+        }
+        const currentOffset = cursor ?? 0;
+        if (
+            !page.hasMore
+            || page.nextCursor === undefined
+            || page.nextCursor <= currentOffset
+            || page.examples.length === 0
+        ) {
+            return { ...page, examples, hasMore: false, nextCursor: undefined };
+        }
+        cursor = page.nextCursor;
+    }
 }
 
 export function resolveWorkflowStarter(params: Readonly<{

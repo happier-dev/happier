@@ -51,10 +51,18 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
   cli: { commands: [{ path: ['workflow', 'trigger', 'test'], visibility: 'canonical' }] },
 }, {
   ...readMetadata, id: 'workflow.starters.list', approval: {result: 'required'}, title: 'List starter workflow templates',
-  description: 'List named starter workflow templates in examples, each with a key and an unsaved definition. Use workflow.starters.resolve with a returned key to prepare a template for a selected Session. Listing creates no saved definition, trigger or Run.',
+  description: 'List named starter workflow templates in examples. By default returns compact template summaries without full definitions (definitionsIncluded: false); use workflow.starters.resolve with a returned key to prepare a full template for a selected Session, or pass includeDefinitions: true. Supports optional query, limit and cursor paging. Listing creates no saved definition, trigger or Run.',
   bindings: { mcpToolName: 'workflow_starters_list', voiceClientToolName: 'workflow_starters_list' },
   inputSchema: WorkflowStartersListInputV1Schema, outputSchema: WorkflowStartersListResultV1Schema,
-  inputHints: { description: 'Execute this Action with {} to read actual templates. Workflow block kinds and runWhen values describe execution syntax, not starter templates or eligible trigger events.', fields: [] },
+  inputHints: {
+    description: 'Execute this Action with {} to read compact starter template summaries. Use workflow.starters.resolve with a returned key for the full definition, or pass query, limit, cursor, or includeDefinitions. Workflow block kinds and runWhen values describe execution syntax, not starter templates or eligible trigger events.',
+    fields: [
+      { path: 'query', title: 'Filter query', widget: 'text', description: 'Optional case-insensitive substring filter over starter key, titleKey, and descriptionKey.' },
+      { path: 'limit', title: 'Page size', widget: 'number', description: 'Maximum starter templates to return per page (1-100; defaults to 50).' },
+      { path: 'cursor', title: 'Page cursor', widget: 'number', description: 'Zero-based offset cursor from a previous nextCursor response.' },
+      { path: 'includeDefinitions', title: 'Include full definitions', widget: 'boolean', description: 'Set true to include full workflow definitions in each listed item; defaults to false to keep responses compact.' },
+    ],
+  },
   cli: { commands: [{ path: ['workflow', 'starters', 'list'], visibility: 'canonical' }] },
 }, {
   ...readMetadata, id: 'workflow.starters.resolve', approval: {result: 'required'}, title: 'Resolve workflow starter',

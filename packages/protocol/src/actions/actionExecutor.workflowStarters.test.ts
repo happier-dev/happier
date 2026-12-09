@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createActionExecutor } from './actionExecutor.js';
 import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/examples.js';
-import { WorkflowStarterExampleV1Schema, WorkflowStartersResolveResultV1Schema } from '../workflows/builtins/starterActionsV1.js';
+import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from '../workflows/builtins/starterActionsV1.js';
 import { MachineServiceExecInputV1Schema } from '../local/services/serviceExecV1.js';
 import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './executor/workflowDefinitions.js';
@@ -167,7 +167,16 @@ describe('workflow authoring starters through Actions', () => {
     const context = { surface: 'mcp' as const };
     const catalog = getWorkflowStarterExamplesV1();
     const before = structuredClone(catalog);
-    expect(await executor.execute(listActionId, {}, context)).toEqual({ ok: true, result: { examples: catalog.map(example => WorkflowStarterExampleV1Schema.parse(example)) } });
+    const listedFull = await executor.execute(listActionId, { includeDefinitions: true }, context);
+    expect(listedFull).toEqual({
+      ok: true,
+      result: {
+        examples: catalog.map(example => WorkflowStarterExampleV1Schema.parse(example)),
+        totalCount: catalog.length,
+        hasMore: false,
+        definitionsIncluded: true,
+      },
+    });
     expect(await executor.execute(resolveActionId, { key: 'daily-summary-in-session' }, context))
       .toEqual({ ok: true, result: { status: 'requires_session' } });
     const session = { sessionId: 'chosen-session', machineId: 'chosen-machine' };
@@ -220,5 +229,73 @@ describe('workflow authoring starters through Actions', () => {
     expect(result).not.toHaveProperty('example.triggerSeed');
     expect(result).not.toHaveProperty('example.sessionTarget');
     expect(result).toHaveProperty('example.definition.blocks.length', 1);
+  });
+
+  it('bounds default workflow.starters.list results inline, supports cursor paging and query filtering, and preserves full starter resolution', async () => {
+    const executor = createActionExecutor({});
+    const context = { surface: 'mcp' as const };
+    const catalog = getWorkflowStarterExamplesV1();
+
+    const defaultListed = await executor.execute(listActionId, {}, context);
+    expect(defaultListed.ok).toBe(true);
+    if (!defaultListed.ok) throw new Error('Default list must succeed');
+    const serializedLength = JSON.stringify(defaultListed.result).length;
+    expect(serializedLength).toBeLessThan(25_000);
+
+    const parsedDefault = WorkflowStartersListResultV1Schema.parse(defaultListed.result);
+    expect(parsedDefault.definitionsIncluded).toBe(false);
+    expect(parsedDefault.totalCount).toBe(catalog.length);
+    expect(parsedDefault.hasMore).toBe(false);
+    expect(parsedDefault.nextCursor).toBeUndefined();
+    expect(parsedDefault.examples.map(entry => entry.key)).toEqual(catalog.map(entry => entry.key));
+    for (const entry of parsedDefault.examples) {
+      expect(entry).not.toHaveProperty('definition');
+    }
+
+    // Walk every starter across bounded pages without duplicates or omissions.
+    const pagedKeys: string[] = [];
+    let cursor: number | undefined = 0;
+    let pages = 0;
+    while (cursor !== undefined) {
+      const pageRes = await executor.execute(listActionId, { limit: 7, cursor }, context);
+      expect(pageRes.ok).toBe(true);
+      if (!pageRes.ok) throw new Error('Paged list must succeed');
+      const page = WorkflowStartersListResultV1Schema.parse(pageRes.result);
+      expect(page.totalCount).toBe(catalog.length);
+      expect(page.definitionsIncluded).toBe(false);
+      expect(page.examples.length).toBeGreaterThan(0);
+      expect(page.examples.length).toBeLessThanOrEqual(7);
+      pagedKeys.push(...page.examples.map(entry => entry.key));
+      pages += 1;
+      if (page.hasMore) {
+        expect(page.nextCursor).toBe(pagedKeys.length);
+        cursor = page.nextCursor;
+      } else {
+        expect(page.nextCursor).toBeUndefined();
+        cursor = undefined;
+      }
+    }
+    expect(pages).toBe(Math.ceil(catalog.length / 7));
+    expect(pagedKeys).toEqual(catalog.map(entry => entry.key));
+
+    // Query filter narrows results and updates totalCount.
+    const filteredRes = await executor.execute(listActionId, { query: 'backup' }, context);
+    expect(filteredRes.ok).toBe(true);
+    if (!filteredRes.ok) throw new Error('Filtered list must succeed');
+    const filtered = WorkflowStartersListResultV1Schema.parse(filteredRes.result);
+    expect(filtered.totalCount).toBe(filtered.examples.length);
+    expect(filtered.examples.length).toBeGreaterThan(0);
+    expect(filtered.examples.map(entry => entry.key)).toEqual(expect.arrayContaining(['backup-verify', 'nightly-backups']));
+
+    // Oversized query strings are rejected at the schema boundary.
+    expect(await executor.execute(listActionId, { query: 'a'.repeat(257) }, context)).toMatchObject({ ok: false });
+
+    // Selected starter resolution still returns the full materialized definition (including the largest starter).
+    const largestResolved = await executor.execute(resolveActionId, { key: 'deployment-data-move' }, context);
+    expect(largestResolved.ok).toBe(true);
+    if (!largestResolved.ok) throw new Error('Largest starter must resolve');
+    const resolvedExample = readyExample(largestResolved.result);
+    expect(resolvedExample.key).toBe('deployment-data-move');
+    expect(resolvedExample.definition.blocks.length).toBeGreaterThan(0);
   });
 });

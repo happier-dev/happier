@@ -6,7 +6,7 @@ import { parseWorkflowDefinitionRefV1 } from '../workflowDefinitionRefV1.js';
 import { WorkflowDefinitionBaseSchema, type WorkflowBlock } from '../workflowV1.js';
 import { AutomationTriggerDefinitionInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { evaluateAutomationEventFilterV1 } from '../../automations/automationEventV1.js';
-import { WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
+import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { readWorkflowActionFieldTextEncodingV1, renderWorkflowActionTextV1 } from '../workflowActionTextV1.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
@@ -320,7 +320,7 @@ describe('built-in workflow catalog', () => {
       ['review-opened-pull-request', 'happier.scm.forge.github', 'automation/pull-request-lifecycle-v1'],
       ['investigate-new-sentry-issue', 'happier.sentry', 'issue-transition'],
     ] as const) {
-      const example = examples.find(entry => entry.key === key)!;
+      const example = WorkflowStarterExampleV1Schema.parse(examples.find(entry => entry.key === key));
       const resolved = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example));
       expect(resolved).toMatchObject({ status: 'ready', example: { eventSeed: { eventRef: { pluginId, localId }, setupInput: {} } } });
       expect(resolved).not.toHaveProperty('example.trigger');
