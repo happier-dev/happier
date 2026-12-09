@@ -102,89 +102,14 @@ function decodeSubstreamResponseBytes(
   return frame.payload;
 }
 
+const textDecoder = new TextDecoder();
+
 type SubstreamResponse = Uint8Array | Extract<DaemonVoiceInferenceSttStreamChunkResponse, { ok: false }>;
 
-async function waitForSubstreamResponse(input: Readonly<{
-  stream: Pick<PeerTcpTunnelClientStream, 'onSubstreamFrame'> & Partial<Pick<PeerTcpTunnelClientStream, 'onFrame' | 'relaySocketLost'>>;
-  substreamId: string;
-  seq: number;
-  timeoutMs: number;
-  waitForRelayReconnect?: (signal: AbortSignal) => Promise<boolean>;
-  send: () => Promise<void>;
-}>): Promise<SubstreamResponse | null> {
-  if (!input.stream.onSubstreamFrame) {
-    return null;
-  }
-
-  let detach = () => {};
-  let detachTunnel = () => {};
-  let timeout: ReturnType<typeof setTimeout> | null = null;
-  let disconnect: DaemonSpeechRelayDisconnectedError | undefined;
-  try {
-    const responsePromise = new Promise<SubstreamResponse>((resolve, reject) => {
-      const rejectTerminal = (frame: PeerTcpTunnelFrame): boolean => {
-        if (frame.kind === 'abort') {
-          if (input.stream.relaySocketLost) {
-            disconnect = new DaemonSpeechRelayDisconnectedError(input.waitForRelayReconnect);
-            reject(disconnect);
-            return true;
-          }
-          reject(new Error(`daemon_voice_inference_substream_aborted:${frame.reasonCode}`));
-          return true;
-        }
-        if (frame.kind === 'close' && frame.halfClose !== true) {
-          reject(new Error(`daemon_voice_inference_substream_closed:${frame.reasonCode}`));
-          return true;
-        }
-        return false;
-      };
-      detach = input.stream.onSubstreamFrame?.((event) => {
-        if (event.substreamId !== input.substreamId) return;
-        if (rejectTerminal(event.frame)) return;
-        if (
-          event.frame.kind !== 'data'
-          || event.frame.direction !== 'daemon_to_client'
-          || event.frame.sequence !== input.seq
-        ) return;
-        const response = decodeSubstreamResponseBytes(event.frame);
-        if (!response) {
-          reject(new Error('daemon_voice_inference_invalid_substream_response'));
-          return;
-        }
-        resolve(response);
-      }) ?? (() => {});
-      detachTunnel = input.stream.onFrame?.(rejectTerminal) ?? (() => {});
-      timeout = setTimeout(() => {
-        resolve({
-          ok: false,
-          error: 'daemon_voice_inference_substream_response_timeout',
-          errorCode: 'request_timeout',
-          retryable: true,
-        });
-      }, Math.max(1, Math.trunc(input.timeoutMs)));
-    });
-    // Attach rejection handling before asynchronous sealing/sending: a terminal
-    // can arrive while WebCrypto is pending. Still settle the send before the
-    // caller wipes its content key and cancels the daemon stream.
-    const outcome = responsePromise.then(
-      response => ({ ok: true as const, response }),
-      (error: unknown) => ({ ok: false as const, error }),
-    );
-    if (!disconnect) await input.send();
-    const response = await outcome;
-    if (!response.ok) throw response.error;
-    return response.response;
-  } catch (error) {
-    // The socket can leave while an already queued send is preparing its bytes.
-    throw disconnect ?? error;
-  } finally {
-    if (timeout) {
-      clearTimeout(timeout);
-    }
-    detach();
-    detachTunnel();
-  }
-}
+type PendingSubstreamWaiter = Readonly<{
+  resolve: (response: SubstreamResponse) => void;
+  reject: (error: unknown) => void;
+}>;
 
 export function createDaemonSpeechStreamTunnelTransport(
   options: DaemonSpeechStreamTunnelTransportOptions,
@@ -201,12 +126,93 @@ export function createDaemonSpeechStreamTunnelTransport(
   let started: Readonly<{
     streamId: string;
     generation: number;
+    substreamId: string;
     key: Readonly<{ bytes: Uint8Array; aad: Uint8Array }> | null;
   }> | null = null;
   let lastSealedSequence = -1;
   let sendTail: Promise<void> = Promise.resolve();
+  const pendingWaiters = new Map<string, PendingSubstreamWaiter>();
+  let detachSubstream: (() => void) | null = null;
+  let detachTunnel: (() => void) | null = null;
+  let terminalDisconnect: DaemonSpeechRelayDisconnectedError | undefined;
+  let terminalFailure: Error | null = null;
+
+  const detachListeners = () => {
+    detachSubstream?.();
+    detachSubstream = null;
+    detachTunnel?.();
+    detachTunnel = null;
+  };
+
+  const resolveTerminalFrameError = (frame: PeerTcpTunnelFrame): Error | null => {
+    if (frame.kind === 'abort') {
+      if (options.stream.relaySocketLost) {
+        terminalDisconnect = new DaemonSpeechRelayDisconnectedError(options.waitForRelayReconnect);
+        return terminalDisconnect;
+      }
+      return new Error(`daemon_voice_inference_substream_aborted:${frame.reasonCode}`);
+    }
+    if (frame.kind === 'close' && frame.halfClose !== true) {
+      return new Error(`daemon_voice_inference_substream_closed:${frame.reasonCode}`);
+    }
+    return null;
+  };
+
+  const failAllPendingWaiters = (error: Error) => {
+    terminalFailure = error;
+    detachListeners();
+    const waiters = [...pendingWaiters.values()];
+    pendingWaiters.clear();
+    for (const waiter of waiters) {
+      waiter.reject(error);
+    }
+  };
+
+  const ensureResponseListeners = (): boolean => {
+    if (!options.stream.onSubstreamFrame) {
+      return false;
+    }
+    if (detachSubstream) {
+      return true;
+    }
+    detachSubstream = options.stream.onSubstreamFrame((event) => {
+      const currentSubstreamId = started?.substreamId;
+      if (currentSubstreamId && event.substreamId !== currentSubstreamId) return;
+      const terminal = resolveTerminalFrameError(event.frame);
+      if (terminal) {
+        failAllPendingWaiters(terminal);
+        return;
+      }
+      if (
+        event.frame.kind !== 'data'
+        || event.frame.direction !== 'daemon_to_client'
+        || event.frame.sequence === undefined
+      ) return;
+      const key = `${event.substreamId}\0${event.frame.sequence}`;
+      const waiter = pendingWaiters.get(key);
+      if (!waiter) return;
+      pendingWaiters.delete(key);
+      const response = decodeSubstreamResponseBytes(event.frame);
+      if (!response) {
+        waiter.reject(new Error('daemon_voice_inference_invalid_substream_response'));
+        return;
+      }
+      waiter.resolve(response);
+    });
+    detachTunnel = options.stream.onFrame?.((frame) => {
+      const terminal = resolveTerminalFrameError(frame);
+      if (terminal) {
+        failAllPendingWaiters(terminal);
+      }
+    }) ?? null;
+    return true;
+  };
 
   const retire = () => {
+    detachListeners();
+    pendingWaiters.clear();
+    terminalDisconnect = undefined;
+    terminalFailure = null;
     started?.key?.bytes.fill(0);
     started = null;
   };
@@ -225,6 +231,9 @@ export function createDaemonSpeechStreamTunnelTransport(
     sequence: number,
     preparePayloadBytes: () => Uint8Array | Promise<Uint8Array>,
   ): Promise<SubstreamResponse | null> => {
+    if (!ensureResponseListeners()) {
+      return null;
+    }
     const send = async (payloadBytes: Uint8Array) => {
       if (options.stream.sendSubstreamDataFrame) {
         await options.stream.sendSubstreamDataFrame(substreamId, {
@@ -243,15 +252,33 @@ export function createDaemonSpeechStreamTunnelTransport(
         payloadBytes,
       }));
     };
-    return await waitForSubstreamResponse({
-      stream: options.stream,
-      substreamId,
-      seq: sequence,
-      // This is the binary carrier for the same Machine operation as the RPC
-      // compatibility path, including queued send and native inference work.
-      timeoutMs: options.responseTimeoutMs ?? DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
-      waitForRelayReconnect: options.waitForRelayReconnect,
-      send: async () => {
+    const waiterKey = `${substreamId}\0${sequence}`;
+    const timeoutMs = options.responseTimeoutMs ?? DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+    try {
+      if (terminalFailure) {
+        throw terminalFailure;
+      }
+      const responsePromise = new Promise<SubstreamResponse>((resolve, reject) => {
+        pendingWaiters.set(waiterKey, { resolve, reject });
+        timeout = setTimeout(() => {
+          pendingWaiters.delete(waiterKey);
+          resolve({
+            ok: false,
+            error: 'daemon_voice_inference_substream_response_timeout',
+            errorCode: 'request_timeout',
+            retryable: true,
+          });
+        }, Math.max(1, Math.trunc(timeoutMs)));
+      });
+      // Attach rejection handling before asynchronous sealing/sending: a terminal
+      // can arrive while WebCrypto is pending. Still settle the send before the
+      // caller wipes its content key and cancels the daemon stream.
+      const outcome = responsePromise.then(
+        response => ({ ok: true as const, response }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      if (!terminalDisconnect) {
         const previous = sendTail;
         let release!: () => void;
         sendTail = new Promise<void>((resolve) => {
@@ -263,8 +290,19 @@ export function createDaemonSpeechStreamTunnelTransport(
         } finally {
           release();
         }
-      },
-    });
+      }
+      const response = await outcome;
+      if (!response.ok) throw response.error;
+      return response.response;
+    } catch (error) {
+      // The socket can leave while an already queued send is preparing its bytes.
+      throw terminalDisconnect ?? error;
+    } finally {
+      if (timeout) {
+        clearTimeout(timeout);
+      }
+      pendingWaiters.delete(waiterKey);
+    }
   };
 
   return {
@@ -277,8 +315,9 @@ export function createDaemonSpeechStreamTunnelTransport(
       const { response, contentMode } = await options.controlTransport.startWithContentMode(input);
       if (!response.ok) return response;
       lastSealedSequence = -1;
+      const substreamId = resolveSubstreamId({ streamId: response.streamId, generation: response.generation });
       if (contentMode === 'plain') {
-        started = { streamId: response.streamId, generation: response.generation, key: null };
+        started = { streamId: response.streamId, generation: response.generation, substreamId, key: null };
         options.onRelayAuthenticatedEvidence?.({ phase: 'plain' });
         return response;
       }
@@ -294,6 +333,7 @@ export function createDaemonSpeechStreamTunnelTransport(
         started = {
           streamId: response.streamId,
           generation: response.generation,
+          substreamId,
           key: { bytes, aad: createMachineStreamKeyAadV1({ streamId: response.streamId, generation: response.generation }) },
         };
         return response;
@@ -321,7 +361,7 @@ export function createDaemonSpeechStreamTunnelTransport(
       if (!stream || stream.streamId !== input.streamId || stream.generation !== input.generation) {
         return { ok: false, error: 'daemon_voice_inference_stream_not_started', errorCode: 'internal_error' };
       }
-      const substreamId = resolveSubstreamId({ streamId: input.streamId, generation: input.generation });
+      const substreamId = stream.substreamId;
       const key = stream.key;
       if (!key) {
         const responseBytes = await sendSubstreamPayload(substreamId, input.seq, () => carrierFrame.payloadBytes);
@@ -330,7 +370,7 @@ export function createDaemonSpeechStreamTunnelTransport(
         }
         if ('ok' in responseBytes) return responseBytes;
         try {
-          return SttStreamChunkResponseSchema.parse(JSON.parse(new TextDecoder().decode(responseBytes)));
+          return SttStreamChunkResponseSchema.parse(JSON.parse(textDecoder.decode(responseBytes)));
         } catch {
           return { ok: false, error: 'daemon_voice_inference_invalid_substream_response', errorCode: 'internal_error' };
         }
@@ -358,7 +398,7 @@ export function createDaemonSpeechStreamTunnelTransport(
           ciphertext: responseBytes,
         });
         step = 'parse';
-        const response = SttStreamChunkResponseSchema.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+        const response = SttStreamChunkResponseSchema.parse(JSON.parse(textDecoder.decode(plaintext)));
         if (response.ok) options.onRelayAuthenticatedEvidence?.({ phase: 'data', ackSeq: response.ackSeq });
         return response;
       } catch (error) {

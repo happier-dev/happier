@@ -39,6 +39,7 @@ function mixAudioBufferToMono(audioBuffer: {
 }): Float32Array {
     const channelCount = Math.max(1, audioBuffer.numberOfChannels);
     const reference = audioBuffer.getChannelData(0);
+    if (channelCount === 1) return reference;
     const mixed = new Float32Array(reference.length);
     for (let channelIndex = 0; channelIndex < channelCount; channelIndex += 1) {
         const channelData = audioBuffer.getChannelData(channelIndex);

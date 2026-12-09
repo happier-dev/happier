@@ -78,17 +78,31 @@ export async function runVoiceProviderIdentityBackfill(params: Readonly<{
         leasesProcessed += batch.leasesUpdated;
         await params.onBatchCompleted?.(batch);
 
-        const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
-        if (remaining.conversations === 0 && remaining.leases === 0) {
-            return toRunResult({
-                stopReason: "zero",
-                batches,
-                conversationsProcessed,
-                leasesProcessed,
-                remaining,
-            });
-        }
-        if (nowMs() - startedAt >= params.timeBudgetMs) {
+        // Full batches still have likely remaining rows; skip the two full-table COUNT(*)
+        // scans until a partial/empty batch or budget stop requires the exact remainder.
+        const batchMayHaveMore = batch.conversationsUpdated >= params.batchSize || batch.leasesUpdated >= params.batchSize;
+        if (!batchMayHaveMore) {
+            const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
+            if (remaining.conversations === 0 && remaining.leases === 0) {
+                return toRunResult({
+                    stopReason: "zero",
+                    batches,
+                    conversationsProcessed,
+                    leasesProcessed,
+                    remaining,
+                });
+            }
+            if (nowMs() - startedAt >= params.timeBudgetMs) {
+                return toRunResult({
+                    stopReason: "time_budget",
+                    batches,
+                    conversationsProcessed,
+                    leasesProcessed,
+                    remaining,
+                });
+            }
+        } else if (nowMs() - startedAt >= params.timeBudgetMs) {
+            const remaining = await countVoiceProviderConversationIdentityBackfillRemaining();
             return toRunResult({
                 stopReason: "time_budget",
                 batches,

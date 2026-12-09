@@ -108,6 +108,9 @@ const DEFAULT_TTS_SPEED = 1;
 // Native online decode is synchronous. A bounded macrotask turn lets timers and child IPC
 // deliver cancellation without imposing an event-loop hop after every native decode call.
 const ONLINE_DECODE_EVENT_LOOP_YIELD_INTERVAL = 4;
+// Read-only silence buffers reused across utterances and prime runs (zero per-utterance alloc).
+const ONLINE_RECOGNIZER_FLUSH_SILENCE_SAMPLES = new Float32Array(DEFAULT_STT_SAMPLE_RATE * 0.66);
+const PRIME_SILENCE_SAMPLES = new Float32Array(DEFAULT_STT_SAMPLE_RATE / 100);
 
 const cachedTtsRuntimes = new Map<string, CachedTtsRuntime>();
 const cachedSttRuntimes = new Map<string, CachedSttRuntime>();
@@ -170,7 +173,7 @@ async function finishOnlineRecognizer(
     // separate 0.3-second recipe.
     // https://github.com/k2-fsa/sherpa-onnx/blob/v1.12.38/python-api-examples/online-decode-files.py
     stream.acceptWaveform({
-        samples: new Float32Array(DEFAULT_STT_SAMPLE_RATE * 0.66),
+        samples: ONLINE_RECOGNIZER_FLUSH_SILENCE_SAMPLES,
         sampleRate: DEFAULT_STT_SAMPLE_RATE,
     });
     assertNotCancelled();
@@ -195,6 +198,24 @@ async function assertPathExists(path: string, code: string, expectedType?: 'file
         }
         throw error;
     }
+}
+
+async function assertPathsExist(
+    checks: readonly Readonly<{ path: string; code: string; expectedType?: 'file' }>[],
+): Promise<readonly string[]> {
+    const results = await Promise.all(
+        checks.map(async (check) => {
+            try {
+                return { ok: true as const, path: await assertPathExists(check.path, check.code, check.expectedType) };
+            } catch (error) {
+                return { ok: false as const, error };
+            }
+        }),
+    );
+    for (const result of results) {
+        if (!result.ok) throw result.error;
+    }
+    return results.map((result) => result.path);
 }
 
 function readModuleRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -289,14 +310,18 @@ async function createTtsRuntime(input: VoiceInferenceRuntimeSynthesizeInput): Pr
     if (!OfflineTts) {
         throw createRuntimeUnavailableError(new Error('voice_inference_sherpa_export_missing:OfflineTts'));
     }
-    const model = await assertPathExists(adapter.files.model, 'voice_inference_missing_tts_model');
-    const voices = await assertPathExists(adapter.files.voices, 'voice_inference_missing_tts_voices');
-    const tokens = await assertPathExists(adapter.files.tokens, 'voice_inference_missing_tts_tokens');
-    const dataDir = await assertPathExists(adapter.files.dataDir, 'voice_inference_missing_tts_data');
     const frontend = resolveKokoroModelConfig(input.manifest);
-    const lexicon = frontend.lexicon
-        ? await assertPathExists(join(input.packDir, frontend.lexicon), 'voice_inference_missing_tts_lexicon', 'file')
-        : '';
+    const pathChecks: Array<Readonly<{ path: string; code: string; expectedType?: 'file' }>> = [
+        { path: adapter.files.model, code: 'voice_inference_missing_tts_model' },
+        { path: adapter.files.voices, code: 'voice_inference_missing_tts_voices' },
+        { path: adapter.files.tokens, code: 'voice_inference_missing_tts_tokens' },
+        { path: adapter.files.dataDir, code: 'voice_inference_missing_tts_data' },
+    ];
+    if (frontend.lexicon) {
+        pathChecks.push({ path: join(input.packDir, frontend.lexicon), code: 'voice_inference_missing_tts_lexicon', expectedType: 'file' });
+    }
+    const [model, voices, tokens, dataDir, lexiconPath] = await assertPathsExist(pathChecks);
+    const lexicon = lexiconPath ?? '';
 
     const runtime = new OfflineTts({
         model: {
@@ -359,10 +384,12 @@ async function createSttRuntime(input: VoiceInferenceRuntimeTranscribeInput): Pr
     }
 
     const sherpaOnnx = await importSherpaOnnxModule();
-    const tokens = await assertPathExists(adapter.files.tokens, 'voice_inference_missing_stt_tokens');
-    const encoder = await assertPathExists(adapter.files.encoder, 'voice_inference_missing_stt_encoder');
-    const decoder = await assertPathExists(adapter.files.decoder, 'voice_inference_missing_stt_decoder');
-    const joiner = await assertPathExists(adapter.files.joiner, 'voice_inference_missing_stt_joiner');
+    const [tokens, encoder, decoder, joiner] = await assertPathsExist([
+        { path: adapter.files.tokens, code: 'voice_inference_missing_stt_tokens' },
+        { path: adapter.files.encoder, code: 'voice_inference_missing_stt_encoder' },
+        { path: adapter.files.decoder, code: 'voice_inference_missing_stt_decoder' },
+        { path: adapter.files.joiner, code: 'voice_inference_missing_stt_joiner' },
+    ]);
 
     const commonModelConfig = {
         tokens,
@@ -444,16 +471,10 @@ async function decodeOfflineRecognizer(
 
 function encodeWavFromFloat32Audio(audio: SherpaGeneratedAudio): Buffer {
     const sampleCount = audio.samples.length;
-    const pcmBuffer = Buffer.alloc(sampleCount * 2);
-    for (let index = 0; index < sampleCount; index += 1) {
-        const clamped = Math.max(-1, Math.min(1, audio.samples[index] ?? 0));
-        const int16 = clamped < 0 ? Math.round(clamped * 32_768) : Math.round(clamped * 32_767);
-        pcmBuffer.writeInt16LE(int16, index * 2);
-    }
-
-    const wavBuffer = Buffer.alloc(44 + pcmBuffer.byteLength);
+    const dataBytes = sampleCount * 2;
+    const wavBuffer = Buffer.allocUnsafe(44 + dataBytes);
     wavBuffer.write('RIFF', 0, 'ascii');
-    wavBuffer.writeUInt32LE(36 + pcmBuffer.byteLength, 4);
+    wavBuffer.writeUInt32LE(36 + dataBytes, 4);
     wavBuffer.write('WAVE', 8, 'ascii');
     wavBuffer.write('fmt ', 12, 'ascii');
     wavBuffer.writeUInt32LE(16, 16);
@@ -464,8 +485,12 @@ function encodeWavFromFloat32Audio(audio: SherpaGeneratedAudio): Buffer {
     wavBuffer.writeUInt16LE(2, 32);
     wavBuffer.writeUInt16LE(16, 34);
     wavBuffer.write('data', 36, 'ascii');
-    wavBuffer.writeUInt32LE(pcmBuffer.byteLength, 40);
-    pcmBuffer.copy(wavBuffer, 44);
+    wavBuffer.writeUInt32LE(dataBytes, 40);
+    for (let index = 0; index < sampleCount; index += 1) {
+        const clamped = Math.max(-1, Math.min(1, audio.samples[index] ?? 0));
+        const int16 = clamped < 0 ? Math.round(clamped * 32_768) : Math.round(clamped * 32_767);
+        wavBuffer.writeInt16LE(int16, 44 + (index * 2));
+    }
     return wavBuffer;
 }
 
@@ -552,13 +577,16 @@ function resampleTo16kHz(audio: ParsedWavAudio): ParsedWavAudio {
     };
 }
 
-function decodePcm16Bytes(bytes: Uint8Array): Float32Array {
+function decodePcm16BytesInto(bytes: Uint8Array, scratch: Float32Array | null): Float32Array {
     if (bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) {
         throw createVoiceInferenceError('invalid_audio_input', 'voice_inference_invalid_pcm16_chunk');
     }
+    const sampleCount = bytes.byteLength / 2;
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const samples = new Float32Array(buffer.byteLength / 2);
-    for (let index = 0; index < samples.length; index += 1) {
+    const samples = scratch && scratch.length >= sampleCount
+        ? scratch
+        : new Float32Array(sampleCount);
+    for (let index = 0; index < sampleCount; index += 1) {
         samples[index] = buffer.readInt16LE(index * 2) / 32_768;
     }
     return samples;
@@ -656,7 +684,7 @@ export const voiceInferenceRuntimeEngine = {
             if (sttRuntime.kind === 'offline') {
                 const stream = sttRuntime.runtime.createStream();
                 stream.acceptWaveform({
-                    samples: new Float32Array(DEFAULT_STT_SAMPLE_RATE / 100),
+                    samples: PRIME_SILENCE_SAMPLES,
                     sampleRate: DEFAULT_STT_SAMPLE_RATE,
                 });
                 await decodeOfflineRecognizer(sttRuntime.runtime, stream, input.signal);
@@ -664,7 +692,7 @@ export const voiceInferenceRuntimeEngine = {
             }
             const stream = sttRuntime.runtime.createStream();
             stream.acceptWaveform({
-                samples: new Float32Array(DEFAULT_STT_SAMPLE_RATE / 100),
+                samples: PRIME_SILENCE_SAMPLES,
                 sampleRate: DEFAULT_STT_SAMPLE_RATE,
             });
             await finishOnlineRecognizer(
@@ -768,6 +796,7 @@ export const voiceInferenceRuntimeEngine = {
         const committedSegments: string[] = [];
         let closed = false;
         let openPartialText = '';
+        let pcmScratch: Float32Array | null = null;
 
         const assertOpen = () => {
             throwIfAborted(input.signal);
@@ -825,9 +854,10 @@ export const voiceInferenceRuntimeEngine = {
             appendPcm16: async ({ seq, pcm16Bytes, signal }) => {
                 assertOpen();
                 throwIfAborted(signal);
-                const samples = decodePcm16Bytes(pcm16Bytes);
+                pcmScratch = decodePcm16BytesInto(pcm16Bytes, pcmScratch);
+                const sampleCount = pcm16Bytes.byteLength / 2;
                 stream.acceptWaveform({
-                    samples,
+                    samples: pcmScratch.length === sampleCount ? pcmScratch : pcmScratch.subarray(0, sampleCount),
                     sampleRate: DEFAULT_STT_SAMPLE_RATE,
                 });
                 return { events: await drain(seq, signal) };

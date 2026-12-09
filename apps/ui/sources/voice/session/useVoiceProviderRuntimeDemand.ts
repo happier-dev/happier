@@ -11,6 +11,7 @@ const EMPTY_DEMAND: ReadonlySet<string> = new Set();
 const readActiveAdapter = () => useVoiceSessionStore.getState().adapterId;
 const readCanStop = () => useVoiceSessionStore.getState().canStop;
 const readSelectedProvider = () => storage.getState().settings.voiceSettingsV1.providerId;
+const readNoSelectedProvider = () => null;
 const subscribeSelectedProvider = (listener: () => void) => storage.subscribe(listener, { settings: ['voiceSettingsV1'] });
 
 /** Admitted attempts and Settings operations share the one executable demand. */
@@ -20,11 +21,20 @@ export function useVoiceProviderRuntimeDemand(options?: Readonly<{ enabled?: boo
     enabled ? getVoiceProviderSettingsRuntimeDemand : readNoDemand, readNoDemand);
   const active = useSyncExternalStore(enabled ? useVoiceSessionStore.subscribe : subscribeNothing, readActiveAdapter, readActiveAdapter);
   const canStop = useSyncExternalStore(enabled ? useVoiceSessionStore.subscribe : subscribeNothing, readCanStop, readCanStop);
-  const selected = useSyncExternalStore(enabled ? subscribeSelectedProvider : subscribeNothing, readSelectedProvider, readSelectedProvider);
-  const handoff = active && canStop ? resolveStoredVoiceProviderId(selected) : null;
-  return useMemo(() => enabled ? new Set([
-    ...settings,
-    ...(active ? [active] : []),
-    ...(handoff ? [handoff] : []),
-  ]) : EMPTY_DEMAND, [enabled, active, handoff, settings]);
+  const observeSelected = enabled && Boolean(active && canStop);
+  const selected = useSyncExternalStore(
+    observeSelected ? subscribeSelectedProvider : subscribeNothing,
+    observeSelected ? readSelectedProvider : readNoSelectedProvider,
+    readNoSelectedProvider,
+  );
+  const handoff = observeSelected ? resolveStoredVoiceProviderId(selected) : null;
+  return useMemo(() => {
+    if (!enabled) return EMPTY_DEMAND;
+    if (settings.size === 0 && !active && !handoff) return EMPTY_DEMAND;
+    return new Set([
+      ...settings,
+      ...(active ? [active] : []),
+      ...(handoff ? [handoff] : []),
+    ]);
+  }, [enabled, active, handoff, settings]);
 }

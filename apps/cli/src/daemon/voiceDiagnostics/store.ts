@@ -305,36 +305,61 @@ export function createVoiceDiagnosticStore(input: Readonly<{
     return result;
   }
 
-  async function inspectUnlocked(): Promise<VoiceDiagnosticStoreInspection> {
-    await ensurePrivateDirectoryTree(input.happyHomeDir, root);
+  async function readCommittedArtifactByFilename(filename: string): Promise<VoiceDiagnosticArtifact | null> {
+    try {
+      const metadata = parseMetadata(JSON.parse(await readArtifactFile(join(root, filename), 'utf8')));
+      if (!metadata || filename !== `${metadata.id}.json`) return null;
+      const artifact = toArtifact(root, metadata);
+      const audioMetadata = await lstat(artifact.audioPath);
+      if (!audioMetadata.isFile() || audioMetadata.isSymbolicLink() || audioMetadata.size !== metadata.byteLength) return null;
+      return artifact;
+    } catch (error) {
+      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async function inspectWithEntriesUnlocked(skipEnsureTree = false): Promise<Readonly<{
+    inspection: VoiceDiagnosticStoreInspection;
+    entries: readonly import('node:fs').Dirent[];
+  }>> {
+    if (!skipEnsureTree) {
+      await ensurePrivateDirectoryTree(input.happyHomeDir, root);
+    }
     const entries = await readdir(root, { withFileTypes: true });
     const ownedFilenames = new Set(entries
       .filter((entry) => !entry.isDirectory()
         && (isDiagnosticOwnedFilename(entry.name) || isDiagnosticOwnedTempFilename(entry.name)))
       .map((entry) => entry.name));
+    const metadataEntries = entries.filter(
+      (entry) => entry.isFile() && entry.name.endsWith('.json') && !entry.name.includes('.tmp-'),
+    );
+    const loaded = await Promise.all(
+      metadataEntries.map(async (entry) => ({
+        name: entry.name,
+        artifact: await readCommittedArtifactByFilename(entry.name),
+      })),
+    );
     const committedFilenames = new Set<string>();
     const artifacts: VoiceDiagnosticArtifact[] = [];
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.includes('.tmp-')) continue;
-      try {
-        const metadata = parseMetadata(JSON.parse(await readArtifactFile(join(root, entry.name), 'utf8')));
-        if (!metadata || entry.name !== `${metadata.id}.json`) continue;
-        const artifact = toArtifact(root, metadata);
-        const audioMetadata = await lstat(artifact.audioPath);
-        if (!audioMetadata.isFile() || audioMetadata.isSymbolicLink() || audioMetadata.size !== metadata.byteLength) continue;
-        artifacts.push(artifact);
-        committedFilenames.add(entry.name);
-        committedFilenames.add(artifact.audioPath.slice(root.length + 1));
-      } catch (error) {
-        if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
+    for (const item of loaded) {
+      if (!item.artifact) continue;
+      artifacts.push(item.artifact);
+      committedFilenames.add(item.name);
+      committedFilenames.add(item.artifact.audioPath.slice(root.length + 1));
     }
     return {
-      artifacts: artifacts.sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id)),
-      ownedEntryCount: ownedFilenames.size,
-      cleanupRequired: [...ownedFilenames].some((name) => !committedFilenames.has(name)),
+      entries,
+      inspection: {
+        artifacts: artifacts.sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id)),
+        ownedEntryCount: ownedFilenames.size,
+        cleanupRequired: [...ownedFilenames].some((name) => !committedFilenames.has(name)),
+      },
     };
+  }
+
+  async function inspectUnlocked(): Promise<VoiceDiagnosticStoreInspection> {
+    return (await inspectWithEntriesUnlocked(false)).inspection;
   }
 
   async function listUnlocked(): Promise<VoiceDiagnosticArtifact[]> {
@@ -365,31 +390,50 @@ export function createVoiceDiagnosticStore(input: Readonly<{
     }
   }
 
-  async function pruneUnlocked(): Promise<void> {
-    const artifacts = await listUnlocked();
-    let retained = artifacts;
+  async function enforceRetentionUnlocked(
+    artifacts: readonly VoiceDiagnosticArtifact[],
+  ): Promise<VoiceDiagnosticArtifact[]> {
     const cutoff = now() - maxAgeMs;
-    const expired = retained.filter((artifact) => artifact.createdAtMs < cutoff);
-    await settleCleanupOperations(expired.map(removeArtifact));
-    retained = retained.filter((artifact) => artifact.createdAtMs >= cutoff);
-
-    let totalBytes = retained.reduce((sum, artifact) => sum + artifact.byteLength, 0);
-    while (retained.length > maxFiles || totalBytes > maxBytes) {
-      const oldest = retained.shift();
-      if (!oldest) break;
-      totalBytes -= oldest.byteLength;
-      await removeArtifact(oldest);
+    const expired: VoiceDiagnosticArtifact[] = [];
+    const retained: VoiceDiagnosticArtifact[] = [];
+    for (const artifact of artifacts) {
+      if (artifact.createdAtMs < cutoff) expired.push(artifact);
+      else retained.push(artifact);
     }
+    let totalBytes = retained.reduce((sum, artifact) => sum + artifact.byteLength, 0);
+    const evicted: VoiceDiagnosticArtifact[] = [...expired];
+    let head = 0;
+    while (retained.length - head > maxFiles || totalBytes > maxBytes) {
+      const oldest = retained[head];
+      if (!oldest) break;
+      head += 1;
+      totalBytes -= oldest.byteLength;
+      evicted.push(oldest);
+    }
+    if (evicted.length > 0) {
+      await settleCleanupOperations(evicted.map(removeArtifact));
+    }
+    return head > 0 ? retained.slice(head) : retained;
+  }
 
+  async function pruneUnlocked(skipEnsureTree = false): Promise<VoiceDiagnosticArtifact[]> {
+    const { inspection, entries } = await inspectWithEntriesUnlocked(skipEnsureTree);
+    const retained = await enforceRetentionUnlocked(inspection.artifacts);
     const retainedFilenames = new Set(retained.flatMap((artifact) => [
       artifact.audioPath.slice(root.length + 1),
       artifact.metadataPath.slice(root.length + 1),
     ]));
-    const entries = await readdir(root, { withFileTypes: true });
+    const evictedFilenames = new Set(inspection.artifacts
+      .filter((artifact) => !retainedFilenames.has(artifact.metadataPath.slice(root.length + 1)))
+      .flatMap((artifact) => [
+        artifact.audioPath.slice(root.length + 1),
+        artifact.metadataPath.slice(root.length + 1),
+      ]));
     await settleCleanupOperations(entries
-      .filter((entry) => isDiagnosticOwnedTempFilename(entry.name)
-        || (isDiagnosticOwnedFilename(entry.name) && !retainedFilenames.has(entry.name)))
+      .filter((entry) => !evictedFilenames.has(entry.name) && (isDiagnosticOwnedTempFilename(entry.name)
+        || (isDiagnosticOwnedFilename(entry.name) && !retainedFilenames.has(entry.name))))
       .map((entry) => removeOwnedFile(join(root, entry.name))));
+    return retained;
   }
 
   async function captureWithWriter(
@@ -411,7 +455,7 @@ export function createVoiceDiagnosticStore(input: Readonly<{
       throw new Error('voice_diagnostics_artifact_too_large');
     }
     await ensurePrivateDirectoryTree(input.happyHomeDir, root);
-    await pruneUnlocked();
+    const preRetained = await pruneUnlocked(true);
     const disk = await readStatfs(root);
     const availableBytes = Number(disk.bavail) * Number(disk.bsize);
     if (!Number.isFinite(availableBytes) || availableBytes < source.byteLength + minFreeBytes) {
@@ -454,8 +498,10 @@ export function createVoiceDiagnosticStore(input: Readonly<{
       if (process.platform !== 'win32') {
         await Promise.all([chmod(artifact.audioPath, 0o600), chmod(artifact.metadataPath, 0o600)]);
       }
-      await pruneUnlocked();
-      return (await listUnlocked()).find((candidate) => candidate.id === artifact.id) ?? null;
+      const nextArtifacts = [...preRetained, artifact]
+        .sort((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id));
+      const postRetained = await enforceRetentionUnlocked(nextArtifacts);
+      return postRetained.find((candidate) => candidate.id === artifact.id) ?? null;
     } catch (error) {
       await Promise.all([
         unlink(audioTempPath).catch(() => {}),
@@ -503,7 +549,7 @@ export function createVoiceDiagnosticStore(input: Readonly<{
     }),
     list: () => enqueue(listUnlocked),
     inspect: () => enqueue(inspectUnlocked),
-    prune: () => enqueue(pruneUnlocked),
+    prune: () => enqueue(async () => { await pruneUnlocked(false); }),
     deleteAll: () => enqueue(async () => {
       await ensurePrivateDirectoryTree(input.happyHomeDir, root);
       const entries = await readdir(root, { withFileTypes: true });
@@ -514,7 +560,8 @@ export function createVoiceDiagnosticStore(input: Readonly<{
     }),
     resolveArtifactForExport: (artifactId) => enqueue(async () => {
       if (!DIAGNOSTIC_ARTIFACT_ID_PATTERN.test(artifactId)) return null;
-      return (await listUnlocked()).find((artifact) => artifact.id === artifactId) ?? null;
+      await ensurePrivateDirectoryTree(input.happyHomeDir, root);
+      return await readCommittedArtifactByFilename(`${artifactId}.json`);
     }),
   };
 }

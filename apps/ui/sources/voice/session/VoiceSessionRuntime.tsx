@@ -75,7 +75,7 @@ const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 const VOICE_PROFILE_KEYS = ['connectedServicesV2', 'connectedServiceCredentialRevisionsV1', 'connectedAccountsV4', 'connectedAccountGroupsV4'] as const;
 const localDeviceLabel = resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS });
 
-export function VoiceSessionRuntime(): React.ReactElement | null {
+export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): React.ReactElement | null {
   const currentUiContext = useCurrentUiContextVoiceToolPort();
   useForegroundVoiceTextTurnQaBridge();
   const voice = useSetting('voice') as any;
@@ -121,7 +121,10 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
   const credentialSlotId = selectedProviderEntry?.kind === 'voice.conversation-provider.v1'
     ? selectedProviderEntry.declaration?.credentials?.slot.id ?? null
     : null;
-  const selectedCapabilities = providerId === null ? null : resolveVoiceAdapterSurfaceCapabilities(providerId, voice);
+  const selectedCapabilities = React.useMemo(
+    () => (providerId === null ? null : resolveVoiceAdapterSurfaceCapabilities(providerId, voice)),
+    [providerId, voice],
+  );
   const exactSessionCredentialAuthority = selectedCapabilities?.agentRuntime !== undefined;
   const voiceCredentialAuthority = readVoiceCredentialAuthorityRefs(
     canonicalVoiceSettings,
@@ -154,7 +157,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
       }),
     });
   }, [fixedAgentRuntime?.pluginId, fixedAgentRuntime?.localId, connectedPurposes, agentProjection.inputs]);
-  const selectedCredentialAuthority = (() => {
+  const selectedCredentialAuthority = React.useMemo(() => {
     if (selectedProviderEntry?.kind !== 'voice.conversation-provider.v1') return 'unbound';
     const declaration = selectedProviderEntry.declaration;
     const credentials = declaration?.credentials;
@@ -200,7 +203,15 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     } catch {
       return 'indeterminate';
     }
-  })();
+  }, [
+    selectedProviderEntry,
+    canonicalVoiceSettings,
+    connectedPurposes,
+    executionMachineId,
+    savedSecretReferences,
+    profile?.connectedAccountsV4,
+    profile?.connectedAccountGroupsV4,
+  ]);
   const controllerRef = React.useRef<ReturnType<typeof createVoiceSessionLifecycleController> | null>(null);
   useVoiceConfiguredAgentRecovery(controllerRef);
   const accountLifetimeRetirementRef = React.useRef<Readonly<{ dispose(): void }> | null>(null);
@@ -486,4 +497,4 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
   ]);
 
   return <VoiceSetupFirstSuccessRuntime />;
-}
+});
