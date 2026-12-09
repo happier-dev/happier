@@ -1090,9 +1090,11 @@ describe('ProviderConnectionAuthoringScreen', () => {
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
 
-        expect(routerPush).toHaveBeenCalledWith(
-            `/(app)/settings/providers/${encodeURIComponent(createRequest.connectionId)}`,
+        expect(routerReplace).toHaveBeenCalledWith(
+            expect.stringContaining(`/(app)/settings/providers/${encodeURIComponent(createRequest.connectionId)}`),
         );
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(false);
+        expect(modalAlert).not.toHaveBeenCalled();
         expect(screen.findByType(ProviderErrorItems.type).props.error)
             .toMatchObject({ code: 'provider_rpc_mutation_outcome_unknown' });
         expect(run).toHaveBeenCalledOnce();
@@ -1701,7 +1703,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             const fields = screen.findAllByType(FieldTextInput);
             fields.find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.name')!.props.onChangeText(invalid === 'name' ? '' : 'Gateway');
             fields.find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.baseUrl')!.props.onChangeText(invalid === 'url' ? 'invalid-url' : 'https://gateway.example/v1');
-            if (invalid === 'models') fields.find(field => field.props.accessibilityLabel === 'settingsProviders.models.addFieldLabel')!.props.onChangeText('bad model');
+            if (invalid === 'models') fields.find(field => field.props.accessibilityLabel === 'settingsProviders.models.addFieldLabel')!.props.onChangeText('bad\tmodel');
         });
         const sheet = await openProviderKeySheet(screen);
         await React.act(async () => { sheet.onResult({ kind: 'selected', secretRef: ref }); });
@@ -1771,11 +1773,14 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(probeProviderDraft).toHaveBeenCalledTimes(1);
     });
 
-    it('retains no save replay after an unknown custom create outcome', async () => {
+    it.each(['page', 'add sheet'] as const)('reviews an unknown custom create through the %s destination without offering to save again', async (presentation) => {
+        await administrationTarget.controller.setMachines([]);
+        await account.selectMachine(account.serverId, null);
         account.home.answer(account.serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { dispatchThenFail: true });
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const { ProviderErrorItems } = await import('./ProviderErrorItems');
-        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        const onCreated = vi.fn();
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen onCreated={presentation === 'add sheet' ? onCreated : undefined} />);
         const fields = screen.findAllByType(FieldTextInput);
         await React.act(async () => {
             fields.find((field) => field.props.accessibilityLabel === 'settingsProviders.authoring.name')?.props.onChangeText('Gateway');
@@ -1806,9 +1811,10 @@ describe('ProviderConnectionAuthoringScreen', () => {
             await flushHookEffects({ cycles: 1, turns: 2 });
         });
 
-        expect(routerPush).toHaveBeenCalledWith(
-            `/(app)/settings/providers/${encodeURIComponent(connectionId)}`,
-        );
+        if (presentation === 'add sheet') expect(onCreated).toHaveBeenCalledExactlyOnceWith(connectionId);
+        else expect(routerReplace).toHaveBeenCalledWith(`/(app)/settings/providers/${encodeURIComponent(connectionId)}`);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(false);
+        expect(modalAlert).not.toHaveBeenCalled();
         expect(screen.findByType(ProviderErrorItems.type).props.error)
             .toMatchObject({ code: 'provider_rpc_mutation_outcome_unknown' });
         expect(writes()).toHaveLength(1);
@@ -1823,7 +1829,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await React.act(async () => {
             fields.find((field) => field.props.accessibilityLabel === 'settingsProviders.authoring.name')?.props.onChangeText('Gateway');
             fields.find((field) => field.props.accessibilityLabel === 'settingsProviders.authoring.baseUrl')?.props.onChangeText('https://gateway.example/v1');
-            fields.find((field) => field.props.accessibilityLabel === 'settingsProviders.models.addFieldLabel')?.props.onChangeText('valid-model\nbad model');
+            fields.find((field) => field.props.accessibilityLabel === 'settingsProviders.models.addFieldLabel')?.props.onChangeText('valid-model\nbad\tmodel');
             screen.findAllByType(Item)
                 .find((item) => item.props.title === 'settingsProviders.authoring.requiresApiKey')
                 ?.props.rightElement.props.onValueChange(false);

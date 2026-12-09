@@ -64,6 +64,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
     pendingApproval?: Readonly<{ onOpen: () => void }> | null;
     error: ProviderErrorV1 | string | null;
     errorRetry?: () => void | Promise<void>;
+    onReviewCurrentState?: () => void;
     secondaryTextColor: string;
     warningColor: string;
     onPickSecret: (event?: unknown) => void;
@@ -146,7 +147,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
                     onOpenApproval={props.pendingApproval.onOpen}
                 />
             ) : null}
-            {props.error ? <ItemGroup><ProviderErrorItems error={props.error} retry={props.errorRetry} /></ItemGroup> : null}
+            {props.error ? <ItemGroup><ProviderErrorItems error={props.error} retry={props.errorRetry} reviewCurrentState={props.onReviewCurrentState} /></ItemGroup> : null}
             {/* Said only once the daemon resolved an Account destination: then no computer is involved. */}
             <ItemGroup
                 description={props.gatewayDraft || !props.previewLoading && props.preview?.status === 'resolved' && props.preview.scope === 'account'

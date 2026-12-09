@@ -520,6 +520,20 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         baseUrlFieldRef.current?.focus();
     }, [accountStillCurrent, mutation.clearError]);
 
+    const openSavedConnection = React.useCallback((savedConnectionId: string) => {
+        if (!accountStillCurrent()) return;
+        isDirtyRef.current = false;
+        ignoreUnsavedGuardRef.current = true;
+        if (!props.edit && props.onCreated) props.onCreated(savedConnectionId);
+        else router.replace(providerConnectionDetailRoute(savedConnectionId, {
+            machine: providerTarget.selection.selectedTarget ?? undefined,
+            connected: !props.edit && Boolean(props.contributionKey),
+        }) as never);
+    }, [accountStillCurrent, props.contributionKey, props.edit, props.onCreated, providerTarget.selection.selectedTarget, router]);
+    const reviewCurrentState = React.useCallback(() => {
+        if (mutation.error?.connectionId) openSavedConnection(mutation.error.connectionId);
+    }, [mutation.error, openSavedConnection]);
+
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
         if (!accountStillCurrent() || signal.aborted || endpointEditPending) return false;
         probeGenerationRef.current += 1;
@@ -589,11 +603,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                     template: template!,
                 }, 'save');
                 if (!accountStillCurrent() || signal.aborted || result?.status !== 'success') return false;
-                isDirtyRef.current = false;
-                ignoreUnsavedGuardRef.current = true;
-                router.replace(providerConnectionDetailRoute(connectionId, {
-                    machine: providerTarget.selection.selectedTarget ?? undefined,
-                }) as never);
+                openSavedConnection(connectionId);
                 return true;
             }
             let savedConnectionId: string | null;
@@ -631,21 +641,14 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 savedConnectionId = result?.status === 'success' && 'connection' in result ? result.connection.connectionId : null;
             }
             if (accountStillCurrent() && !signal.aborted && savedConnectionId) {
-                isDirtyRef.current = false;
-                ignoreUnsavedGuardRef.current = true;
-                // A catalog provider opens on its detail, which may close the setup with one note.
-                if (props.onCreated) props.onCreated(savedConnectionId);
-                else router.replace(providerConnectionDetailRoute(savedConnectionId, {
-                    machine: providerTarget.selection.selectedTarget ?? undefined,
-                    connected: Boolean(props.contributionKey),
-                }) as never);
+                openSavedConnection(savedConnectionId);
                 return true;
             }
         } catch {
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedChoice, managedDeployment, managedReady, mutation, props.contributionKey, props.edit, props.onCreated, providerTarget.selection.selectedTarget, router]);
+    }, [accountStillCurrent, authoringPreview, connectionId, contribution?.credential, contribution?.name, contributionDisplayName, contributionEndpointOverrides, draft, draftRequiresApiKey, effectiveSecretId, enableAfterSaving, endpointEditPending, machineId, managed, managedChoice, managedDeployment, managedReady, mutation, openSavedConnection, props.contributionKey, props.edit]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
@@ -878,6 +881,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 pendingApproval={pendingApproval}
                 error={displayError}
                 errorRetry={displayErrorRetry}
+                onReviewCurrentState={reviewCurrentState}
                 secondaryTextColor={theme.colors.text.secondary}
                 warningColor={theme.colors.state.warning.foreground}
                 onPickSecret={pickSecret}
@@ -974,6 +978,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 },
                 onPickSecret: pickSecret,
                 onReviewConnection: reviewConnectionDraft,
+                onReviewCurrentState: reviewCurrentState,
                 onTest: () => { void testDraft(); },
                 onSave: () => { void save(); },
                 onDiscard: leaveDraft,

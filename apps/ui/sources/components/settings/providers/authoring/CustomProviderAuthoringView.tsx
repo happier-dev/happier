@@ -67,6 +67,7 @@ export type CustomProviderAuthoringViewActions = Readonly<{
     onEnableAfterSavingChange: (enabled: boolean) => void;
     onPickSecret: (event?: unknown) => void;
     onReviewConnection: () => void;
+    onReviewCurrentState?: () => void;
     onTest: () => void;
     onSave: () => void;
     onDiscard: () => void;
@@ -160,6 +161,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         error={model.error}
                         retry={model.errorRetry}
                         reviewConnection={actions.onReviewConnection}
+                        reviewCurrentState={actions.onReviewCurrentState}
                         configureSecret={model.savedSecretSelectionEnabled ? actions.onPickSecret : undefined}
                     />
                 </ItemGroup>
