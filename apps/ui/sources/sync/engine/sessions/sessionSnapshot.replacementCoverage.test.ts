@@ -189,42 +189,6 @@ describe('session-list snapshot replacement coverage', () => {
         expect(applySessions).not.toHaveBeenCalled();
     });
 
-    it('does not publish readiness if the background hydration worker cannot finish', async () => {
-        const encryption = createEncryptionHarness();
-        encryption.getSessionEncryption = () => ({
-            decryptMetadata: async () => ({ path: '/repo', host: 'host', machineId: 'm2' }),
-            decryptAgentState: async () => ({}),
-        });
-        const scheduler = createDeferred<void>();
-        const ready = vi.fn();
-        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-        try {
-            await fetchAndApplySessions({
-                credentials: { token: 't', secret: 's' } as AuthCredentials,
-                encryption,
-                sessionDataKeys: new Map(),
-                request: async () => jsonResponse({
-                    sessions: [{ ...buildPlainRow('cold'), encryptionMode: 'e2ee' }],
-                    nextCursor: null,
-                    hasNext: false,
-                }),
-                applySessionListRenderables: () => {},
-                applySessions: () => {},
-                onSnapshotHydrationComplete: ready,
-                sessionListEagerHydrationCount: 1,
-                sessionListBackgroundHydrationYield: () => scheduler.promise,
-                repairInvalidReadStateV1: async () => {},
-                log: { log: () => {} },
-            });
-            const failure = new Error('test hydration scheduler failure');
-            scheduler.reject(failure);
-            await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.any(String), failure));
-            expect(ready).not.toHaveBeenCalled();
-        } finally {
-            log.mockRestore();
-        }
-    });
-
     it('hydrates a required-only response without replacing the account list or reporting whole-list coverage', async () => {
         const applySessionListRenderables = vi.fn();
         const applySessions = vi.fn();

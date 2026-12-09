@@ -104,68 +104,6 @@ describe('snapshot refresh completion', () => {
         );
     });
 
-    it('publishes session list readiness after cold encrypted rows have machine identity on each refresh', async () => {
-        const { sync } = await import('./sync');
-        const { storage } = await import('./domains/state/storage');
-        const { Encryption } = await import('@/sync/encryption/encryption');
-        const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-        const serverId = getActiveServerSnapshot().serverId;
-        const ids = ['recent-encrypted-session', 'newer-encrypted-session'];
-        const cipher = await Encryption.create(new Uint8Array(32).fill(7));
-        const key = new Uint8Array(32).fill(11);
-        const dataEncryptionKey = encodeBase64(await cipher.encryptEncryptionKey(key), 'base64');
-        await cipher.initializeSessions(new Map(ids.map(id => [id, key])), { serverId });
-        runtime.encryption = cipher;
-        const rows = await Promise.all(ids.map(async (id, index) => ({
-            id, seq: 1, createdAt: index + 1, updatedAt: index + 1, active: false, activeAt: 0, archivedAt: null,
-            encryptionMode: 'e2ee' as const, metadataVersion: 1, agentState: null, agentStateVersion: 0,
-            dataEncryptionKey,
-            metadata: await cipher.getSessionEncryption(id)!.encryptMetadata({
-                path: '/workspace', host: 'test', machineId: `m${index + 2}`,
-            }),
-        })));
-        let currentRow = rows[0]!;
-        vi.stubGlobal('fetch', vi.fn(createServerFetchWithReachabilityProbe(async (input) => {
-            const url = new URL(input instanceof Request ? input.url : String(input));
-            if (url.pathname === '/v2/session-organization') return Response.json({ snapshot: {
-                schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [],
-                tags: [], tagAssignments: [], orderEntries: [], labels: [],
-            } });
-            if (url.pathname === '/v2/sessions') {
-                return Response.json({ sessions: [currentRow], nextCursor: null, hasNext: false, includedActive: true });
-            }
-            throw new Error(`Unexpected request: ${url.pathname}`);
-        })));
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        const machineAtReadiness: Array<string | null | undefined> = [];
-        const unsubscribe = sync.subscribeSessionListSnapshot(() => {
-            if (sync.isSessionListSnapshotReady()) {
-                machineAtReadiness.push(storage.getState().sessionListRenderables[currentRow.id]?.metadata?.machineId);
-            }
-        });
-        try {
-            await runtime.sessionsSync.invalidateAndAwait();
-            expect(storage.getState().sessionListRenderables[currentRow.id]?.metadata).toBeNull();
-            expect(sync.isSessionListSnapshotReady()).toBe(false);
-
-            await vi.waitFor(() => expect(machineAtReadiness).toEqual(['m2']));
-
-            currentRow = rows[1]!;
-            await runtime.sessionsSync.invalidateAndAwait();
-            expect(storage.getState().sessionListRenderables[currentRow.id]?.metadata).toBeNull();
-            expect(sync.isSessionListSnapshotReady()).toBe(false);
-
-            await vi.waitFor(() => expect(machineAtReadiness).toEqual(['m2', 'm3']));
-
-            const nextServer = upsertAndActivateServer({ serverUrl: 'http://alternate.test:53289', scope: 'device' });
-            expect(nextServer.id).not.toBe(serverId);
-            expect(getActiveServerSnapshot().serverId).toBe(nextServer.id);
-            expect(sync.isSessionListSnapshotReady()).toBe(false);
-        } finally {
-            unsubscribe();
-        }
-    });
-
     it('hydrates only demanded cold list rows through the targeted snapshot', async () => {
         const { sync } = await import('./sync');
         const { storage } = await import('./domains/state/storage');

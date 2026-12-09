@@ -1009,24 +1009,6 @@ class Sync {
     private sessionsSync: InvalidateSync;
     private fetchSessionsInFlight: { generation: number; promise: Promise<ReadonlySet<string> | undefined> } | null = null;
     private lastQueuedSessionListIds: ReadonlySet<string> | undefined;
-    private hydratedSessionListServerId: string | null = null;
-    private readonly sessionListSnapshotListeners = new Set<() => void>();
-
-    public isSessionListSnapshotReady = (): boolean => (
-        this.hydratedSessionListServerId !== null
-        && this.hydratedSessionListServerId === getActiveServerSnapshot().serverId
-    );
-
-    public subscribeSessionListSnapshot = (listener: () => void): (() => void) => {
-        this.sessionListSnapshotListeners.add(listener);
-        return () => { this.sessionListSnapshotListeners.delete(listener); };
-    };
-
-    private setHydratedSessionListServerId(serverId: string | null): void {
-        if (serverId === this.hydratedSessionListServerId) return;
-        this.hydratedSessionListServerId = serverId;
-        for (const listener of this.sessionListSnapshotListeners) listener();
-    }
     private fetchMoreSessionsInFlight: Promise<void> | null = null;
     private sessionListViewportHydrationInFlight = new Set<string>();
     private sessionListNextCursor: string | null = null;
@@ -2227,7 +2209,6 @@ class Sync {
         this.explicitSessionTailProbeIds.clear();
         this.activeServerSessionIds.clear();
         this.lastQueuedSessionListIds = undefined;
-        this.setHydratedSessionListServerId(null);
         this.hasFetchedSessionsSnapshotForActiveServer = false;
         this.fetchMoreSessionsInFlight = null;
         this.sessionListNextCursor = null;
@@ -4350,7 +4331,6 @@ class Sync {
                     storage.getState().mergeSessionListRenderables(sessions);
                     return;
                 }
-                this.setHydratedSessionListServerId(null);
                 storage.getState().replaceSessionListRenderables(sessions, {
                     coversWholeList: applyOptions?.coversWholeList === true,
                 });
@@ -4367,11 +4347,6 @@ class Sync {
                     : new Set(sessionIds);
                 if (!isRequiredScope) this.hasFetchedSessionsSnapshotForActiveServer = true;
             },
-            onSnapshotHydrationComplete: activeServerId && !isAppend && !isRequiredScope
-                ? () => {
-                    if (publishedOrdinaryPage) this.setHydratedSessionListServerId(activeServerId);
-                }
-                : undefined,
             prioritizeSessionIds: prioritizedHydrationIds,
             activeSessionIds: activeHydrationSessionIds,
             requiredHydrationSessionIds,

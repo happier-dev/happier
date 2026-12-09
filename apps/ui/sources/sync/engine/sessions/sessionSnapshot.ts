@@ -1323,18 +1323,10 @@ export async function fetchAndApplySessions(
                 abortAndRelease();
             } else {
                 lease.finishAcquisition();
-                const finishHydration = (): void => {
-                    lease.release();
-                    if (params.onSnapshotHydrationComplete
-                        && !lease.controller.signal.aborted
-                        && params.shouldContinue?.() !== false) {
-                        params.onSnapshotHydrationComplete();
-                    }
-                };
                 if (background) {
-                    void background.then(finishHydration, abortAndRelease);
+                    void background.then(lease.release, abortAndRelease);
                 } else {
-                    finishHydration();
+                    lease.release();
                 }
             }
         }
@@ -1360,8 +1352,6 @@ async function fetchAndApplySessionsOnce(params: {
     request?: (path: string, init: RequestInit) => Promise<Response>;
     applySessions: (sessions: HydratedSession[]) => void;
     onSnapshotFetched?: (sessionIds: string[]) => void;
-    /** Fires after scheduled hydration completes for a still-current page. */
-    onSnapshotHydrationComplete?: () => void;
     applySessionListRenderables?: (
         sessions: SessionListRenderableSession[],
         options?: { replace?: boolean; coversWholeList?: boolean },
