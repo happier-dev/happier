@@ -241,6 +241,19 @@ describe('one Artifact per Board', () => {
         } });
         const result = await port.apply({ kind: 'create', board: { id: 'one', name: 'My attempted name' } });
         expect(result.boards[0]?.name).toBe('Other creator');
+        expect(b.reads).toEqual(['one']);
+    });
+    it.each(['id', 'id-receipt', 'void'] as const)('reads the create winner when the transport returns %s', async receipt => {
+        const b = createWorkBoardArtifactBoundary();
+        const port = createWorkBoardArtifactPortV1({ ...b.transport, create: async input => {
+            b.add(createWorkBoardV1({ id: input.artifactId, name: 'Other creator' }));
+            await b.transport.create(input);
+            if (receipt === 'id') return input.artifactId;
+            if (receipt === 'id-receipt') return { artifactId: input.artifactId };
+        } });
+        const result = await port.apply({ kind: 'create', board: { id: 'one', name: 'My attempted name' } });
+        expect(result.boards[0]?.name).toBe('Other creator');
+        expect(b.reads).toEqual(['one', 'one']);
     });
     it('replays two concurrent position intents on the winner without writing another Board', async () => {
         const b = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'one', name: 'One' }), createWorkBoardV1({ id: 'two', name: 'Two' })]);

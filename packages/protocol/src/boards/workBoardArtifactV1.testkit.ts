@@ -26,7 +26,7 @@ export function createWorkBoardArtifactBoundary(initial: readonly unknown[] = []
         create: async input => {
             available(); written = true;
             if (!rows.has(input.artifactId)) rows.set(input.artifactId, { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner', shared: false });
-            return { artifactId: input.artifactId };
+            return rows.get(input.artifactId)!;
         },
         update: async input => {
             available(); const row = rows.get(input.artifactId);

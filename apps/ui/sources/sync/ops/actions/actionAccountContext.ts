@@ -170,10 +170,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             request: embed.request, dispose: () => {} } };
         const unavailable = async (): Promise<never> => { throw new Error('Account content is unavailable in an embed Session'); };
         const artifactUnavailable = async (): Promise<never> => { assertCurrent(); throw artifactContentUnavailable(); };
-        const workflowArtifacts: WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> = {
+        const workflowArtifacts = {
             read: artifactUnavailable, readMany: artifactUnavailable, list: artifactUnavailable, create: artifactUnavailable,
             update: artifactUnavailable, delete: artifactUnavailable,
-        };
+        } satisfies WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>>;
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
             list: artifactUnavailable, set: artifactUnavailable, remove: artifactUnavailable,
         };
@@ -919,7 +919,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 return projectArtifactDocument(result.value, options);
             }));
         };
-        const workflowArtifacts: WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> = {
+        const workflowArtifacts = {
             read: async (...args) => {
                 const content = await readArtifactDocument(true, ...args);
                 if (!content) return null;
@@ -976,7 +976,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     throw error;
                 }
             },
-        };
+        } satisfies WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>>;
         const homeHubArtifactTransport = {
             read: workflowArtifacts.read,
             list: workflowArtifacts.list,
