@@ -3,7 +3,7 @@ import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag }
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { encodeBase64 } from "privacy-kit";
 
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { markAccountChanged, markSessionAccountsChanged } from "@/app/changes/markAccountChanged";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadinessReadScope, type AccountRecipientEnvelopeReadinessRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -207,20 +207,70 @@ export async function writePredecessorSessionDataKeyEnvelopePageInTx(
                 ...sessions.map(session => ({ sessionId: session.id, recipientAccountId: session.accountId })),
             ],
         }));
+    const existingKeys = new Set<string>();
     for (const where of preflight) {
-        const existing = await tx.sessionDataKeyEnvelope.findMany({ where, select: { encryptedDataKey: true } });
-        if (existing.some(row => {
+        const existing = await tx.sessionDataKeyEnvelope.findMany({
+            where,
+            select: { sessionId: true, recipientAccountId: true, encryptedDataKey: true },
+        });
+        for (const row of existing) {
             const tag = readEncryptedDataKeyEnvelopeV1Tag(row.encryptedDataKey);
-            return tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
-        })) return { ok: false, error: "recipient_changed" };
+            if (tag === ENCRYPTED_DATA_KEY_SELF_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+                return { ok: false, error: "recipient_changed" };
+            }
+            existingKeys.add(`${row.sessionId}\u0000${row.recipientAccountId}`);
+        }
     }
 
     const tuples = "sessionId" in page
         ? page.entries.map(entry => ({ ...entry, sessionId: page.sessionId }))
         : page.entries.map(entry => ({ ...entry, recipientAccountId: page.recipientAccountId }));
-    for (const tuple of tuples) {
-        await persistSessionDataKeyEnvelopeInTx(tx, { ...tuple, markRecipientChanged: true });
+    if (tuples.length === 0) return { ok: true, appliedCount: 0 };
+    if (tuples.length === 1) {
+        await persistSessionDataKeyEnvelopeInTx(tx, { ...tuples[0]!, markRecipientChanged: true });
+        return { ok: true, appliedCount: 1 };
     }
+
+    const existingTuples = tuples.filter(tuple => existingKeys.has(`${tuple.sessionId}\u0000${tuple.recipientAccountId}`));
+    if (existingTuples.length > 0) {
+        if ("sessionId" in page) {
+            for (const ids of portableQueryChunks({
+                values: existingTuples.map(tuple => tuple.recipientAccountId),
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                await tx.sessionDataKeyEnvelope.deleteMany({
+                    where: { sessionId: page.sessionId, recipientAccountId: { in: [...ids] } },
+                });
+            }
+        } else {
+            for (const ids of portableQueryChunks({
+                values: existingTuples.map(tuple => tuple.sessionId),
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                await tx.sessionDataKeyEnvelope.deleteMany({
+                    where: { recipientAccountId: page.recipientAccountId, sessionId: { in: [...ids] } },
+                });
+            }
+        }
+    }
+    for (const chunk of portableQueryChunks({ values: tuples, bindingsPerValue: 3, fixedBindings: 0 })) {
+        await tx.sessionDataKeyEnvelope.createMany({
+            data: chunk.map(tuple => ({
+                sessionId: tuple.sessionId,
+                recipientAccountId: tuple.recipientAccountId,
+                encryptedDataKey: Buffer.from(tuple.encryptedDataKey),
+            })),
+        });
+    }
+    const recipientsBySession = new Map<string, string[]>();
+    for (const tuple of tuples) {
+        const recipients = recipientsBySession.get(tuple.sessionId);
+        if (recipients) recipients.push(tuple.recipientAccountId);
+        else recipientsBySession.set(tuple.sessionId, [tuple.recipientAccountId]);
+    }
+    await markSessionAccountsChanged(tx, recipientsBySession);
     return { ok: true, appliedCount: tuples.length };
 }
 

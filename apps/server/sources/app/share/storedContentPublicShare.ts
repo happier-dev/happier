@@ -69,15 +69,12 @@ export async function deleteSessionPublicShare(input: Pick<SessionPublicShareWri
     }
     const result = await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [userId]);
-        const existing = await tx.publicSessionShare.findUnique({
+        const deleted = await tx.publicSessionShare.deleteMany({
             where: { sessionId }
         });
-        if (!existing) {
+        if (deleted.count === 0) {
             return { type: "not-found" as const };
         }
-        await tx.publicSessionShare.delete({
-            where: { sessionId }
-        });
         const shareCursor = await markAccountChanged(tx, { accountId: userId, kind: 'share', entityId: sessionId });
         const sessionCursor = await markAccountChanged(tx, { accountId: userId, kind: 'session', entityId: sessionId });
         afterTx(tx, () => {

@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
-import { tombstoneSessionDraftForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
+import { tombstoneSessionDraftsForLifecycleInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { markAccountChanged, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { eventRouter, buildUpdateSessionUpdate } from '@/app/events/eventRouter';
@@ -94,7 +94,7 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
 
     const owner = await markAccountChanged(tx, { accountId: row.accountId, kind: 'session', entityId: sessionId });
     const sharees = accountIds.filter(accountId => accountId !== row.accountId);
-    for (const accountId of sharees) await tombstoneSessionDraftForLifecycleInTx(tx, { accountId, sessionId });
+    await tombstoneSessionDraftsForLifecycleInTx(tx, { accountIds: sharees, sessionId });
     const deleted = await markAccountsChanged(tx, {
         accountIds: sharees, kind: 'session', entityId: sessionId,
         hint: SessionDeletedChangeHintV1Schema.parse({ v: 1, lifecycle: 'deleted' }),

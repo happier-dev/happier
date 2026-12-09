@@ -1,0 +1,297 @@
+import { randomUUID } from 'node:crypto';
+import {
+    openEncryptedDataKeyEnvelopeV1,
+    sealEncryptedDataKeyEnvelopeV1,
+} from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { removeSessionCloudCopyInTx } from '@/app/session/delete/removeSessionCloudCopyInTx';
+import { deleteSessionPublicShare } from '@/app/share/storedContentPublicShare';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+
+import { writePredecessorSessionDataKeyEnvelopePageInTx } from './sessionDataKeyEnvelopePersistence';
+
+function countTableVerb(
+    summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>,
+    verb: string,
+    table: string,
+): number {
+    return (summary.sqlFingerprints ?? [])
+        .filter((fp) => fp.verb === verb && fp.table === table)
+        .reduce((total, fp) => total + fp.count, 0);
+}
+
+function sealLegacy(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Array<ArrayBuffer> {
+    const sealed = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
+        dataKey,
+        recipientPublicKey,
+        randomBytes: (length) => tweetnacl.randomBytes(length),
+    });
+    const copy = new Uint8Array(sealed.length);
+    copy.set(sealed);
+    return copy;
+}
+
+describe('Session data-key envelope batch write, cloud-copy removal & public-share delete SQL cost contracts (SQLite integration)', () => {
+    let harness: LightSqliteHarness | undefined;
+
+    beforeAll(async () => {
+        vi.stubEnv('HAPPIER_SQL_TELEMETRY', '1');
+        vi.stubEnv('HAPPIER_SQL_TELEMETRY_FINGERPRINTS', '1');
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-session-envelope-batch-cost-',
+            initAuth: false,
+            initEncrypt: false,
+            initFiles: false,
+        });
+    }, 120_000);
+
+    afterEach(async () => {
+        await db.publicSessionShare.deleteMany();
+        await db.sessionDataKeyEnvelope.deleteMany();
+        await db.sessionGrant.deleteMany();
+        await db.userKVStore.deleteMany();
+        await db.accountChange.deleteMany();
+        await db.session.deleteMany();
+        await db.account.deleteMany();
+    });
+
+    afterAll(async () => {
+        vi.unstubAllEnvs();
+        await harness?.close();
+    });
+
+    async function createE2eeAccount() {
+        const keyPair = tweetnacl.box.keyPair();
+        const binding = createSignedAccountContentBinding(keyPair.publicKey);
+        const account = await db.account.create({
+            data: {
+                publicKey: binding.publicKey,
+                encryptionMode: 'e2ee',
+                contentPublicKey: Buffer.from(binding.contentPublicKey),
+                contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
+            },
+            select: { id: true },
+        });
+        return { id: account.id, contentPublicKey: binding.contentPublicKey, contentSecretKey: keyPair.secretKey };
+    }
+
+    it('batches 16 recipient envelopes (mixed new + overwrite) in O(1) SQL instead of 4N upserts & per-row changes', async () => {
+        const owner = await createE2eeAccount();
+        const recipients = await Promise.all(Array.from({ length: 16 }, () => createE2eeAccount()));
+        const session = await db.session.create({
+            data: {
+                accountId: owner.id,
+                tag: `env-batch-${randomUUID()}`,
+                encryptionMode: 'e2ee',
+                metadata: JSON.stringify({}),
+                currentStorageState: 'hosted',
+            },
+            select: { id: true },
+        });
+        const oldDataKey = tweetnacl.randomBytes(32);
+        const newDataKey = tweetnacl.randomBytes(32);
+        // Seed owner envelope + 4 pre-existing recipient envelopes to exercise mixed overwrite + create
+        await db.sessionDataKeyEnvelope.createMany({
+            data: [
+                {
+                    sessionId: session.id,
+                    recipientAccountId: owner.id,
+                    encryptedDataKey: Buffer.from(sealLegacy(owner.contentPublicKey, newDataKey)),
+                },
+                ...recipients.slice(0, 4).map((r) => ({
+                    sessionId: session.id,
+                    recipientAccountId: r.id,
+                    encryptedDataKey: Buffer.from(sealLegacy(r.contentPublicKey, oldDataKey)),
+                })),
+            ],
+        });
+
+        const entries = recipients.map((r) => ({
+            recipientAccountId: r.id,
+            encryptedDataKey: sealLegacy(r.contentPublicKey, newDataKey),
+        }));
+
+        const { result, summary } = await captureSqlTelemetry(() =>
+            inTx((tx) => writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+                sessionId: session.id,
+                ownerAccountId: owner.id,
+                entries,
+            })),
+        );
+        expect(result).toEqual({ ok: true, appliedCount: 16 });
+
+        const envSelects = countTableVerb(summary!, 'SELECT', 'SessionDataKeyEnvelope');
+        const envInserts = countTableVerb(summary!, 'INSERT', 'SessionDataKeyEnvelope');
+        const envUpdates = countTableVerb(summary!, 'UPDATE', 'SessionDataKeyEnvelope');
+        const acctUpdates = countTableVerb(summary!, 'UPDATE', 'Account');
+        const changeInserts = countTableVerb(summary!, 'INSERT', 'AccountChange');
+        const diag = `envelopes=16 envSel=${envSelects} envIns=${envInserts} envUpd=${envUpdates} acctUpd=${acctUpdates} chgIns=${changeInserts} totalSql=${summary!.sqlCount}`;
+        expect(envSelects, diag).toBeLessThanOrEqual(2);
+        expect(envInserts + envUpdates, diag).toBeLessThanOrEqual(2);
+        expect(acctUpdates, diag).toBeLessThanOrEqual(2);
+        expect(changeInserts, diag).toBeLessThanOrEqual(2);
+
+        // Verify every recipient opens the exact new dataKey and received a recipient-private session change
+        const stored = await db.sessionDataKeyEnvelope.findMany({
+            where: { sessionId: session.id, recipientAccountId: { in: recipients.map((r) => r.id) } },
+        });
+        expect(stored).toHaveLength(16);
+        for (const r of recipients) {
+            const row = stored.find((s) => s.recipientAccountId === r.id)!;
+            const opened = openEncryptedDataKeyEnvelopeV1({
+                envelope: new Uint8Array(row.encryptedDataKey),
+                recipientSecretKeyOrSeed: r.contentSecretKey,
+            });
+            expect(opened).toEqual(newDataKey);
+        }
+        const changes = await db.accountChange.findMany({
+            where: { accountId: { in: recipients.map((r) => r.id) }, kind: 'session', entityId: session.id },
+        });
+        expect(changes).toHaveLength(16);
+    });
+
+    it('batches 16 sessions for one recipient in O(1) SQL via writePredecessorSessionDataKeyEnvelopePageInTx', async () => {
+        const owner = await createE2eeAccount();
+        const recipient = await createE2eeAccount();
+        const dataKey = tweetnacl.randomBytes(32);
+        const sessions = await Promise.all(Array.from({ length: 16 }, () =>
+            db.session.create({
+                data: {
+                    accountId: owner.id,
+                    tag: `env-hist-${randomUUID()}`,
+                    encryptionMode: 'e2ee',
+                    metadata: JSON.stringify({}),
+                    currentStorageState: 'hosted',
+                },
+                select: { id: true, accountId: true },
+            }),
+        ));
+        await db.sessionDataKeyEnvelope.createMany({
+            data: sessions.map((s) => ({
+                sessionId: s.id,
+                recipientAccountId: owner.id,
+                encryptedDataKey: Buffer.from(sealLegacy(owner.contentPublicKey, dataKey)),
+            })),
+        });
+
+        const { result, summary } = await captureSqlTelemetry(() =>
+            inTx((tx) => writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+                recipientAccountId: recipient.id,
+                sessions,
+                entries: sessions.map((s) => ({
+                    sessionId: s.id,
+                    encryptedDataKey: sealLegacy(recipient.contentPublicKey, dataKey),
+                })),
+            })),
+        );
+        expect(result).toEqual({ ok: true, appliedCount: 16 });
+
+        const envInserts = countTableVerb(summary!, 'INSERT', 'SessionDataKeyEnvelope');
+        const acctUpdates = countTableVerb(summary!, 'UPDATE', 'Account');
+        const changeInserts = countTableVerb(summary!, 'INSERT', 'AccountChange');
+        const diag = `histSessions=16 envIns=${envInserts} acctUpd=${acctUpdates} chgIns=${changeInserts} totalSql=${summary!.sqlCount}`;
+        expect(envInserts, diag).toBeLessThanOrEqual(2);
+        expect(acctUpdates, diag).toBeLessThanOrEqual(2);
+        expect(changeInserts, diag).toBeLessThanOrEqual(2);
+
+        const changes = await db.accountChange.findMany({
+            where: { accountId: recipient.id, kind: 'session', entityId: { in: sessions.map((s) => s.id) } },
+        });
+        expect(changes).toHaveLength(16);
+    });
+
+    it('sweeps sharee session drafts in one batched UserKVStore read during removeSessionCloudCopyInTx across 12 sharees', async () => {
+        const owner = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain' },
+            select: { id: true },
+        });
+        const sharees = await Promise.all(Array.from({ length: 12 }, () =>
+            db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' }, select: { id: true } }),
+        ));
+        const session = await db.session.create({
+            data: {
+                accountId: owner.id,
+                tag: `cloud-copy-${randomUUID()}`,
+                encryptionMode: 'plain',
+                metadata: JSON.stringify({}),
+                currentStorageState: 'hosted',
+            },
+            select: { id: true },
+        });
+        await db.sessionGrant.createMany({
+            data: sharees.map((s) => ({
+                sessionId: session.id,
+                principalKind: 'account',
+                accountId: s.id,
+                accessLevel: 'view',
+                createdByAccountId: owner.id,
+            })),
+        });
+
+        const { result, summary } = await captureSqlTelemetry(() =>
+            inTx((tx) => removeSessionCloudCopyInTx(tx, {
+                sessionId: session.id,
+                eligible: { currentStorageState: 'hosted' },
+                now: new Date(),
+            })),
+        );
+        expect(result).toBe(true);
+
+        const kvSelects = countTableVerb(summary!, 'SELECT', 'UserKVStore');
+        const diag = `cloudCopy sharees=12 kvSel=${kvSelects} totalSql=${summary!.sqlCount}`;
+        expect(kvSelects, diag).toBeLessThanOrEqual(2);
+    });
+
+    it('deletes a public session share without a pre-read SELECT of tokenHash/encryptedDataKey blobs', async () => {
+        const owner = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain' },
+            select: { id: true },
+        });
+        const session = await db.session.create({
+            data: {
+                accountId: owner.id,
+                tag: `pub-share-${randomUUID()}`,
+                encryptionMode: 'plain',
+                metadata: JSON.stringify({}),
+                currentStorageState: 'hosted',
+            },
+            select: { id: true },
+        });
+        await db.publicSessionShare.create({
+            data: {
+                sessionId: session.id,
+                createdByUserId: owner.id,
+                tokenHash: Buffer.from(tweetnacl.randomBytes(32)),
+                keyDerivation: 'fragment_v1',
+            },
+        });
+        const authentication = createPresentUserSessionAccessAuthentication();
+
+        const delTelemetry = await captureSqlTelemetry(() =>
+            deleteSessionPublicShare({ userId: owner.id, sessionId: session.id, authentication }),
+        );
+        expect(delTelemetry.result).toEqual({ type: 'ok' });
+        const shareSelects = countTableVerb(delTelemetry.summary!, 'SELECT', 'PublicSessionShare');
+        const shareDeletes = countTableVerb(delTelemetry.summary!, 'DELETE', 'PublicSessionShare');
+        const diag = `deletePublicShare shareSel=${shareSelects} shareDel=${shareDeletes}`;
+        expect(shareSelects, diag).toBe(0);
+        expect(shareDeletes, diag).toBe(1);
+
+        // Second delete cleanly returns not-found with 0 SELECTs
+        const notFoundTelemetry = await captureSqlTelemetry(() =>
+            deleteSessionPublicShare({ userId: owner.id, sessionId: session.id, authentication }),
+        );
+        expect(notFoundTelemetry.result).toEqual({ type: 'not-found' });
+        expect(countTableVerb(notFoundTelemetry.summary!, 'SELECT', 'PublicSessionShare')).toBe(0);
+    });
+});

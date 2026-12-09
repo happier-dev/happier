@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1, PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
@@ -14,7 +15,9 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isPrismaErrorCode } from "@/storage/db";
 import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 
 import {
     PluginCollectionContractMaterializationError,
@@ -155,14 +158,6 @@ export function advancePluginCollectionRevision(previous: number): number {
 
 function hasOwn(value: Readonly<Record<string, unknown>>, key: string): boolean {
     return Object.prototype.hasOwnProperty.call(value, key);
-}
-
-function toPrismaJson(value: unknown): Prisma.InputJsonValue {
-    const encoded = JSON.stringify(value);
-    if (encoded === undefined) {
-        throw new PluginCollectionMutationOperationError("collection_mutation_invalid");
-    }
-    return JSON.parse(encoded) as Prisma.InputJsonValue;
 }
 
 function fieldSchemaForContract(input: Readonly<{
@@ -677,45 +672,62 @@ export async function preparePluginCollectionDerivedStateForPromotionInTx(input:
     contractId: string;
     contract: NormalizedPluginAccountCollectionContractV1;
 }>): Promise<ResolvedWritableCollection> {
-    for (const index of input.contract.indexes) {
-        const identity = {
+    if (input.contract.indexes.length > 0) {
+        const indexIds = input.contract.indexes.map((index) => index.id);
+        const scope = {
             accountId: input.accountId,
             pluginId: input.contract.pluginId,
             collectionId: input.contract.collectionId,
-            indexId: index.id,
             contractDigest: input.contract.contractDigest,
         };
-        let state = await input.tx.pluginCollectionIndexState.findUnique({
-            where: { accountId_pluginId_collectionId_indexId_contractDigest: identity },
-            select: { id: true, contractId: true },
-        });
-        if (!state) {
+        const readStates = async () => {
+            const rows: Array<{ id: string; indexId: string; contractId: string }> = [];
+            for (const ids of portableQueryChunks({ values: indexIds, bindingsPerValue: 1, fixedBindings: 5 })) {
+                rows.push(...await input.tx.pluginCollectionIndexState.findMany({
+                    where: { ...scope, indexId: { in: [...ids] } },
+                    select: { id: true, indexId: true, contractId: true },
+                }));
+            }
+            return rows;
+        };
+        let states = await readStates();
+        const existingIndexIds = new Set(states.map((state) => state.indexId));
+        const missing = input.contract.indexes.filter((index) => !existingIndexIds.has(index.id));
+        if (missing.length > 0) {
             try {
-                state = await input.tx.pluginCollectionIndexState.create({
-                    data: {
-                        ...identity,
-                        contractId: input.contractId,
-                        buildState: "building",
-                        indexedThroughRevision: null,
-                    },
-                    select: { id: true, contractId: true },
-                });
+                const toCreate = missing.map((index) => ({
+                    ...scope,
+                    indexId: index.id,
+                    contractId: input.contractId,
+                    buildState: "building",
+                    indexedThroughRevision: null,
+                }));
+                for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 8, fixedBindings: 0 })) {
+                    await input.tx.pluginCollectionIndexState.createMany({ data: [...chunk] });
+                }
             } catch (error) {
                 if (!isPrismaErrorCode(error, "P2002")) throw error;
-                state = await input.tx.pluginCollectionIndexState.findUnique({
-                    where: { accountId_pluginId_collectionId_indexId_contractDigest: identity },
-                    select: { id: true, contractId: true },
-                });
             }
+            states = await readStates();
         }
-        if (!state || state.contractId !== input.contractId) {
-            throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+        const statesByIndexId = new Map(states.map((state) => [state.indexId, state]));
+        const stateIds: string[] = [];
+        for (const index of input.contract.indexes) {
+            const state = statesByIndexId.get(index.id);
+            if (!state || state.contractId !== input.contractId) {
+                throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+            }
+            stateIds.push(state.id);
         }
-        await input.tx.pluginCollectionIndexState.update({
-            where: { id: state.id },
-            data: { buildState: "building", indexedThroughRevision: null, quotaPrefixCounts: {} },
-        });
-        await input.tx.pluginCollectionIndexEntry.deleteMany({ where: { indexStateId: state.id } });
+        for (const ids of portableQueryChunks({ values: stateIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+            await input.tx.pluginCollectionIndexState.updateMany({
+                where: { id: { in: [...ids] } },
+                data: { buildState: "building", indexedThroughRevision: null, quotaPrefixCounts: {} },
+            });
+            await input.tx.pluginCollectionIndexEntry.deleteMany({
+                where: { indexStateId: { in: [...ids] } },
+            });
+        }
     }
     return await resolveDerivedCollectionWithExpectedBuildStateInTx({
         ...input,
@@ -1806,6 +1818,49 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
     // One resolved contract serves the whole batch: prepare its validators once
     // here, not per field per row inside the write transaction.
     const contractValidators = createPluginCollectionContractValidators(resolved.contract);
+
+    const stateIds: string[] = [];
+    if (changedRowIds.length > 0) {
+        const indexStateById = new Map(resolved.indexStates.map((state) => [state.indexId, state.id]));
+        for (const index of resolved.contract.indexes) {
+            const stateId = indexStateById.get(index.id);
+            if (!stateId) throw new PluginCollectionMutationOperationError("collection_index_not_ready");
+            stateIds.push(stateId);
+        }
+    }
+
+    const rowsToCreate: Array<{
+        id: string;
+        accountId: string;
+        pluginId: string;
+        collectionId: string;
+        rowId: string;
+        schemaVersion: number;
+        revision: number;
+        contractId: string;
+        contractDigest: string;
+        contentEnvelope: Prisma.InputJsonValue;
+    }> = [];
+    const rowsToUpdatePut: Array<{
+        id: string;
+        revision: number;
+        contentEnvelope: Prisma.InputJsonValue;
+        contentEnvelopeJson: string;
+    }> = [];
+    const rowsToUpdateDelete: Array<{ id: string; revision: number }> = [];
+    const projectionDeleteRowDbIds: string[] = [];
+    const projectionRowsToCreate: Array<{
+        rowDbId: string;
+        accountId: string;
+        pluginId: string;
+        collectionId: string;
+        rowId: string;
+        fieldId: string;
+        typedEncodedValue: string;
+        rowRevision: number;
+    }> = [];
+    const indexDeleteRowIds: string[] = [];
+
     for (const operation of operations) {
         if (operation.kind === "assert") continue;
         const existing = existingByRowId.get(operation.rowId);
@@ -1830,62 +1885,57 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                 encryptionMode: resolved.encryptionMode,
                 operation,
             });
-            const row = existing
-                ? await input.tx.pluginCollectionRow.update({
-                    where: { id: existing.id },
-                    data: {
-                        schemaVersion: resolved.contract.schemaVersion,
-                        revision,
-                        contractId: resolved.contractId,
-                        contractDigest: resolved.contract.contractDigest,
-                        contentEnvelope: toPrismaJson(operation.content),
-                        deletedAt: null,
-                    },
-                    select: { id: true },
-                })
-                : await input.tx.pluginCollectionRow.create({
-                    data: {
-                        accountId: input.accountId,
-                        pluginId: resolved.contract.pluginId,
-                        collectionId: resolved.contract.collectionId,
-                        rowId: operation.rowId,
-                        schemaVersion: resolved.contract.schemaVersion,
-                        revision,
-                        contractId: resolved.contractId,
-                        contractDigest: resolved.contract.contractDigest,
-                        contentEnvelope: toPrismaJson(operation.content),
-                    },
-                    select: { id: true },
-                });
+            const encodedContent = JSON.stringify(operation.content);
+            if (encodedContent === undefined) {
+                throw new PluginCollectionMutationOperationError("collection_mutation_invalid");
+            }
+            const parsedContent = JSON.parse(encodedContent) as Prisma.InputJsonValue;
+            const rowDbId = existing ? existing.id : randomUUID();
             if (existing) {
-                await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: row.id } });
-            }
-            if (resolved.contract.serverReadable.length > 0) {
-                await input.tx.pluginCollectionProjection.createMany({
-                    data: resolved.contract.serverReadable.map((field) => ({
-                        rowDbId: row.id,
-                        accountId: input.accountId,
-                        pluginId: resolved.contract.pluginId,
-                        collectionId: resolved.contract.collectionId,
-                        rowId: operation.rowId,
-                        fieldId: field,
-                        typedEncodedValue: JSON.stringify(projection[field]),
-                        rowRevision: revision,
-                    })),
+                rowsToUpdatePut.push({
+                    id: existing.id,
+                    revision,
+                    contentEnvelope: parsedContent,
+                    contentEnvelopeJson: encodedContent,
+                });
+                projectionDeleteRowDbIds.push(existing.id);
+                indexDeleteRowIds.push(operation.rowId);
+            } else {
+                rowsToCreate.push({
+                    id: rowDbId,
+                    accountId: input.accountId,
+                    pluginId: resolved.contract.pluginId,
+                    collectionId: resolved.contract.collectionId,
+                    rowId: operation.rowId,
+                    schemaVersion: resolved.contract.schemaVersion,
+                    revision,
+                    contractId: resolved.contractId,
+                    contractDigest: resolved.contract.contractDigest,
+                    contentEnvelope: parsedContent,
                 });
             }
-            const indexEntries = await replaceIndexEntriesForRowTx({
-                tx: input.tx,
+            for (const field of resolved.contract.serverReadable) {
+                projectionRowsToCreate.push({
+                    rowDbId,
+                    accountId: input.accountId,
+                    pluginId: resolved.contract.pluginId,
+                    collectionId: resolved.contract.collectionId,
+                    rowId: operation.rowId,
+                    fieldId: field,
+                    typedEncodedValue: JSON.stringify(projection[field]),
+                    rowRevision: revision,
+                });
+            }
+            const indexEntries = buildPluginCollectionIndexEntries({
                 resolved,
                 rowId: operation.rowId,
                 revision,
                 projection,
-                skipDelete: !existing,
             });
             currentIndexEntries.push(...indexEntries);
             quota.recordAfter({ resolved, rowId: operation.rowId, contentEnvelope: operation.content, projection, indexEntries });
             relationChanges.push({
-                rowDbId: row.id,
+                rowDbId,
                 rowId: operation.rowId,
                 revision,
                 projection,
@@ -1897,25 +1947,9 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
         if (!existing) {
             throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
         }
-        await input.tx.pluginCollectionRow.update({
-            where: { id: existing.id },
-            // Tombstones retain their identity/currentness history but never
-            // retain the private envelope. Account-transition census treats
-            // JSON null as content-free tombstone state.
-            data: {
-                revision,
-                deletedAt: new Date(),
-                contentEnvelope: getActivePrismaRuntime().JsonNull,
-            },
-        });
-        await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: existing.id } });
-        await replaceIndexEntriesForRowTx({
-            tx: input.tx,
-            resolved,
-            rowId: operation.rowId,
-            revision,
-            projection: null,
-        });
+        rowsToUpdateDelete.push({ id: existing.id, revision });
+        projectionDeleteRowDbIds.push(existing.id);
+        indexDeleteRowIds.push(operation.rowId);
         quota.recordAfter({ resolved, rowId: operation.rowId, contentEnvelope: null, projection: null, indexEntries: [] });
         relationChanges.push({
             rowDbId: existing.id,
@@ -1924,6 +1958,124 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             projection: null,
         });
         results.push({ rowId: operation.rowId, revision, deleted: true });
+    }
+
+    if (rowsToCreate.length === 1) {
+        await input.tx.pluginCollectionRow.create({
+            data: rowsToCreate[0]!,
+            select: { id: true },
+        });
+    } else if (rowsToCreate.length > 1) {
+        for (const chunk of portableQueryChunks({ values: rowsToCreate, bindingsPerValue: 10, fixedBindings: 0 })) {
+            await input.tx.pluginCollectionRow.createMany({ data: [...chunk] });
+        }
+    }
+
+    const provider = rowsToUpdatePut.length > 1 || rowsToUpdateDelete.length > 1
+        ? getDbProviderFromEnv(process.env, "postgres")
+        : null;
+    const { sql, identifier } = rowsToUpdatePut.length > 1 || rowsToUpdateDelete.length > 1
+        ? storageSql()
+        : { sql: null, identifier: null };
+    const encodeJsonSql = (encoded: string) => provider === "postgres"
+        ? sql!.sql`CAST(${encoded} AS jsonb)`
+        : provider === "mysql"
+            ? sql!.sql`CAST(${encoded} AS JSON)`
+            : sql!.sql`${encoded}`;
+
+    if (rowsToUpdatePut.length === 1) {
+        const row = rowsToUpdatePut[0]!;
+        await input.tx.pluginCollectionRow.update({
+            where: { id: row.id },
+            data: {
+                schemaVersion: resolved.contract.schemaVersion,
+                revision: row.revision,
+                contractId: resolved.contractId,
+                contractDigest: resolved.contract.contractDigest,
+                contentEnvelope: row.contentEnvelope,
+                deletedAt: null,
+            },
+            select: { id: true },
+        });
+    } else if (rowsToUpdatePut.length > 1) {
+        const idCol = identifier!("id");
+        const updatedAt = new Date();
+        // Per row: 2 revision CASE binds + 2 contentEnvelope CASE binds + 1 WHERE IN bind = 5 binds/row.
+        for (const chunk of portableQueryChunks({ values: rowsToUpdatePut, bindingsPerValue: 5, fixedBindings: 6 })) {
+            const revisionCases = sql!.join(chunk.map((row) => sql!.sql`WHEN ${row.id} THEN ${row.revision}`), " ");
+            const contentCases = sql!.join(chunk.map((row) => sql!.sql`WHEN ${row.id} THEN ${encodeJsonSql(row.contentEnvelopeJson)}`), " ");
+            const updatedCount = await input.tx.$executeRaw(sql!.sql`
+                UPDATE ${identifier!("PluginCollectionRow")}
+                SET ${identifier!("schemaVersion")} = ${resolved.contract.schemaVersion},
+                    ${identifier!("revision")} = CASE ${idCol} ${revisionCases} ELSE ${identifier!("revision")} END,
+                    ${identifier!("contractId")} = ${resolved.contractId},
+                    ${identifier!("contractDigest")} = ${resolved.contract.contractDigest},
+                    ${identifier!("contentEnvelope")} = CASE ${idCol} ${contentCases} ELSE ${identifier!("contentEnvelope")} END,
+                    ${identifier!("deletedAt")} = NULL,
+                    ${identifier!("updatedAt")} = ${updatedAt}
+                WHERE ${idCol} IN (${sql!.join(chunk.map((row) => sql!.sql`${row.id}`))})
+            `);
+            if (updatedCount !== chunk.length) {
+                throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+            }
+        }
+    }
+
+    if (rowsToUpdateDelete.length === 1) {
+        const row = rowsToUpdateDelete[0]!;
+        await input.tx.pluginCollectionRow.update({
+            where: { id: row.id },
+            // Tombstones retain their identity/currentness history but never
+            // retain the private envelope. Account-transition census treats
+            // JSON null as content-free tombstone state.
+            data: {
+                revision: row.revision,
+                deletedAt: new Date(),
+                contentEnvelope: getActivePrismaRuntime().JsonNull,
+            },
+        });
+    } else if (rowsToUpdateDelete.length > 1) {
+        const idCol = identifier!("id");
+        const deletedAt = new Date();
+        const nullJson = encodeJsonSql("null");
+        // Per row: 2 revision CASE binds + 1 WHERE IN bind = 3 binds/row.
+        for (const chunk of portableQueryChunks({ values: rowsToUpdateDelete, bindingsPerValue: 3, fixedBindings: 4 })) {
+            const revisionCases = sql!.join(chunk.map((row) => sql!.sql`WHEN ${row.id} THEN ${row.revision}`), " ");
+            const updatedCount = await input.tx.$executeRaw(sql!.sql`
+                UPDATE ${identifier!("PluginCollectionRow")}
+                SET ${identifier!("revision")} = CASE ${idCol} ${revisionCases} ELSE ${identifier!("revision")} END,
+                    ${identifier!("deletedAt")} = ${deletedAt},
+                    ${identifier!("contentEnvelope")} = ${nullJson},
+                    ${identifier!("updatedAt")} = ${deletedAt}
+                WHERE ${idCol} IN (${sql!.join(chunk.map((row) => sql!.sql`${row.id}`))})
+            `);
+            if (updatedCount !== chunk.length) {
+                throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+            }
+        }
+    }
+
+    if (projectionDeleteRowDbIds.length > 0) {
+        for (const ids of portableQueryChunks({ values: projectionDeleteRowDbIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            await input.tx.pluginCollectionProjection.deleteMany({ where: { rowDbId: { in: [...ids] } } });
+        }
+    }
+    if (projectionRowsToCreate.length > 0) {
+        for (const chunk of portableQueryChunks({ values: projectionRowsToCreate, bindingsPerValue: 8, fixedBindings: 0 })) {
+            await input.tx.pluginCollectionProjection.createMany({ data: [...chunk] });
+        }
+    }
+    if (indexDeleteRowIds.length > 0 && stateIds.length > 0) {
+        for (const ids of portableQueryChunks({ values: indexDeleteRowIds, bindingsPerValue: 1, fixedBindings: stateIds.length + 1 })) {
+            await input.tx.pluginCollectionIndexEntry.deleteMany({
+                where: { indexStateId: { in: stateIds }, rowId: { in: [...ids] } },
+            });
+        }
+    }
+    if (currentIndexEntries.length > 0) {
+        for (const chunk of portableQueryChunks({ values: currentIndexEntries, bindingsPerValue: 4, fixedBindings: 0 })) {
+            await input.tx.pluginCollectionIndexEntry.createMany({ data: [...chunk] });
+        }
     }
 
     await endCollectionSharingInTx(input.tx, relationChanges.filter(change => change.projection === null).map(change => change.rowDbId));

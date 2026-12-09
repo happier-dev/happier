@@ -1,0 +1,288 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { PluginCollectionMutationOperationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+
+import {
+    materializePluginCollectionContractsFromManifestTx,
+    preparePluginCollectionWritableContractsTx,
+    readMaterializedPluginCollectionContract,
+} from './contracts';
+import {
+    mutatePluginCollection,
+    preparePluginCollectionDerivedStateForPromotionInTx,
+} from './mutation';
+import { backfillPluginCollectionUsageTotalsInTx } from './usageTotals';
+
+const authentication = createPresentUserSessionAccessAuthentication();
+
+function countTableVerb(
+    summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>,
+    verb: string,
+    table: string,
+): number {
+    return (summary.sqlFingerprints ?? [])
+        .filter((fp) => fp.verb === verb && fp.table === table)
+        .reduce((total, fp) => total + fp.count, 0);
+}
+
+describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLite integration)', () => {
+    let harness: LightSqliteHarness | undefined;
+
+    beforeAll(async () => {
+        vi.stubEnv('HAPPIER_SQL_TELEMETRY', '1');
+        vi.stubEnv('HAPPIER_SQL_TELEMETRY_FINGERPRINTS', '1');
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-plugin-mutation-batch-cost-',
+            initAuth: false,
+            initEncrypt: false,
+            initFiles: false,
+        });
+    }, 120_000);
+
+    afterEach(async () => {
+        await db.pluginCollectionIndexEntry.deleteMany();
+        await db.pluginCollectionIndexState.deleteMany();
+        await db.pluginCollectionProjection.deleteMany();
+        await db.pluginCollectionRelation.deleteMany();
+        await db.pluginCollectionRow.deleteMany();
+        await db.pluginCollectionAbsenceEpoch.deleteMany();
+        await db.pluginCollectionContract.deleteMany();
+        await db.accountPluginRelease.deleteMany();
+        await db.accountPluginIntent.deleteMany();
+        await db.accountChange.deleteMany();
+        await db.account.deleteMany();
+    });
+
+    afterAll(async () => {
+        vi.unstubAllEnvs();
+        await harness?.close();
+    });
+
+    async function seedCollection(options: Readonly<{ indexCount?: number }> = {}) {
+        const indexCount = options.indexCount ?? 2;
+        const pluginId = `example.mutation.cost.${randomUUID().slice(0, 8)}`;
+        const fieldProperties: Record<string, object> = {
+            id: { type: 'string', maxLength: 64 },
+            body: { type: 'string', maxLength: 256 },
+            status: { type: 'string', enum: ['open', 'closed'] },
+            score: { type: 'number' },
+        };
+        const serverReadable = ['id', 'status', 'score'];
+        const indexes: Array<{ id: string; fields: Array<{ field: string; direction: 'asc' | 'desc' }> }> = [
+            { id: 'by-status', fields: [{ field: 'status', direction: 'asc' }] },
+            { id: 'by-score', fields: [{ field: 'score', direction: 'desc' }] },
+        ];
+        for (let i = 2; i < indexCount; i += 1) {
+            const fieldName = `tag${i}`;
+            fieldProperties[fieldName] = { type: 'string', maxLength: 64 };
+            serverReadable.push(fieldName);
+            indexes.push({ id: `by-${fieldName}`, fields: [{ field: fieldName, direction: 'asc' }] });
+        }
+        const manifest = {
+            schemaVersion: 2,
+            id: pluginId,
+            version: '1.0.0',
+            displayName: 'Mutation batch cost',
+            engines: { happier: '^1.0.0' },
+            runtime: { apiVersion: 1 },
+            contributes: {
+                accountCollections: [{
+                    id: 'items',
+                    schemaVersion: 1,
+                    rowIdField: 'id',
+                    schema: {
+                        type: 'object',
+                        properties: fieldProperties,
+                        required: ['id', 'body', 'status', 'score'],
+                        additionalProperties: false,
+                    },
+                    serverReadable,
+                    indexes,
+                }],
+            },
+        };
+        const refs = await inTx((tx) => materializePluginCollectionContractsFromManifestTx({ tx, manifest }));
+        const contractRef = refs[0]!;
+        const account = await db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: 'plain', seq: 0 },
+            select: { id: true },
+        });
+        await db.accountPluginIntent.create({
+            data: {
+                accountId: account.id,
+                pluginId,
+                desiredVersion: '1.0.0',
+                enabled: true,
+                offlineUiHosting: 'disabled',
+                writableCollections: [...refs],
+            },
+        });
+        await db.accountPluginRelease.create({
+            data: {
+                accountId: account.id,
+                pluginId,
+                version: '1.0.0',
+                archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                normalizedManifest: manifest,
+                collectionContracts: [...refs],
+                uiSlots: [],
+            },
+        });
+        await inTx(async (tx) => {
+            await preparePluginCollectionWritableContractsTx({ tx, accountId: account.id, pluginId, contracts: refs });
+            await backfillPluginCollectionUsageTotalsInTx({ tx, accountId: account.id });
+        });
+        const contractRow = await db.pluginCollectionContract.findFirstOrThrow({
+            where: { pluginId, collectionId: 'items' },
+        });
+        return {
+            accountId: account.id,
+            pluginId,
+            contractRef,
+            contractRow,
+            mutate: (operations: PluginCollectionMutationOperationV1[]) => mutatePluginCollection({
+                accountId: account.id,
+                authentication,
+                request: {
+                    pluginId,
+                    collectionId: 'items',
+                    writerContext: {
+                        schemaVersion: contractRef.schemaVersion,
+                        contractDigest: contractRef.contractDigest,
+                    },
+                    operations,
+                },
+            }),
+        };
+    }
+
+    it('batches 16 creates, 16 updates, and 16 deletes in O(1) row/projection/index writes instead of 5N statements', async () => {
+        const { accountId, pluginId, mutate } = await seedCollection();
+        const N = 16;
+
+        // 1. Batch CREATE of 16 rows
+        const createOps: PluginCollectionMutationOperationV1[] = Array.from({ length: N }, (_, i) => ({
+            kind: 'put' as const,
+            rowId: `item-${String(i).padStart(2, '0')}`,
+            expectedRevision: 'absent' as const,
+            expectedAbsenceEpoch: 0,
+            content: { t: 'plain' as const, v: { body: `hello-${i}` } },
+            projection: { id: `item-${String(i).padStart(2, '0')}`, status: 'open', score: i },
+        }));
+        const createTelemetry = await captureSqlTelemetry(() => mutate(createOps));
+        expect(createTelemetry.result.status).toBe('updated');
+
+        const createRowIns = countTableVerb(createTelemetry.summary!, 'INSERT', 'PluginCollectionRow');
+        const createProjIns = countTableVerb(createTelemetry.summary!, 'INSERT', 'PluginCollectionProjection');
+        const createIdxIns = countTableVerb(createTelemetry.summary!, 'INSERT', 'PluginCollectionIndexEntry');
+        const createDiag = `create N=${N} rowIns=${createRowIns} projIns=${createProjIns} idxIns=${createIdxIns} totalSql=${createTelemetry.summary!.sqlCount}`;
+        expect(createRowIns, createDiag).toBeLessThanOrEqual(2);
+        expect(createProjIns, createDiag).toBeLessThanOrEqual(2);
+        expect(createIdxIns, createDiag).toBeLessThanOrEqual(2);
+
+        const createdRows = await db.pluginCollectionRow.findMany({
+            where: { accountId, pluginId, collectionId: 'items', deletedAt: null },
+            orderBy: { rowId: 'asc' },
+        });
+        expect(createdRows).toHaveLength(N);
+        expect(createdRows[0]!.revision).toBe(1);
+        expect(createdRows[0]!.contentEnvelope).toEqual({ t: 'plain', v: { body: 'hello-0' } });
+        expect(await db.pluginCollectionProjection.count({ where: { accountId, pluginId } })).toBe(N * 3);
+        expect(await db.pluginCollectionIndexEntry.count({ where: { rowId: { in: createdRows.map((r) => r.rowId) } } })).toBe(N * 2);
+
+        // 2. Batch UPDATE of 16 rows
+        const updateOps: PluginCollectionMutationOperationV1[] = Array.from({ length: N }, (_, i) => ({
+            kind: 'put' as const,
+            rowId: `item-${String(i).padStart(2, '0')}`,
+            expectedRevision: 1,
+            content: { t: 'plain' as const, v: { body: `updated-${i}` } },
+            projection: { id: `item-${String(i).padStart(2, '0')}`, status: i % 2 === 0 ? 'closed' : 'open', score: 100 + i },
+        }));
+        const updateTelemetry = await captureSqlTelemetry(() => mutate(updateOps));
+        expect(updateTelemetry.result.status).toBe('updated');
+
+        const updRowUpd = countTableVerb(updateTelemetry.summary!, 'UPDATE', 'PluginCollectionRow');
+        const updProjDel = countTableVerb(updateTelemetry.summary!, 'DELETE', 'PluginCollectionProjection');
+        const updProjIns = countTableVerb(updateTelemetry.summary!, 'INSERT', 'PluginCollectionProjection');
+        const updIdxDel = countTableVerb(updateTelemetry.summary!, 'DELETE', 'PluginCollectionIndexEntry');
+        const updIdxIns = countTableVerb(updateTelemetry.summary!, 'INSERT', 'PluginCollectionIndexEntry');
+        const updDiag = `update N=${N} rowUpd=${updRowUpd} projDel=${updProjDel} projIns=${updProjIns} idxDel=${updIdxDel} idxIns=${updIdxIns} totalSql=${updateTelemetry.summary!.sqlCount}`;
+        expect(updRowUpd, updDiag).toBeLessThanOrEqual(2);
+        expect(updProjDel, updDiag).toBeLessThanOrEqual(2);
+        expect(updProjIns, updDiag).toBeLessThanOrEqual(2);
+        expect(updIdxDel, updDiag).toBeLessThanOrEqual(2);
+        expect(updIdxIns, updDiag).toBeLessThanOrEqual(2);
+
+        const updatedRows = await db.pluginCollectionRow.findMany({
+            where: { accountId, pluginId, collectionId: 'items', deletedAt: null },
+            orderBy: { rowId: 'asc' },
+        });
+        expect(updatedRows).toHaveLength(N);
+        expect(updatedRows[5]!.revision).toBe(2);
+        expect(updatedRows[5]!.contentEnvelope).toEqual({ t: 'plain', v: { body: 'updated-5' } });
+        const scoreProj = await db.pluginCollectionProjection.findFirstOrThrow({
+            where: { rowDbId: updatedRows[5]!.id, fieldId: 'score' },
+        });
+        expect(scoreProj.typedEncodedValue).toBe('105');
+        expect(scoreProj.rowRevision).toBe(2);
+
+        // 3. Batch DELETE of 16 rows
+        const deleteOps: PluginCollectionMutationOperationV1[] = Array.from({ length: N }, (_, i) => ({
+            kind: 'delete' as const,
+            rowId: `item-${String(i).padStart(2, '0')}`,
+            expectedRevision: 2,
+        }));
+        const deleteTelemetry = await captureSqlTelemetry(() => mutate(deleteOps));
+        expect(deleteTelemetry.result.status).toBe('updated');
+
+        const delRowUpd = countTableVerb(deleteTelemetry.summary!, 'UPDATE', 'PluginCollectionRow');
+        const delProjDel = countTableVerb(deleteTelemetry.summary!, 'DELETE', 'PluginCollectionProjection');
+        const delIdxDel = countTableVerb(deleteTelemetry.summary!, 'DELETE', 'PluginCollectionIndexEntry');
+        const delDiag = `delete N=${N} rowUpd=${delRowUpd} projDel=${delProjDel} idxDel=${delIdxDel} totalSql=${deleteTelemetry.summary!.sqlCount}`;
+        expect(delRowUpd, delDiag).toBeLessThanOrEqual(2);
+        expect(delProjDel, delDiag).toBeLessThanOrEqual(2);
+        expect(delIdxDel, delDiag).toBeLessThanOrEqual(2);
+
+        const tombstones = await db.pluginCollectionRow.findMany({
+            where: { accountId, pluginId, collectionId: 'items' },
+            orderBy: { rowId: 'asc' },
+        });
+        expect(tombstones).toHaveLength(N);
+        expect(tombstones.every((r) => r.revision === 3 && r.deletedAt !== null && r.contentEnvelope === null)).toBe(true);
+        expect(await db.pluginCollectionProjection.count({ where: { accountId, pluginId } })).toBe(0);
+        expect(await db.pluginCollectionIndexEntry.count({ where: { rowId: { in: tombstones.map((r) => r.rowId) } } })).toBe(0);
+    });
+
+    it('batches preparePluginCollectionDerivedStateForPromotionInTx across 8 indexes in O(1) SQL statements', async () => {
+        const { accountId, contractRow } = await seedCollection({ indexCount: 8 });
+        const contract = readMaterializedPluginCollectionContract(contractRow);
+        expect(contract.indexes).toHaveLength(8);
+
+        const telemetry = await captureSqlTelemetry(() =>
+            inTx((tx) => preparePluginCollectionDerivedStateForPromotionInTx({
+                tx,
+                accountId,
+                encryptionMode: 'plain',
+                contractId: contractRow.id,
+                contract,
+            })),
+        );
+
+        const stateSelects = countTableVerb(telemetry.summary!, 'SELECT', 'PluginCollectionIndexState');
+        const stateUpdates = countTableVerb(telemetry.summary!, 'UPDATE', 'PluginCollectionIndexState');
+        const entryDeletes = countTableVerb(telemetry.summary!, 'DELETE', 'PluginCollectionIndexEntry');
+        const diag = `promotion indexes=8 stateSel=${stateSelects} stateUpd=${stateUpdates} entryDel=${entryDeletes} totalSql=${telemetry.summary!.sqlCount}`;
+        expect(stateSelects, diag).toBeLessThanOrEqual(3);
+        expect(stateUpdates, diag).toBeLessThanOrEqual(2);
+        expect(entryDeletes, diag).toBeLessThanOrEqual(2);
+        expect(telemetry.result.indexStates).toHaveLength(8);
+        expect(telemetry.result.indexStates.every((s) => s.buildState === 'building' && s.indexedThroughRevision === null)).toBe(true);
+    });
+});

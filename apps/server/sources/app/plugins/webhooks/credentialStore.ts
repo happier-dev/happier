@@ -1,11 +1,15 @@
 import { getDbProviderFromEnv } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import {
     decryptPluginWebhookCredentialSecretV1,
     encryptPluginWebhookCredentialSecretV1,
 } from "./credentialCipher";
-import { markPluginWebhookRouteAccountsChangedInTxV1 } from "./accountChange";
+import {
+    markPluginWebhookRouteAccountsChangedInTxV1,
+    markPluginWebhookRoutesAccountsChangedInTxV1,
+} from "./accountChange";
 import { isPluginWebhookSignedVerifierKindV1, type PluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 
 const PLUGIN_WEBHOOK_CREDENTIAL_OVERLAP_MS_V1 = 24 * 60 * 60 * 1_000;
@@ -324,7 +328,7 @@ export async function retireExpiredPluginWebhookCredentialsV1(params: Readonly<{
         throw new TypeError("Plugin webhook credential retirement batch size must be an integer from 1 through 500");
     }
 
-    const candidates = await inTx(async (tx) => await tx.pluginWebhookCredential.findMany({
+    const candidates = await inReadSnapshot(async (tx) => await tx.pluginWebhookCredential.findMany({
         where: {
             state: "previous",
             acceptUntil: { lte: now },
@@ -333,10 +337,11 @@ export async function retireExpiredPluginWebhookCredentialsV1(params: Readonly<{
         take: batchSize,
         select: { id: true, routeId: true },
     }));
+    if (candidates.length === 0) return { retired: 0 };
 
-    let retired = 0;
-    for (const candidate of candidates) {
-        retired += await inTx(async (tx) => {
+    if (candidates.length === 1) {
+        const candidate = candidates[0]!;
+        const retired = await inTx(async (tx) => {
             const detached = await tx.pluginWebhookRoute.updateMany({
                 where: {
                     id: candidate.routeId,
@@ -363,7 +368,86 @@ export async function retireExpiredPluginWebhookCredentialsV1(params: Readonly<{
             }
             return deleted.count;
         }, { isolationLevel: "ReadCommitted" });
+        return { retired };
     }
+
+    const retired = await inTx(async (tx) => {
+        const expectedRouteByCredId = new Map(candidates.map((candidate) => [candidate.id, candidate.routeId]));
+        const eligible: Array<{
+            id: string;
+            routeId: string;
+            previousForRoute: { id: string; currentCredentialId: string | null } | null;
+        }> = [];
+        for (const ids of portableQueryChunks({ values: [...expectedRouteByCredId.keys()], bindingsPerValue: 1, fixedBindings: 3 })) {
+            const rows = await tx.pluginWebhookCredential.findMany({
+                where: {
+                    id: { in: [...ids] },
+                    state: "previous",
+                    acceptUntil: { lte: now },
+                },
+                select: {
+                    id: true,
+                    routeId: true,
+                    previousForRoute: { select: { id: true, currentCredentialId: true } },
+                },
+            });
+            for (const row of rows) {
+                if (expectedRouteByCredId.get(row.id) === row.routeId) {
+                    eligible.push(row);
+                }
+            }
+        }
+        if (eligible.length === 0) return 0;
+
+        const toDetach = eligible.filter(
+            (row) => row.previousForRoute?.id === row.routeId && row.previousForRoute.currentCredentialId !== row.id,
+        );
+        let detachedCount = 0;
+        for (const chunk of portableQueryChunks({ values: toDetach, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const detached = await tx.pluginWebhookRoute.updateMany({
+                where: {
+                    OR: chunk.map((row) => ({
+                        id: row.routeId,
+                        previousCredentialId: row.id,
+                        NOT: { currentCredentialId: row.id },
+                    })),
+                },
+                data: { previousCredentialId: null },
+            });
+            detachedCount += detached.count;
+        }
+
+        let deletedCount = 0;
+        for (const chunk of portableQueryChunks({ values: eligible, bindingsPerValue: 2, fixedBindings: 4 })) {
+            const deleted = await tx.pluginWebhookCredential.deleteMany({
+                where: {
+                    OR: chunk.map((row) => ({ id: row.id, routeId: row.routeId })),
+                    state: "previous",
+                    acceptUntil: { lte: now },
+                    currentForRoute: { is: null },
+                    previousForRoute: { is: null },
+                },
+            });
+            deletedCount += deleted.count;
+        }
+
+        if (detachedCount > 0 && deletedCount < eligible.length) {
+            // Confirm no detached credential survived without ciphertext deletion.
+            for (const ids of portableQueryChunks({ values: toDetach.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 2 })) {
+                const surviving = await tx.pluginWebhookCredential.count({
+                    where: { id: { in: [...ids] }, previousForRoute: { is: null } },
+                });
+                if (surviving > 0) {
+                    throw new Error("Plugin webhook previous credential retirement lost ciphertext custody");
+                }
+            }
+        }
+
+        if (deletedCount > 0) {
+            await markPluginWebhookRoutesAccountsChangedInTxV1(tx, eligible.map((row) => row.routeId));
+        }
+        return deletedCount;
+    }, { isolationLevel: "ReadCommitted" });
     return { retired };
 }
 

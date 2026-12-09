@@ -47,8 +47,10 @@ export async function findLatestUnreadAffectingMainTranscriptMessageSeq(
     sessionId: string,
     publication: SessionTranscriptPublicationFields,
 ): Promise<number | null> {
-    const metadataPageSize = 100;
-    const contentBatchSize = 100;
+    const maxMetadataPageSize = 100;
+    const maxContentBatchSize = 100;
+    let metadataPageSize = 16;
+    let contentBatchSize = 1;
     let beforeSeq: number | null = null;
     for (;;) {
         const metadataRows = await db.sessionMessage.findMany({
@@ -76,8 +78,10 @@ export async function findLatestUnreadAffectingMainTranscriptMessageSeq(
                 'stored',
             ),
         );
-        for (let offset = 0; offset < contentRequiredRows.length; offset += contentBatchSize) {
+        for (let offset = 0; offset < contentRequiredRows.length; ) {
             const batch = contentRequiredRows.slice(offset, offset + contentBatchSize);
+            offset += batch.length;
+            contentBatchSize = Math.min(maxContentBatchSize, contentBatchSize === 1 ? 8 : contentBatchSize * 4);
             const contentRows = await db.sessionMessage.findMany({
                 where: buildSessionMessagePublicationWhere({
                     where: {
@@ -105,6 +109,7 @@ export async function findLatestUnreadAffectingMainTranscriptMessageSeq(
         if (metadataRows.length < metadataPageSize) return null;
         beforeSeq = normalizeReadSeq(metadataRows[metadataRows.length - 1]?.seq);
         if (beforeSeq === null) return null;
+        metadataPageSize = maxMetadataPageSize;
     }
 }
 
