@@ -70,7 +70,11 @@ describe('portable Account encryption observation', () => {
             accountE2eeCustody: () => 'active', readFresh: async () => encrypted, unavailable });
         try {
             observation.connected({ refresh: false });
+            const olderHome = await observation.read();
+            observation.update(update({ ...encrypted, accountScopedWriteV2At: null }));
+            expect(observation.isCurrent(olderHome)).toBe(false);
             const previous = await observation.read();
+            expect(previous.accountScopedWriteV2At).toBeNull();
             const current = { ...encrypted, version: 3, accountScopedWriteV2At: 5 };
             observation.update(update(current));
             expect(observation.isCurrent(previous)).toBe(false);

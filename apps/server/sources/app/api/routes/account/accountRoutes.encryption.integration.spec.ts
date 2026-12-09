@@ -665,6 +665,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                             recipientEnvelopeReadiness: { status: "unavailable", reason: row.reason },
                         });
                     }
+                    if (row.reason === null) expect(body).toHaveProperty("accountScopedWriteV2At", null);
                     expect(body).not.toHaveProperty("binding");
                     expect(body).not.toHaveProperty("contentPublicKey");
                     expect(body).not.toHaveProperty("contentPublicKeySig");

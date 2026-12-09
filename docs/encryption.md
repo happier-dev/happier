@@ -3269,8 +3269,10 @@ exact readers open nine of the 52 current domain vectors. The other domains
 require current readers.
 
 The `accountScopedWriteV2At` Account currentness fact selects the E2EE writer.
-An absent or null value uses the predecessor writer. The 0.3 cipher and currentness
-reader are independently usable. The Settings, raw Account JSON KV, and sealed
+A current Home returns an explicit null until the Account switches. An absent
+field denotes a Home without this write-policy fact. The currentness observation
+retains that distinction. The existing compatibility writers can still use the
+predecessor format while the fact is absent or null. The Settings, raw Account JSON KV, and sealed
 connected-service mutation owners enforce the policy under the Account admission
 fence. They report `account_scoped_write_policy_changed` with currentness when the
 submitted format differs from the active policy. Account admission must take the

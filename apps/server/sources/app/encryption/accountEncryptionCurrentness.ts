@@ -66,8 +66,8 @@ export function projectAccountEncryptionCurrentnessFromRow(
         settingsVersion: account.settingsVersion,
         ...(account.pqSigningPublicKey && currentness.currentness.encryptionMode === 'e2ee'
             ? { pqEnrollmentAvailable: true as const } : {}),
-        ...(account.accountScopedWriteV2At && currentness.currentness.encryptionMode === 'e2ee'
-            ? { accountScopedWriteV2At: account.accountScopedWriteV2At.getTime() } : {}),
+        ...(currentness.currentness.encryptionMode === 'e2ee' && account.accountScopedWriteV2At !== undefined
+            ? { accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null } : {}),
         ...(account.accountScopedWriteV2At && account.accountScopedResealComplete && currentness.currentness.encryptionMode === 'e2ee'
             ? { accountScopedResealComplete: true as const } : {}),
         ...(account.pqRecoveryRotationProofV1 != null

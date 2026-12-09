@@ -18,7 +18,7 @@ export function sameAccountEncryptionIdentity(a: AccountEncryptionIdentity, b: A
         && a.signingKeyFingerprint === b.signingKeyFingerprint && a.contentKeyFingerprint === b.contentKeyFingerprint
         && a.rotatedContentKeyFingerprint === b.rotatedContentKeyFingerprint
         && a.pqEnrollmentAvailable === b.pqEnrollmentAvailable
-        && (a.accountScopedWriteV2At ?? null) === (b.accountScopedWriteV2At ?? null);
+        && a.accountScopedWriteV2At === b.accountScopedWriteV2At;
 }
 
 export { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
