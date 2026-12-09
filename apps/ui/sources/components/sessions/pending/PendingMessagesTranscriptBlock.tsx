@@ -67,7 +67,7 @@ import {
     resolvePendingQueueScrollMaxHeightPx,
     resolvePendingMessageActionBandPx,
 } from './pendingQueueContentClipping';
-import { useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
+import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
 import { usePendingInputInterruptAndRunAction } from './usePendingInputInterruptAndRunAction';
 import {
     resolvePendingDeliveryLabelKeyForSession,
@@ -263,21 +263,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const pendingCount = pendingMessages.length;
     const discardedCount = discardedMessages.length;
     const hasProviderDeliveryInFlight = queueContext.hasProviderDeliveryInFlight;
-    // A terminal-composer-draft capability is meaningful only while a runtime (TUI) is live;
-    // after a stop the sticky capability must not present a ghost draft for the next send.
-    const hasActiveRuntime = session?.active === true;
-    const steerBlockedByTerminalDraft =
-        hasActiveRuntime
-        && (
-            capabilities?.inFlightSteerUnavailableReason === 'user_terminal_draft'
-            || capabilities?.terminalComposerDraftPresent === true
-        );
+    const terminalComposerDraft = readTerminalComposerDraftAvailability(session);
+    const steerBlockedByTerminalDraft = terminalComposerDraft !== 'no_draft';
     const ownsQueueNotice = visiblePendingMessageIds.has(pendingMessages[0]?.id ?? '');
-    const showTerminalComposerClearAction = Boolean(
-        ownsQueueNotice
-        && steerBlockedByTerminalDraft
-        && capabilities?.terminalComposerClearSupported !== false
-    );
+    const showTerminalComposerClearAction = ownsQueueNotice && terminalComposerDraft === 'clear_available';
     const showNonSteerableNotice = Boolean(
         ownsQueueNotice
         && (

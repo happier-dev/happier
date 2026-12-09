@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { setPreferredLanguageFromSettings, t } from '@/text';
 import { normalizeRawMessage, RawRecordSchema, type AgentEvent } from "@happier-dev/session-core/raw";
 
@@ -278,34 +279,50 @@ describe('TranscriptEventRow', () => {
     });
 
     it('offers to clear the terminal composer for typed terminal draft blocked events', async () => {
-        const screen = await renderScreen(
-            <TranscriptEventRow
-                serverId="home-b"
-                sessionId="s1"
-                event={{
-                    type: 'terminal-composer-draft-blocked',
-                    reason: 'idle_draft_guard',
-                    stateAtMs: 1234,
-                    message: 'Terminal draft blocked delivery.',
-                } as unknown as AgentEvent}
-            />,
-        );
+        const previousSessions = storage.getState().sessions;
+        storage.setState({ sessions: {
+            ...previousSessions,
+            s1: createSessionFixture({
+                id: 's1', serverId: 'home-b', active: true,
+                agentState: {
+                    controlledByUser: false,
+                    capabilities: { terminalComposerDraftPresent: true, terminalComposerClearSupported: true },
+                },
+            }),
+        } });
+        try {
+            const screen = await renderScreen(
+                <TranscriptEventRow
+                    serverId="home-b"
+                    sessionId="s1"
+                    event={{
+                        type: 'terminal-composer-draft-blocked',
+                        reason: 'idle_draft_guard',
+                        stateAtMs: 1234,
+                        message: 'Terminal draft blocked delivery.',
+                    } as unknown as AgentEvent}
+                />,
+            );
 
-        expect(screen.findByProps({ testID: 'transcript-event-terminal-composer-draft-blocked' })).toBeTruthy();
-        expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
+            expect(screen.findByProps({ testID: 'transcript-event-terminal-composer-draft-blocked' })).toBeTruthy();
+            expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
 
-        await screen.pressByTestIdAsync('transcriptEvent.clearTerminalComposer');
+            await screen.pressByTestIdAsync('transcriptEvent.clearTerminalComposer');
 
-        expect(modalConfirm).not.toHaveBeenCalled();
-        expect(executeDefaultAction).toHaveBeenCalledWith(
-            'session.terminalComposer.clear',
-            { sessionId: 's1', expectedStateAtMs: 1234 },
-            { defaultSessionId: 's1', serverId: 'home-b', surface: 'ui', placement: 'pending_messages' },
-        );
-        expect(modalAlert).not.toHaveBeenCalled();
+            expect(modalConfirm).not.toHaveBeenCalled();
+            expect(executeDefaultAction).toHaveBeenCalledWith(
+                'session.terminalComposer.clear',
+                { sessionId: 's1', expectedStateAtMs: 1234 },
+                { defaultSessionId: 's1', serverId: 'home-b', surface: 'ui', placement: 'pending_messages' },
+            );
+            expect(modalAlert).not.toHaveBeenCalled();
+            await screen.unmount();
+        } finally {
+            storage.setState({ sessions: previousSessions });
+        }
     });
 
-    it('offers to clear the terminal composer for legacy passive terminal draft notices', async () => {
+    it('keeps legacy terminal draft notices readable without advertising an unknown clear capability', async () => {
         const legacyMessages = [
             "Your queued message can't steer the running turn: the terminal composer holds an unsent draft. Clear the draft in the terminal (or interrupt the turn) to deliver it.",
             'Your queued message is waiting: the terminal composer holds an unsent draft. Clear the draft in the terminal to deliver it.',
@@ -319,7 +336,7 @@ describe('TranscriptEventRow', () => {
                 />,
             );
 
-            expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
+            expect(screen.findByTestId('transcriptEvent.clearTerminalComposer') === null).toBe(true);
         }
     });
 

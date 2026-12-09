@@ -3,11 +3,23 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Modal } from '@/modal';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { t } from '@/text';
 
 const TERMINAL_COMPOSER_CLEAR_ACTION_ID = 'session.terminalComposer.clear' as ActionId;
+
+export function readTerminalComposerDraftAvailability(
+    session: Pick<Session, 'active' | 'agentState'> | null | undefined,
+): 'no_draft' | 'clear_unavailable' | 'clear_available' {
+    const capabilities = session?.agentState?.capabilities;
+    if (session?.active !== true || (
+        capabilities?.terminalComposerDraftPresent !== true
+        && capabilities?.inFlightSteerUnavailableReason !== 'user_terminal_draft'
+    )) return 'no_draft';
+    return capabilities.terminalComposerClearSupported === true ? 'clear_available' : 'clear_unavailable';
+}
 
 function getTerminalComposerClearFailureMessage(status: unknown): string {
     switch (status) {

@@ -21,7 +21,8 @@ import {
     isTerminalComposerDraftBlockedEvent,
     readTerminalComposerDraftBlockedStateAtMs,
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
-import { useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
+import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -200,8 +201,10 @@ function TerminalComposerClearEventAction(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const terminalComposerClear = useTerminalComposerClearAction(props.sessionId, props.serverId);
+    const draftAvailability = useSessionSelector(props.sessionId, props.serverId ?? undefined, readTerminalComposerDraftAvailability);
     const expectedStateAtMs = readTerminalComposerDraftBlockedStateAtMs(props.event);
 
+    if (draftAvailability !== 'clear_available') return null;
     return (
         <Pressable
             testID="transcriptEvent.clearTerminalComposer"
