@@ -31,8 +31,8 @@ const HEALTHY_MANAGED_SERVICE_SNAPSHOT = Object.freeze({
   diagnosticsTruncated: false,
 }) satisfies ManagedServiceSnapshot;
 
-describe('OpenCode public model configuration reaches the native prompt', () => {
-  it.each(['v1', 'v2'] as const)('uses the changed model on the next %s prompt', async dialect => {
+describe('OpenCode public model and delivery configuration', () => {
+  it.each(['v1', 'v2'] as const)('uses the changed model and honors the %s steering contract', async dialect => {
     const requests: ManagedServiceRequest[] = [];
     const client = createClient({ directory: '/repo', dialect, request: async request => {
       requests.push(request);
@@ -76,6 +76,15 @@ describe('OpenCode public model configuration reaches the native prompt', () => 
         .toMatchObject({ status: dialect === 'v1' ? 'deferred' : 'applied' });
       expect(await runtime.send({ inputIds: ['selected-model-input'], input: { text: 'Use the changed model' },
         delivery: { kind: 'newTurn', turnId: 'selected-model-turn' } })).toMatchObject({ status: 'admitted' });
+      if (dialect === 'v2') {
+        expect(runtime.isTurnInFlight()).toBe(true);
+        await expect(runtime.send({ inputIds: ['v2-steer-input'], input: { text: 'Only apply to the active turn' },
+          delivery: { kind: 'steer', turnId: 'selected-model-turn' } }))
+          .resolves.toMatchObject({ status: 'unsupported', diagnostic: { code: 'steering_unavailable' }, retryable: false });
+        expect(requests.filter(request => request.method === 'POST' && request.pathAndQuery.endsWith('/prompt')))
+          .toHaveLength(1);
+      }
+      expect(runtime.inFlightSteerSupported).toBe(dialect === 'v1');
       const writes = requests.filter(request => request.method === 'POST' || request.method === 'PUT');
       if (dialect === 'v1') {
         expect(readJsonRequestBody(writes.find(request => new URL(request.pathAndQuery, 'http://native.invalid').pathname.endsWith('/message'))))

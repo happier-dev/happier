@@ -855,7 +855,7 @@ describe('createOpenCodeServerRuntime', () => {
     await operations.handleProviderEvent({ type: 'session.next.text.started', properties: { sessionID: 'ses-1', assistantMessageID: 'native-internal' } });
     await operations.handleProviderEvent({ type: 'message.part.delta', properties: { sessionID: 'ses-1', messageID: 'native-internal', partID: 'internal-text', partType: 'text', delta: 'INTERNAL_SUMMARY' } });
     expect(events.some((event) => event.kind === 'message-delta' && event.text.includes('INTERNAL_SUMMARY'))).toBe(false);
-    await operations.steerInFlightTurn('/review follow up');
+    await operations.steerInFlightTurn?.('/review follow up');
     expect(client.sessionCommand).toHaveBeenLastCalledWith(expect.objectContaining({ delivery: 'steer', arguments: 'follow up' }));
     await operations.cancelTurn();
     expect(client.sessionAbort).toHaveBeenCalled();
@@ -2713,7 +2713,8 @@ describe('createOpenCodeServerRuntime', () => {
     await flushMicrotasks();
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
 
-    await runtime.steerInFlightTurn('second input');
+    expect(runtime.steerInFlightTurn).toBeTypeOf('function');
+    await runtime.steerInFlightTurn?.('second input');
     await runtime.handleProviderEvent({
       payload: {
         type: 'message.part.updated',

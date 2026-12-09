@@ -8,7 +8,7 @@ import { normalizeOpenCodePaidUsage } from '../../usage/paidUsage.js';
 import { isOpenCodeModelSelectable } from '../../models/eligibility.js';
 import { buildOpenCodeModelCatalogFromProviders } from '../../preflight/models.js';
 import { buildOpenCodeModesFromAgents } from '../../preflight/modes.js';
-import type { OpenCodeModelCatalogSnapshot, OpenCodeModeCatalogSnapshot } from './operations.js';
+import type { OpenCodeModelCatalogSnapshot, OpenCodeModeCatalogSnapshot, OpenCodePromptSendMeta } from './operations.js';
 import { publishOpenCodeNativeTodosWorkState } from '../workState.js';
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
@@ -2347,7 +2347,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     });
   };
 
-  return {
+  const operations: OpenCodeRuntimeTurnOperations = {
     beginTurnLifecycle(turnId) {
       if (activeHostCompaction?.terminal) activeHostCompaction = null;
       state.activeTurnId = turnId;
@@ -2755,9 +2755,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         throw error;
       }
     },
-    async steerInFlightTurn(message, meta) {
-      return await this.sendTurnPrompt(message, { ...meta, delivery: 'steer' });
-    },
+    // V2 admits input to a Session inbox without binding it to an execution.
+    ...(params.dialect !== 'v2' ? {
+      steerInFlightTurn: (message: string, meta?: OpenCodePromptSendMeta) =>
+        operations.sendTurnPrompt(message, { ...meta, delivery: 'steer' }),
+    } : {}),
     async waitForTurnCompletion() {
       if (!state.turnInFlight || !state.activeTurnId || !state.providerSessionId) return;
       const hostTurnId = state.activeTurnId;
@@ -2979,4 +2981,5 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       resetServerConnectedReadiness();
     },
   };
+  return operations;
 }

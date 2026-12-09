@@ -486,11 +486,19 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         modelId: null,
         promptParts,
       };
-      let providerUserMessageId: string | null = null;
+      let providerUserMessageId: string | null;
       if (request.delivery.kind === 'steer') {
+        const steerInFlightTurn = params.operations.steerInFlightTurn;
+        if (!steerInFlightTurn) {
+          return {
+            status: 'unsupported' as const,
+            diagnostic: diagnostic('steering_unavailable'),
+            retryable: false,
+          };
+        }
         ownedPendingSend.providerInvocationStarted = true;
         ({ providerUserMessageId } =
-          await params.operations.steerInFlightTurn(request.input.text, meta));
+          await steerInFlightTurn(request.input.text, meta));
       } else {
         params.operations.beginTurnLifecycle(request.delivery.turnId);
         if (disposed) {
@@ -588,7 +596,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   return {
     runtimeCapabilities: params.runtimeCapabilities,
     ...(params.conversationRollback ? { conversationRollback: params.conversationRollback } : {}),
-    inFlightSteerSupported: true,
+    inFlightSteerSupported: params.operations.steerInFlightTurn !== undefined,
     ...(params.prepareTerminalPresentation
       ? { prepareTerminalPresentation: params.prepareTerminalPresentation }
       : {}),

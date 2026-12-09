@@ -1349,6 +1349,11 @@ an active turn. The ACP composer refuses undeclared or unavailable steering
 before it writes to the vendor. Happier's existing input queue delivers ordinary
 follow-ups at the next turn boundary.
 
+The OpenCode V2 server adapter declares no active-turn steering because its
+prompt endpoint admits input to the Session inbox, which can run after the
+incumbent execution ends. The native host uses its existing queue and
+conditional-steer refusal.
+
 When an ACP extension acknowledges a queue, the composer waits for the receipt
 that matches the submitted input within the active turn. The Agent supplies the
 vendor update mapping. A matching discard refuses the steer, and a turn ending

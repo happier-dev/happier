@@ -45,7 +45,7 @@ export type OpenCodeRuntimeTurnOperations = Readonly<{
   ): Promise<Readonly<{
     providerUserMessageId: string | null;
   }>>;
-  steerInFlightTurn(
+  steerInFlightTurn?(
     message: string,
     meta?: OpenCodePromptSendMeta,
   ): Promise<Readonly<{
