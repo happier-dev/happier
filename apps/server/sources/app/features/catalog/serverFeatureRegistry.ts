@@ -113,6 +113,7 @@ export const serverFeatureRegistry = Object.freeze([
     register(['machines'], (env) => resolveMachineLiveStreamFeature(env)),
     register(['machines'], (env) => resolveMachineRpcFeature(env)),
     register(['machines'], (env) => resolveMachinePoolsFeature(env)),
+    register(['machines'], () => ({ features: { machines: { enabled: true, accessClassRead: { enabled: true } } } })),
     register(['sessions'], (env) => resolveSessionFoldersFeature(env)),
     register(['sessions'], (env) => resolveSessionDraftsFeature(env)),
     register(['sessions'], (env) => resolveSessionBoardFeature(env)),

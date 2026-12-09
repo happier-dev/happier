@@ -5966,6 +5966,8 @@ without an installation key requires re-pairing.
 - In unreleased 0.3 source, the existing Machine census, exact GET and
   read-batch projection carry the persisted `accessClass` (`full` or
   `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
+  Clients send the header when that Home reports `machines.accessClassRead`
+  enabled. Older Homes continue to return their ordinary Machine rows.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Restricted and applies to eligible new placements.

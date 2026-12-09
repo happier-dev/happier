@@ -165,6 +165,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
               enabled: z.boolean(),
             })), { enabled: false }),
         })), { enabled: false, directPeer: { enabled: false }, serverRouted: { enabled: false } }),
+      accessClassRead: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
       pools: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       peerMediation: z._default(z.optional(z
         .object({
@@ -191,6 +192,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
     })), {
       enabled: false,
       transfer: { enabled: false, directPeer: { enabled: false }, serverRouted: { enabled: false } },
+      accessClassRead: DEFAULT_GATE_DISABLED,
       pools: DEFAULT_GATE_DISABLED,
       peerMediation: { enabled: false, observability: DEFAULT_GATE_DISABLED },
       tunnel: { enabled: false, directPeer: DEFAULT_GATE_DISABLED, serverRouted: DEFAULT_GATE_DISABLED },

@@ -280,6 +280,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['machines'],
     representation: 'client',
   },
+  'machines.accessClassRead': {
+    description: 'Machine Access class projection through the CORS-allowed read header.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['machines'],
+    representation: 'server',
+  },
   'machines.pools': {
     description: 'Personal Machine Pool administration and exact target selection.',
     defaultFailMode: 'fail_closed',

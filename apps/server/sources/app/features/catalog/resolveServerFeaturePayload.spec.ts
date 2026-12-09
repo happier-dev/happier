@@ -399,6 +399,12 @@ describe("resolveServerFeaturePayload", () => {
         expect(payload.features.terminal.embeddedPty.enabled).toBe(true);
     });
 
+    it("advertises the Machine Access read header on a Home that serves it", () => {
+        expect(readServerEnabledBit(resolveServerFeaturePayload({}, serverFeatureRegistry), "machines.accessClassRead")).toBe(true);
+        const olderHome = resolveServerFeaturePayload({}, [fromPartial({ features: { machines: { enabled: true } } })]);
+        expect(readServerEnabledBit(olderHome, "machines.accessClassRead")).toBe(false);
+    });
+
     it("enables session handoff and both released transfer routes by default", () => {
         const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, [resolveSessionHandoffFeature, resolveMachineTransferFeature]);
         expect(payload.features.sessions.handoff.enabled).toBe(true);
