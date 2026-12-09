@@ -453,8 +453,8 @@ jobs:
 
   publish_ui_mobile:
     name: Publish dev OTA, APK and best-effort TestFlight
-    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && inputs.shared_dev_mobile_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete != 'true' }}
-    needs: [plan]
+    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && inputs.shared_dev_mobile_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete != 'true' }}
+    needs: [plan, verify_release_candidates]
     permissions:
       contents: write
       actions: write

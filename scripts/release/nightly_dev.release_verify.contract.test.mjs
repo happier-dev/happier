@@ -80,6 +80,7 @@ case "$2" in
   *actions/workflows/tests.yml/runs*) printf '%s\\n' "$CI_EVIDENCE" ;;
   *git/ref/tags/*) printf 'commit %s\\n' "$ROLLING_SHA" ;;
   *compare/*) printf '%s\\n' "$COMPARE_RESULT" ;;
+  *actions/runs/*) printf '%s\\n' "$RUN_FACTS" ;;
   *) printf 'Unexpected API request: %s\\n' "$2" >&2; exit 93 ;;
 esac
 `, { mode: 0o755 });
@@ -107,6 +108,17 @@ esac
   assert.deepEqual(waiting, { release_needed: 'false', waiting_for_ci: 'true', decision: 'blocked_ci' });
   const unchanged = await run(releaseNeed, { HEAD_SHA: source, SOURCE_SHA: source, CI_AVAILABLE: 'true', ROLLING_SHA: source, COMPARE_RESULT: 'identical' });
   assert.deepEqual(unchanged, { release_needed: 'false', waiting_for_ci: 'false', decision: 'already_current' });
+  const manual = { EVENT_NAME: 'workflow_dispatch', PINNED_SOURCE: head, REQUESTED_CI_RUN_ID: '456' };
+  const bound = await run(selection, { ...manual, RUN_FACTS: `${head} dev push completed success .github/workflows/tests.yml` });
+  assert.deepEqual(bound, { ci_run_id: '456', source_sha: head, ci_available: 'true' });
+  for (const facts of [`${source} dev push completed success .github/workflows/tests.yml`, `${head} feature push completed success .github/workflows/tests.yml`, `${head} dev pull_request completed success .github/workflows/tests.yml`, `${head} dev push completed failure .github/workflows/tests.yml`, `${head} dev push completed success .github/workflows/other.yml`]) {
+    await assert.rejects(run(selection, { ...manual, RUN_FACTS: facts }), undefined, `manual CI run must be canonical dev push CI for the exact SHA: ${facts}`);
+  }
+  await assert.rejects(run(selection, { ...manual, REQUESTED_CI_RUN_ID: '45;6', RUN_FACTS: '' }));
+  const manualWithoutCi = await run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: head, CI_AVAILABLE: 'false' });
+  assert.deepEqual(manualWithoutCi, { release_needed: 'false', waiting_for_ci: 'true', decision: 'blocked_ci' });
+  const manualCertified = await run(releaseNeed, { EVENT_NAME: 'workflow_dispatch', SOURCE_SHA: head, CI_AVAILABLE: 'true' });
+  assert.deepEqual(manualCertified, { release_needed: 'true', waiting_for_ci: 'false', decision: 'publish' });
 });
 
 test('shared channel verifies exact immutable candidates before rolling promotion and native publication', async () => {
@@ -129,6 +141,8 @@ test('shared channel verifies exact immutable candidates before rolling promotio
   }
   assert.ok(needs(channel.jobs.publish_ui_desktop).includes('verify_candidates'), 'desktop waits for its embedded CLI proof');
   assert.match(channel.jobs.publish_ui_desktop.if, /cli_verified == 'true'/);
+  assert.ok(needs(channel.jobs.publish_ui_mobile).includes('verify_release_candidates'), 'dev mobile waits until every selected candidate is verified');
+  assert.match(channel.jobs.publish_ui_mobile.if, /needs\.verify_release_candidates\.result == 'success'/);
   for (const native of ['publish_ui_mobile', 'publish_ui_desktop']) {
     assert.ok(needs(channel.jobs[native]).includes('plan'), `${native} consumes the source-admitted channel plan`);
     assert.ok(needs(channel.jobs.release_verify).includes(native));

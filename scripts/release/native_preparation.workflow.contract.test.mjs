@@ -66,7 +66,7 @@ test('scheduled dev native preparation and publication consume the same certifie
     assert.match(channel[publish].if, new RegExp(`inputs\\.${flag}`));
     assert.ok(prerequisites(entry, 'release_channels').has('source_validation'));
     if (publish === 'publish_ui_desktop') assert.ok(prerequisites(channel, publish).has('verify_candidates'));
-    else assert.ok(!prerequisites(channel, publish).has('verify_candidates'), 'mobile signs its own candidate and does not embed a component binary');
+    else assert.ok(prerequisites(channel, publish).has('verify_release_candidates'), 'dev mobile publishes only after every selected candidate is verified; its build still overlaps verification');
     const prepared = channel[publish].with.use_prepared;
     assert.equal(typeof prepared === 'boolean' ? prepared : evaluate(prepared, { environment: 'dev' }, {}), true);
   }

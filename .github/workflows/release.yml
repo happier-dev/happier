@@ -847,6 +847,12 @@ jobs:
               echo "No completed canonical CI exists for the resumed source; supply its ci_run_id." >&2
               exit 1
             fi
+            case "$REQUESTED_CI_RUN_ID" in ''|*[!0-9]*) echo "ci_run_id must be a numeric workflow run id." >&2; exit 1 ;; esac
+            run_facts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${REQUESTED_CI_RUN_ID}" --jq '"\(.head_sha) \(.head_branch) \(.event) \(.status) \(.conclusion) \(.path)"')"
+            if [ "$run_facts" != "$HEAD_SHA dev push completed success .github/workflows/tests.yml" ]; then
+              echo "ci_run_id ${REQUESTED_CI_RUN_ID} is not a successful canonical dev push CI run for ${HEAD_SHA}." >&2
+              exit 1
+            fi
             echo "ci_run_id=$REQUESTED_CI_RUN_ID" >> "$GITHUB_OUTPUT"
             echo "source_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
             echo "ci_available=true" >> "$GITHUB_OUTPUT"
@@ -883,6 +889,12 @@ jobs:
           CI_AVAILABLE: ${{ steps.ci_evidence.outputs.ci_available }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" != "schedule" ] && [ "$CI_AVAILABLE" != "true" ]; then
+            echo "release_needed=false" >> "$GITHUB_OUTPUT"
+            echo "waiting_for_ci=true" >> "$GITHUB_OUTPUT"
+            echo "decision=blocked_ci" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT_NAME" != "schedule" ]; then
             echo "release_needed=true" >> "$GITHUB_OUTPUT"
             echo "waiting_for_ci=false" >> "$GITHUB_OUTPUT"
