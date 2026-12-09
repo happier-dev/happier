@@ -1,5 +1,5 @@
+import { compilePluginUiCommonJsModule } from './commonJsModuleCompiler';
 import type { PluginReactNativeLoaderBackend } from './loader';
-import type { PluginUiCommonJsArtifactIdentity, PluginUiCommonJsModuleFunction } from './commonJsEvaluatorRuntime';
 
 /** The sole installed executable-artifact backend on web, iOS, and Android. */
 export function createPluginUiCommonJsLoaderBackend(): PluginReactNativeLoaderBackend {
@@ -22,22 +22,4 @@ export function createPluginUiCommonJsLoaderBackend(): PluginReactNativeLoaderBa
             return instantiatePluginUiCommonJsProgram(await program, { requestedExport }).readExport(requestedExport);
         },
     });
-}
-
-/** Web's module compiler; reached only for bytes admitted by the installed Artifact lease. */
-export async function compilePluginUiCommonJsModule(
-    source: string,
-    identity: PluginUiCommonJsArtifactIdentity,
-): Promise<PluginUiCommonJsModuleFunction> {
-    const name = `${identity.pluginId}-${identity.artifactId}`.replace(/[^a-zA-Z0-9._-]/gu, '-');
-    const url = URL.createObjectURL(new Blob([
-        `export default function(module, exports, require) {\n"use strict";\n${source}\n}\n//# sourceURL=happier-plugin-ui-${name}.mjs`,
-    ], { type: 'text/javascript' }));
-    try {
-        // Metro must preserve this browser import instead of treating the Blob URI as a bundle module.
-        const namespace: { default: PluginUiCommonJsModuleFunction } = await import(/* @metro-ignore */ url);
-        return namespace.default;
-    } finally {
-        URL.revokeObjectURL(url);
-    }
 }
