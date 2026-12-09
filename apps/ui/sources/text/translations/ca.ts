@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1410,6 +1411,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  */
 export const ca: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ca'],
+    machineMaintenance: machineMaintenanceTranslations['ca'],
     localModels: localModelsTranslations['ca'],
     sessionRowLayout: {
         title: "Personalitza les files",

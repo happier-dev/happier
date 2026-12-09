@@ -26,6 +26,7 @@ import type { MachineIsolationWorkKind } from '@/components/machines/security/is
 import { MachineApprovalProfileSection } from '@/components/machines/security/MachineApprovalProfileSection';
 import { MachineAgentReachSection } from '@/components/machines/security/MachineAgentReachSection';
 import { MachineAccessClassSection } from '@/components/machines/security/MachineAccessClassSection';
+import { MachineMaintenanceSection } from '@/components/machines/security/MachineMaintenanceSection';
 import { MachineSharingSection } from '@/components/sharing/machines/MachineSharingSection';
 import { MachineWorkSummaryReader } from '@/components/sharing/machines/MachineWorkSummaryReader';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -165,6 +166,8 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
       <MachineAccessClassSection accessClass={machine.accessClass} machineName={machineName} />
       <MachineAgentReachSection serverId={target.serverId} machineId={machine.id} machineName={machineName}
         shared={machine.isShared === true} canManage={!needsManage} onOpenIsolation={openAdminAccess} />
+      <MachineMaintenanceSection serverId={target.serverId} machineId={machine.id} machineName={machineName}
+        canManage={!needsManage} />
       <MachineApprovalProfileSection serverId={target.serverId} machineId={machine.id} machineName={machineName} />
       <MachineSecuritySetupRow serverId={target.serverId} machineId={machine.id} onOpen={openSetup} />
     </View>

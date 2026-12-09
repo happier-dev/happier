@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1456,6 +1457,7 @@ function plural({
  */
 export const pl: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['pl'],
+    machineMaintenance: machineMaintenanceTranslations['pl'],
     localModels: localModelsTranslations['pl'],
     sessionRowLayout: {
         title: "Dostosuj wiersze",

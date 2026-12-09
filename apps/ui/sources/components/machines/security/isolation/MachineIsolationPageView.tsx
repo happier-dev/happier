@@ -56,6 +56,14 @@ export type MachineIsolationFailure = Readonly<{
   onRetry?: () => void;
 }>;
 
+export type MachineIsolationProviderSignOutAction = Readonly<{
+  pluginId: string;
+  title: string;
+  providerTitle: string;
+  disabled?: boolean;
+  onPress: () => void;
+}>;
+
 export type MachineIsolationPageViewProps = Readonly<{
   machineName: string;
   /** The synced read: `ready` carries the policy; the others say why it cannot be shown. */
@@ -83,6 +91,10 @@ export type MachineIsolationPageViewProps = Readonly<{
   onRemove: (entry: MachineIsolationEntryRow) => void;
   /** Opens the add flow (kind, then setup, then preset); absent where nothing can be added. */
   onAdd?: () => void;
+  /** Contributed provider `sign-out` Actions for signed-in sandbox providers on this Machine. */
+  providerSignOutActions?: readonly MachineIsolationProviderSignOutAction[];
+  /** Failure from invoking a contributed provider Action. */
+  providerActionFailure?: MachineIsolationFailure | null;
 }>;
 
 const DIRECTLY = 'directly';
@@ -267,6 +279,33 @@ export function MachineIsolationPageView(props: MachineIsolationPageViewProps) {
           />
         </ItemGroup>
       )}
+      {props.providerSignOutActions && props.providerSignOutActions.length > 0 ? (
+        <ItemGroup
+          testID="machine-isolation-provider-actions"
+          title={t('machineMaintenance.providerAccountsTitle')}
+        >
+          {props.providerActionFailure ? (
+            <SurfaceStateCard
+              testID="machine-isolation-provider-action-failure"
+              kind="error"
+              size="line"
+              title={props.providerActionFailure.title}
+              diagnosticCode={props.providerActionFailure.code}
+            />
+          ) : null}
+          {props.providerSignOutActions.map((action) => (
+            <Item
+              key={action.pluginId}
+              testID={`machine-isolation-provider-sign-out-${action.pluginId}`}
+              title={action.title}
+              subtitle={action.providerTitle}
+              showChevron={false}
+              disabled={disabled || action.disabled === true}
+              onPress={action.onPress}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
     </View>
   );
 }

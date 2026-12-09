@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1427,6 +1428,7 @@ const settingsSessionHandoffTranslationExtensions = {
 
 export const ja: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ja'],
+    machineMaintenance: machineMaintenanceTranslations['ja'],
     localModels: localModelsTranslations['ja'],
     sessionRowLayout: {
         title: "行をカスタマイズ",

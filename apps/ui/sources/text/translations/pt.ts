@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1478,6 +1479,7 @@ function plural({
  */
 export const pt: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['pt'],
+    machineMaintenance: machineMaintenanceTranslations['pt'],
     localModels: localModelsTranslations['pt'],
     sessionRowLayout: {
         title: "Personalizar linhas",

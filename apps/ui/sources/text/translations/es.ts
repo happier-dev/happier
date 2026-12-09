@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1443,6 +1444,7 @@ function plural({
  */
 export const es: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['es'],
+    machineMaintenance: machineMaintenanceTranslations['es'],
     localModels: localModelsTranslations['es'],
     sessionRowLayout: {
         title: "Personalizar filas",

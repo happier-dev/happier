@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1457,6 +1458,7 @@ function plural({
  */
 export const ru: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ru'],
+    machineMaintenance: machineMaintenanceTranslations['ru'],
     localModels: localModelsTranslations['ru'],
     sessionRowLayout: {
         title: "Настроить строки",

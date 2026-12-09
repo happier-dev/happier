@@ -9,7 +9,12 @@ import { useManagedProvisioners } from '@/components/settings/machines/managed/u
 import {
   MANAGED_PROVISIONER_MARK_SIZE,
   ManagedPresetMark,
+  useManagedProvisionerPresentation,
 } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import {
+  createPluginUiProjectedActionResolver,
+  isPluginProjectedActionExecutable,
+} from '@/sync/domains/plugins/ui/projection';
 import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
 import { Modal } from '@/modal';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
@@ -31,6 +36,7 @@ import {
   type MachineIsolationEntryRow,
   type MachineIsolationFailure,
   type MachineIsolationPageViewProps,
+  type MachineIsolationProviderSignOutAction,
 } from './MachineIsolationPageView';
 import { useMachineIsolationPresets } from './useMachineIsolationSummary';
 import { describeMachineIsolationAvailability } from './MachineIsolationAvailability';
@@ -255,6 +261,89 @@ function MachineIsolationConfiguredPage(
   const catalog = useManagedProvisioners(serverId, undefined, controller);
   const accountScope = catalog.binding?.scope ?? null;
   const catalogSettled = !catalog.loading && !catalog.error;
+  const presentation = useManagedProvisionerPresentation({
+    serverId,
+    controller,
+    accountScope,
+    purpose: 'repair',
+  });
+  const signOutAbortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(
+    () => () => {
+      signOutAbortRef.current?.abort();
+    },
+    [],
+  );
+  const [pendingSignOutPluginId, setPendingSignOutPluginId] = React.useState<string | null>(null);
+  const [providerActionFailure, setProviderActionFailure] = React.useState<MachineIsolationFailure | null>(null);
+  const invokeProviderSignOut = React.useCallback(
+    (pluginId: string) => {
+      const binding = catalog.binding;
+      if (!binding?.isCurrent()) return;
+      signOutAbortRef.current?.abort();
+      const abort = new AbortController();
+      signOutAbortRef.current = abort;
+      setPendingSignOutPluginId(pluginId);
+      setProviderActionFailure(null);
+      void presentation
+        .repair({ action: { pluginId, localId: 'sign-out' }, input: {} }, binding, abort.signal)
+        .then((outcome) => {
+          if (abort.signal.aborted || !binding.isCurrent()) return;
+          if (outcome.ok) {
+            catalog.refresh();
+          } else {
+            setProviderActionFailure({
+              title: outcome.message ?? t('machineMaintenance.providerSignOutFailed'),
+              code: outcome.code,
+            });
+          }
+        })
+        .catch(() => {
+          if (abort.signal.aborted || !binding.isCurrent()) return;
+          setProviderActionFailure({
+            title: t('machineMaintenance.providerSignOutFailed'),
+            code: 'unavailable',
+          });
+        })
+        .finally(() => {
+          setPendingSignOutPluginId((current) => (current === pluginId ? null : current));
+        });
+    },
+    [catalog, presentation],
+  );
+  const providerSignOutActions = React.useMemo<readonly MachineIsolationProviderSignOutAction[]>(() => {
+    const resolveAction = createPluginUiProjectedActionResolver(presentation.projection.actionsById);
+    const seenPlugins = new Set<string>();
+    const actions: MachineIsolationProviderSignOutAction[] = [];
+    for (const configured of Object.values(policy.configuredSandboxes)) {
+      const pluginId = configured.provisioner.pluginId;
+      if (seenPlugins.has(pluginId)) continue;
+      const key = buildQualifiedPluginContributionKey(configured.provisioner);
+      const check = catalog.checks[key];
+      if (check?.kind !== 'succeeded' || check.value.available !== true) continue;
+      const contributed = resolveAction({ pluginId, localId: 'sign-out' });
+      if (!isPluginProjectedActionExecutable(contributed)) continue;
+      seenPlugins.add(pluginId);
+      const provisioner = catalog.provisionersByKey.get(key);
+      actions.push({
+        pluginId,
+        title: presentation.localized(pluginId, contributed.title),
+        providerTitle: provisioner
+          ? presentation.localized(pluginId, provisioner.descriptor.title)
+          : pluginId,
+        disabled: pendingSignOutPluginId === pluginId,
+        onPress: () => invokeProviderSignOut(pluginId),
+      });
+    }
+    return actions;
+  }, [
+    catalog.checks,
+    catalog.provisionersByKey,
+    invokeProviderSignOut,
+    pendingSignOutPluginId,
+    policy.configuredSandboxes,
+    presentation,
+  ]);
   const entries = React.useMemo(
     () =>
       Object.entries(policy.configuredSandboxes).map(
@@ -321,6 +410,8 @@ function MachineIsolationConfiguredPage(
       policy={policy}
       entries={entries}
       checkFailure={checkFailure}
+      providerSignOutActions={providerSignOutActions}
+      providerActionFailure={providerActionFailure}
     />
   );
 }

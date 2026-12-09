@@ -1,4 +1,5 @@
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -1442,6 +1443,7 @@ function plural({
  */
 export const it: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['it'],
+    machineMaintenance: machineMaintenanceTranslations['it'],
     localModels: localModelsTranslations['it'],
     sessionRowLayout: {
         title: "Personalizza righe",
