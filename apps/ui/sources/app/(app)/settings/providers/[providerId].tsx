@@ -15,6 +15,8 @@ import { Typography } from '@/constants/Typography';
 import { BadgeGrid, type BadgeGridItem } from '@/components/ui/layout/BadgeGrid';
 import { useAllMachines, useMachineListByServerId, useSettings } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { readRecentSessionMachines } from '@/utils/sessions/recentMachines';
+import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useApplySettings } from '@/sync/store/settingsWriters';
 import { isAgentId, getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { getProviderSettingsPlugin } from '@/agents/providers/registry/providerSettingsRegistry';
@@ -300,21 +302,30 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
             .map((machineId: string) => machineMap.get(machineId) ?? null)
             .filter((machine: MachineRecord | null): machine is MachineRecord => machine !== null);
     }, [activeServerMachineIds, machines]);
-    const defaultMachineId = activeServerMachines[0]?.id ?? null;
     const {
-        machineId: selectedMachineId,
+        machineId: chosenMachineId,
         setMachineId: setSelectedMachineId,
     } = useContextBarSelection({
         selectionKey: `providerSettings.${providerId}`,
-        defaultMachineId,
+        defaultMachineId: null,
     });
+    const [automaticMachineId, setAutomaticMachineId] = React.useState<string | null>(null);
+    const chosenMachine = activeServerMachines.find(machine => machine.id === chosenMachineId);
+    const automaticMachine = activeServerMachines.find(machine => machine.id === automaticMachineId);
     React.useEffect(() => {
-        if (selectedMachineId && activeServerMachineIds.includes(selectedMachineId)) {
+        // Sample the available history only when the page needs an automatic target.
+        if (chosenMachine || automaticMachine) return;
+        if (activeServerMachines.length === 0) {
+            setAutomaticMachineId(null);
             return;
         }
-        setSelectedMachineId(defaultMachineId);
-    }, [activeServerMachineIds, defaultMachineId, selectedMachineId, setSelectedMachineId]);
-    const primaryMachine = machines.find((m) => m.id === selectedMachineId) ?? null;
+
+        const onlineMachines = activeServerMachines.filter(machine => isMachineOnline(machine));
+        const candidates = onlineMachines.length > 0 ? onlineMachines : activeServerMachines;
+        setAutomaticMachineId(readRecentSessionMachines(candidates)[0]?.id ?? candidates[0]?.id ?? null);
+    }, [activeServerMachines, automaticMachine, chosenMachine]);
+
+    const primaryMachine = chosenMachine ?? automaticMachine ?? null;
     const automaticLoginStatusAgentIds = React.useMemo(
         () => (isAgentAuthProbeSafeForBackgroundChecks(providerId) ? [providerId] : []),
         [providerId],

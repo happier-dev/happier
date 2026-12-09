@@ -164,4 +164,19 @@ describe('getRecentMachinesFromSessions', () => {
             sessions: [reboundSession],
         })).toEqual([targetMachine]);
     });
+
+    it('ranks each candidate by its newest session even when the input is unordered', async () => {
+        const { getRecentMachinesFromSessions } = await import('./recentMachines');
+        const laptop = createMachine('laptop');
+        const server = createMachine('server');
+        expect(getRecentMachinesFromSessions({
+            machines: [laptop, server],
+            sessions: [
+                createSession({ id: 'old-server', machineId: server.id, updatedAt: 5 }),
+                createSession({ id: 'laptop-session', machineId: laptop.id, updatedAt: 20 }),
+                createSession({ id: 'new-server', machineId: server.id, updatedAt: 30 }),
+                createSession({ id: 'other-server', machineId: 'unavailable', updatedAt: 50 }),
+            ],
+        })).toEqual([server, laptop]);
+    });
 });
