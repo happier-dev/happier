@@ -747,14 +747,16 @@ describe('every rule redacts its secret in every context a transcript produces',
   const encoded = (text: string, times: number): string => (
     times === 0 ? text : encoded(JSON.stringify(text), times - 1)
   );
-  const escapedLine = (whitespace: string, times: number) => ({
-    render: (row: Row): string => encoded(`a${whitespace}${written(row)}${whitespace}fake diagnostic line`, times),
+  const escapedLine = (whitespace: string, times: number, indent = '') => ({
+    render: (row: Row): string => encoded(`a${whitespace}${indent}${written(row)}${whitespace}fake diagnostic line`, times),
     tail: Array.from({ length: times }).reduce<string>((text) => JSON.stringify(text).slice(1), `${whitespace}fake diagnostic line`),
   });
   const escapedNewline = escapedLine('\n', 1);
   const escapedTab = escapedLine('\t', 1);
   const escapedCarriageReturn = escapedLine('\r', 1);
   const escapedNewlineTwice = escapedLine('\n', 2);
+  const indentedEscapedNewline = escapedLine('\n', 1, '  ');
+  const indentedEscapedNewlineTwice = escapedLine('\n', 2, '\t  ');
   const contexts: readonly (readonly [string, (row: Row) => string, string?])[] = [
     ['raw', (row) => `run failed: ${written(row)} next`],
     ['start of text', (row) => `${written(row)} next`],
@@ -764,6 +766,8 @@ describe('every rule redacts its secret in every context a transcript produces',
     ['after an escaped tab', escapedTab.render, escapedTab.tail],
     ['after an escaped carriage return', escapedCarriageReturn.render, escapedCarriageReturn.tail],
     ['after a newline escaped twice', escapedNewlineTwice.render, escapedNewlineTwice.tail],
+    ['after an indented escaped newline', indentedEscapedNewline.render, indentedEscapedNewline.tail],
+    ['after an indented newline escaped twice', indentedEscapedNewlineTwice.render, indentedEscapedNewlineTwice.tail],
     ['JSON field', (row) => JSON.stringify(field(row))],
     ['JSON encoded once', (row) => JSON.stringify(JSON.stringify(field(row)))],
     ['JSON encoded twice', (row) => JSON.stringify(JSON.stringify(JSON.stringify(field(row))))],

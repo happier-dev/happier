@@ -39,6 +39,11 @@ function startsSecretText(text: string, index: number): boolean {
 function lineEscapeRunBefore(text: string, keyStart: number): number {
   let letter = keyStart;
   while (isKeyCharacter(text[letter - 1])) letter -= 1;
+  if (text[letter - 1] === ' ' || text[letter - 1] === '\t') {
+    // Indentation separates the escaped line marker from the key run.
+    do { letter -= 1; } while (text[letter - 1] === ' ' || text[letter - 1] === '\t');
+    letter -= 1;
+  }
   if (!isLineEscapeLetter(text[letter])) return 0;
   let run = letter;
   while (run > 0 && text.charCodeAt(run - 1) === 92) run -= 1;
