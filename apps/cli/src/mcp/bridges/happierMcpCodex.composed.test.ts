@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides';
 import { accountSettingsParse, McpServersSettingsV1Schema, projectMcpServerMaterializationV1, resolveSessionCapabilitiesV1 } from '@happier-dev/protocol';
@@ -20,9 +19,9 @@ import { mergeWithBuiltInHappierMcpServer } from '@/mcp/servers/mergeWithBuiltIn
 import { projectStoredMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI } from '@/mcp/resources/registerHappierMcpResources';
+import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 
 const originalSourceEntrypointFlag = process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT;
-const originalToolIdleTimeout = process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS;
 const daemonCatalogBoundary = vi.hoisted(() => ({
   read: vi.fn(async () => ({ kind: 'available' as const, plugins: [], tools: [] })),
 }));
@@ -36,23 +35,18 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => {
 });
 
 function expectCodexHappierBridgeWiring(overrides: readonly string[]): void {
-  expect(overrides).toEqual(expect.arrayContaining([
+  for (const required of [
     'mcp_servers.happier.enabled=true',
     'mcp_servers.happier.required=true',
     'mcp_servers.happier.startup_timeout_sec=60',
     'mcp_servers.happier.tools.action_spec_search.approval_mode="approve"',
-  ]));
+  ]) expect(overrides.includes(required), required).toBe(true);
   expect(overrides.some((override) => override.startsWith('mcp_servers.happier.command='))).toBe(true);
   expect(overrides.some((override) => override.startsWith('mcp_servers.happier.args='))).toBe(true);
 }
 
 describe('Happier MCP → Codex composed wiring', () => {
   afterEach(() => {
-    if (originalToolIdleTimeout === undefined) {
-      delete process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS;
-    } else {
-      process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS = originalToolIdleTimeout;
-    }
     if (originalSourceEntrypointFlag === undefined) {
       delete process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT;
     } else {
@@ -73,9 +67,8 @@ describe('Happier MCP → Codex composed wiring', () => {
     delete env[SESSION_MCP_CONTEXT_FILE_ENV];
     const client = new Client({ name: 'resource-auth-test', version: '1' }, { capabilities: {} });
     try {
-      await client.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env }));
-      await expect(client.listResources()).rejects.toThrow();
-      await expect(client.readResource({ uri: HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI })).rejects.toThrow();
+      // Without its context the relay has no endpoint or bearer: the MCP server never starts.
+      await expect(client.connect(sessionMcpAgentTransport({ ...config, env }))).rejects.toThrow();
     } finally {
       await client.close().catch(() => undefined);
       await bridge.happierMcpServer.stop();
@@ -126,10 +119,10 @@ describe('Happier MCP → Codex composed wiring', () => {
       { serverName: 'invalid_fixture', code: 'invalid_server', detail: 'mcp_sign_in_required' },
     ]);
     expect(materialized.mcpServers).toEqual({});
-    const overrides = buildCodexAppServerConfigOverrides(mergeWithBuiltInHappierMcpServer({
+    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(mergeWithBuiltInHappierMcpServer({
       builtIn: bridge.mcpServers, extra: materialized.mcpServers,
     }));
-    const native = spawn(process.env.HAPPIER_CODEX_NATIVE_TEST_BINARY ?? 'codex', ['app-server', ...overrides.flatMap(value => ['-c', value])], {
+    const native = spawn(process.env.HAPPIER_CODEX_NATIVE_TEST_BINARY ?? 'codex', ['app-server', ...processOverrides.flatMap(value => ['-c', value])], {
       cwd: home, env: { PATH: process.env.PATH, CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     const exited = once(native, 'exit');
@@ -156,8 +149,10 @@ describe('Happier MCP → Codex composed wiring', () => {
     try {
       const initialized = await request('initialize', { clientInfo: { name: 'c242_mcp_test', version: '1' }, capabilities: { experimentalApi: true } });
       native.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized' })}\n`);
-      const status = await request('mcpServerStatus/list', {});
       expect(initialized).toMatchObject({ userAgent: expect.any(String) });
+      const start = await request('thread/start', { cwd: home, config: mcpConfig }) as { thread?: { id?: string } };
+      expect(start.thread?.id).toEqual(expect.any(String));
+      const status = await request('mcpServerStatus/list', { threadId: start.thread?.id, detail: 'toolsAndAuthOnly' });
       expect(status).toMatchObject({ data: [expect.objectContaining({ name: 'happier', toolsError: null,
         tools: expect.objectContaining({ action_execute: expect.objectContaining({ name: 'action_execute' }) }) })] });
     } finally {
@@ -166,10 +161,15 @@ describe('Happier MCP → Codex composed wiring', () => {
     }
   }, 60_000);
 
-  it.each(['default', 'direct'] as const)('exposes the real Action catalog through Codex with %s exposure', async (exposure) => {
+  it.each(['default', 'discoverable_only'] as const)('exposes the real Action catalog through Codex with %s exposure', async (exposure) => {
     process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT = '1';
-    process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS = '420000';
     const sessionId = 'sess_mcp_codex_composed_1';
+    const witness = {
+      turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
+      agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      callerPermissionMode: 'read-only',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+    } as const;
     let admitted = false;
     const session: HappyMcpSessionClient = {
       sessionId,
@@ -183,10 +183,7 @@ describe('Happier MCP → Codex composed wiring', () => {
       getMetadataSnapshot: () => ({ work: { memoryEnabled: true } }),
       // Host admission is the input boundary to this MCP transport composition.
       // Listing tools is turn-neutral; invoking them needs the host's live facts.
-      getWorkDepth: () => 0,
-      getHostTurnWorkDepth: turnId => admitted && turnId === 'catalog-turn' ? 0 : undefined,
-      getActiveTurnPermissionWitness: () => admitted ? { turnId: 'catalog-turn',
-        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } } : null,
+      getActiveTurnAdmissionWitness: () => admitted ? witness : null,
     };
     const bridge = await createHappierMcpBridge(session, {
       accountSettings: accountSettingsParse(exposure === 'default' ? {} : {
@@ -195,29 +192,22 @@ describe('Happier MCP → Codex composed wiring', () => {
           actions: {
             'session.list': {
               disabledSurfaces: [],
-              toolExposureModes: { agent: 'direct' },
+              toolExposureModes: { agent: exposure },
             },
           },
         },
       }),
     });
     const config = bridge.mcpServers.happier;
-    const overrides = buildCodexAppServerConfigOverrides(bridge.mcpServers);
-    expectCodexHappierBridgeWiring(overrides);
+    const { mcpOverrides } = buildCodexAppServerConfigOverrides(bridge.mcpServers);
+    expectCodexHappierBridgeWiring(mcpOverrides);
 
     // Sensitivity: removing the real server binding must invalidate this seam proof.
-    expect(() => expectCodexHappierBridgeWiring(buildCodexAppServerConfigOverrides({}))).toThrow();
+    expect(() => expectCodexHappierBridgeWiring(buildCodexAppServerConfigOverrides({}).mcpOverrides)).toThrow();
 
     const client = new Client({ name: 'happier-codex-composed-test', version: '1.0.0' }, { capabilities: {} });
     try {
-      expect(config.env).toMatchObject({ AGENT_BROWSER_IDLE_TIMEOUT_MS: '420000' });
-      expect(overrides.find(override => override.startsWith('mcp_servers.happier.env=')))
-        .toContain('AGENT_BROWSER_IDLE_TIMEOUT_MS="420000"');
-      await client.connect(new StdioClientTransport({
-        command: config.command,
-        args: [...(config.args ?? [])],
-        env: config.env ? { ...config.env } : undefined,
-      }));
+      await client.connect(sessionMcpAgentTransport(config));
       const catalog = await client.listTools();
       const names = catalog.tools.map((tool) => tool.name);
       expect((await client.listResources()).resources.map(resource => resource.uri))
@@ -232,14 +222,19 @@ describe('Happier MCP → Codex composed wiring', () => {
         'action_spec_get',
         'action_execute',
       ]));
-      expect(names.includes('session_list')).toBe(exposure === 'direct');
+      expect(names.includes('session_list')).toBe(exposure === 'default');
       expect(names).not.toContain('session_status_get');
       const refused = CallToolResultSchema.parse(await client.callTool({
         name: 'action_spec_get', arguments: { id: 'session.list' },
       }));
-      expect(refused).toMatchObject({ isError: true, content: [
-        { type: 'text', text: JSON.stringify({ errorCode: 'target_unavailable', error: 'target_unavailable' }) },
-      ] });
+      expect(refused.isError).toBe(true);
+      const refusal = refused.content[0];
+      if (refusal?.type !== 'text') throw new Error('Expected a typed admission refusal');
+      expect(JSON.parse(refusal.text)).toMatchObject({
+        errorCode: 'target_unavailable',
+        details: { code: 'target_unavailable', diagnostic: { reason: 'turn_witness_absent' } },
+        failureCause: { phase: 'mcp.caller_admission', errorCode: 'target_unavailable' },
+      });
       admitted = true;
       // Discoverable-only does not mean absent: use the real MCP transport,
       // catalog, policy and handlers to obtain both operational read schemas.
