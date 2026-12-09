@@ -83,3 +83,5 @@ export function parseRobots(body: string) {
             crawlerPurposes[purpose].map(agent => ({ agent, purpose, allowed: allows(agent, url) })));
     } };
 }
+
+export const noindex = (value: string | null) => !!value?.toLowerCase().split(/[\s,]+/).some(token => token === 'noindex' || token === 'none');

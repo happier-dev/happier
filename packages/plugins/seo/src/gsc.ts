@@ -4,11 +4,11 @@ import { growthPlacementHasCloudHistory, type GrowthGscRowV1, type GrowthRow } f
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
-import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscAccount.js';
+import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
 import { gscStorageProperty, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
-import { noindex } from './crawler.js';
+import { noindex } from './robots.js';
 import { httpUrl, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 

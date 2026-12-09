@@ -1,14 +1,13 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { growthRowSchema, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase, DaemonDatabaseReadTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
-import { readJsonPage, SEO_HISTORY_TABLES } from './database.js';
+import { readJsonPage, SEO_HISTORY_ORDER, SEO_HISTORY_TABLES, type SeoHistoryTable } from './database.js';
 import { pageValues } from './history.js';
 import { noindex, type Page } from './crawler.js';
 import { growthGscRowV1Schema } from '@happier-dev/plugin-sdk/protocol';
 
 export { SEO_HISTORY_TABLES } from './database.js';
-export type SeoHistoryTable = keyof typeof SEO_HISTORY_TABLES;
-export const SEO_HISTORY_ORDER = Object.keys(SEO_HISTORY_TABLES) as SeoHistoryTable[];
+export type { SeoHistoryTable } from './database.js';
 
 type SqlColumn = { name: string; pk: number };
 type SqlRow = Record<string, DaemonDatabaseValue>;

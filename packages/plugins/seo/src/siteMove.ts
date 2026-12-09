@@ -1,28 +1,20 @@
-import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject,
     defineProtocolString, defineProtocolUnion, growthRowKindSchema, growthRowSchema, HAPPIER_CLOUD_TERMS_VERSION,
     type GrowthPlacementDestination, type GrowthPlacementResult, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
-import { deleteSiteHistory, openSeoDatabase } from './database.js';
-import { exportSiteHistoryPage, finalizeGrowthHistoryImport, importGrowthHistoryPage,
-    SEO_HISTORY_ORDER, type SeoHistoryTable } from './growthHistoryTransfer.js';
+import { SEO_HISTORY_ORDER } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { readSite, saveInputForSite } from './sites.js';
 
 const text = defineProtocolString({ minLength: 1 });
-const localInput = { siteId: text, expectedMachineId: text };
 export const moveSiteInput = defineProtocolObject({ siteId: text, destination: defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('cloud') }, { policy: 'closed' }),
     defineProtocolObject({ kind: defineProtocolLiteral('machine'), machineId: text }, { policy: 'closed' }),
 ]), termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) },
     { policy: 'closed' }).optional() }, { policy: 'closed' });
-export const historyExportInput = defineProtocolObject({ ...localInput, table: text,
-    after: defineProtocolUnion([text, defineProtocolLiteral(null)]) }, { policy: 'closed' });
-export const historyImportInput = defineProtocolObject({ ...localInput,
-    rows: defineProtocolArray(defineProtocolJsonValue()) }, { policy: 'closed' });
-export const historyLocalInput = defineProtocolObject(localInput, { policy: 'closed' });
 const exportResultSchema = defineProtocolObject({ rows: defineProtocolArray(defineProtocolJsonValue()),
     nextCursor: defineProtocolUnion([defineProtocolString(), defineProtocolLiteral(null)]) }, { policy: 'closed' });
 
@@ -38,40 +30,6 @@ async function localAction(context: PluginAccountActionContext, machineId: strin
         { signal: context.signal, machineId });
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
     return result;
-}
-
-async function requireLocalMachine(siteId: string, expectedMachineId: string, context: PluginInvocationContext) {
-    const { value: site } = await readSite(siteId, context, true);
-    if (site.homeMachineId !== expectedMachineId || context.chosenMachine?.machineId !== expectedMachineId) {
-        throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: expectedMachineId } });
-    }
-    return site;
-}
-
-export async function exportHistory(input: ReturnType<typeof historyExportInput.parse>, context: PluginInvocationContext) {
-    await requireLocalMachine(input.siteId, input.expectedMachineId, context);
-    if (!SEO_HISTORY_ORDER.includes(input.table as SeoHistoryTable)) throw new PluginError({ code: 'seo_history_table_invalid' });
-    return exportSiteHistoryPage(await openSeoDatabase(context), input.siteId, input.table as SeoHistoryTable,
-        input.after, context.signal);
-}
-
-export async function beginHistoryImport(input: ReturnType<typeof historyLocalInput.parse>, context: PluginInvocationContext) {
-    await requireLocalMachine(input.siteId, input.expectedMachineId, context);
-    await deleteSiteHistory(input.siteId, context);
-    return { ok: true };
-}
-
-export async function importHistory(input: ReturnType<typeof historyImportInput.parse>, context: PluginInvocationContext) {
-    await requireLocalMachine(input.siteId, input.expectedMachineId, context);
-    await importGrowthHistoryPage(await openSeoDatabase(context), input.siteId,
-        input.rows.map(row => growthRowSchema.parse(row)), context.signal);
-    return { ok: true };
-}
-
-export async function finishHistoryImport(input: ReturnType<typeof historyLocalInput.parse>, context: PluginInvocationContext) {
-    await requireLocalMachine(input.siteId, input.expectedMachineId, context);
-    await finalizeGrowthHistoryImport(await openSeoDatabase(context), input.siteId, context.signal);
-    return { ok: true };
 }
 
 /** The Account action is the sole placement and trigger reconciliation caller for a site move. */

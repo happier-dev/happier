@@ -126,12 +126,15 @@ export const SEO_HISTORY_TABLES = {
     search_dimensions: { key: ['site_id', 'source', 'property', 'dimension', 'key', 'window_start', 'window_end'], predicate: 'site_id=?' },
 } as const;
 
+export type SeoHistoryTable = keyof typeof SEO_HISTORY_TABLES;
+export const SEO_HISTORY_ORDER = Object.keys(SEO_HISTORY_TABLES) as SeoHistoryTable[];
+
 export async function deleteSiteHistory(siteId: string, context: PluginInvocationContext) {
     const db = await openSeoDatabase(context);
     const { signal } = context;
     const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows;
     await db.transaction(async tx => {
-        for (const table of Object.keys(SEO_HISTORY_TABLES).reverse() as Array<keyof typeof SEO_HISTORY_TABLES>) {
+        for (const table of [...SEO_HISTORY_ORDER].reverse()) {
             const { key, predicate } = SEO_HISTORY_TABLES[table];
             const tuple = `(${key.join(',')})`;
             const select = key.join(',');

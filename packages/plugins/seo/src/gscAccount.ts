@@ -4,18 +4,11 @@ import type { ConnectedAccountRuntime, ConnectedAccountMutationContext,
     ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildOAuthAuthorizationCodeUrl, publicOAuthClientUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
-import { GSC_OAUTH_SCOPE, GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
 
-export { GSC_SERVICE };
-export const gscAccountRef = defineProtocolObject({
-    service: defineProtocolObject({ pluginId: defineProtocolLiteral(SEO_PLUGIN_ID), localId: defineProtocolLiteral(GSC_SERVICE) }, { policy: 'closed' }),
-    accountId: defineProtocolString({ minLength: 1 }),
-}, { policy: 'closed' });
-export const GSC_PURPOSE = 'gsc.read';
-export const GSC_API_ORIGIN = 'https://www.googleapis.com';
-export const GSC_INSPECT_ORIGIN = 'https://searchconsole.googleapis.com';
-export const GSC_TOKEN_ORIGIN = 'https://oauth2.googleapis.com';
+export { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccountRef } from './gscContract.js';
+
 const TOKEN_URL = GSC_TOKEN_ORIGIN + '/token';
 const mode = 'service-account';
 const oauthMode = 'oauth';

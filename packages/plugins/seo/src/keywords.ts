@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -59,7 +58,7 @@ export async function saveKeywords(input: ReturnType<typeof saveKeywordsInput.pa
     const { signal } = context;
     const before = input.listId ? await store.get(input.listId, { signal }) : null;
     if (input.listId && !before) throw new PluginError({ code: 'seo_keyword_list_not_found' });
-    const id = before?.rowId ?? randomUUID();
+    const id = before?.rowId ?? globalThis.crypto.randomUUID();
     const termIds = new Set(input.terms.map(item => item.id));
     if (termIds.size !== input.terms.length) throw new PluginError({ code: 'seo_duplicate_keyword_term' });
     if (input.targets && !input.siteId) throw new PluginError({ code: 'seo_keyword_site_required' });

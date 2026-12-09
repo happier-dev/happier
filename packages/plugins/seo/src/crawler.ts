@@ -20,7 +20,7 @@ type DocumentStatus = 'present' | 'absent' | 'inconclusive';
 const decoder = new TextDecoder();
 const validPage = (status: number | null) => status !== null && status >= 200 && status < 300;
 const htmlBody = (body: string) => /^\s*<(?:!doctype\s+html|html\b|head\b|body\b|title\b|script\b|meta\b|div\b|h1\b)/i.test(body);
-export const noindex = (value: string | null) => !!value?.toLowerCase().split(/[\s,]+/).some(token => token === 'noindex' || token === 'none');
+export { noindex } from './robots.js';
 
 const MAX_SITEMAP_DEPTH = 3;
 const MAX_SITEMAP_FILES = 50;

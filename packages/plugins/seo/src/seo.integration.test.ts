@@ -19,6 +19,7 @@ import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.j
 import { WorkflowTriggerAddRequestV1Schema } from '../../../protocol/src/workflows/triggers/workflowTriggerActionsV1.js';
 import { validateWorkflowDefinition } from '../../../protocol/src/workflows/workflowValidationV1.js';
 import { plugin } from './manifest.js';
+import { activateAccount } from './accountRuntime.js';
 import { SEO_ACTION_IDS } from './seoActionIds.js';
 import { auditCrawl } from './audit.js';
 import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
@@ -27,7 +28,7 @@ import { parseRobots } from './robots.js';
 import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/context/databaseRetention.js';
 import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
-import { saveSite } from './sites.js';
+import { saveSite } from './saveSite.js';
 import { keywordCannibalization } from './keywords.js';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 type GrowthPlacementService = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
@@ -306,7 +307,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             } } } : {}),
         ...(options.growthPlacementService ? { growthPlacement: options.growthPlacementService } : {}),
         ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
-    host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: fixture });
+    host = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services: fixture });
     disposals.push(() => host.dispose());
     const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
