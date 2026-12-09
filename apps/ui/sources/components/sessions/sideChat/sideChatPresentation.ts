@@ -28,6 +28,8 @@ export type SideChat = Readonly<{
     collapsed: boolean;
     rect?: FrameRect;
     stagger: number;
+    /** Monotonic stacking rank: raising or closing one window never shifts a sibling's zIndex. */
+    zOrder: number;
 }>;
 
 export type SideChatDeviceState = Readonly<{
@@ -50,6 +52,7 @@ export function createSideChatPresentation(
     let chats = EMPTY_CHATS;
     let device = previousDevice;
     let nextStagger = 0;
+    let nextZOrder = 1;
     const listeners = new Set<() => void>();
 
     function update(next: readonly SideChat[]) {
@@ -91,11 +94,13 @@ export function createSideChatPresentation(
             const pin = recordRef ?? existing?.recordRef;
             const repinned = recordRef && (existing?.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id);
             if (!existing || existing !== chats.at(-1) || existing.collapsed || repinned) {
+                const alreadyFront = existing !== undefined && existing === chats.at(-1);
                 show(existing
-                    ? { ...existing, collapsed: false, ...(pin ? { recordRef: pin } : {}) }
+                    ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), ...(pin ? { recordRef: pin } : {}) }
                     : { address, placement: device.placement, collapsed: false,
                         rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
                         stagger: nextStagger++,
+                        zOrder: nextZOrder++,
                         ...(pin ? { recordRef: pin } : {}) });
             }
             if (device.recents[0]?.sessionId !== address.sessionId) {
@@ -131,7 +136,9 @@ export function createSideChatPresentation(
         },
         focus(sessionId: string) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);
-            if (existing && existing !== chats.at(-1)) update([...chats.filter(entry => entry !== existing), existing]);
+            if (existing && existing !== chats.at(-1)) {
+                update([...chats.filter(entry => entry !== existing), { ...existing, zOrder: nextZOrder++ }]);
+            }
         },
         collapse(sessionId: string) {
             if (!chats.some(entry => entry.address.sessionId === sessionId && !entry.collapsed)) return;
@@ -145,7 +152,8 @@ export function createSideChatPresentation(
             const existing = chats.find(chat => chat.address.sessionId === sessionId);
             if (!existing || existing.placement === placement) return;
             remember({ ...device, placement });
-            show({ ...existing, placement, collapsed: false });
+            const alreadyFront = existing === chats.at(-1);
+            show({ ...existing, placement, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }) });
         },
         commitGeometry(sessionId: string, rect: FrameRect) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);

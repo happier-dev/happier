@@ -484,8 +484,39 @@ function setSessionComposerSeatClaims(key: string, claims: readonly SessionCompo
     ), undefined);
     if (owner) sessionComposerSeats.set(key, { claims, owner });
     else sessionComposerSeats.delete(key);
-    if (owner !== previous) {
+    const sameElection = owner?.id === previous?.id
+        && (owner?.priority === FOCUSED_ROUTE_PRIORITY) === (previous?.priority === FOCUSED_ROUTE_PRIORITY);
+    if (!sameElection) {
         for (const listener of sessionComposerSeatListeners.get(key) ?? []) listener();
+    }
+}
+
+function upsertSessionComposerSeatClaim(key: string, claim: SessionComposerSeatClaim): void {
+    const existing = sessionComposerSeats.get(key)?.claims;
+    if (!existing) {
+        setSessionComposerSeatClaims(key, [claim]);
+        return;
+    }
+    const index = existing.findIndex(candidate => candidate.id === claim.id);
+    if (index < 0) {
+        setSessionComposerSeatClaims(key, [...existing, claim]);
+        return;
+    }
+    if (existing[index]!.priority === claim.priority) return;
+    // Move the updated presenter to the end so equal-priority ties keep the latest-promotion rule,
+    // without removing it first (which would transiently drop owner to undefined and emit 2 wakes).
+    const next = existing.length === 1
+        ? [claim]
+        : [...existing.slice(0, index), ...existing.slice(index + 1), claim];
+    setSessionComposerSeatClaims(key, next);
+}
+
+function removeSessionComposerSeatClaim(key: string, id: symbol): void {
+    const election = sessionComposerSeats.get(key);
+    if (!election) return;
+    const remaining = election.claims.filter(candidate => candidate.id !== id);
+    if (remaining.length !== election.claims.length) {
+        setSessionComposerSeatClaims(key, remaining);
     }
 }
 
@@ -505,16 +536,20 @@ function useSessionComposerSeatSubscription(key: string | null): SessionComposer
 export function useSessionComposerSeat(address: SessionAddress | null, input: SessionComposerSeatPresence): SessionComposerSeat {
     const key = address ? sessionAddressKey(address) : null;
     const priority = sessionComposerSeatPriority(input);
+    const priorityRef = React.useRef(priority);
+    priorityRef.current = priority;
     // Focus and visibility can change while the same input stays mounted.
     const [id] = React.useState(() => Symbol());
     React.useLayoutEffect(() => {
         if (key === null) return;
-        const claim = { id, priority };
-        setSessionComposerSeatClaims(key, [...(sessionComposerSeats.get(key)?.claims ?? []), claim]);
+        upsertSessionComposerSeatClaim(key, { id, priority: priorityRef.current });
         return () => {
-            const election = sessionComposerSeats.get(key);
-            if (election) setSessionComposerSeatClaims(key, election.claims.filter(candidate => candidate !== claim));
+            removeSessionComposerSeatClaim(key, id);
         };
+    }, [id, key]);
+    React.useLayoutEffect(() => {
+        if (key === null) return;
+        upsertSessionComposerSeatClaim(key, { id, priority });
     }, [id, key, priority]);
     const subscribe = useSessionComposerSeatSubscription(key);
     return React.useMemo(() => key === null ? UNCONTESTED_SESSION_COMPOSER_SEAT : {
@@ -523,15 +558,19 @@ export function useSessionComposerSeat(address: SessionAddress | null, input: Se
     }, [id, key, subscribe]);
 }
 
+function readSideChatBodyTakenOverByKey(key: string | null): boolean {
+    return key !== null && sessionComposerSeats.get(key)?.owner.priority === FOCUSED_ROUTE_PRIORITY;
+}
+
 export function readSideChatBodyTakenOver(address: SessionAddress | null): boolean {
-    return address !== null && sessionComposerSeats.get(sessionAddressKey(address))?.owner.priority === FOCUSED_ROUTE_PRIORITY;
+    return address !== null && readSideChatBodyTakenOverByKey(sessionAddressKey(address));
 }
 
 /** The shell, pane, and Actions read the same composer seat election. */
 export function useSideChatBodyTakenOver(address: SessionAddress | null): boolean {
     const key = address ? sessionAddressKey(address) : null;
     const subscribe = useSessionComposerSeatSubscription(key);
-    const getSnapshot = () => readSideChatBodyTakenOver(address);
+    const getSnapshot = React.useCallback(() => readSideChatBodyTakenOverByKey(key), [key]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

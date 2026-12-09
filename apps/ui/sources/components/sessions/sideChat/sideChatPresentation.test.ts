@@ -144,4 +144,37 @@ describe('Side Chat presentation', () => {
         presentation.collapse(b.sessionId);
         expect(isSideChatOverlayPresented(presentation.read(), false)).toBe(false);
     });
+
+    it('keeps monotonic zOrder and sibling identity stable when raising or closing windows', () => {
+        const presentation = createSideChatPresentation(home, true);
+        presentation.open(c);
+        presentation.place(c.sessionId, 'floating');
+        presentation.open(a);
+        presentation.place(a.sessionId, 'floating');
+        presentation.open(b);
+        presentation.place(b.sessionId, 'floating');
+
+        const before = presentation.read();
+        const beforeC = before[0]!;
+        const beforeA = before[1]!;
+        const beforeB = before[2]!;
+        expect(beforeC.zOrder).toBeLessThan(beforeA.zOrder);
+        expect(beforeA.zOrder).toBeLessThan(beforeB.zOrder);
+
+        // Focusing bottom window C raises only C's zOrder; A and B keep exact identity & zOrder.
+        presentation.focus(c.sessionId);
+        const afterFocus = presentation.read();
+        expect(afterFocus[0]).toBe(beforeA);
+        expect(afterFocus[1]).toBe(beforeB);
+        expect(afterFocus[2]!.address).toEqual(c);
+        expect(afterFocus[2]!.zOrder).toBeGreaterThan(beforeB.zOrder);
+
+        // Closing bottom window A keeps B and C untouched.
+        const focusedC = afterFocus[2]!;
+        presentation.close(a.sessionId);
+        const afterClose = presentation.read();
+        expect(afterClose).toEqual([beforeB, focusedC]);
+        expect(afterClose[0]).toBe(beforeB);
+        expect(afterClose[1]).toBe(focusedC);
+    });
 });

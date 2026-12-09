@@ -10,11 +10,15 @@ import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { Text } from '@/components/ui/text/Text';
 import { SheetGrabber } from '@/modal/components/card/sheetDragDismiss';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
+import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
-import { getSessionSubtitle } from '@/utils/sessions/sessionUtils';
+import { getSessionName, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
 
 import {
   resolveSideChatSheetDetent,
@@ -22,6 +26,85 @@ import {
 } from './sideChatSheetDetent';
 
 const RADIUS = FLOATING_OVERLAY_METRICS.radiusPx;
+const SHEET_CORNERS = Object.freeze({ borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS });
+const BOX_CORNERS = Object.freeze({ borderRadius: RADIUS });
+const SHEET_RIM_OFFSET = Object.freeze({ bottom: -2 * RADIUS });
+
+type SideChatHeaderFacts = Readonly<{
+  title: string | null;
+  agentId: string | null;
+  machineId: string | null;
+  subtitle: string | null;
+}>;
+
+const EMPTY_HEADER_FACTS: SideChatHeaderFacts = Object.freeze({
+  title: null,
+  agentId: null,
+  machineId: null,
+  subtitle: null,
+});
+
+function equalSideChatHeaderFacts(left: SideChatHeaderFacts, right: SideChatHeaderFacts): boolean {
+  return (
+    left.title === right.title &&
+    left.agentId === right.agentId &&
+    left.machineId === right.machineId &&
+    left.subtitle === right.subtitle
+  );
+}
+
+function selectSideChatHeaderFacts(
+  state: StorageState,
+  sessionId: string,
+  serverId: string,
+  includeTitle: boolean,
+): SideChatHeaderFacts {
+  if (!sessionId) return EMPTY_HEADER_FACTS;
+  const direct = state.sessions[sessionId];
+  const qualifiedDirect =
+    direct && (!serverId || areServerProfileIdentifiersEquivalent(direct.serverId, serverId))
+      ? direct
+      : undefined;
+  const listed = findSessionListLookupSession(
+    state,
+    serverId ? { serverId, sessionId } : sessionId,
+  )?.session;
+  const displayRow = listed ?? qualifiedDirect;
+  const session = qualifiedDirect ?? listed;
+  if (!displayRow && !session) return EMPTY_HEADER_FACTS;
+  const displaySource = displayRow
+    ? {
+        id: displayRow.id,
+        archivedAt: displayRow.archivedAt,
+        serverId: serverId || qualifiedDirect?.serverId,
+        encryptionMode: displayRow.encryptionMode,
+        encryptedContentAvailability: displayRow.encryptedContentAvailability,
+        lockedDisplayTitle: displayRow.lockedDisplayTitle,
+        access: displayRow.access,
+        accessLevel: displayRow.accessLevel,
+        metadata:
+          displayRow === qualifiedDirect
+            ? qualifiedDirect.metadata
+            : readSessionListRenderableSharedMetadata(displayRow),
+        metadataLayoutVersion: displayRow.metadataLayoutVersion,
+        ownerMetadataView:
+          displayRow === qualifiedDirect
+            ? qualifiedDirect.ownerMetadataView
+            : 'ownerMetadataView' in displayRow
+              ? displayRow.ownerMetadataView
+              : qualifiedDirect?.ownerMetadataView,
+      }
+    : null;
+  const subtitleSource = qualifiedDirect ?? displaySource;
+  return {
+    title: includeTitle && displaySource
+      ? getSessionName(displaySource, serverId, { snapshotOnly: true })
+      : null,
+    agentId: session ? readSessionRowPresentationAgentId(session) : null,
+    machineId: qualifiedDirect?.metadata?.machineId ?? displaySource?.metadata?.machineId ?? null,
+    subtitle: subtitleSource ? getSessionSubtitle(subtitleSource, serverId) : null,
+  };
+}
 
 /**
  * The one material for every Side Chat placement that floats over the page: the floating panel material
@@ -30,7 +113,7 @@ const RADIUS = FLOATING_OVERLAY_METRICS.radiusPx;
  * quieter level, so z-order reads without a border change. A sheet is anchored to the bottom edge, so its rim
  * and corners show only at the top.
  */
-export function SideChatWindowSurface(
+export const SideChatWindowSurface = React.memo(function SideChatWindowSurface(
   props: Readonly<{
     shape: 'window' | 'sheet' | 'bar';
     focused: boolean;
@@ -40,9 +123,7 @@ export function SideChatWindowSurface(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const sheet = props.shape === 'sheet';
-  const corners = sheet
-    ? { borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS }
-    : { borderRadius: RADIUS };
+  const corners = sheet ? SHEET_CORNERS : BOX_CORNERS;
   const shadow = shadowLevelStyle(
     theme.colors.shadowLevels[props.focused ? 4 : 2],
   );
@@ -68,7 +149,7 @@ export function SideChatWindowSurface(
         >
           <View
             pointerEvents="none"
-            style={[styles.rim, sheet ? { bottom: -2 * RADIUS } : null]}
+            style={[styles.rim, sheet ? SHEET_RIM_OFFSET : null]}
           >
             <SurfaceRim role="floating" radius={RADIUS} border="modal" />
           </View>
@@ -76,47 +157,51 @@ export function SideChatWindowSurface(
       </GlassSurface>
     </View>
   );
-}
+});
 
-function useSideChatHeaderFacts(address: SessionAddress) {
+function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean): SideChatHeaderFacts {
   const { serverId, sessionId } = address;
-  const agentId = useSessionSelector(sessionId, serverId, (session) =>
-    session ? readSessionRowPresentationAgentId(session) : null,
+  const scope = React.useMemo(() => {
+    const canonical = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
+    const serverKeys = serverId
+      ? canonical && canonical !== serverId
+        ? [serverId, canonical]
+        : [serverId]
+      : [];
+    return {
+      sessions: sessionId ? [sessionId] : [],
+      ...(serverKeys.length > 0 ? { sessionListRowsByServerId: serverKeys } : {}),
+    };
+  }, [serverId, sessionId]);
+  const select = React.useCallback(
+    (state: StorageState) => selectSideChatHeaderFacts(state, sessionId, serverId, includeTitle),
+    [includeTitle, serverId, sessionId],
   );
-  const machineId = useSessionSelector(
-    sessionId,
-    serverId,
-    (session) => session?.metadata?.machineId ?? null,
-  );
-  const subtitle = useSessionSelector(sessionId, serverId, (session) =>
-    session ? getSessionSubtitle(session, serverId) : null,
-  );
-  return { agentId, machineId, subtitle };
+  return useStorage(select, scope, equalSideChatHeaderFacts);
 }
 
 /**
  * Identity, title and place on the left; the header's empty space is where the window is dragged from, so the
  * switcher trigger is the chevron beside the title, never the title itself.
  */
-export function SideChatWindowTitle(
+export const SideChatWindowTitle = React.memo(function SideChatWindowTitle(
   props: Readonly<{
     address: SessionAddress;
-    title: string;
+    title?: string;
     note?: string | null;
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
-  const { agentId, machineId, subtitle } = useSideChatHeaderFacts(
-    props.address,
-  );
-  const detail = props.note ?? subtitle;
+  const facts = useSideChatHeaderFacts(props.address, props.title === undefined);
+  const title = props.title ?? facts.title ?? t('sideChat.title');
+  const detail = props.note ?? facts.subtitle;
   return (
     <View style={styles.titleRow}>
       <View style={styles.identity}>
-        {agentId ? (
+        {facts.agentId ? (
           <SessionAgentCatalogIdentityIcon
-            agentId={agentId}
-            machineId={machineId}
+            agentId={facts.agentId}
+            machineId={facts.machineId}
             serverId={props.address.serverId}
             size={18}
             color={theme.colors.text.secondary}
@@ -131,7 +216,7 @@ export function SideChatWindowTitle(
       </View>
       <View style={styles.titleText}>
         <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={1}>
-          {props.title}
+          {title}
         </Text>
         {detail ? (
           <Text variant="meta" style={styles.detail} numberOfLines={1}>
@@ -141,14 +226,14 @@ export function SideChatWindowTitle(
       </View>
     </View>
   );
-}
+});
 
 /**
  * The phone sheet's grabber: the app sheet's own grabber, here stepping between the medium and large detents
  * (and down to the bar) on a vertical drag. A tap, Switch Access or a screen reader toggles the detent, since
  * the drawn grabber itself is hidden from assistive technology.
  */
-export function SideChatSheetGrabber(
+export const SideChatSheetGrabber = React.memo(function SideChatSheetGrabber(
   props: Readonly<{
     large: boolean;
     sheetHeightPx: number;
@@ -176,18 +261,21 @@ export function SideChatSheetGrabber(
       }),
     [],
   );
+  const toggleDetent = React.useCallback(() => {
+    latest.current.onChange(latest.current.large ? 'medium' : 'large');
+  }, []);
   return (
     <Pressable
       accessibilityRole="button"
       testID="side-chat-sheet-grabber"
       accessibilityLabel={t(props.large ? 'sideChat.shrink' : 'sideChat.expand')}
       aria-expanded={props.large}
-      onPress={() => props.onChange(props.large ? 'medium' : 'large')}
+      onPress={toggleDetent}
     >
       <SheetGrabber panHandlers={pan.panHandlers} />
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   fill: { flex: 1, minHeight: 0, minWidth: 0 },

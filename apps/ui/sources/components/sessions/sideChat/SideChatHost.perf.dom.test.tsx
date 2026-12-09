@@ -106,14 +106,14 @@ describe('SideChatHost floating window render isolation', () => {
         expect(container.querySelector('[data-testid="pane-session-b"]')).not.toBeNull();
       });
 
-      // 1. Geometry change on B must NOT re-render C or A.
+      // 1. Geometry change on B must NOT re-render C, A, or B's SessionInPane body.
       renderCounts.clear();
       await act(async () => {
         pres.commitGeometry('session-b', { x: 240, y: 180, width: 460, height: 500 });
       });
       expect(renderCounts.get('session-c') ?? 0).toBe(0);
       expect(renderCounts.get('session-a') ?? 0).toBe(0);
-      expect(renderCounts.get('session-b') ?? 0).toBe(1);
+      expect(renderCounts.get('session-b') ?? 0).toBe(0);
 
       // 2. Focusing A (stack [C, A, B] -> [C, B, A]) must NOT re-render unrelated sibling C.
       renderCounts.clear();
@@ -124,14 +124,31 @@ describe('SideChatHost floating window render isolation', () => {
       expect(renderCounts.get('session-a') ?? 0).toBe(1);
       expect(renderCounts.get('session-b') ?? 0).toBe(1);
 
-      // 3. Zero-delta geometry commit on B must emit 0 renders anywhere.
+      // 3. Focusing bottom window C ([C, B, A] -> [B, A, C]) must NOT re-render unrelated sibling B.
       renderCounts.clear();
       await act(async () => {
-        pres.commitGeometry('session-b', { x: 240, y: 180, width: 460, height: 500 });
+        pres.focus('session-c');
       });
-      expect(renderCounts.get('session-c') ?? 0).toBe(0);
-      expect(renderCounts.get('session-a') ?? 0).toBe(0);
       expect(renderCounts.get('session-b') ?? 0).toBe(0);
+      expect(renderCounts.get('session-a') ?? 0).toBe(1);
+      expect(renderCounts.get('session-c') ?? 0).toBe(1);
+
+      // 4. Closing bottom window B ([B, A, C] -> [A, C]) must emit 0 renders on A and C.
+      renderCounts.clear();
+      await act(async () => {
+        pres.close('session-b');
+      });
+      expect(renderCounts.get('session-a') ?? 0).toBe(0);
+      expect(renderCounts.get('session-c') ?? 0).toBe(0);
+
+      // 5. Zero-delta geometry commit on C must emit 0 renders anywhere.
+      renderCounts.clear();
+      await act(async () => {
+        pres.commitGeometry('session-c', { x: 240, y: 180, width: 460, height: 500 });
+        pres.commitGeometry('session-c', { x: 240, y: 180, width: 460, height: 500 });
+      });
+      expect(renderCounts.get('session-a') ?? 0).toBe(0);
+      expect(renderCounts.get('session-c') ?? 0).toBe(0);
     } finally {
       await act(async () => root.unmount());
       container.remove();

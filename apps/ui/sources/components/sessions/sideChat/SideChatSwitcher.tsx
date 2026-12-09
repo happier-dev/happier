@@ -53,7 +53,7 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }:
     const { theme } = useUnistyles();
     const gate = useLayoutPresentationSignal();
     const { session } = useSessionListRowViewModelInput(
-        React.useMemo(() => ({ type: 'session' as const, ...address }), [address]), gate);
+        React.useMemo(() => ({ type: 'session' as const, serverId: address.serverId, sessionId: address.sessionId }), [address.serverId, address.sessionId]), gate);
     if (session && !isReadableSessionSelectionCandidate(session)) return null;
     const status = session ? getSessionStatus(session) : null;
     const subtitle = session
@@ -73,7 +73,7 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }:
     });
 });
 
-function SwitcherGroup({ title, name, addresses, onSelect, more }: Readonly<{
+const SwitcherGroup = React.memo(function SwitcherGroup({ title, name, addresses, onSelect, more }: Readonly<{
     title: string;
     name: string;
     addresses: readonly SideChatTarget[];
@@ -88,8 +88,10 @@ function SwitcherGroup({ title, name, addresses, onSelect, more }: Readonly<{
         renderItem: (action: ActionListItemContent, render: (action: ActionListItemContent) => React.ReactNode) =>
             <SwitcherRow address={address} action={action} render={render} />,
     })), [addresses, name, onSelect]);
-    return <ActionListSection title={title} actions={more ? [...actions, more] : actions} />;
-}
+    const allActions = React.useMemo(() => (more ? [...actions, more] : actions), [actions, more]);
+    if (allActions.length === 0) return null;
+    return <ActionListSection title={title} actions={allActions} />;
+});
 
 function ExistingSessionPicker({ serverId, maxHeight, onSelect, onClose }: Readonly<{
     serverId: string;
@@ -177,15 +179,31 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
                     chooseSession={{ serverId, onSelect: choose }} /> },
         },
     ], [choose, color, onNew, recordRef, serverId]);
-    const leadingContent = <>
-        <SwitcherGroup name="record" title={t('sideChat.forThisRecord')} addresses={forRecord} onSelect={chooseForRecord}
-            more={history?.failed ? { id: 'retry', label: t('common.retry'), onPress: history.retry }
-                : history?.nextCursor ? { id: 'more', testID: 'side-chat-switcher-record-more',
-                    label: t('common.more'), disabled: history.loading, onPress: history.loadNext } : undefined} />
-        <SwitcherGroup name="active" title={t('sideChat.active')} addresses={activeChats} onSelect={choose} />
-        <SwitcherGroup name="recent" title={t('sideChat.recent')} addresses={recentChats} onSelect={choose} />
-        {forRecord.length + activeChats.length + recentChats.length > 0 ? <View style={styles.divider} /> : null}
-    </>;
+    const handleOpenChange = React.useCallback((next: boolean) => {
+        if (!next) onClose();
+    }, [onClose]);
+    const handleSelect = React.useCallback((id: string) => {
+        if (id === 'new') onNew?.(recordRef ?? undefined);
+    }, [onNew, recordRef]);
+    const recordMore = React.useMemo<ActionListItemContent | undefined>(() => (
+        history?.failed
+            ? { id: 'retry', label: t('common.retry'), onPress: history.retry }
+            : history?.nextCursor
+                ? { id: 'more', testID: 'side-chat-switcher-record-more',
+                    label: t('common.more'), disabled: history.loading, onPress: history.loadNext }
+                : undefined
+    ), [history?.failed, history?.loadNext, history?.loading, history?.nextCursor, history?.retry]);
+    const leadingContent = React.useMemo(() => {
+        const hasRows = forRecord.length + activeChats.length + recentChats.length > 0;
+        if (!hasRows && !recordMore) return null;
+        return <>
+            <SwitcherGroup name="record" title={t('sideChat.forThisRecord')} addresses={forRecord} onSelect={chooseForRecord}
+                more={recordMore} />
+            <SwitcherGroup name="active" title={t('sideChat.active')} addresses={activeChats} onSelect={choose} />
+            <SwitcherGroup name="recent" title={t('sideChat.recent')} addresses={recentChats} onSelect={choose} />
+            {hasRows ? <View style={styles.divider} /> : null}
+        </>;
+    }, [activeChats, choose, chooseForRecord, forRecord, recentChats, recordMore]);
     return <DropdownMenu
         testID="side-chat-switcher"
         open
@@ -197,7 +215,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         placement="bottom"
         items={items}
         leadingContent={leadingContent}
-        onOpenChange={next => { if (!next) onClose(); }}
-        onSelect={id => { if (id === 'new') onNew?.(recordRef ?? undefined); }}
+        onOpenChange={handleOpenChange}
+        onSelect={handleSelect}
     />;
 }

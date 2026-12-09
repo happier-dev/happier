@@ -9,18 +9,37 @@ import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferen
 import { t } from '@/text';
 import type { SideChatFloatingFrameProps } from './SideChatFloatingFrame';
 
-type Gesture = Readonly<{
-  kind: 'move' | 'resize';
-  pointerId: number;
+type Gesture = {
+  readonly kind: 'move' | 'resize';
+  readonly pointerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly start: FrameRect;
+  latest: FrameRect;
+};
+
+type PaintedGeometry = Readonly<{
   x: number;
   y: number;
-  start: FrameRect;
+  width: number;
+  height: number;
 }>;
 
-function paint(element: HTMLElement, rect: FrameRect, height: number) {
-  element.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
-  element.style.width = `${rect.width}px`;
-  element.style.height = `${height}px`;
+function paintDelta(
+  element: HTMLElement,
+  next: PaintedGeometry,
+  previous: PaintedGeometry | null,
+): PaintedGeometry {
+  if (!previous || previous.x !== next.x || previous.y !== next.y) {
+    element.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+  }
+  if (!previous || previous.width !== next.width) {
+    element.style.width = `${next.width}px`;
+  }
+  if (!previous || previous.height !== next.height) {
+    element.style.height = `${next.height}px`;
+  }
+  return next;
 }
 
 function sameFrameRect(a: FrameRect, b: FrameRect): boolean {
@@ -37,11 +56,13 @@ function readDomElement(ref: React.RefObject<unknown>): Element | null {
   return ref.current instanceof Element ? ref.current : null;
 }
 
-export function SideChatFloatingFrame(
+export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   props: SideChatFloatingFrameProps,
 ): React.ReactNode {
   const frame = React.useRef<HTMLDivElement>(null);
   const gesture = React.useRef<Gesture | null>(null);
+  const pendingFrame = React.useRef<number | null>(null);
+  const lastPainted = React.useRef<PaintedGeometry | null>(null);
   const geometry = {
     availableRect: props.viewport,
     minWidth: props.minWidth,
@@ -50,8 +71,36 @@ export function SideChatFloatingFrame(
   };
   const rect = resolveFloatingWindowRect({ ...geometry, rect: props.rect });
   const displayHeight = props.collapsed ? props.headerHeight : rect.height;
+  // Keep in-flight drag/resize geometry intact if React commits mid-gesture (e.g. click-to-front focus).
+  const activeRect = gesture.current?.latest ?? rect;
+  const activeHeight = props.collapsed ? props.headerHeight : activeRect.height;
   const rectRef = React.useRef(rect);
   rectRef.current = rect;
+  const collapsedRef = React.useRef(props.collapsed);
+  collapsedRef.current = props.collapsed;
+  const headerHeightRef = React.useRef(props.headerHeight);
+  headerHeightRef.current = props.headerHeight;
+  lastPainted.current = {
+    x: activeRect.x,
+    y: activeRect.y,
+    width: activeRect.width,
+    height: activeHeight,
+  };
+
+  const cancelPendingFrame = React.useCallback(() => {
+    if (pendingFrame.current !== null) {
+      globalThis.cancelAnimationFrame?.(pendingFrame.current);
+      pendingFrame.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      cancelPendingFrame();
+      gesture.current = null;
+      if (frame.current) frame.current.style.willChange = '';
+    };
+  }, [cancelPendingFrame]);
 
   React.useLayoutEffect(() => {
     if (
@@ -77,14 +126,29 @@ export function SideChatFloatingFrame(
     kind: Gesture['kind'],
   ) {
     if (event.button !== 0 || !event.isPrimary) return;
+    const startRect = rectRef.current;
     gesture.current = {
       kind,
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      start: rectRef.current,
+      start: startRect,
+      latest: startRect,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    lastPainted.current = {
+      x: startRect.x,
+      y: startRect.y,
+      width: startRect.width,
+      height: collapsedRef.current ? headerHeightRef.current : startRect.height,
+    };
+    if (frame.current) {
+      frame.current.style.willChange = kind === 'move' ? 'transform' : 'width, height';
+    }
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Best-effort pointer capture; synthetic or detached targets still settle via pointer events.
+    }
     event.preventDefault();
   }
 
@@ -114,35 +178,75 @@ export function SideChatFloatingFrame(
     });
   }
 
+  function flushPaint() {
+    pendingFrame.current = null;
+    const current = gesture.current;
+    if (!current || !frame.current) return;
+    const next = current.latest;
+    lastPainted.current = paintDelta(
+      frame.current,
+      {
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: collapsedRef.current ? headerHeightRef.current : next.height,
+      },
+      lastPainted.current,
+    );
+  }
+
   function move(event: React.PointerEvent<HTMLElement>) {
+    if (!gesture.current) return;
     const next = project(event);
-    if (next && frame.current)
-      paint(
-        frame.current,
-        next,
-        props.collapsed ? props.headerHeight : next.height,
-      );
+    if (!next || !frame.current) return;
+    gesture.current.latest = next;
+    if (pendingFrame.current !== null) return;
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      pendingFrame.current = globalThis.requestAnimationFrame(flushPaint);
+    } else {
+      flushPaint();
+    }
   }
 
   function finish(event: React.PointerEvent<HTMLElement>) {
     const current = gesture.current;
     const next = project(event);
     if (!current || !next) return;
+    cancelPendingFrame();
     gesture.current = null;
-    if (sameFrameRect(current.start, next)) return;
-    if (frame.current)
-      paint(
+    if (frame.current) {
+      frame.current.style.willChange = '';
+      lastPainted.current = paintDelta(
         frame.current,
-        next,
-        props.collapsed ? props.headerHeight : next.height,
+        {
+          x: next.x,
+          y: next.y,
+          width: next.width,
+          height: collapsedRef.current ? headerHeightRef.current : next.height,
+        },
+        lastPainted.current,
       );
+    }
+    if (sameFrameRect(current.start, next)) return;
     props.onCommit(next);
   }
 
   function cancel() {
+    cancelPendingFrame();
     if (!gesture.current || !frame.current) return;
     gesture.current = null;
-    paint(frame.current, rectRef.current, displayHeight);
+    frame.current.style.willChange = '';
+    const settled = rectRef.current;
+    lastPainted.current = paintDelta(
+      frame.current,
+      {
+        x: settled.x,
+        y: settled.y,
+        width: settled.width,
+        height: collapsedRef.current ? headerHeightRef.current : settled.height,
+      },
+      lastPainted.current,
+    );
   }
 
   // Pointer moves from both the header and the captured resize grip bubble here, so each is handled once.
@@ -164,9 +268,9 @@ export function SideChatFloatingFrame(
         display: 'flex',
         flexDirection: 'column',
         boxSizing: 'border-box',
-        width: rect.width,
-        height: displayHeight,
-        transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
+        width: activeRect.width,
+        height: activeHeight,
+        transform: `translate3d(${activeRect.x}px, ${activeRect.y}px, 0)`,
         pointerEvents: 'auto',
       }}
     >
@@ -219,4 +323,4 @@ export function SideChatFloatingFrame(
       ) : null}
     </div>
   );
-}
+});
