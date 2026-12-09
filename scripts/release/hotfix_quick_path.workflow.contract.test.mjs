@@ -32,7 +32,7 @@ test('native comparison preflight restores dependency stores before fingerprint 
   assert.ok(setup >= 0 && setup < dispatch, 'pinned manager setup must precede fingerprint installs');
   const caches = steps.slice(setup, dispatch).filter(step => step.uses?.startsWith('actions/cache/restore@'));
   assert.ok(caches.some(step => step.with.path.includes('pnpm')), 'comparison pnpm installs reuse the existing store');
-  assert.ok(caches.some(step => step.with.path.includes('yarn')), 'historical source installs reuse the Yarn cache');
+  assert.equal(caches.some(step => step.with.path.includes('yarn')), false, 'no restore without a matching writer');
 });
 
 test('hotfix source contracts run separately and non-UI gates do not select the UI compiler', () => {

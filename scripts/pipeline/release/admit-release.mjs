@@ -195,7 +195,14 @@ export function admitNpmPublication(input) {
  * npmPublication?: Parameters<typeof admitNpmPublication>[0];
  * publicSdkPublication?: Parameters<typeof admitPublicSdkPublication>[0] }} input
  */
+const RELEASE_ENVIRONMENTS = new Set(['dev', 'alpha', 'production']);
+
 export function admitRelease(input) {
+  // Channel expressions in release-channel.yml map anything other than dev/alpha to stable/main,
+  // so an unknown environment is refused here before any of them is evaluated.
+  if (!RELEASE_ENVIRONMENTS.has(input.environment)) {
+    throw new Error(`release environment must be dev, alpha or production (got '${input.environment}')`);
+  }
   if (input.dryRun === true) {
     return { admitted: true };
   }

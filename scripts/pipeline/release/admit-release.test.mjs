@@ -12,7 +12,7 @@ import {
 
 const base = {
   checksProfile: 'fast',
-  environment: 'preview',
+  environment: 'dev',
   plannedSourceSha: 'a'.repeat(40),
   validatedSourceSha: 'a'.repeat(40),
   ciResult: 'success',
@@ -40,8 +40,19 @@ test('requires source validation for the exact planned SHA', () => {
   }), { admitted: true });
 });
 
-test('admits a preview when no heavy risk gate applies', () => {
+test('admits a dev release when no heavy risk gate applies', () => {
   assert.deepEqual(admitRelease(base), { admitted: true });
+});
+
+test('refuses a release environment outside dev, alpha and production, including dry runs', () => {
+  for (const environment of ['preview', 'staging', '']) {
+    assert.throws(() => admitRelease({ ...base, environment }), /release environment/i);
+    assert.throws(() => admitRelease({ ...base, environment, dryRun: true }), /release environment/i);
+  }
+  for (const environment of ['dev', 'alpha']) {
+    assert.deepEqual(admitRelease({ ...base, environment }), { admitted: true });
+  }
+  assert.deepEqual(admitRelease({ ...base, environment: 'production', checksProfile: 'full' }), { admitted: true });
 });
 
 test('web and documentation publications do not acquire a runtime engine', () => {
@@ -52,7 +63,7 @@ test('web and documentation publications do not acquire a runtime engine', () =>
 
 test('Runner-only publication consumes the same selected platform gate as source validation', () => {
   assert.throws(() => admitReleaseFromEnvironment({
-    CHECKS_PROFILE: 'fast', DEPLOY_ENVIRONMENT: 'preview',
+    CHECKS_PROFILE: 'fast', DEPLOY_ENVIRONMENT: 'dev',
     PLANNED_SOURCE_SHA: base.plannedSourceSha, VALIDATED_SOURCE_SHA: base.validatedSourceSha,
     CI_GATE_RESULT: 'success',
     PUBLISH_RUNNER_BINARIES_NEEDED: 'true', RISK_PLATFORM_SERVICES: 'true', PLATFORM_GATE_RESULT: 'skipped',

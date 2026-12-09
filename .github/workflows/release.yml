@@ -276,18 +276,10 @@ jobs:
           path: ${{ steps.native-pnpm-store.outputs.pnpm_path }}
           key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'patches/**') }}
           restore-keys: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Restore historical native comparison Yarn downloads
-        if: ${{ inputs.validation_profile == 'hotfix' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/native-comparison-yarn-cache
-          key: native-comparison-yarn-${{ runner.os }}-${{ runner.arch }}-${{ inputs.authorized_promotion_source_sha }}
-          restore-keys: native-comparison-yarn-${{ runner.os }}-${{ runner.arch }}-
       - name: Validate release dispatch
         id: dispatch
         env:
           GH_TOKEN: ${{ github.token }}
-          YARN_CACHE_FOLDER: ${{ runner.temp }}/native-comparison-yarn-cache
           AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           CANDIDATE_VERSION: ${{ inputs.candidate_version }}
