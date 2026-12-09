@@ -10403,6 +10403,12 @@ const machineDetailPageTranslations = { pt: translated({
             security: {
                 accessTitle: "Quem pode chegar",
                 accessDescription: ({ machine }: { machine: string }) => `Como a internet e as suas outras máquinas chegam a ${machine}, e com quem está partilhada.`,
+                accessClassTitle: "Acesso à conta",
+                accessClassDescription: ({ machine }: { machine: string }) => `O que ${machine} pode ler da sua conta. Para alterar, emparelhe ${machine} novamente.`,
+                accessClassFull: "Total",
+                accessClassFullBody: "Executa sessões, automações, workflows, plugins e segredos guardados com toda a sua conta, e pode aprovar novos dispositivos e inícios de sessão a partir da sua CLI.",
+                accessClassRestricted: "Restrito",
+                accessClassRestrictedBody: "Recebe apenas as sessões colocadas nela, mais os segredos guardados ou serviços ligados que escolher ao iniciar uma sessão. Não pode aprovar novos dispositivos nem inícios de sessão; a sua CLI pede-lhe que aprove na app.",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `${count} receita aplicada` : `${count} receitas aplicadas`,
                 setupRowNone: "Nada configurado além do Happier",
                 setupRowDrifted: "Mudou desde que foi aplicado. Reveja em Configuração.",

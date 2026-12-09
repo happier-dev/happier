@@ -433,6 +433,12 @@ export const english = {
         security: {
             accessTitle: "Who can reach it",
             accessDescription: ({ machine }: { machine: string }) => `How the internet and your other machines reach ${machine}, and who it's shared with.`,
+            accessClassTitle: "Account access",
+            accessClassDescription: ({ machine }: { machine: string }) => `What ${machine} can read from your Account. To change it, pair ${machine} again.`,
+            accessClassFull: "Full",
+            accessClassFullBody: "Runs Sessions, Automations, Workflows, plugins and Saved Secrets with your whole Account, and can approve new devices and sign-ins from its CLI.",
+            accessClassRestricted: "Restricted",
+            accessClassRestrictedBody: "Gets only the Sessions placed on it, plus the Saved Secrets or connected services you choose when you start a Session. It can't approve new devices or sign-ins; its CLI asks you to approve in the app instead.",
             setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `${count} recipe in place` : `${count} recipes in place`,
             setupRowNone: "Nothing set up beyond Happier",
             setupRowDrifted: "Changed since it was applied. Review it in Setup.",

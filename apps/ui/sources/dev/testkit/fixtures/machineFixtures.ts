@@ -135,6 +135,7 @@ export function createPlainMachineRowFixture(input: Readonly<{ id: string; accou
         revokedAt: null, replacedByMachineId: null,
         installationId: machine.installationId === undefined ? 'test-installation' : machine.installationId,
         ...(machine.installationPublicKey === undefined ? {} : { installationPublicKey: machine.installationPublicKey }),
+        ...(machine.accessClass === undefined ? {} : { accessClass: machine.accessClass }),
         access: AccessibleMachineAccessV1Schema.parse(machine.access ?? { custodian: { accountId: input.accountId, displayName: 'Test Account' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready' }),
     };

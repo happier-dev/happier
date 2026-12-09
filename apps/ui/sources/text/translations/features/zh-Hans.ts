@@ -10303,6 +10303,12 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             security: {
                 accessTitle: "谁能访问",
                 accessDescription: ({ machine }: { machine: string }) => `互联网和你的其他机器如何访问 ${machine}，以及它与谁共享。`,
+                accessClassTitle: "账户访问权限",
+                accessClassDescription: ({ machine }: { machine: string }) => `${machine} 能从你的账户读取的内容。要更改，请重新配对 ${machine}。`,
+                accessClassFull: "完整",
+                accessClassFullBody: "使用整个账户运行会话、自动化、工作流、插件和已保存的密钥，并可从其 CLI 批准新设备和登录。",
+                accessClassRestricted: "受限",
+                accessClassRestrictedBody: "只接收放在这台机器上的会话，以及你在启动会话时选择的已保存密钥或已连接服务。它不能批准新设备或登录；其 CLI 会请你在应用中批准。",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `已应用 ${count} 个配方` : `已应用 ${count} 个配方`,
                 setupRowNone: "除 Happier 外未设置任何内容",
                 setupRowDrifted: "应用后已发生变化。请在“设置”中查看。",

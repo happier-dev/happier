@@ -10443,6 +10443,12 @@ const machineDetailPageTranslations = { pl: translated({
             security: {
                 accessTitle: "Kto ma dostęp",
                 accessDescription: ({ machine }: { machine: string }) => `Jak internet i Twoje inne maszyny docierają do ${machine} i komu jest udostępniona.`,
+                accessClassTitle: "Dostęp do konta",
+                accessClassDescription: ({ machine }: { machine: string }) => `Co ${machine} może odczytać z Twojego konta. Aby to zmienić, sparuj ${machine} ponownie.`,
+                accessClassFull: "Pełny",
+                accessClassFullBody: "Uruchamia sesje, automatyzacje, przepływy pracy, wtyczki i zapisane sekrety z dostępem do całego konta i może zatwierdzać nowe urządzenia oraz logowania ze swojego CLI.",
+                accessClassRestricted: "Ograniczony",
+                accessClassRestrictedBody: "Otrzymuje tylko sesje uruchomione na niej oraz zapisane sekrety lub połączone usługi, które wybierzesz przy starcie sesji. Nie może zatwierdzać nowych urządzeń ani logowań; jej CLI poprosi Cię o zatwierdzenie w aplikacji.",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `Zastosowany przepis: ${count}` : `Zastosowane przepisy: ${count}`,
                 setupRowNone: "Poza Happier nic nie skonfigurowano",
                 setupRowDrifted: "Zmieniło się od zastosowania. Sprawdź w Konfiguracji.",

@@ -10303,6 +10303,12 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             security: {
                 accessTitle: "誰能存取",
                 accessDescription: ({ machine }: { machine: string }) => `網際網路和你的其他機器如何存取 ${machine}，以及它與誰共享。`,
+                accessClassTitle: "帳戶存取權限",
+                accessClassDescription: ({ machine }: { machine: string }) => `${machine} 能從你的帳戶讀取的內容。要變更，請重新配對 ${machine}。`,
+                accessClassFull: "完整",
+                accessClassFullBody: "使用整個帳戶執行工作階段、自動化、工作流程、外掛程式和已儲存的密鑰，並可從其 CLI 核准新裝置和登入。",
+                accessClassRestricted: "受限",
+                accessClassRestrictedBody: "只接收放在這台機器上的工作階段，以及你在啟動工作階段時選擇的已儲存密鑰或已連線服務。它無法核准新裝置或登入；其 CLI 會請你在應用程式中核准。",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `已套用 ${count} 個配方` : `已套用 ${count} 個配方`,
                 setupRowNone: "除 Happier 外未設定任何內容",
                 setupRowDrifted: "套用後已有變更。請在「設定」中查看。",

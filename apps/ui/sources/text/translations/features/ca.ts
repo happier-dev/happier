@@ -10409,6 +10409,12 @@ const machineDetailPageTranslations = { ca: translated({
             security: {
                 accessTitle: "Qui hi pot accedir",
                 accessDescription: ({ machine }: { machine: string }) => `Com hi arriben internet i les teves altres màquines a ${machine}, i amb qui està compartida.`,
+                accessClassTitle: "Accés al compte",
+                accessClassDescription: ({ machine }: { machine: string }) => `El que ${machine} pot llegir del teu compte. Per canviar-ho, torna a vincular ${machine}.`,
+                accessClassFull: "Complet",
+                accessClassFullBody: "Executa sessions, automatitzacions, workflows, connectors i secrets desats amb tot el teu compte, i pot aprovar dispositius i inicis de sessió nous des de la seva CLI.",
+                accessClassRestricted: "Restringit",
+                accessClassRestrictedBody: "Només rep les sessions que s'hi executen, més els secrets desats o serveis connectats que triïs en iniciar una sessió. No pot aprovar dispositius ni inicis de sessió nous; la seva CLI et demana que ho aprovis a l'app.",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `${count} recepta aplicada` : `${count} receptes aplicades`,
                 setupRowNone: "Res configurat a part de Happier",
                 setupRowDrifted: "Ha canviat des que es va aplicar. Revisa-ho a Configuració.",

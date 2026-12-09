@@ -10363,6 +10363,12 @@ const machineDetailPageTranslations = { ja: translated({
             security: {
                 accessTitle: "アクセスできる相手",
                 accessDescription: ({ machine }: { machine: string }) => `インターネットや他のマシンから ${machine} にどう届くか、誰と共有しているか。`,
+                accessClassTitle: "アカウントへのアクセス",
+                accessClassDescription: ({ machine }: { machine: string }) => `${machine} がアカウントから読み取れる範囲。変更するには ${machine} をもう一度ペアリングします。`,
+                accessClassFull: "フル",
+                accessClassFullBody: "アカウント全体でセッション、オートメーション、ワークフロー、プラグイン、保存済みシークレットを実行し、CLI から新しいデバイスやサインインを承認できます。",
+                accessClassRestricted: "制限付き",
+                accessClassRestrictedBody: "このマシンに配置されたセッションと、セッション開始時に選んだ保存済みシークレットや接続サービスだけを受け取ります。新しいデバイスやサインインは承認できず、CLI はアプリでの承認を求めます。",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `${count} 件のレシピを適用済み` : `${count} 件のレシピを適用済み`,
                 setupRowNone: "Happier 以外は未設定",
                 setupRowDrifted: "適用後に変更されました。セットアップで確認してください。",

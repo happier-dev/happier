@@ -340,6 +340,8 @@ export interface Machine {
     replacementReason?: string | null;
     replacementSource?: string | null;
     replacementActorUserId?: string | null;
+    /** Home-projected access class; absent means the Home does not project it, never that the Machine is Restricted. */
+    accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
     installationId?: string | null;
     /** Existing authenticated Machine row field, in standard base64; never an Account key. */
     installationPublicKey?: string | null;

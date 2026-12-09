@@ -168,6 +168,7 @@ function areStoredMachineValuesEqual(
         && (previous.replacementActorUserId ?? null) === (next.replacementActorUserId ?? null)
         && (previous.installationId ?? null) === (next.installationId ?? null)
         && (previous.installationPublicKey ?? null) === (next.installationPublicKey ?? null)
+        && previous.accessClass === next.accessClass
         && previous.isShared === next.isShared
         && (previous.contentPublicKeyFingerprint ?? null) === (next.contentPublicKeyFingerprint ?? null)
         && (previous.operationProtocolCapabilitiesRevision ?? null) === (next.operationProtocolCapabilitiesRevision ?? null)

@@ -1,5 +1,6 @@
 import type { Machine, MachineLockedReason } from '@/sync/domains/state/storageTypes';
 import { MachineKindFromLegacyProjectionSchema } from '@happier-dev/protocol/machines/machineKind';
+import { MachineAccessClassV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineOperationProtocolCapabilitiesV1StoredReadSchema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -18,6 +19,7 @@ type MachineIdentityFields = Pick<
     | 'replacementReason'
     | 'replacementSource'
     | 'replacementActorUserId'
+    | 'accessClass'
     | 'installationId'
     | 'installationPublicKey'
     | 'contentPublicKeyFingerprint'
@@ -25,8 +27,9 @@ type MachineIdentityFields = Pick<
     | 'operationProtocolCapabilitiesRevision'
 >;
 
-type MachineIdentityFieldSource = Readonly<Partial<Omit<MachineIdentityFields, 'operationProtocolCapabilities'>> & {
+type MachineIdentityFieldSource = Readonly<Partial<Omit<MachineIdentityFields, 'operationProtocolCapabilities' | 'accessClass'>> & {
     operationProtocolCapabilities?: unknown;
+    accessClass?: unknown;
 }>;
 
 export type FetchedMachineRow = Readonly<{
@@ -60,6 +63,8 @@ export type FetchedMachineRow = Readonly<{
     replacementReason?: string | null;
     replacementSource?: string | null;
     replacementActorUserId?: string | null;
+    /** Untrusted census field; `readMachineIdentityFields` admits only a known class. */
+    accessClass?: unknown;
     installationId?: string | null;
     installationPublicKey?: string | null;
     contentPublicKeyFingerprint?: string | null;
@@ -74,6 +79,7 @@ export function readMachineIdentityFields(source: MachineIdentityFieldSource): M
     const capabilities = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(source.operationProtocolCapabilities);
     const revision = source.operationProtocolCapabilitiesRevision;
     const accepted = capabilities.success && typeof revision === 'number' && Number.isInteger(revision) && revision > 0;
+    const accessClass = MachineAccessClassV1Schema.safeParse(source.accessClass);
     return {
         kind: MachineKindFromLegacyProjectionSchema.parse(source.kind),
         ...(source.presenceProtocolVersion === 1 ? { presenceProtocolVersion: 1 as const } : {}),
@@ -83,6 +89,7 @@ export function readMachineIdentityFields(source: MachineIdentityFieldSource): M
         replacementReason: source.replacementReason ?? null,
         replacementSource: source.replacementSource ?? null,
         replacementActorUserId: source.replacementActorUserId ?? null,
+        ...(accessClass.success ? { accessClass: accessClass.data } : {}),
         installationId: source.installationId ?? null,
         installationPublicKey: installationPublicKey ? encodeBase64(installationPublicKey, 'base64') : null,
         contentPublicKeyFingerprint: source.contentPublicKeyFingerprint ?? null,

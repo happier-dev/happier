@@ -10445,6 +10445,12 @@ const machineDetailPageTranslations = { ru: translated({
             security: {
                 accessTitle: "Кто может подключиться",
                 accessDescription: ({ machine }: { machine: string }) => `Как интернет и ваши другие машины достигают ${machine} и с кем она общая.`,
+                accessClassTitle: "Доступ к аккаунту",
+                accessClassDescription: ({ machine }: { machine: string }) => `Что ${machine} может читать из вашего аккаунта. Чтобы изменить это, подключите ${machine} заново.`,
+                accessClassFull: "Полный",
+                accessClassFullBody: "Запускает сессии, автоматизации, рабочие процессы, плагины и сохранённые секреты со всем вашим аккаунтом и может подтверждать новые устройства и входы из своего CLI.",
+                accessClassRestricted: "Ограниченный",
+                accessClassRestrictedBody: "Получает только сессии, запущенные на ней, и сохранённые секреты или подключённые сервисы, которые вы выберете при запуске сессии. Она не может подтверждать новые устройства и входы; её CLI попросит вас подтвердить в приложении.",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `Применён рецепт: ${count}` : `Применено рецептов: ${count}`,
                 setupRowNone: "Кроме Happier ничего не настроено",
                 setupRowDrifted: "Изменилось после применения. Проверьте в разделе «Настройка».",

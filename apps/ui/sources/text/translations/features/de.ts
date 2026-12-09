@@ -10420,6 +10420,12 @@ const machineDetailPageTranslations = { de: translated({
             security: {
                 accessTitle: "Wer es erreicht",
                 accessDescription: ({ machine }: { machine: string }) => `Wie das Internet und deine anderen Maschinen ${machine} erreichen und mit wem sie geteilt ist.`,
+                accessClassTitle: "Kontozugriff",
+                accessClassDescription: ({ machine }: { machine: string }) => `Was ${machine} aus deinem Konto lesen kann. Um das zu ändern, kopple ${machine} erneut.`,
+                accessClassFull: "Vollständig",
+                accessClassFullBody: "Führt Sitzungen, Automationen, Workflows, Plugins und gespeicherte Secrets mit deinem ganzen Konto aus und kann neue Geräte und Anmeldungen über ihre CLI bestätigen.",
+                accessClassRestricted: "Eingeschränkt",
+                accessClassRestrictedBody: "Erhält nur die Sitzungen, die auf ihr laufen, sowie die gespeicherten Secrets oder verbundenen Dienste, die du beim Start einer Sitzung auswählst. Sie kann keine neuen Geräte oder Anmeldungen bestätigen; ihre CLI bittet dich, in der App zu bestätigen.",
                 setupRowRecipes: ({ count }: { count: number }) => count === 1 ? `${count} Rezept angewendet` : `${count} Rezepte angewendet`,
                 setupRowNone: "Außer Happier nichts eingerichtet",
                 setupRowDrifted: "Seit dem Anwenden geändert. Prüfe es unter Einrichtung.",
