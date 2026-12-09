@@ -690,6 +690,48 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { controller.dispose(); }
     });
 
+    it('preserves the mounted Account host through a Machine outage while withdrawing Machine execution', async () => {
+        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: FACTS.pluginId,
+            version: '1.0.0', displayName: 'Browser', runtime: { apiVersion: 1 }, contributes: {} });
+        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
+            pluginVersion: manifest.version, displayName: manifest.displayName, packageName: '@happier-dev/plugins-browser',
+            normalizedManifest: manifest, entriesById: {} }]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
+        if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+        const live = { ...FACTS, occurrenceId: custody.custodyId, daemonOccurrenceId: FACTS.occurrenceId,
+            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody } };
+        const offline = { ...live, machineId: null, daemonOccurrenceId: undefined, executionOrigin: null,
+            daemonInteractionEnabled: false };
+        const hook = await renderHook((facts: import('./boundPluginSurfaceController').BoundPluginSurfaceFacts & {
+            actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey;
+        }) => useBoundPluginSurfaceController({ facts }), { initialProps: live });
+        try {
+            const mounted = hook.getCurrent();
+            expect(mounted.readAdmittedMachineBinding?.()).toMatchObject({ machineId: FACTS.machineId,
+                expectedOccurrenceId: FACTS.occurrenceId });
+            const held = await hook.rerender({ ...offline, machinePresentationOrigin: live.executionOrigin });
+            expect(held.hostApi).toBe(mounted.hostApi);
+            expect(held.isRequesterAdmitted()).toBe(true);
+            expect(held.readAdmittedMachineBinding?.()).toBeNull();
+            expect(held.canInteractWithDaemon()).toBe(false);
+
+            const reconnected = await hook.rerender(live);
+            expect(reconnected.hostApi).toBe(mounted.hostApi);
+            expect(reconnected.readAdmittedMachineBinding?.()).toMatchObject({ machineId: FACTS.machineId,
+                expectedOccurrenceId: FACTS.occurrenceId });
+
+            const removed = await hook.rerender(offline);
+            expect(removed.hostApi).not.toBe(mounted.hostApi);
+            expect(mounted.isCurrent()).toBe(false);
+            expect(removed.readAdmittedMachineBinding?.()).toBeNull();
+        } finally { await hook.unmount(); }
+    });
+
     it('withdraws a pending host preparation when the mounted Machine binding changes', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [
             createMachineFixture({ id: FACTS.machineId, isShared: false }),

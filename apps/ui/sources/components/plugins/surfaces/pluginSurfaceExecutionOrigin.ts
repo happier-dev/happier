@@ -203,12 +203,21 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     // its selection observer on return. A completed selection still owns replacement.
     const keepExactPresentation = hasSameExactPresentation
         && (!presented || selection.loading && selection.state.kind === 'selectionRequired' && selection.canExecute);
-    const canRetainSupply = hasPreviousPresentation && holdsContextualInstallation
-        && (!selection.selectedOrigin || arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, previous.supply.executionOrigin!))
-        && offlineCandidate?.validation.kind === 'rejected'
+    const confirmsPreviousOrigin = previous?.supply.executionOrigin != null && (!selection.selectedOrigin
+        || arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, previous.supply.executionOrigin));
+    const previousOriginTemporarilyUnavailable = offlineCandidate?.validation.kind === 'rejected'
         && (offlineCandidate.validation.reason === 'offline' || offlineCandidate.validation.reason === 'stale'
             || offlineCandidate.validation.reason === 'home_unreachable' || offlineCandidate.validation.reason === 'daemon_unavailable'
             || offlineCandidate.validation.reason === 'daemon_invalid_response' || sourceNotReady);
+    const canRetainSupply = hasPreviousPresentation && holdsContextualInstallation
+        && confirmsPreviousOrigin && previousOriginTemporarilyUnavailable;
+    // The exact installation's Account renderer can keep its document even
+    // when the daemon's contribution is absent from the projection. Keep the
+    // source identity separately from a supply that can admit execution.
+    const machinePresentationOrigin = hasSameExactPresentation && readPluginUiAccountExecutableOrigin(params.entry)
+        && !selection.contextualTargetRefusal && confirmsPreviousOrigin
+        && (selection.state.kind === 'selected' || selection.loading || previousOriginTemporarilyUnavailable)
+        ? previous.supply.executionOrigin : null;
     const retainedSupply = keepExactPresentation || canRetainSupply ? readPluginUiContributionSupplies(params.entry).find(supply => (
         matchesPreviousSupply(supply)
         // A registry refresh withdraws authority, not this mounted identity.
@@ -270,10 +279,10 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
                 accountLifetime, entryId: params.entry.id, choiceKey, supply: selectedSupplyFromSelection,
                 machineProjection: exactInstallation !== undefined ? machineProjection : null,
             };
-        } else if (!retainedSupply && !awaitingSelectionPublication) {
+        } else if (!retainedSupply && !machinePresentationOrigin && !awaitingSelectionPublication) {
             lastSelectedSupply.current = null;
         }
-    }, [accountLifetime, awaitingSelectionPublication, choiceKey, exactInstallation, machineProjection, params.entry, retainedSupply, selectedSupplyFromSelection, selection.canExecute]);
+    }, [accountLifetime, awaitingSelectionPublication, choiceKey, exactInstallation, machinePresentationOrigin, machineProjection, params.entry, retainedSupply, selectedSupplyFromSelection, selection.canExecute]);
     const isExecutionOriginCurrent = React.useCallback((options?: Readonly<{ recordUse?: boolean }>) => {
         const fresh = selection.resolveExecutionOrigin({ recordUse: options?.recordUse === true });
         if (!fresh || !selectedSupply?.executionOrigin || !selectedSupply.occurrenceId
@@ -338,7 +347,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             for (const machineId of machineIds) publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId }, 'refresh');
         }
     }, [accountLifetime, contextualTarget, params.pluginId, selection.candidates, selection.storedTarget]);
-    return { selection, selectedSupply, loading, unverified, retry, isExecutionOriginCurrent,
+    return { selection, selectedSupply, machinePresentationOrigin, loading, unverified, retry, isExecutionOriginCurrent,
         machineProjection,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };
 }

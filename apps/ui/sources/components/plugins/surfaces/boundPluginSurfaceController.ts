@@ -39,8 +39,10 @@ import type {
     ComposerRefV1} from '@happier-dev/protocol/plugins/ui/composerRef';
 import type {
     ComposerTransactionV1} from '@happier-dev/protocol/plugins/ui/composer';
-import type {
-    PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import {
+    arePluginMachineExecutionOriginsEqual,
+    type PluginMachineExecutionOriginV1,
+} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type {
     PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import type {
@@ -269,6 +271,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
      * exposes it to renderer input or lets a placement reconstruct it.
      */
     executionOrigin?: PluginMachineExecutionOriginV1 | null;
+    /** The same Machine source's retained presentation identity during transport revalidation. */
+    machinePresentationOrigin?: PluginMachineExecutionOriginV1 | null;
     /**
      * The selected surface member's canonical Resource admission fact. It is
      * deliberately only a method-shape capability: exact resource identity,
@@ -2018,15 +2022,21 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         ? resolvePluginSurfaceCallerBinding(facts) !== null : null;
     const currentMachineAuthority = readMachineAuthorityKey(facts);
     const machineAuthorityLifetime = React.useRef({
-        current: currentMachineAuthority, admitted: false, key: { authority: currentMachineAuthority },
+        current: currentMachineAuthority, origin: facts.executionOrigin, admitted: false, key: { authority: currentMachineAuthority },
     });
     const committedMachineAuthority = machineAuthorityLifetime.current;
-    // An abandoned render cannot replace the committed lifetime key. Initial
-    // optional binding delivery stays in place until actual admission; later
-    // replacement/withdrawal still proposes a new physical lifetime.
-    const renderedMachineAuthority = committedMachineAuthority.current === currentMachineAuthority
+    // The Account renderer can keep its document while Administration
+    // revalidates the same Machine source. Live transport still consumes the
+    // current facts in updateMountedBindings.
+    const retainsMachinePresentation = facts.accountExecutionOrigin && committedMachineAuthority.admitted
+        && !facts.executionOrigin && !facts.daemonOccurrenceId
+        && facts.machinePresentationOrigin && committedMachineAuthority.origin
+        && arePluginMachineExecutionOriginsEqual(facts.machinePresentationOrigin, committedMachineAuthority.origin);
+    // Initial binding delivery keeps the same controller. A changed or
+    // removed admitted source retires it only when that render commits.
+    const renderedMachineAuthority = committedMachineAuthority.current === currentMachineAuthority || retainsMachinePresentation
         ? committedMachineAuthority
-        : { current: currentMachineAuthority, admitted: false,
+        : { current: currentMachineAuthority, origin: facts.executionOrigin, admitted: false,
             key: committedMachineAuthority.admitted ? { authority: currentMachineAuthority } : committedMachineAuthority.key };
     const machineDisplayNameRef = React.useRef(facts.machineDisplayName);
     machineDisplayNameRef.current = facts.machineDisplayName;

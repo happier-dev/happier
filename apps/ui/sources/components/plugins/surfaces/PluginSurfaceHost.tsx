@@ -2874,6 +2874,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             ?? currentMountedTargetRead?.resourceDeclarationsByPluginId?.[baseControllerFacts.pluginId],
         actionInputSelectionFactsKey,
         targetSourceCustody: baseControllerFacts.targetedContributions?.target.sourceCustody ?? mountedTargetSourceCustody,
+        machinePresentationOrigin: needsMachineExecution ? pluginExecution.machinePresentationOrigin : null,
         executionOriginSelectionKind: needsMachineExecution ? pluginExecution.selection.state.kind : undefined,
         ...(executionSelectionState?.kind === 'unavailable' && executionSelectionState.candidates.length > 0
             ? { executionOriginRefusal: Object.freeze({
