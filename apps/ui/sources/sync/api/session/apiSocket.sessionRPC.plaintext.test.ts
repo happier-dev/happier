@@ -60,6 +60,9 @@ vi.mock('@/sync/domains/state/storage', async () => {
 });
 });
 
+// Prepare the real runtime graph during collection; case deadlines cover RPC behavior.
+const { apiSocket } = await import('./apiSocket');
+
 describe('apiSocket.sessionRPC plaintext sessions', () => {
     beforeEach(() => {
         storageMock.getState.mockReset();
@@ -76,7 +79,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
             async () => ({ ok: true, result: { ok: true, value: 123 } }),
         );
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { emitWithAck },
             encryption: { getSessionEncryption: () => null },
@@ -101,7 +103,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
             },
         });
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { emitWithAck: vi.fn<SocketRpcEmitWithAck>() },
             encryption: { getSessionEncryption: () => null },
@@ -127,7 +128,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
             async () => ({ decrypted: true }),
         );
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { emitWithAck },
             encryption: { getSessionEncryption: () => ({ encryptRaw, decryptRaw }) },
@@ -159,7 +159,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         );
         const timeout = vi.fn<SocketRpcTimeout>(() => ({ emitWithAck }));
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { timeout, emitWithAck: vi.fn<SocketRpcEmitWithAck>() },
             encryption: { getSessionEncryption: () => null },
@@ -195,7 +194,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         const emit = vi.fn<SocketRpcEmit>();
         const controller = new AbortController();
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { emitWithAck, emit },
             encryption: { getSessionEncryption: () => null },
@@ -244,7 +242,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         );
         const timeout = vi.fn<SocketRpcTimeout>(() => ({ emitWithAck }));
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { timeout, emitWithAck },
             encryption: { getSessionEncryption: () => null },
@@ -305,7 +302,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         });
         const onIssued = vi.fn(() => calls.push('issued'));
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: {
                 connected: true,
@@ -342,7 +338,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
                 (_timeoutMs) => ({ emitWithAck }),
             );
 
-            const { apiSocket } = await import('./apiSocket');
             installApiSocketTestOverrides(apiSocket, {
                 socket: { timeout, emitWithAck: vi.fn<SocketRpcEmitWithAck>() },
                 encryption: { getSessionEncryption: () => null },
@@ -388,7 +383,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         });
         const timeout = vi.fn<SocketRpcTimeout>((_timeoutMs) => ({ emitWithAck }));
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { timeout, emitWithAck: vi.fn<SocketRpcEmitWithAck>() },
             encryption: { getSessionEncryption: () => null },
@@ -426,7 +420,6 @@ describe('apiSocket.sessionRPC plaintext sessions', () => {
         );
         const timeout = vi.fn<SocketRpcTimeout>((_timeoutMs) => ({ emitWithAck }));
 
-        const { apiSocket } = await import('./apiSocket');
         installApiSocketTestOverrides(apiSocket, {
             socket: { connected: false, timeout, emitWithAck },
             encryption: { getSessionEncryption: () => null },
