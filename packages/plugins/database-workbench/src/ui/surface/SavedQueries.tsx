@@ -24,6 +24,7 @@ import {
   projectPluginActionControlExecutionV1,
   projectPluginActionRejectionV1,
   usePluginHostApi,
+  usePluginSurfaceActivity,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
 import {
@@ -103,11 +104,12 @@ function settleQuery(
 
 export function useSavedQueryTeams(open: boolean) {
   const host = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
   const [teams, setTeams] = React.useState<
     readonly SavedQueryTeam[] | 'loading' | 'unavailable'
   >('loading');
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !active) return;
     const controller = new AbortController();
     void listSavedQueryTeams(host, controller.signal).then(
       (value) => {
@@ -118,7 +120,7 @@ export function useSavedQueryTeams(open: boolean) {
       },
     );
     return () => controller.abort();
-  }, [host, open]);
+  }, [host, open, active]);
   return teams;
 }
 
@@ -578,6 +580,7 @@ type QueryListState = Readonly<
 /** Read the first page of the selected audience, then advance only on request. */
 export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number) {
   const host = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
   const [state, setState] = React.useState<QueryListState>({
     status: 'loading',
   });
@@ -585,7 +588,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
   const readyPage = React.useRef<{ signal: AbortSignal; nextCursor?: string } | null>(null);
   React.useEffect(() => {
     readyPage.current = null;
-    if (!enabled) return;
+    if (!enabled || !active) return;
     const controller = new AbortController();
     // A refresh keeps the last list on screen until the new page arrives.
     setState(held => (held.status === 'unavailable' ? { status: 'loading' } : held));
@@ -610,7 +613,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
       },
     );
     return () => controller.abort();
-  }, [host, teamId, attempt, enabled, listRevision]);
+  }, [host, teamId, attempt, enabled, active, listRevision]);
 
   const loadMore = async () => {
     const pending = readyPage.current;

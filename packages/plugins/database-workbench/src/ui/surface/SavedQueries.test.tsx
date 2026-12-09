@@ -739,4 +739,61 @@ describe('saved queries in the Databases catalogue', () => {
     expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
       savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });
   });
+
+  it('does not read catalogue targets, teams, or saved queries while the surface is hidden, then loads once on reveal', async () => {
+    const remote = await daemon();
+    await remote.invoke('queries/save', { label: 'Active users', connectionRef, sql: 'SELECT 1', parameters: [] });
+    let active = false;
+    const calls: string[] = [];
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'saved-query-catalogue-hidden', mountNonce: 'saved-query-catalogue-hidden' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(context => renderPage({ ...context, activity: { active } })),
+      surfaceContext,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        executeAction: async (request): Promise<JsonValue> => {
+          const action = typeof request.action === 'string' ? request.action : request.action.localId;
+          calls.push(action);
+          if (request.action === TEAM_LIST_ACTION_ID_V1) {
+            return { items: [], nextCursor: null };
+          }
+          if (action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)) {
+            return { targets: [], completeness: { complete: true } };
+          }
+          return remote.invoke(action, request.input);
+        },
+        deviceState: () => ({ status: 'ready', value: null }), notify: () => {}, setUnsavedChanges: async () => {},
+      },
+    });
+    cleanups.push(() => page.dispose());
+    await settle();
+    expect(calls).toEqual([]);
+
+    active = true;
+    await act(async () => { await page.updateSurface(surfaceContext); });
+    await settle();
+    expect(calls.filter(c => c === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1))).toHaveLength(1);
+    expect(calls.filter(c => c === TEAM_LIST_ACTION_ID_V1)).toHaveLength(1);
+    expect(calls.filter(c => c === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(1);
+    expect(await page.getByText('Active users')).toBeTruthy();
+  });
+
+  it('preserves admitted saved query row references without per-row re-parsing in listSavedQueries', async () => {
+    const remote = await daemon();
+    await remote.invoke('queries/save', { label: 'Q1', connectionRef, sql: 'SELECT 1', parameters: [] });
+    await remote.invoke('queries/save', { label: 'Q2', connectionRef, sql: 'SELECT 2', parameters: [] });
+    const rawPage = await remote.invoke('queries/list', {}) as { queries: Record<string, unknown>[]; nextCursor?: string };
+    const { listSavedQueries } = await import('../savedQueries.js');
+    const result = await listSavedQueries(
+      { executeAction: async () => rawPage as unknown as JsonValue },
+      {},
+      new AbortController().signal,
+    );
+    expect(result.queries).toHaveLength(2);
+    expect(result.queries[0]).toBe(rawPage.queries[0]);
+    expect(result.queries[1]).toBe(rawPage.queries[1]);
+  });
 });

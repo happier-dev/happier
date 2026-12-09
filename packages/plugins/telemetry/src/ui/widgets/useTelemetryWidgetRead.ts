@@ -9,12 +9,15 @@
  */
 
 import * as React from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
-  useExecutePluginAction,
+  usePluginHostApi,
   usePluginResource,
   usePluginSurfaceActivity,
-  type PluginActionExecution,
+  usePluginTranslation,
+  type PluginActionReference,
 } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import {
   DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
   TELEMETRY_ANALYTICS_SCHEMAS_V1,
@@ -116,38 +119,26 @@ class TelemetryWidgetReadError extends Error {
 /** Thrown by a widget's read when the Environment has no traffic in the window. */
 export class TelemetryWidgetQuiet extends Error {}
 
-function settle<T>(execution: PluginActionExecution<unknown>): T {
-  if (execution.status === 'success') {
-    const result = execution.result as Readonly<{
-      ok?: unknown;
-      code?: unknown;
-      message?: unknown;
-    }> | null;
-    // Collector reads answer typed failures in-band ({ ok: false, code }).
-    if (result && typeof result === 'object' && result.ok === false) {
-      throw new TelemetryWidgetReadError({
-        code:
-          typeof result.code === 'string'
-            ? result.code
-            : 'telemetry_unavailable',
-        message:
-          typeof result.message === 'string'
-            ? result.message
-            : 'Telemetry is unavailable.',
-      });
-    }
-    return execution.result as T;
-  }
-  if (execution.status === 'error' || execution.status === 'outcomeUnknown') {
+function settleResult<T>(value: unknown): T {
+  const result = value as Readonly<{
+    ok?: unknown;
+    code?: unknown;
+    message?: unknown;
+  }> | null;
+  // Collector reads answer typed failures in-band ({ ok: false, code }).
+  if (result && typeof result === 'object' && result.ok === false) {
     throw new TelemetryWidgetReadError({
-      code: execution.code,
-      message: execution.message,
+      code:
+        typeof result.code === 'string'
+          ? result.code
+          : 'telemetry_unavailable',
+      message:
+        typeof result.message === 'string'
+          ? result.message
+          : 'Telemetry is unavailable.',
     });
   }
-  throw new TelemetryWidgetReadError({
-    code: 'telemetry_read_cancelled',
-    message: 'The read did not finish.',
-  });
+  return value as T;
 }
 
 function readFailure(error: unknown): TelemetryWidgetFailureV1 {
@@ -173,12 +164,10 @@ export function useTelemetryWidgetRead<T>(
   retry: () => void;
 }> {
   const active = usePluginSurfaceActivity().active;
-  const { execute: executeEndpoints } =
-    useExecutePluginAction(ENDPOINTS_ACTION);
-  const { execute: executeMetrics } = useExecutePluginAction(METRICS_ACTION);
-  const { execute: executeCompare } = useExecutePluginAction(COMPARE_ACTION);
-  const { execute: executeEventsTrend } = useExecutePluginAction(EVENTS_TREND_ACTION);
-  const { execute: executeFunnel } = useExecutePluginAction(FUNNEL_READ_ACTION);
+  const hostApi = usePluginHostApi();
+  const translate = usePluginTranslation();
+  const translateRef = React.useRef(translate);
+  translateRef.current = translate;
   const [state, setState] = React.useState<TelemetryWidgetReadState<T>>({
     kind: 'loading',
   });
@@ -216,39 +205,51 @@ export function useTelemetryWidgetRead<T>(
     const analyticsScope: Pick<ReturnType<typeof funnelRead.input.parse>, 'filters'> = surface === null
       ? {}
       : { filters: [{ kind: 'service', operator: 'is', value: surface }] };
+    const callAction = async <TResult,>(action: PluginActionReference, payload: JsonValue): Promise<TResult> => {
+      try {
+        return settleResult<TResult>(await hostApi.executeAction(action, payload, { signal }));
+      } catch (error) {
+        if (error instanceof TelemetryWidgetReadError) throw error;
+        const rejected = projectPluginActionRejectionV1(error, translateRef.current);
+        throw new TelemetryWidgetReadError({ code: rejected.code, message: rejected.message });
+      }
+    };
     const reader: TelemetryWidgetReader = {
       window,
       endpoints: async (limit, selection) => {
-        const page = settle<Readonly<{ items: readonly DatabaseCaptureEndpointV1[] }>>(
-          await executeEndpoints({ source, page: { limit }, ...selection, ...window }, { signal }));
+        const page = await callAction<Readonly<{ items: readonly DatabaseCaptureEndpointV1[] }>>(
+          ENDPOINTS_ACTION,
+          { source, page: { limit }, ...selection, ...window } as unknown as JsonValue,
+        );
         return page.items;
       },
-      metrics: async (measure) =>
-        settle<TelemetryMetricsReadResultV1>(
-          await executeMetrics(
-            { serverId, environmentId, ...window, measure },
-            { signal },
-          ),
+      metrics: (measure) =>
+        callAction<TelemetryMetricsReadResultV1>(
+          METRICS_ACTION,
+          { serverId, environmentId, ...window, measure } as unknown as JsonValue,
         ),
       compare: async (serviceName, measure) => {
         try {
-          const result = settle<unknown>(await executeCompare(
-            { serverId, environmentId, serviceName, measure, windowMs: input.windowMs },
-            { signal },
-          ));
+          const result = await callAction<unknown>(
+            COMPARE_ACTION,
+            { serverId, environmentId, serviceName, measure, windowMs: input.windowMs } as unknown as JsonValue,
+          );
           return { kind: 'ready', result };
         } catch (error) {
           return { kind: 'unavailable', failure: readFailure(error) };
         }
       },
-      eventsTrend: async (selection) =>
-        trend.result.parse(settle<unknown>(
-          await executeEventsTrend({ serverId, environmentId, ...window, ...selection, ...analyticsScope }, { signal }),
-        )),
-      funnel: async () =>
-        funnelRead.result.parse(settle<unknown>(
-          await executeFunnel({ serverId, environmentId, ...window, ...analyticsScope }, { signal }),
-        )),
+      // The host already validated each Action result against its declared resultSchema.
+      eventsTrend: (selection) =>
+        callAction<ReturnType<typeof trend.result.parse>>(
+          EVENTS_TREND_ACTION,
+          { serverId, environmentId, ...window, ...selection, ...analyticsScope } as unknown as JsonValue,
+        ),
+      funnel: () =>
+        callAction<ReturnType<typeof funnelRead.result.parse>>(
+          FUNNEL_READ_ACTION,
+          { serverId, environmentId, ...window, ...analyticsScope } as unknown as JsonValue,
+        ),
     };
     readRef.current(reader).then(
       (data) => {
@@ -258,21 +259,29 @@ export function useTelemetryWidgetRead<T>(
       (error: unknown) => {
         if (signal.aborted) return;
         if (error instanceof TelemetryWidgetQuiet) {
-          setState({ kind: 'quiet' });
+          setState((current) => (current.kind === 'quiet' ? current : { kind: 'quiet' }));
           return;
         }
         const failure = readFailure(error);
-        setState((current) =>
-          current.kind === 'ready'
-            ? { ...current, failure }
-            : { kind: 'unavailable', failure },
-        );
+        setState((current) => {
+          if (current.kind === 'ready') {
+            return current.failure?.code === failure.code && current.failure?.message === failure.message
+              ? current
+              : { ...current, failure };
+          }
+          if (current.kind === 'unavailable'
+            && current.failure.code === failure.code
+            && current.failure.message === failure.message) {
+            return current;
+          }
+          return { kind: 'unavailable', failure };
+        });
       },
     );
     return () => controller.abort();
     // `read` is held in a ref: a new closure per render is not a new read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
+  }, [active, hostApi, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
 
   const retry = React.useCallback(() => {
     if (captionResource.error) void refreshCaption({ supersede: false });

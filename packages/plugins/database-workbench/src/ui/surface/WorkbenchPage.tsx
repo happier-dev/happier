@@ -20,7 +20,7 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
-import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
+import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import {
   WorkbenchProvider,
   useDatabaseMachineDisplayName,
@@ -162,14 +162,16 @@ function WorkbenchPage(context: RenderContext) {
 
 function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
   const t = usePluginTranslation();
+  const { active } = usePluginSurfaceActivity();
   const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
-  const teams = useSavedQueryTeams(true);
+  const teams = useSavedQueryTeams(active);
   const [teamId, setTeamId] = React.useState<string>();
   const [cursor, setCursor] = React.useState<string>();
   const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
   const [page, setPage] = React.useState<Awaited<ReturnType<typeof client.targets>>>();
   const [error, setError] = React.useState<unknown>();
   React.useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     setError(undefined);
     void client.targets({ scope: { kind: 'catalog', teamId, cursor } }, controller.signal).then(result => {
@@ -178,7 +180,7 @@ function DatabaseCatalogue({ hostApi }: Pick<RenderContext, 'hostApi'>) {
       if (!controller.signal.aborted) setError(failure);
     });
     return () => controller.abort();
-  }, [client, teamId, cursor, attempt]);
+  }, [active, client, teamId, cursor, attempt]);
   const changeTeam = (nextTeamId: string | undefined) => {
     if (nextTeamId === teamId) return;
     setPage(undefined);

@@ -88,14 +88,9 @@ export async function listSavedQueries(
     projectNativeJsonValueForTransport(input),
     { signal },
   );
-  const page = result as { queries?: unknown; nextCursor?: unknown };
-  // The SDK admitted the page against the declaration's result schema; each row still parses at this reader.
-  const queries = Array.isArray(page.queries)
-    ? page.queries.flatMap((row) => {
-        const parsed = SavedDatabaseQueryReadResultV1Schema.safeParse(row);
-        return parsed.success ? [parsed.data] : [];
-      })
-    : [];
+  const page = result as { queries?: readonly SavedQuery[]; nextCursor?: unknown };
+  // The SDK already admitted the page against the declaration's result schema.
+  const queries: readonly SavedQuery[] = Array.isArray(page.queries) ? page.queries : [];
   return {
     queries,
     ...(typeof page.nextCursor === 'string'
