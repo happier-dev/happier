@@ -375,7 +375,7 @@ describe('public fly machine provisioner', () => {
             return { status: 0, stdout: '', stderr: '' };
           },
         });
-        const metadataBytes = Buffer.byteLength(JSON.stringify({ resource, guestPath: `${destination}.chunk`, bytesBase64: '' }));
+        const metadataBytes = Buffer.byteLength(JSON.stringify({ resource, guestPath: `${destination}.chunk.9`, bytesBase64: '' }));
         expect(sizes).toHaveLength(2);
         expect(sizes[0]).toBe(Math.floor((MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 - metadataBytes) / 4) * 4);
         expect((await readFile(destination)).equals(expected)).toBe(true);
