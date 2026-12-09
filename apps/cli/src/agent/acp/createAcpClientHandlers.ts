@@ -6,7 +6,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionNotification,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 
 import type { AgentMessage } from '../core';
 import type { AgentAcpToolNameResolver } from '@happier-dev/plugin-sdk/agents/runtime';

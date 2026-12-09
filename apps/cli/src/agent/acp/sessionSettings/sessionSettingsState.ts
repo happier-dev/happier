@@ -1,4 +1,4 @@
-import { RequestError } from '@agentclientprotocol/sdk';
+import { RequestError } from '@agentclientprotocol/sdk/unstable';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';

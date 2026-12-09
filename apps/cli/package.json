@@ -304,7 +304,7 @@
     "prepack": "node scripts/buildPublication.mjs && node scripts/syncPackageDist.mjs && node scripts/bundleWorkspaceDeps.mjs --artifact"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^1.2.1",
+    "@agentclientprotocol/sdk": "2.13.2",
     "@fastify/swagger": "9.9.6",
     "@fastify/websocket": "^11.3.8",
     "@happier-dev/agents": "0.0.0",

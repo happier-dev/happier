@@ -1,4 +1,4 @@
-import { RequestError } from '@agentclientprotocol/sdk';
+import { RequestError } from '@agentclientprotocol/sdk/unstable';
 import { projectAgentSessionRollbackReceipt, type AgentAcpRuntimeDefinition, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type History = NonNullable<AgentAcpRuntimeDefinition['history']>;

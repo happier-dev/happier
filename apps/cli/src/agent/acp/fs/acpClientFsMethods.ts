@@ -2,7 +2,7 @@ import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/run
 import { randomUUID } from 'node:crypto';
 import { dirname, posix, resolve } from 'node:path';
 
-import { RequestError, type InitializeRequest, type ReadTextFileRequest, type WriteTextFileRequest } from '@agentclientprotocol/sdk';
+import { RequestError, type InitializeRequest, type ReadTextFileRequest, type WriteTextFileRequest } from '@agentclientprotocol/sdk/unstable';
 
 import { authorizeFilesystemPath, resolveFilesystemTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';

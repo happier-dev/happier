@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawnSessionProcess, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
-import type { InitializeRequest, InitializeResponse } from '@agentclientprotocol/sdk';
+import type { InitializeRequest, InitializeResponse } from '@agentclientprotocol/sdk/unstable';
 
 import { logger } from '@/ui/logger';
 import { hashStableJsonIdentity } from '@/utils/stableJsonIdentity';
@@ -80,7 +80,7 @@ export async function probeAcpAgentCapabilities(params: {
         // Readiness registration does not need the SDK's schema graph until a
         // probe is requested. Keep the shared probe/cache owner unchanged.
         const [{ PROTOCOL_VERSION }, { createAcpClientConnection }] = await Promise.all([
-            import('@agentclientprotocol/sdk'),
+            import('@agentclientprotocol/sdk/unstable'),
             import('@/agent/acp/connection/createAcpClientConnection'),
         ]);
         const invocation = resolveWindowsCommandInvocation({

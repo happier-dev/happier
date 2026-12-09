@@ -1,4 +1,4 @@
-import type { NewSessionRequest } from '@agentclientprotocol/sdk';
+import type { NewSessionRequest } from '@agentclientprotocol/sdk/unstable';
 
 import { logger } from '@/ui/logger';
 import { createAcpRequestFailureLogRecord, readAcpRequestErrorCode } from '../withRetry';

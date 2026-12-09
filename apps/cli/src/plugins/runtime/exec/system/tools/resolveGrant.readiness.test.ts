@@ -95,7 +95,7 @@ function kimiDefinition(): PluginExecSystemToolDefinition {
 
 function resolveSdkEntry(): string {
     const requireFromHere = createRequire(import.meta.url);
-    return requireFromHere.resolve('@agentclientprotocol/sdk', { paths: [process.cwd()] });
+    return requireFromHere.resolve('@agentclientprotocol/sdk/unstable', { paths: [process.cwd()] });
 }
 
 /**

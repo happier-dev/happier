@@ -3,7 +3,7 @@ import type {
     SessionId,
 } from '@/agent/core/AgentMessage';
 import type { StartSessionResult } from '@/agent/core/AgentTypes';
-import type { ListSessionsResponse } from '@agentclientprotocol/sdk';
+import type { ListSessionsResponse } from '@agentclientprotocol/sdk/unstable';
 import type { AcpTurnCompletedStopReason, AcpTurnOutcome } from '../turn/outcome';
 
 export type AcpRuntimeTurnCompletedStopReason = AcpTurnCompletedStopReason;

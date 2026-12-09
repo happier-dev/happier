@@ -30,7 +30,7 @@ import { listDirectoryEntries } from '@/rpc/handlers/fileSystem/directoryListing
 import { run as runDifftastic } from '@/integrations/difftastic/index';
 import { executeWorkspaceShell, WORKSPACE_SHELL_OUTPUT_TAIL_BYTES } from './executeWorkspaceShell';
 import { createAcpClientFsMethods } from '@/agent/acp/fs/acpClientFsMethods';
-import { agent, methods, RequestError } from '@agentclientprotocol/sdk';
+import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable';
 import { createAcpClientConnection } from '@/agent/acp/connection/createAcpClientConnection';
 import { createAcpWorkspaceTerminal } from '@/agent/acp/connection/acpWorkspaceTerminal';
 import { bindHostedSessionId, readHostedSessionScope, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';

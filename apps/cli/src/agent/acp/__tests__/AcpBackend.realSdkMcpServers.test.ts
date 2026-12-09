@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpServerStdio } from '@agentclientprotocol/sdk';
+import type { McpServerStdio } from '@agentclientprotocol/sdk/unstable';
 import { readFileSync } from 'node:fs';
 
 import { join, resolve } from 'node:path';

@@ -17,7 +17,7 @@ export async function createProbeTempDir(prefix: string): Promise<{ dir: string;
 
 export function resolveAcpSdkEntryFromCwd(cwd: string): string {
   const requireFromHere = createRequire(import.meta.url);
-  return requireFromHere.resolve('@agentclientprotocol/sdk', { paths: [cwd] });
+  return requireFromHere.resolve('@agentclientprotocol/sdk/unstable', { paths: [cwd] });
 }
 
 export async function writeExecutableScript(filePath: string, source: string): Promise<void> {

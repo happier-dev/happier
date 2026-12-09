@@ -1,7 +1,7 @@
 import type {
   CreateElicitationRequest,
   CreateElicitationResponse,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import type {
   SessionPermissionFollowUpPromptIntent as SessionPermissionFollowUpPromptIntentV1,
 } from '@happier-dev/plugin-sdk/sessions';

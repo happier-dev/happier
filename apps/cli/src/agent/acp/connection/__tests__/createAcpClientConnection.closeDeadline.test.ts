@@ -22,8 +22,8 @@ const sdkBoundary = vi.hoisted(() => {
   };
 });
 
-vi.mock('@agentclientprotocol/sdk', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@agentclientprotocol/sdk')>();
+vi.mock('@agentclientprotocol/sdk/unstable', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentclientprotocol/sdk/unstable')>();
   sdkBoundary.app.connect.mockReturnValue({
     agent: {
       request: vi.fn(),

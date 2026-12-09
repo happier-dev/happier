@@ -1,4 +1,4 @@
-import { AgentApp, client } from '@agentclientprotocol/sdk';
+import { AgentApp, client } from '@agentclientprotocol/sdk/unstable';
 
 import { AcpAgentPeer } from './AcpAgentPeer';
 import { registerAcpClientHandlers } from './registerAcpClientHandlers';

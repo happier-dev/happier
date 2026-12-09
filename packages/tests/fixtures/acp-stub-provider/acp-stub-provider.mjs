@@ -32,7 +32,7 @@ async function loadAcpSdk() {
   // Default to the CLI workspace dependency (monorepo installs can be non-hoisted).
   const repoRoot = resolve(__dirname, '../../../..');
   const requireFromHere = createRequire(import.meta.url);
-  const defaultEntry = requireFromHere.resolve('@agentclientprotocol/sdk', {
+  const defaultEntry = requireFromHere.resolve('@agentclientprotocol/sdk/unstable', {
     paths: [resolve(repoRoot, 'apps', 'cli')],
   });
 

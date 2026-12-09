@@ -1,4 +1,4 @@
-import type { RequestError } from '@agentclientprotocol/sdk';
+import type { RequestError } from '@agentclientprotocol/sdk/unstable';
 import {
   projectProviderSessionFailureCause,
   readProviderErrorDiagnosticFacts,

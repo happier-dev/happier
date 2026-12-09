@@ -1,4 +1,4 @@
-import { methods, type ClientApp, type SessionNotification } from '@agentclientprotocol/sdk';
+import { methods, type ClientApp, type SessionNotification } from '@agentclientprotocol/sdk/unstable';
 
 import type {
   AcpClientConnectionHandlers,

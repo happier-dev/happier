@@ -87,7 +87,7 @@ function writeAgent(dir: string, toolWireFormat: 'canonical' | 'underscore' | 'g
     import { join } from 'node:path';
     import { Client } from ${moduleUrl('@modelcontextprotocol/sdk/client/index.js')};
     import { StdioClientTransport } from ${moduleUrl('@modelcontextprotocol/sdk/client/stdio.js')};
-    import { zSessionNotification, zRequestPermissionRequest, zRequestPermissionResponse } from ${JSON.stringify(new URL('./schema/zod.gen.js', pathToFileURL(require.resolve('@agentclientprotocol/sdk'))).href)};
+    import { zSessionNotification, zRequestPermissionRequest, zRequestPermissionResponse } from ${JSON.stringify(new URL('./schema/zod.gen.js', pathToFileURL(require.resolve('@agentclientprotocol/sdk/unstable'))).href)};
     const clients = new Map(); const pending = new Map(); const nativeGrants = new Set(); let nextId = 100; let activePrompt = null;
     const nativeConfig = ${JSON.stringify(nativeConfig ?? null)};
     const trace = value => appendFileSync(process.env.CAPTURE + '.acp.jsonl', JSON.stringify(value) + '\\n');

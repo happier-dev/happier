@@ -1,4 +1,4 @@
-import type { StopReason } from '@agentclientprotocol/sdk';
+import type { StopReason } from '@agentclientprotocol/sdk/unstable';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 
 export type AcpTurnCompletedStopReason = Extract<

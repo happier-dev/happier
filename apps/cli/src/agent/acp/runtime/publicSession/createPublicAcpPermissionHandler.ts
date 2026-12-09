@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   CreateElicitationRequest,
   type CreateElicitationResponse,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import {
   type SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';

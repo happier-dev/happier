@@ -1,4 +1,4 @@
-import { agent, methods, PROTOCOL_VERSION, RequestError, type ClientContext } from '@agentclientprotocol/sdk';
+import { agent, methods, PROTOCOL_VERSION, RequestError, type ClientContext } from '@agentclientprotocol/sdk/unstable';
 import { describe, expect, it } from 'vitest';
 
 import { createAcpClientConnection } from '../createAcpClientConnection';

@@ -14,7 +14,7 @@ describe('resolveAcpSdkTestRuntime', () => {
     const runtime = resolveAcpSdkTestRuntime(repoRoot);
     const requireFromHere = createRequire(import.meta.url);
 
-    expect(runtime.sdkEntry).toBe(requireFromHere.resolve('@agentclientprotocol/sdk', {
+    expect(runtime.sdkEntry).toBe(requireFromHere.resolve('@agentclientprotocol/sdk/unstable', {
       paths: [resolve(repoRoot, 'apps/cli')],
     }));
     expect(() => requireFromHere.resolve('@agentclientprotocol/sdk/dist/acp.js', {

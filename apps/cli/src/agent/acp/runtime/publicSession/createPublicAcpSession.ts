@@ -45,7 +45,7 @@ import type {
 import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import type { JsonValue, PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import type { ContentBlock, PromptRequest } from '@agentclientprotocol/sdk';
+import type { ContentBlock, PromptRequest } from '@agentclientprotocol/sdk/unstable';
 import {
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,

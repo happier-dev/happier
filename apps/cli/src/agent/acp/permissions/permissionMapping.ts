@@ -1,4 +1,4 @@
-import type { PermissionOption } from '@agentclientprotocol/sdk';
+import type { PermissionOption } from '@agentclientprotocol/sdk/unstable';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 /** ACP 1.2.1's "always" kinds are provider-owned lasting decisions, not host tool grants. */

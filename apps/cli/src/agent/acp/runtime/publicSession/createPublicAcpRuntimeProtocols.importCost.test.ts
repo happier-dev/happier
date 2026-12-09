@@ -11,7 +11,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 
 it('loads the ACP SDK only when a registered protocol opens a real connection', async () => {
   const require = createRequire(join(projectPath(), 'package.json'));
-  const sdkPath = require.resolve('@agentclientprotocol/sdk');
+  const sdkPath = require.resolve('@agentclientprotocol/sdk/unstable');
   const sdkUrl = pathToFileURL(sdkPath).href;
   const observation = new inspector.Session();
   observation.connect();
@@ -49,7 +49,7 @@ it('loads the ACP SDK only when a registered protocol opens a real connection', 
     const inputs = Object.keys(compiled.metafile.inputs);
     const heavyInputs = inputs.filter(path => /agent\/acp\/(?:AcpBackend|connection\/|history\/acpHistoryExtensionMethods|runtime\/publicSession\/createPublicAcpSession)/u.test(path.replaceAll('\\', '/')));
     const sdkImports = Object.values(compiled.metafile.outputs)
-      .flatMap(output => output.imports.filter(item => item.path === '@agentclientprotocol/sdk'));
+      .flatMap(output => output.imports.filter(item => item.path === '@agentclientprotocol/sdk/unstable'));
     console.info('acp-protocol-static-closure', JSON.stringify({ staticModules: inputs.length, heavyInputs, sdkImports }));
     expect(heavyInputs).toEqual([]);
     expect(sdkImports).toEqual([]);
