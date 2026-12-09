@@ -94,10 +94,18 @@ export function createPluginAccountResourceClient(input: Readonly<{
             producerSignal.addEventListener('abort', retire, { once: true });
             if (producerSignal.aborted) retire();
         }
-        return selected;
+        return { ...selected, current };
     };
     const invocation = async (signal?: AbortSignal, onReadAuthorityRetired?: () => void) => {
         const selected = await resolve(signal);
+        // The exact committed registration already admits the Resource. Only a
+        // declaration that uses host capabilities needs the manifest's policy.
+        const dynamic = selected.current.accountResourceDeclaration;
+        const availability = readPluginAccountAvailability(input.accountLifetime.scope);
+        const execution = dynamic?.hostAccess ? await availability.ensureCurrentAccountExecution(input.pluginId) : undefined;
+        const needsStorage = execution?.kind === 'available' && execution.custodyId === projectedOrigin!.custodyId
+            && dynamic?.hostAccess?.some(id => [...execution.manifest.hostAccess.required, ...execution.manifest.hostAccess.optional]
+                .some(request => request.id === id && request.capability === 'storage.account'));
         const controller = new AbortController();
         const cancellation = mergeAbortSignals([signal, controller.signal, selected.registration.lifecycle.signal]);
         const isCurrent = () => !cancellation.signal.aborted && input.isCurrent() && input.accountLifetime.isCurrent() && declarationIsCurrent()
@@ -124,14 +132,6 @@ export function createPluginAccountResourceClient(input: Readonly<{
                     ? createPluginUiProjectedActionResolver(machine.inputs.pluginUiProjection.actionsById)(identity) : null;
                 return action?.execution.target === 'daemon' ? action : null;
             } });
-        const availability = readPluginAccountAvailability(input.accountLifetime.scope);
-        const execution = availability.readCurrentAccountExecution(input.pluginId);
-        const declaration = execution.kind === 'available' ? execution.manifest.contributes.resources?.find(resource =>
-            resource.id === input.declaration.id && resource.source === 'dynamic') : undefined;
-        const dynamic = declaration?.source === 'dynamic' ? declaration : undefined;
-        const needsStorage = dynamic?.hostAccess?.some(id => execution.kind === 'available'
-            && [...execution.manifest.hostAccess.required, ...execution.manifest.hostAccess.optional]
-                .some(request => request.id === id && request.capability === 'storage.account'));
         const options: PluginDynamicResourceInvocationOptionsV1 = { signal: cancellation.signal, context: input.context,
             resources: input.bindResources({ signal: cancellation.signal, isCurrent }),
             readAction: actions.readAction, observeAction: actions.observeAction,
@@ -150,7 +150,6 @@ export function createPluginAccountResourceClient(input: Readonly<{
         lifetime,
         async readResource(resource, options) {
             assertReference(resource);
-            await readPluginAccountAvailability(input.accountLifetime.scope).ensureCurrentAccountExecution(input.pluginId);
             const pendingAttachment = attaching;
             if (pendingAttachment) await (options?.signal ? awaitResourceOperation(pendingAttachment, options.signal) : pendingAttachment);
             const bound = await invocation(options?.signal);
@@ -169,7 +168,6 @@ export function createPluginAccountResourceClient(input: Readonly<{
         },
         async watchResource(resource, listener, options) {
             assertReference(resource);
-            await readPluginAccountAvailability(input.accountLifetime.scope).ensureCurrentAccountExecution(input.pluginId);
             const bound = await invocation(options?.signal, () => expire());
             let admit!: () => void;
             let refuse!: (error: unknown) => void;

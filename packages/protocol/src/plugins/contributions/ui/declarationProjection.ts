@@ -906,7 +906,7 @@ export function projectPluginUiPresentationEntriesV1(params: Readonly<{
                 ...definition,
                 ...(definition.filterFields ? { filterFields: definition.filterFields.map(field => ({
                     ...field, source: 'resource' in field.source
-                        ? { resource: qualifyPluginContributionReferenceV1(field.source.resource, pluginId) } : field.source,
+                        ? { ...field.source, resource: qualifyPluginContributionReferenceV1(field.source.resource, pluginId) } : field.source,
                 })) } : {}),
                 ...(definition.rowMark ? { rowMark: { ...definition.rowMark,
                     fieldId: buildQualifiedPluginContributionKey(parseQualifiedPluginContributionKey(definition.rowMark.fieldId)

@@ -1,5 +1,7 @@
+const OPEN_ISSUES_FACT_ID = 'open-issues';
+
 export const TELEMETRY_OPEN_ISSUES_FIELD = {
-    id: 'open-issues', title: 'Open issues', source: { resource: 'environment-open-issues' },
+    id: OPEN_ISSUES_FACT_ID, title: 'Open issues', source: { resource: 'environment-open-issues', fact: OPEN_ISSUES_FACT_ID },
     value: { kind: 'number', unit: '{issue}' }, byline: true,
     column: { width: 112, align: 'end', priority: 17, defaultHidden: true },
 } as const;

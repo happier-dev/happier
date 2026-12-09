@@ -2076,9 +2076,12 @@ is absent from the Home census, including local development plugins. The
 App-shell union publishes their columns into the open view.
 The Services fact adapter binds Resource columns to the public closed
 `{entity:'service', serverId, environmentIds:[...]}` launch input. Each result
-row supplies `environmentId`, `value`, and optional `provenance` and `trend`.
-The existing field ingress admits each scalar. A null value or absent row stays
-unknown, and producers can explain a null measurement through its provenance.
+row supplies `environmentId`, `value`, and optional `provenance`, `trend` and
+`facts`. A Resource field selects the row's scalar by default. It can name a
+specific key in `facts` with `source.fact`, and an absent key stays unknown.
+The existing field ingress admits each selected value. A null value or absent
+row stays unknown, and producers can explain a null measurement through its
+provenance.
 The schemas are exported from `@happier-dev/plugin-sdk/ui`.
 Services' default-off Requests field and compact HTTP facts consume the existing
 `capture-view` Resource with one mounted Environment batch per collector. In 0.3

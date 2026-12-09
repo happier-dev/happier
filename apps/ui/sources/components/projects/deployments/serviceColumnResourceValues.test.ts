@@ -35,15 +35,26 @@ it('retains public producer coverage and trend beside zero or an unknown measure
   expect(values.get('unknown')).toMatchObject({ value: null, provenance: { window: provenance.window, reasons: ['no_traffic'] } });
 });
 
-it('projects the declared byline fact without using the Requests column value as a fallback', () => {
+it('retains a scalar byline zero alongside independent keyed facts', () => {
   const admitted = admitPluginListFilterFieldV1({ pluginId: 'com.acme.requests', factKeys: new Set(), field: {
-    id: 'errors', title: 'Errors', source: { resource: 'requests' }, value: { kind: 'number', unit: '1' },
+    id: 'requests', title: 'Requests', source: { resource: 'requests' }, value: { kind: 'number', unit: '{request}' },
     byline: true,
   } });
-  if (admitted.kind !== 'admitted') throw new Error('Expected public byline admission');
+  if (admitted.kind !== 'admitted') throw new Error('Expected public field admission');
+  const values = projectServiceColumnResourceValues(admitted.field, [
+    { environmentId: 'measured', value: 0, facts: { errors: { value: 3 } } },
+  ]);
+  expect(values.get('measured')).toEqual({ value: 0 });
+});
+
+it('projects the declared Errors key without using the Requests scalar as a fallback', () => {
+  const admitted = admitPluginListFilterFieldV1({ pluginId: 'com.acme.requests', factKeys: new Set(), field: {
+    id: 'errors', title: 'Errors', source: { resource: 'requests', fact: 'error-rate' }, value: { kind: 'number', unit: '1' },
+  } });
+  if (admitted.kind !== 'admitted') throw new Error('Expected public keyed field admission');
   const result = PluginServiceListFieldResourceResultV1Schema.parse({ items: [
-    { environmentId: 'zero', value: 12, trend: [{ at: 50, value: 12 }], facts: { errors: { value: 0 } } },
-    { environmentId: 'unknown', value: 8, facts: { errors: { value: null } } },
+    { environmentId: 'zero', value: 12, trend: [{ at: 50, value: 12 }], facts: { 'error-rate': { value: 0 } } },
+    { environmentId: 'unknown', value: 8, facts: { 'error-rate': { value: null } } },
     { environmentId: 'unreported', value: 42 },
   ] });
   const values = projectServiceColumnResourceValues(admitted.field, result.items);
@@ -58,7 +69,7 @@ it.each([
   { id: 'open-issues', title: 'Open issues', unit: '{issue}', value: 3 },
 ])('keeps $title columns on their own keyed value and provenance, including missing facts', ({ id, title, unit, value }) => {
   const admitted = admitPluginListFilterFieldV1({ pluginId: 'com.acme.telemetry', factKeys: new Set(), field: {
-    id, title, source: { resource: 'metrics' }, value: { kind: 'number', unit }, byline: true,
+    id, title, source: { resource: 'metrics', fact: id }, value: { kind: 'number', unit }, byline: true,
     column: { title, width: 112, align: 'end', priority: 20, defaultHidden: true },
   } });
   if (admitted.kind !== 'admitted') throw new Error('Expected public field admission');

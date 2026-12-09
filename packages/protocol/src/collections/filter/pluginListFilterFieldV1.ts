@@ -16,7 +16,10 @@ export const PluginListFilterFieldV1Schema = lazyZodSchema(() => z.strictObject(
     icon: z.optional(PluginUiIconTokenV1Schema),
     source: z.union([
         z.strictObject({ factKey: z.string().check(z.minLength(1)) }),
-        z.strictObject({ resource: asProtocolZod(PluginContributionReferenceV2Schema) }),
+        z.strictObject({
+            resource: asProtocolZod(PluginContributionReferenceV2Schema),
+            fact: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
+        }),
     ]),
     value: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('set'), options: z.optional(z.array(z.strictObject({ value: z.string(), title: PluginLocalizedStringV2Schema }))) }),

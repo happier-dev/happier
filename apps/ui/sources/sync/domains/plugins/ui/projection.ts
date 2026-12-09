@@ -2,6 +2,7 @@ import type {
     DaemonContributionRegistryProjection,
 } from '@/sync/api/daemon/daemonContributionRegistryProjectionProtocol';
 import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plugins/contributions/catalog';
+import type { PluginDynamicResourceContributionV2 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
@@ -386,8 +387,10 @@ export type PluginUiActionProjection = UnknownRecord & PluginProjectedActionV2 &
     unpinnedCarrier?: true;
 }>;
 
-/** One daemon-admitted Resource declaration carried without reinterpretation. */
-export type PluginUiResourceProjection = UnknownRecord & PluginProjectedResourceV2;
+/** One admitted Resource declaration carried without reinterpretation. */
+export type PluginUiResourceProjection = UnknownRecord & PluginProjectedResourceV2 & Readonly<{
+    accountResourceDeclaration?: PluginDynamicResourceContributionV2;
+}>;
 
 /** One exact lookup in the daemon-qualified Resource declaration record. */
 export function readPluginUiResourceProjection(

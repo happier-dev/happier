@@ -38,12 +38,13 @@ A service field Resource receives
 `provenance` with producer identities, requested and observed windows, and
 coverage. A `trend` contains ordered `{ at, value }` points in the field's unit.
 Use null for a gap or an unknown scalar. Omitted rows also remain unknown.
-To put a service fact on the row's second line, set `byline: true` on its
-field. It reads its matching local field ID in each row's `facts` map.
-Each named fact has its own `value` and optional `provenance`. A field with both
-`column` and `byline: true` uses this same value in both placements. When it
-has no entry in `facts`, it uses the row's top-level value and provenance. The host
-sends `includeTrend: false` when only byline facts are mounted for that Resource.
+A field reads the row's top-level `value` by default. To read a named fact,
+set `source: { resource: 'request-counts', fact: 'error-rate' }`. Each named
+fact has its own `value` and optional `provenance` in the row's `facts` map.
+A missing key displays as unknown. To show a field on the row's second line,
+set `byline: true`. A field uses the same value in the byline and the column.
+The host sends `includeTrend: false` when only byline facts are mounted for
+that Resource.
 On the folded Services row, the host adds up to two declared facts after the
 deployment details. Wide column preferences don't change which facts appear there.
 For a Requests column on Services, add a field like this to `ui.listExtensions`
