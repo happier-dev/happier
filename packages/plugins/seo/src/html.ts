@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { load, type CheerioAPI } from 'cheerio';
 import { httpUrl } from './sites.js';
+import { canonicalTargets, evidence, normalizedText } from './pageEvidence.js';
+
+export { canonicalTargets, evidence } from './pageEvidence.js';
 
 const segmentId = /^(.*)S:[\da-f]+$/i;
 const placeholderId = /^(.*)P:[\da-f]+$/i;
@@ -91,16 +94,6 @@ function structuredData($: CheerioAPI) {
         } catch { status = 'invalid'; }
     }
     return { schemaTypes: [...types].sort(), jsonLd: status, schemaIssues: [...schemaIssues].sort() };
-}
-
-const normalizedText = (value: string | undefined) => value?.replace(/\s+/gu, ' ').trim() || null;
-export const evidence = (value: string | undefined) => normalizedText(value)?.slice(0, 200) ?? null;
-
-export function canonicalTargets(hrefs: readonly string[], documentUrl: string): string[] {
-    return [...new Set(hrefs.flatMap(href => {
-        const target = href.trim() ? httpUrl(href, documentUrl) : null;
-        return target ? [target.href] : [];
-    }))];
 }
 
 export function parsePage(html: string, url: string) {

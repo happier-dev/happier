@@ -1,9 +1,15 @@
-import { reportPlacedSearch, gscReportInput } from './gsc.js';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
+import { seoChecksProtocol, type Finding } from './checks.js';
+import { readCloudAuditSnapshot } from './crawlRepository.js';
+import { gscAuditInput, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
 import { keywordLists, listKeywords, listKeywordsInput } from './keywords.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, removeSite, siteInput, sites } from './sites.js';
+import { listSites, listSitesInput, readSite, removeSite, siteInput, sites, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -12,7 +18,56 @@ export const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
 export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 
+type AuditExtension = Finding & { source: string };
+export type AuditResult = ((Omit<ReturnType<typeof auditCrawl>, 'findings'> & { findings: Finding[]; extensions: AuditExtension[] })
+    | { crawl: null; findings: []; extensions: [] }) & { sourceErrors: AuditSourceError[] };
+
+export async function readAuditExtensions(site: Site, crawlId: string, context: PluginInvocationContext | PluginAccountActionContext,
+    sourceErrors: AuditSourceError[]): Promise<AuditExtension[]> {
+    const { signal, services } = context;
+    const fromSource = <T>(source: string, read: () => T | Promise<T>) => collectAuditSource(source, sourceErrors, signal, read);
+    const catalogSource = 'happier.seo/checks';
+    const catalog = await fromSource(catalogSource, () =>
+        services.targetedContributions.observeForSelf(accountPlugin.contributionPoints.checks, { onInvalidated() {} }));
+    if (!catalog) return [];
+
+    const extensions: AuditExtension[] = [];
+    try {
+        const current = await fromSource(catalogSource, () => catalog.readCurrent({ signal }));
+        for (const entry of current?.contributions ?? []) {
+            const source = entry.contributor.pluginId;
+            const result = await fromSource(source, () => services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
+                { siteId: site.id, baseUrl: site.baseUrl, crawlId }, { signal }));
+            if (result) extensions.push(...result.findings.map(finding => ({ ...finding, source })));
+        }
+        return extensions;
+    } finally {
+        try { catalog.dispose(); } catch (error) {
+            await fromSource(catalogSource, () => { throw error; });
+        }
+    }
+}
+
 const actions = {
+    [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
+        execution,
+        async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginAccountActionContext): Promise<AuditResult> {
+            const { value: site } = await readSite(value.siteId, context);
+            const { signal, services } = context;
+            const service = services.growthPlacement;
+            const placement = await service?.read(site.id, { signal }) ?? null;
+            if (service && growthPlacementHasCloudHistory(placement)) {
+                const snapshot = await readCloudAuditSnapshot(service, site.id, signal);
+                if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
+                const sourceErrors: AuditSourceError[] = [];
+                const extensions = value.includeExtensions ? await readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [];
+                return { ...auditCrawl(snapshot), extensions, sourceErrors };
+            }
+            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+            return services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.auditLocal }, value, {
+                signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
+            }) as Promise<AuditResult>;
+        } },
     [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
         execution,
         tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
@@ -58,5 +113,8 @@ export const accountDefinition = {
     activation: { events: [] },
     accountCollections: { sites, 'keyword-lists': keywordLists },
     hostAccess: { required: [accountStorageAccess, gscNetworkAccess], optional: [gscConnectedAccountAccess] },
+    contributionPoints: { checks: seoChecksProtocol.point() },
     actions,
 };
+
+export const accountPlugin = definePlugin(accountDefinition);

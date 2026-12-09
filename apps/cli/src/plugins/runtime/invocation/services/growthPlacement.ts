@@ -5,7 +5,8 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
-    growthSiteEraseResultSchema, growthSiteRowsPageSchema, type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSeoCrawlResponseSchema, growthSiteEraseResultSchema, growthSiteRowsPageSchema,
+    type GrowthPlacementDestination, type GrowthPlacementTransfer, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 /** Use the invocation's captured requester Home, never the daemon's installed Account. */
 export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginServices['growthPlacement'] {
@@ -86,12 +87,30 @@ export function bindGrowthPlacement(seed: PluginInvocationServicesSeed): PluginS
             { revision }, options?.signal ?? seed.signal));
         if (!parsed.success) throw new PluginError({ code: 'gsc_invalid_response' });
         return parsed.data;
-    }, async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string },
+    }, async runSeoCrawl(siteId: string, input: { baseUrl: string; maxPages: number }, options?: { signal?: AbortSignal }) {
+        const signal = options?.signal ?? seed.signal;
+        if (!await captured.isCurrent(signal)) throw new PluginError({ code: 'seo_placement_unavailable' });
+        try {
+            const response = await axios.post(`${captured.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/seo-crawl`,
+                input, { headers: { authorization: `Bearer ${captured.credentials.token}` }, signal,
+                    maxRedirects: 0, validateStatus: () => true });
+            const parsed = growthSeoCrawlResponseSchema.safeParse(response.data);
+            if (!parsed.success || (response.status === 200) !== parsed.data.ok) {
+                throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
+            }
+            return parsed.data;
+        } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof PluginError) throw error;
+            throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
+        }
+    }, async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string },
         options?: { signal?: AbortSignal }) {
         const signal = options?.signal ?? seed.signal;
         if (!await requester.isCurrent(signal)) throw new PluginError({ code: 'gsc_placement_unavailable' });
         const query = new URLSearchParams({ kind, take: String(page.take),
-            ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+            ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
+                    ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
         let response;
         try {
             response = await axios.get(`${requester.serverHttpBaseUrl}/v1/growth/sites/${encodeURIComponent(siteId)}/rows?${query}`, {

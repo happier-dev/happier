@@ -323,7 +323,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
             try {
                 const query = new URLSearchParams({ kind, take: String(page.take),
-                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
+                    ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
                 const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/rows?${query}`,
                     { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
                 if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });

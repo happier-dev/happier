@@ -1,0 +1,381 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { growthRowSchema, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
+import type { crawlSite, Page } from './crawler.js';
+import { noindex } from './robots.js';
+import { collectPages, insertCrawl, insertSeoRows, jsonRow, pageJson, readJsonPage, SEO_HISTORY_ORDER } from './database.js';
+import { canonicalTargets, evidence } from './pageEvidence.js';
+import { httpUrl } from './sites.js';
+export type Crawl = {
+    graph_observed?: number; id: string; site_id: string; trigger: string; environment_id: string | null; deployment_id: string | null;
+    receipt_revision: number | null; deployment_observed_at: number | null; commit_sha: string | null; serving_url: string; discovery: string | null;
+    sitemap_status: string | null; truncated: number; state: string; failure_code: string | null; started_at: number;
+    finished_at: number | null; pages_total: number; pages_2xx: number; pages_3xx: number; pages_4xx: number;
+    pages_5xx: number; pages_fetch_error: number; pages_noindex: number; robots: string | null; llms: string | null;
+};
+export type PageRow = {
+    url: string; status_code: number | null; fetch_error: string | null; redirect_url: string | null;
+    title: string | null; meta_description: string | null; canonical_url: string | null; h1: string | null;
+    robots_meta: string | null; in_sitemap: number; og_title: string | null; og_description: string | null;
+    og_image: string | null; schema_types: string; json_ld: Page['jsonLd']; canonical_status: number | null;
+    ttfb_ms: number | null; fetched_at: number; analysis?: string | null;
+};
+
+export function projectCrawl(row: Omit<Crawl, 'robots' | 'llms'>) {
+    return {
+        crawlId: row.id, siteId: row.site_id, trigger: row.trigger, environmentId: row.environment_id, deploymentId: row.deployment_id,
+        receiptRevision: row.receipt_revision, deploymentObservedAt: row.deployment_observed_at, commitSha: row.commit_sha, servingUrl: row.serving_url,
+        discovery: row.discovery, sitemapStatus: row.sitemap_status, truncated: row.truncated === 1,
+        state: row.state, failureCode: row.failure_code, startedAt: row.started_at, finishedAt: row.finished_at,
+        pagesTotal: row.pages_total, pages2xx: row.pages_2xx, pages3xx: row.pages_3xx, pages4xx: row.pages_4xx,
+        pages5xx: row.pages_5xx, pagesFetchError: row.pages_fetch_error, pagesNoindex: row.pages_noindex,
+    };
+}
+export function readPage(row: PageRow): Page {
+    const storedAnalysis = row.analysis ? JSON.parse(row.analysis) as Page['analysis'] : undefined;
+    // Older crawls could retain rejected canonical strings. Normalize them before reuse in findings.
+    const canonicals = canonicalTargets(storedAnalysis?.canonicals ?? (row.canonical_url ? [row.canonical_url] : []), row.url);
+    const canonicalUrl = canonicals[0] ?? null;
+    return {
+        ...(storedAnalysis ? { analysis: { ...storedAnalysis, canonicals } } : {}),
+        url: row.url, statusCode: row.status_code, fetchError: row.fetch_error, redirectUrl: row.redirect_url,
+        title: row.title, metaDescription: row.meta_description, canonicalUrl, h1: row.h1,
+        robotsMeta: row.robots_meta, inSitemap: row.in_sitemap === 1, ogTitle: row.og_title, ogDescription: row.og_description,
+        ogImage: row.og_image ? httpUrl(row.og_image, row.url)?.href ?? null : null, schemaTypes: JSON.parse(row.schema_types), jsonLd: row.json_ld,
+        canonicalStatus: canonicalUrl === row.canonical_url ? row.canonical_status : null, ttfbMs: row.ttfb_ms, fetchedAt: row.fetched_at,
+    };
+}
+export function projectPage({ analysis: _analysis, ...page }: Page) {
+    return { ...page, title: evidence(page.title ?? undefined), metaDescription: evidence(page.metaDescription ?? undefined),
+        h1: evidence(page.h1 ?? undefined), ogTitle: evidence(page.ogTitle ?? undefined),
+        ogDescription: evidence(page.ogDescription ?? undefined), ogImage: evidence(page.ogImage ?? undefined),
+        redirectUrl: page.redirectUrl, canonicalUrl: evidence(page.canonicalUrl ?? undefined),
+        robotsMeta: evidence(page.robotsMeta ?? undefined), schemaTypes: page.schemaTypes.map(type => evidence(type) ?? '') };
+}
+export function pageValues(crawlId: string, page: Page) {
+    return {
+        crawl_id: crawlId, url: page.url, status_code: page.statusCode, fetch_error: page.fetchError,
+        redirect_url: page.redirectUrl, title: page.title, meta_description: page.metaDescription, canonical_url: page.canonicalUrl,
+        h1: page.h1, robots_meta: page.robotsMeta, in_sitemap: Number(page.inSitemap), og_title: page.ogTitle,
+        og_description: page.ogDescription, og_image: page.ogImage, schema_types: JSON.stringify(page.schemaTypes),
+        json_ld: page.jsonLd, canonical_status: page.canonicalStatus, ttfb_ms: page.ttfbMs, fetched_at: page.fetchedAt, analysis: page.analysis ? JSON.stringify(page.analysis) : null,
+    };
+}
+
+type CrawlOutput = Awaited<ReturnType<typeof crawlSite>>;
+export type CrawlHeader = {
+    trigger: string; environmentId: string | null; deploymentId: string | null;
+    receiptRevision: number | null; deploymentObservedAt: number | null; commitSha: string | null;
+    servingUrl: string; startedAt: number; finishedAt: number | null;
+};
+
+export const emptyPageCounts = () => ({
+    pagesTotal: 0, pages2xx: 0, pages3xx: 0, pages4xx: 0, pages5xx: 0, pagesFetchError: 0, pagesNoindex: 0,
+});
+
+export function countPage(counts: ReturnType<typeof emptyPageCounts>, page: Pick<Page, 'fetchError' | 'statusCode' | 'robotsMeta'>) {
+    counts.pagesTotal++;
+    if (page.fetchError) counts.pagesFetchError++;
+    if (noindex(page.robotsMeta)) counts.pagesNoindex++;
+    const band = Math.floor((page.statusCode ?? 0) / 100);
+    if (band === 2 || band === 3 || band === 4 || band === 5) counts[`pages${band}xx`]++;
+}
+
+export function createCrawlRecord(crawlId: string, header: CrawlHeader, output: CrawlOutput) {
+    const { pages, links, ...facts } = output;
+    const counts = emptyPageCounts();
+    for (const page of pages) countPage(counts, page);
+    return { crawlId, header, summary: { ...facts, ...counts, graphObserved: true }, pages, links };
+}
+
+type CrawlRecord = ReturnType<typeof createCrawlRecord>;
+
+export function crawlRow(crawlId: string, siteId: string, header: CrawlHeader,
+    summary: ReturnType<typeof emptyPageCounts> & {
+        graphObserved: boolean; state: string; failureCode: string | null; discovery: string | null;
+        sitemapStatus: string | null; truncated: boolean; robots: unknown; llms: unknown;
+    }): Crawl {
+    return {
+        id: crawlId, site_id: siteId, graph_observed: Number(summary.graphObserved), trigger: header.trigger,
+        environment_id: header.environmentId, deployment_id: header.deploymentId, receipt_revision: header.receiptRevision,
+        deployment_observed_at: header.deploymentObservedAt, commit_sha: header.commitSha, serving_url: header.servingUrl,
+        discovery: summary.discovery, sitemap_status: summary.sitemapStatus, truncated: Number(summary.truncated),
+        state: summary.state, failure_code: summary.failureCode, started_at: header.startedAt, finished_at: header.finishedAt,
+        pages_total: summary.pagesTotal, pages_2xx: summary.pages2xx, pages_3xx: summary.pages3xx,
+        pages_4xx: summary.pages4xx, pages_5xx: summary.pages5xx, pages_fetch_error: summary.pagesFetchError,
+        pages_noindex: summary.pagesNoindex, robots: JSON.stringify(summary.robots), llms: JSON.stringify(summary.llms),
+    };
+}
+
+export async function persistMachineCrawl(db: DaemonDatabase, siteId: string, record: CrawlRecord, signal: AbortSignal) {
+    const { crawlId, header, summary, pages, links } = record;
+    await db.transaction(async tx => {
+        await insertCrawl(tx, crawlRow(crawlId, siteId, header, summary));
+        const [first] = pages;
+        if (first) {
+            const columns = Object.keys(pageValues(crawlId, first)).join(', ');
+            function* rows() {
+                for (const page of pages) yield Object.values(pageValues(crawlId, page));
+            }
+            await insertSeoRows(tx, `crawl_pages (${columns})`, rows(), signal);
+        }
+        function* linkRows() {
+            for (const [source, targets] of links) for (const target of targets) yield [crawlId, source, target];
+        }
+        await insertSeoRows(tx, 'crawl_links (crawl_id, source_url, target_url)', linkRows(), signal);
+    }, { signal });
+}
+
+export function cloudCrawlRows(record: CrawlRecord): GrowthRow[] {
+    const { crawlId, header, summary, pages, links } = record;
+    const rows: GrowthRow[] = [growthRowSchema.parse({ kind: 'crawl', id: crawlId, value: { header, summary } })];
+    for (const page of pages) rows.push(growthRowSchema.parse({
+        kind: 'crawlPage', id: JSON.stringify([crawlId, page.url]),
+        value: { crawlId, page: JSON.parse(JSON.stringify(page)) as unknown },
+    }));
+    for (const [sourceUrl, targets] of links) for (const targetUrl of targets) {
+        rows.push({ kind: 'crawlLink', id: JSON.stringify([crawlId, sourceUrl, targetUrl]), value: { crawlId, sourceUrl, targetUrl } });
+    }
+    return rows;
+}
+
+export function readCrawlPages(db: DaemonDatabase, siteId: string, crawlId: string, after: string, signal: AbortSignal, limit?: number) {
+    return readJsonPage<PageRow>(db, `
+        SELECT p.url, ${pageJson('p')} AS value FROM crawl_pages p JOIN crawls c ON c.id=p.crawl_id
+        WHERE c.site_id=? AND p.crawl_id=? AND p.url>?
+    `, [siteId, crawlId, after], 'url', signal, limit);
+}
+
+type StoredLink = { source_url: string; target_url: string };
+
+function projectAuditSnapshot(crawl: Crawl, rows: readonly PageRow[], links: readonly StoredLink[] | undefined) {
+    return { crawl: projectCrawl(crawl), pages: rows.map(readPage), links,
+        robots: JSON.parse(crawl.robots ?? 'null') as CrawlOutput['robots'] | null,
+        llms: JSON.parse(crawl.llms ?? 'null') as CrawlOutput['llms'] | null };
+}
+
+export async function readAuditSnapshot(siteId: string, db: DaemonDatabase, signal: AbortSignal) {
+    const [crawl] = await db.query<Crawl>(`SELECT * FROM crawls WHERE site_id=? AND state='succeeded'
+        ORDER BY started_at DESC,id DESC LIMIT 1`, [siteId], { signal });
+    if (!crawl) return null;
+    const rows = await collectPages<PageRow>(last => readCrawlPages(db, siteId, crawl.id, last?.url ?? '', signal));
+    const links = crawl.graph_observed ? await collectPages<{ source_url: string; target_url: string }>(last =>
+        readJsonPage(db, `SELECT source_url, target_url, ${jsonRow('l', ['source_url', 'target_url'])} AS value
+            FROM crawl_links l WHERE crawl_id=? AND (source_url,target_url)>(?,?)`,
+        [crawl.id, last?.source_url ?? '', last?.target_url ?? ''], 'source_url, target_url', signal)) : undefined;
+    return projectAuditSnapshot(crawl, rows, links);
+}
+
+export type CloudHistoryReader = Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'listSiteRows'>;
+
+export async function listCloudHistory(service: CloudHistoryReader, siteId: string, kind: GrowthRow['kind'],
+    signal: AbortSignal, idPrefix?: string) {
+    const rows: GrowthRow[] = [];
+    const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+    let afterId: string | undefined;
+    for (;;) {
+        const page = await service.listSiteRows(siteId, kind, { take, afterId, idPrefix }, { signal });
+        rows.push(...page);
+        if (page.length < take) return rows;
+        afterId = page.at(-1)?.id;
+    }
+}
+
+export function crawlMemberPrefix(...key: (number | string)[]) {
+    return JSON.stringify(key).slice(0, -1) + ',';
+}
+function transferPrefix(table: 'crawls' | 'crawl_pages' | 'crawl_links', crawlId?: string) {
+    return crawlMemberPrefix(SEO_HISTORY_ORDER.indexOf(table), table, ...(crawlId ? [crawlId] : []));
+}
+
+export async function cloudCrawlHeaders(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
+    const [heads, imported] = await Promise.all([
+        listCloudHistory(service, siteId, 'crawl', signal),
+        listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawls')),
+    ]);
+    const crawls = new Map<string, { row: Crawl; native: boolean }>();
+    for (const item of imported) {
+        if (item.kind === 'seoHistory' && item.value.table === 'crawls') {
+            const row = record(item.value.row) as Crawl;
+            if (row.site_id === siteId) crawls.set(row.id, { row, native: false });
+        }
+    }
+    for (const item of heads) {
+        const decoded = readCloudCrawlRow(item, siteId);
+        if (decoded?.table === 'crawls') crawls.set(decoded.row.id, { row: decoded.row, native: true });
+    }
+    return [...crawls.values()].sort((a, b) => b.row.started_at - a.row.started_at || Number(b.row.id > a.row.id) - Number(b.row.id < a.row.id));
+}
+
+export async function listCloudCrawls(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
+    const headers = await cloudCrawlHeaders(service, siteId, signal);
+    return { items: headers.map(({ row }) => projectCrawl(row)),
+        searchSyncedAt: null };
+}
+
+export async function readCloudCrawlPageRows(service: CloudHistoryReader, siteId: string,
+    { row: crawl, native }: Awaited<ReturnType<typeof cloudCrawlHeaders>>[number], signal: AbortSignal) {
+    const pageRows = native ? await listCloudHistory(service, siteId, 'crawlPage', signal, crawlMemberPrefix(crawl.id))
+        : await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawl_pages', crawl.id));
+    const pages = new Map<string, PageRow>();
+    for (const item of pageRows) {
+        if (item.kind === 'crawlPage' && item.value.crawlId === crawl.id) {
+            const decoded = readCloudCrawlRow(item, siteId);
+            if (decoded?.table === 'crawl_pages') pages.set(decoded.row.url, decoded.row);
+        } else if (item.kind === 'seoHistory' && item.value.table === 'crawl_pages') {
+            const row = record(item.value.row);
+            if (row.crawl_id === crawl.id) pages.set(string(row.url), row as PageRow);
+        }
+    }
+    return [...pages.values()].sort((a, b) => a.url < b.url ? -1 : Number(a.url !== b.url));
+}
+
+export async function readCloudAuditSnapshot(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
+    const headers = await cloudCrawlHeaders(service, siteId, signal);
+    const selection = headers.find(({ row }) => row.state === 'succeeded');
+    if (!selection) return null;
+    const { row: crawl, native } = selection;
+    const links: StoredLink[] = [];
+    const [rows, linkRows] = await Promise.all([
+        readCloudCrawlPageRows(service, siteId, selection, signal),
+        native ? listCloudHistory(service, siteId, 'crawlLink', signal, crawlMemberPrefix(crawl.id))
+            : listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawl_links', crawl.id)),
+    ]);
+    for (const item of linkRows) {
+        if (item.kind === 'crawlLink' && item.value.crawlId === crawl.id) {
+            const decoded = readCloudCrawlRow(item, siteId);
+            if (decoded?.table === 'crawl_links') links.push(decoded.row);
+        } else if (item.kind === 'seoHistory' && item.value.table === 'crawl_links') {
+            const row = record(item.value.row);
+            if (row.crawl_id === crawl.id) links.push({ source_url: string(row.source_url), target_url: string(row.target_url) });
+        }
+    }
+    if (!crawl.graph_observed && rows.length === crawl.pages_total) {
+        const counts = emptyPageCounts();
+        for (const row of rows) countPage(counts, readPage(row));
+        crawl.pages_2xx = counts.pages2xx;
+        crawl.pages_3xx = counts.pages3xx;
+        crawl.pages_4xx = counts.pages4xx;
+        crawl.pages_5xx = counts.pages5xx;
+        crawl.pages_fetch_error = counts.pagesFetchError;
+        crawl.pages_noindex = counts.pagesNoindex;
+    }
+    return projectAuditSnapshot(crawl, rows, crawl.graph_observed || links.length ? links : undefined);
+}
+
+function record(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new PluginError({ code: 'seo_history_row_invalid' });
+    }
+    return value as Record<string, unknown>;
+}
+
+function string(value: unknown): string {
+    if (typeof value !== 'string') throw new PluginError({ code: 'seo_history_row_invalid' });
+    return value;
+}
+
+function optionalString(value: unknown): string | null {
+    if (value !== null && value !== undefined && typeof value !== 'string') {
+        throw new PluginError({ code: 'seo_history_row_invalid' });
+    }
+    return value ?? null;
+}
+
+function number(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new PluginError({ code: 'seo_history_row_invalid' });
+    return value;
+}
+
+function optionalNumber(value: unknown): number | null {
+    return value === null || value === undefined ? null : number(value);
+}
+
+function boolean(value: unknown): boolean {
+    if (typeof value !== 'boolean') throw new PluginError({ code: 'seo_history_row_invalid' });
+    return value;
+}
+
+function cloudPage(value: unknown): Page {
+    const raw = record(value);
+    const schemaTypes = raw.schemaTypes;
+    if (!Array.isArray(schemaTypes) || !schemaTypes.every(type => typeof type === 'string')) {
+        throw new PluginError({ code: 'seo_history_row_invalid' });
+    }
+    return {
+        url: string(raw.url), statusCode: optionalNumber(raw.statusCode), fetchError: optionalString(raw.fetchError),
+        redirectUrl: optionalString(raw.redirectUrl), title: optionalString(raw.title),
+        metaDescription: optionalString(raw.metaDescription), canonicalUrl: optionalString(raw.canonicalUrl),
+        h1: optionalString(raw.h1), robotsMeta: optionalString(raw.robotsMeta), inSitemap: boolean(raw.inSitemap),
+        ogTitle: optionalString(raw.ogTitle), ogDescription: optionalString(raw.ogDescription),
+        ogImage: optionalString(raw.ogImage), schemaTypes, jsonLd: string(raw.jsonLd) as Page['jsonLd'],
+        canonicalStatus: optionalNumber(raw.canonicalStatus), ttfbMs: optionalNumber(raw.ttfbMs),
+        fetchedAt: number(raw.fetchedAt),
+        ...(raw.analysis === undefined ? {} : { analysis: raw.analysis as Page['analysis'] }),
+    };
+}
+
+export function readCloudCrawlRow(item: GrowthRow, siteId: string) {
+    if (item.kind === 'crawl') {
+        const header = record(item.value.header);
+        const summary = record(item.value.summary);
+        return { table: 'crawls' as const, row: crawlRow(item.id, siteId, {
+            trigger: string(header.trigger), environmentId: optionalString(header.environmentId),
+            deploymentId: optionalString(header.deploymentId), receiptRevision: optionalNumber(header.receiptRevision),
+            deploymentObservedAt: optionalNumber(header.deploymentObservedAt), commitSha: optionalString(header.commitSha),
+            servingUrl: string(header.servingUrl), startedAt: number(header.startedAt), finishedAt: optionalNumber(header.finishedAt),
+        }, {
+            graphObserved: summary.graphObserved === undefined ? false : boolean(summary.graphObserved),
+            discovery: optionalString(summary.discovery), sitemapStatus: optionalString(summary.sitemapStatus),
+            truncated: boolean(summary.truncated), state: string(summary.state), failureCode: optionalString(summary.failureCode),
+            pagesTotal: number(summary.pagesTotal), pages2xx: optionalNumber(summary.pages2xx) ?? 0,
+            pages3xx: optionalNumber(summary.pages3xx) ?? 0, pages4xx: optionalNumber(summary.pages4xx) ?? 0,
+            pages5xx: optionalNumber(summary.pages5xx) ?? 0, pagesFetchError: optionalNumber(summary.pagesFetchError) ?? 0,
+            pagesNoindex: optionalNumber(summary.pagesNoindex) ?? 0, robots: summary.robots ?? null, llms: summary.llms ?? null,
+        }) };
+    }
+    if (item.kind === 'crawlPage') {
+        const page = cloudPage(item.value.page);
+        if (item.id !== JSON.stringify([item.value.crawlId, page.url])) {
+            throw new PluginError({ code: 'seo_history_row_invalid' });
+        }
+        return { table: 'crawl_pages' as const, row: pageValues(item.value.crawlId, page) };
+    }
+    if (item.kind === 'crawlLink') {
+        if (item.id !== JSON.stringify([item.value.crawlId, item.value.sourceUrl, item.value.targetUrl])) {
+            throw new PluginError({ code: 'seo_history_row_invalid' });
+        }
+        return { table: 'crawl_links' as const, row: { crawl_id: item.value.crawlId,
+            source_url: item.value.sourceUrl, target_url: item.value.targetUrl } };
+    }
+    return null;
+}
+
+/** Older Cloud summaries contain only a total. Use detail when the imported crawl is complete. */
+export async function finalizeGrowthHistoryImport(db: DaemonDatabase, siteId: string, signal: AbortSignal) {
+    type LegacyCrawl = { id: string; total: number };
+    const crawls = await collectPages<LegacyCrawl>(last => readJsonPage(db, `
+        SELECT id, json_object('id',id,'total',pages_total) AS value FROM crawls
+        WHERE site_id=? AND graph_observed=0 AND id>?
+    `, [siteId, last?.id ?? ''], 'id', signal));
+    for (const { id, total } of crawls) {
+        const counts = emptyPageCounts();
+        let after = '';
+        for (;;) {
+            type PageCounts = Pick<Page, 'url' | 'statusCode' | 'fetchError' | 'robotsMeta'>;
+            const page = await readJsonPage<PageCounts>(db, `
+                SELECT url, json_object('url',url,'statusCode',status_code,'fetchError',fetch_error,'robotsMeta',robots_meta) AS value
+                FROM crawl_pages WHERE crawl_id=? AND url>?
+            `, [id, after], 'url', signal);
+            for (const row of page.items) countPage(counts, row);
+            if (!page.hasMore) break;
+            after = page.items.at(-1)!.url;
+        }
+        if (counts.pagesTotal !== total) continue;
+        await db.execute(`UPDATE crawls SET pages_2xx=?,pages_3xx=?,pages_4xx=?,pages_5xx=?,pages_fetch_error=?,pages_noindex=?,
+            graph_observed=EXISTS(SELECT 1 FROM crawl_links WHERE crawl_id=?) WHERE id=? AND site_id=?`,
+        [counts.pages2xx, counts.pages3xx, counts.pages4xx, counts.pages5xx, counts.pagesFetchError, counts.pagesNoindex,
+            id, id, siteId], { signal });
+    }
+}

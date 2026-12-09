@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthGscRowsV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
-import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementHasCloudHistory, growthPlacementRevisionSchema, growthPlacementWriteResultSchema,
-    growthRowKindSchema, growthSiteEraseResultSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { growthCloudImportPageSchema, growthPlacementAdmissionRefusalSchema, growthPlacementHasCloudHistory, growthPlacementRevisionSchema,
+    growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlResponseSchema, growthSiteEraseResultSchema,
+    growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 import type { Fastify } from '@/app/api/types';
 import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
@@ -16,7 +18,8 @@ import {
     growthPlacementResultSchema,
     growthPlacementTransferSchema,
 } from '@/app/growth/growthStore';
-import { runHostedGrowthJob } from '@/app/workers/growthWorker';
+import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import { runHostedGrowthJob, runHostedGrowthSeoCrawl } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
 
 const [machineDestination, cloudDestination] = growthPlacementDestinationSchema.options;
@@ -79,6 +82,37 @@ export function growthPlacementRoutes(app: Fastify): void {
             ...('usageSettlementError' in result ? { usageSettlementError: result.usageSettlementError } : {}) });
     });
 
+    app.post('/v1/growth/sites/:siteId/seo-crawl', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: selectVerifiedCloudGrowthJob('seo_crawl').input.omit({ kind: true }),
+            response: {
+                200: growthSeoCrawlResponseSchema.options[0],
+                400: syncFailure, 409: syncFailure, 429: syncFailure, 502: syncFailure, 503: syncFailure,
+            },
+        },
+    }, async (request, reply) => {
+        const crawlId = randomUUID();
+        const abort = new AbortController();
+        const onClose = () => abort.abort();
+        reply.raw.once('close', onClose);
+        try {
+            const result = await runHostedGrowthSeoCrawl({ requesterAccountId: request.userId, crawlId,
+                siteId: request.params.siteId, ...request.body, signal: abort.signal });
+            const { usageSettlementError } = result;
+            if (result.ok) return reply.code(200).send({ ok: true, crawlId, usageSettlementError,
+                pagesTotal: result.value.pages.length, state: result.value.state, failureCode: result.value.failureCode });
+            const status = result.error === 'bucket_limit_exceeded' ? 429
+                : result.error === 'placement_conflict' ? 409
+                : result.error === 'invalid_input' ? 400
+                : result.error === 'growth_worker_unavailable' ? 503 : 502;
+            return reply.code(status).send({ ok: false, error: result.error, usageSettlementError });
+        } finally {
+            reply.raw.off('close', onClose);
+        }
+    });
+
     app.get('/v1/growth/sites/:siteId/gsc-rows', {
         preHandler: app.authenticate,
         schema: {
@@ -101,7 +135,7 @@ export function growthPlacementRoutes(app: Fastify): void {
         schema: {
             params: z.strictObject({ siteId: z.string().min(1) }),
             querystring: z.strictObject({ kind: growthRowKindSchema,
-                take: z.coerce.number().int().positive(), afterId: z.string().optional() }),
+                take: z.coerce.number().int().positive(), afterId: z.string().optional(), idPrefix: z.string().min(1).optional() }),
             response: { 200: growthSiteRowsPageSchema, 409: syncFailure },
         },
     }, async (request, reply) => {
@@ -111,7 +145,7 @@ export function growthPlacementRoutes(app: Fastify): void {
             return reply.code(409).send({ ok: false, error: 'placement_conflict' });
         }
         return reply.code(200).send({ rows: await store.listSiteRows(request.params.siteId,
-            request.query.kind, { take: request.query.take, afterId: request.query.afterId }) });
+            request.query.kind, { take: request.query.take, afterId: request.query.afterId, idPrefix: request.query.idPrefix }) });
     });
 
     app.post('/v1/growth/sites/:siteId/placement/cloud-import-page', {

@@ -16,3 +16,5 @@ export function crawlSite(input: { baseUrl: string; maxPages: number; signal: Ab
     return crawlHtml({ baseUrl: url.href, noSitemapPageLimit: input.maxPages }, undefined, input.signal,
         input.onPage, { maxPages: input.maxPages });
 }
+
+export { cloudCrawlRows, createCrawlRecord } from './crawlRepository.js';

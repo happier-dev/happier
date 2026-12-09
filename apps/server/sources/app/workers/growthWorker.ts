@@ -1,6 +1,5 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
-import { growthRowSchema, type GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { randomUUID } from 'node:crypto';
 
@@ -464,25 +463,11 @@ async function executeSeoCrawl(job: SeoCrawlJob, env: NodeJS.ProcessEnv, signal:
         const value = await entry.execute(parsed.data, signal, total => { used = total; });
         signal.throwIfAborted();
         const finishedAt = Date.now();
-        const rows: GrowthRow[] = [{
-            kind: 'crawl', id: job.crawlId,
-            value: {
-                header: { servingUrl: parsed.data.baseUrl, trigger: 'manual', environmentId: null,
-                    deploymentId: null, receiptRevision: null, deploymentObservedAt: null, commitSha: null,
-                    startedAt, finishedAt },
-                summary: {
-                    state: value.state, failureCode: value.failureCode, discovery: value.discovery,
-                    sitemapStatus: value.sitemapStatus, truncated: value.truncated, pagesTotal: value.pages.length,
-                    robots: value.robots, llms: value.llms,
-                },
-            },
-        }, ...value.pages.map(page => growthRowSchema.parse({
-            kind: 'crawlPage', id: JSON.stringify([job.crawlId, page.url]),
-            value: { crawlId: job.crawlId, page: JSON.parse(JSON.stringify(page)) as unknown },
-        })), ...[...value.links].flatMap(([sourceUrl, targets]) => targets.map(targetUrl => ({
-            kind: 'crawlLink' as const, id: JSON.stringify([job.crawlId, sourceUrl, targetUrl]),
-            value: { crawlId: job.crawlId, sourceUrl, targetUrl },
-        })))];
+        const { cloudCrawlRows, createCrawlRecord } = await import('@happier-dev/plugins-seo/hosted');
+        const rows = cloudCrawlRows(createCrawlRecord(job.crawlId, {
+            servingUrl: parsed.data.baseUrl, trigger: 'manual', environmentId: null, deploymentId: null,
+            receiptRevision: null, deploymentObservedAt: null, commitSha: null, startedAt, finishedAt,
+        }, value));
         const written = await store.writeCrawlRows(job.siteId, placement.revision, job.crawlId, rows);
         result = written.ok ? { ok: true, value } : written;
     } catch (error) {

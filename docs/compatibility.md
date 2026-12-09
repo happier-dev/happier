@@ -1,5 +1,19 @@
 # Compatibility and version skew
 
+## Growth crawl history (unreleased 0.3)
+
+The authenticated Home site crawl endpoint runs `seo_crawl` through the existing
+verified job registry, placement check, and usage reservation. The daemon
+selects Cloud or Machine from the site's recorded placement. Both execution
+paths project retained crawl records through the SEO repository. The repository
+also reads existing Cloud summaries and transferred SQLite history. Existing
+row reads still accept requests without a prefix.
+
+Load matching 0.3 Home, daemon, and UI code for the new route and the scoped
+Cloud history reads. An older Home cannot start the crawl through this route.
+Account Audit can read Cloud history from Home. Machine history still routes to
+the Machine that owns it.
+
 ## Session reverse Action routing (unreleased 0.3)
 
 The fixed Session reverse-RPC method replaces per-Session method names in place.

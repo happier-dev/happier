@@ -66,6 +66,19 @@ export const growthPlacementTransferSchema = z.strictObject({
 export const growthRowKindSchema = z.enum([
     'crawl', 'crawlPage', 'crawlLink', 'seoHistory', 'site', 'finding', 'diff', 'cruxWeek', 'gscDay', 'gscDimension',
 ]);
+export const growthSeoCrawlResponseSchema = z.discriminatedUnion('ok', [
+    z.object({
+        ok: z.literal(true), crawlId: z.string().min(1), pagesTotal: z.number().int().nonnegative(),
+        state: z.enum(['succeeded', 'failed']), failureCode: z.string().nullable(),
+        usageSettlementError: z.literal('usage_settlement_failed').optional(),
+    }),
+    z.object({
+        ok: z.literal(false), error: z.string().min(1),
+        usageSettlementError: z.literal('usage_settlement_failed').optional(),
+    }),
+]);
+export type GrowthSeoCrawlResponse = z.infer<typeof growthSeoCrawlResponseSchema>;
+
 export const growthSiteRowsPageSchema = z.object({ rows: z.array(growthRowSchema) });
 export const growthCloudImportPageSchema = z.strictObject({
     revision: growthPlacementRevisionSchema,

@@ -1,13 +1,14 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { readSite, removeMachineSite, saveSiteInput, siteInput, text } from './sites.js';
 import { saveSite } from './saveSite.js';
-import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, safe } from './accountActions.js';
+import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
+import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { redirectSuggestionResult, seoChecksProtocol, type Finding, type KeywordMetric } from './checks.js';
-import { crawlInput, crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, readAuditSnapshot, redirectSuggestionInput, runCrawl, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
+import { redirectSuggestionResult, type KeywordMetric } from './checks.js';
+import { crawlInput, crawlSelection, diffCloudCrawl, diffCrawl, listCloudPages, listCrawls, listPages, pagesInput, redirectSuggestionInput, runCrawl, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
 import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
 import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';
 import { gscAccount } from './gscAccount.js';
@@ -37,9 +38,8 @@ async function history(siteId: string, context: PluginInvocationContext) {
 function unavailableResource(): never {
     throw new PluginError({ code: 'plugin_resource_producer_placement_unavailable' });
 }
-type AuditExtension = Finding & { source: string };
-export type AuditResult = ((ReturnType<typeof auditCrawl> & { extensions: AuditExtension[] })
-    | { crawl: null; findings: []; extensions: [] }) & { sourceErrors: AuditSourceError[] };
+export type { AuditResult } from './accountActions.js';
+
 const keywordMetricInput = defineProtocolObject({ keyword: text }, { policy: 'closed' });
 const cwvSyncAction = { ...writesLocal, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
     confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it on this machine.' },
@@ -115,15 +115,25 @@ const actions = {
         run: (value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish) },
     [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
-            const { db, site } = await history(siteId, context);
+            const { value: site } = await readSite(siteId, context);
+            const service = context.services.growthPlacement;
+            const placement = await service?.read(siteId, { signal: context.signal }) ?? null;
+            if (service && growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
+            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+            const { db } = await history(siteId, context);
             return listCrawls(site, db, context.signal);
         } },
     [ids.crawlDiff]: { ...safe, title: 'Compare SEO crawls', inputSchema: crawlSelection,
         async run({ siteId, crawlId, after }: ReturnType<typeof crawlSelection.parse>, context: PluginInvocationContext) {
+            const service = context.services.growthPlacement;
+            const placement = await service?.read(siteId, { signal: context.signal }) ?? null;
+            if (service && growthPlacementHasCloudHistory(placement)) return diffCloudCrawl(siteId, crawlId, service, context.signal, after);
+            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
             return diffCrawl(siteId, crawlId, db, context.signal, after);
         } },
-    [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
+    [ids.audit]: accountDefinition.actions[ids.audit],
+    [ids.auditLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Audit local crawl history', inputSchema: gscAuditInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginInvocationContext): Promise<AuditResult> {
             const { siteId } = value;
@@ -137,37 +147,19 @@ const actions = {
                 ? collectAuditSource('gsc', searchErrors, signal, () => auditSearch(value, context, db, site))
                 : collectAuditSource('gsc', searchErrors, signal, () => retainedCannibalization(site, db, context));
             const sourceErrors: AuditSourceError[] = [];
-            const fromSource = <T>(source: string, read: () => T | Promise<T>) => collectAuditSource(source, sourceErrors, signal, read);
-            const readExtensions = async (): Promise<AuditExtension[]> => {
-                const extensions: AuditExtension[] = [];
-                if (services.availability('targetedContributions').status !== 'available') return extensions;
-                const catalogSource = 'happier.seo/checks';
-                const catalog = await fromSource(catalogSource, () =>
-                    services.targetedContributions.observeForSelf(plugin.contributionPoints.checks, { onInvalidated() {} }));
-                if (catalog) {
-                    try {
-                        const current = await fromSource(catalogSource, () => catalog.readCurrent({ signal }));
-                        for (const entry of current?.contributions ?? []) {
-                            const source = entry.contributor.pluginId;
-                            const result = await fromSource(source, () => services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
-                                { siteId, baseUrl: site.baseUrl, crawlId: snapshot.crawl.crawlId }, { signal }));
-                            if (result) extensions.push(...result.findings.map(finding => ({ ...finding, source })));
-                        }
-                    } finally {
-                        try { catalog.dispose(); } catch (error) {
-                            await fromSource(catalogSource, () => { throw error; });
-                        }
-                    }
-                }
-                return extensions;
-            };
-            const [searchFindings, extensions, pageKeywords] = await Promise.all([search, value.includeExtensions ? readExtensions() : [],
+            const extensionsRead = value.includeExtensions && services.availability('targetedContributions').status === 'available'
+                ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors) : [];
+            const [searchFindings, extensions, pageKeywords] = await Promise.all([search, extensionsRead,
                 site.keywordAttachments?.length ? auditKeywordTargets(site.id, snapshot.pages, context) : []]);
             return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], extensions,
                 sourceErrors: [...searchErrors, ...sourceErrors] };
         } },
     [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
         async run(value: ReturnType<typeof pagesInput.parse>, context: PluginInvocationContext) {
+            const service = context.services.growthPlacement;
+            const placement = await service?.read(value.siteId, { signal: context.signal }) ?? null;
+            if (service && growthPlacementHasCloudHistory(placement)) return listCloudPages(value, service, context.signal);
+            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(value.siteId, context);
             return listPages(value, db, context.signal);
         } },
@@ -218,7 +210,7 @@ export const plugin = definePlugin({
     hooks: {
         'seo-project-context': { declaration: { on: 'agent.composition.resolve', priority: 50 }, handler: composeSeoProjectContext },
     },
-    contributionPoints: { checks: seoChecksProtocol.point(), 'search-performance': searchPerformanceProtocol.point() },
+    contributionPoints: { ...accountDefinition.contributionPoints, 'search-performance': searchPerformanceProtocol.point() },
     workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy, [SEO_DEPLOY_IMPACT_LEARNING]: deployImpactLearning },
     ui: {
         views: [{

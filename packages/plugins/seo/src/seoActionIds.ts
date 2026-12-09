@@ -9,7 +9,7 @@ export const SEO_ACTION_IDS = {
     historyImport: 'sites/history-import', historyImportFinish: 'sites/history-import-finish',
     siteRemoveLocal: 'sites/remove-local',
     crawlRun: 'crawls/run', crawlsList: 'crawls/list', crawlDiff: 'crawls/diff',
-    audit: 'audit/run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report', gscReportLocal: 'gsc/local-report',
+    audit: 'audit/run', auditLocal: 'audit/local-run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report', gscReportLocal: 'gsc/local-report',
     cwvSync: 'cwv/sync', cwvCruxSync: 'cwv/crux-sync', cwvRead: 'cwv/read', cwvLabRun: 'cwv/lab-run',
     indexNowSubmit: 'indexnow/submit', indexNowReceipts: 'indexnow/receipts', redirectSuggestions: 'redirects/suggest', gscInspect: 'gsc/inspect-url',
     searchSync: 'search/sync', searchReport: 'search/report',

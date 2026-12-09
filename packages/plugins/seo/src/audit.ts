@@ -1,6 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { noindex } from './crawler.js';
-import { readAuditSnapshot } from './history.js';
+import { noindex } from './robots.js';
+import type { readAuditSnapshot } from './crawlRepository.js';
 import { checkCrawlGraph, seoFindingFor, type Finding } from './checks.js';
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof readAuditSnapshot>>>;

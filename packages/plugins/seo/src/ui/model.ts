@@ -7,7 +7,8 @@ import type { Site } from '../sites.js';
 import type { Finding, KeywordMetric } from '../checks.js';
 import type { CrawlerPurpose } from '../robots.js';
 import type { Page } from '../crawler.js';
-import type { diffCrawl, projectCrawl } from '../history.js';
+import type { diffCrawl } from '../history.js';
+import type { projectCrawl } from '../crawlRepository.js';
 import type { AuditResult } from '../manifest.js';
 import type { reportSearch } from '../gsc.js';
 

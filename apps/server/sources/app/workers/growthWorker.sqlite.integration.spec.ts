@@ -21,7 +21,8 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
-import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
 import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWorkerRecipient';
@@ -136,7 +137,10 @@ describe('Growth worker SQLite execution', () => {
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toMatchObject([{
             id: crawlId, kind: 'crawl', value: {
                 header: { trigger: 'manual', startedAt: expect.any(Number), finishedAt: expect.any(Number) },
-                summary: { pagesTotal: 1 },
+                summary: {
+                    pagesTotal: 1, pages2xx: 1, pages3xx: 0, pages4xx: 0, pages5xx: 0,
+                    pagesFetchError: 0, pagesNoindex: 0, graphObserved: true,
+                },
             },
         }]);
         expect(await store.listSiteRows(siteId, 'crawlPage', { take: 10 })).toMatchObject([{
@@ -146,6 +150,32 @@ describe('Growth worker SQLite execution', () => {
         const calls = network.mock.calls.length;
         expect(await execution.runHostedGrowthSeoCrawl(job)).toMatchObject({ ok: false, error: 'bucket_limit_exceeded' });
         expect(network).toHaveBeenCalledTimes(calls);
+    });
+
+    it('admits a Cloud crawl through the authenticated site route and exposes its stored rows', async () => {
+        const owner = await account('pro');
+        const other = await account('pro');
+        const { siteId } = await cloudSite(owner.id);
+        const network = siteNetwork(path => path === '/' ? { status: 200, body: '<title>Hosted route</title>' } : { status: 404 });
+        await withAuthenticatedTestApp(growthPlacementRoutes, async app => {
+            const start = (accountId: string) => app.inject({
+                method: 'POST', url: `/v1/growth/sites/${siteId}/seo-crawl`,
+                headers: { 'x-test-user-id': accountId },
+                payload: { baseUrl: 'http://93.184.216.34', maxPages: 3 },
+            });
+            expect((await start(other.id)).statusCode).toBe(409);
+            expect(network).not.toHaveBeenCalled();
+            const started = await start(owner.id);
+            expect(started.statusCode, started.body).toBe(200);
+            const { crawlId } = started.json();
+            const stored = await app.inject({
+                method: 'GET', url: `/v1/growth/sites/${siteId}/rows?kind=crawlPage&take=3`,
+                headers: { 'x-test-user-id': owner.id },
+            });
+            expect(stored.json()).toMatchObject({
+                rows: [{ kind: 'crawlPage', value: { crawlId, page: { title: 'Hosted route' } } }],
+            });
+        });
     });
 
     it('shares the Team crawl cap across members on Team-funded entitlement', async () => {

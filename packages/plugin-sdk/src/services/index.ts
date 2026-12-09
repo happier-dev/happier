@@ -4,7 +4,8 @@ import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../d
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { GrowthGscRowV1 } from '@happier-dev/protocol/growth/gscRowsV1';
 import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
-    GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow, GrowthSiteEraseResult } from '@happier-dev/protocol/growth/growthPlacementV1';
+    GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
+    GrowthSeoCrawlResponse, GrowthSiteEraseResult } from '@happier-dev/protocol/growth/growthPlacementV1';
 import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
 /** @moduleRealm daemon */
 export type { DeploymentSourceMaterializationRequestV1, DeploymentSourceMaterializationV1, DeploymentSourceMaterializationPortV1, DeploymentTelemetryAssignmentV1, DeploymentTelemetryServiceV1 } from './deployments.js';
@@ -433,7 +434,9 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
     finishCloudImport(siteId: string, revision: number,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthPlacementWriteResult>;
-    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Readonly<{ take: number; afterId?: string }>,
+    runSeoCrawl?(siteId: string, input: Readonly<{ baseUrl: string; maxPages: number }>,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthSeoCrawlResponse>;
+    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Readonly<{ take: number; afterId?: string; idPrefix?: string }>,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthRow[]>;
     listGscRows(siteId: string, kind: GrowthGscRowV1['kind'], page: Readonly<{ take: number; afterId?: string }>,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthGscRowV1[]>;

@@ -1,3 +1,4 @@
+import { listCloudHistory } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthPlacementHasCloudHistory, type GrowthGscRowV1, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
@@ -392,18 +393,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
             afterId = page[page.length - 1]!.id;
         }
     };
-    const readHistory = async (kind: GrowthRow['kind']): Promise<GrowthRow[]> => {
-        const rows: GrowthRow[] = [];
-        const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-        let afterId: string | undefined;
-        for (;;) {
-            const page = await service.listSiteRows(site.id, kind, { take,
-                ...(afterId === undefined ? {} : { afterId }) }, { signal: context.signal });
-            rows.push(...page);
-            if (page.length < take) return rows;
-            afterId = page[page.length - 1]!.id;
-        }
-    };
+    const readHistory = (kind: GrowthRow['kind']) => listCloudHistory(service, site.id, kind, context.signal);
     const [dayRows, dimensionRows, importedRows, crawlRows, crawlPageRows] = await Promise.all([
         read('gscDay'), read('gscDimension'), readHistory('seoHistory'), readHistory('crawl'), readHistory('crawlPage'),
     ]);

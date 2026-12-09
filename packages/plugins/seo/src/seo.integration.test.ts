@@ -21,9 +21,10 @@ import { validateWorkflowDefinition } from '../../../protocol/src/workflows/work
 import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
 import { SEO_ACTION_IDS } from './seoActionIds.js';
+import { readAuditSnapshot } from './crawlRepository.js';
 import { auditCrawl } from './audit.js';
 import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
-import { diffCrawl, listPages, readAuditSnapshot, runCrawl } from './history.js';
+import { diffCrawl, listPages, runCrawl } from './history.js';
 import { parseRobots } from './robots.js';
 import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/context/databaseRetention.js';
 import { seoDatabase } from './database.js';
@@ -285,7 +286,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
         actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
             if (typeof ref === 'object' && ref !== null && 'pluginId' in ref && ref.pluginId === 'happier.seo'
                 && 'localId' in ref && typeof ref.localId === 'string'
-                && (ref.localId === 'gsc/local-report' || ref.localId === 'sites/save' || ref.localId === SEO_ACTION_IDS.siteRemoveLocal
+                && (ref.localId === 'gsc/local-report' || ref.localId === SEO_ACTION_IDS.auditLocal || ref.localId === 'sites/save' || ref.localId === SEO_ACTION_IDS.siteRemoveLocal
                     || ref.localId.startsWith('sites/history-'))) {
                 if (ref.localId === 'gsc/local-report' && options.ambientMachineId
                     && (actionOptions?.machineId ?? options.ambientMachineId) !== 'history') {
@@ -300,9 +301,10 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 kind: 'moving', from: { kind: 'cloud' }, to: { kind: 'machine', machineId: 'history' }, imported: false,
             } }; } } : {}),
             async listGscRows() { return options.cloudRows; },
-            async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string }) {
+            async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string }) {
                 return (options.cloudRows as readonly GrowthRow[])
-                    .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId))
+                    .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
+                        && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
             } } } : {}),
         ...(options.growthPlacementService ? { growthPlacement: options.growthPlacementService } : {}),
@@ -385,7 +387,8 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
         },
         async listSiteRows(_siteId, kind, page) {
             if (kind === 'seoHistory') cloudHistoryPageReads += 1;
-            return rows.filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId))
+            return rows.filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
+                        && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                 .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
         },
         async listGscRows() { return []; },
@@ -410,7 +413,7 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
         value: expect.objectContaining({ table: 'search_daily' }) })]));
     await expect(host.invokeAction('gsc/report', { siteId: site.id },
-        { surface: 'ui', accountScope: { serverId: 'server', accountId: 'requester' } }))
+        { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
         .resolves.toMatchObject({ daily: expect.arrayContaining([expect.objectContaining({ date: '2026-12-05', impressions: 10 })]) });
     expect(triggers.size).toBe(1);
     await sqlite.db.execute('DELETE FROM search_daily WHERE site_id=?', [site.id]);
@@ -979,6 +982,36 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(sqlite.statements).toHaveLength(0);
     });
 
+    it('audits a Cloud crawl from retained site rows with no selected Machine', async () => {
+        const baseUrl = 'https://docs.example/';
+        const crawlId = 'cloud-crawl';
+        const rows: GrowthRow[] = [{
+            kind: 'crawl', id: crawlId, value: {
+                header: { servingUrl: baseUrl, trigger: 'manual', startedAt: 1, finishedAt: 2 },
+                summary: { state: 'succeeded', pagesTotal: 1, discovery: 'links',
+                    sitemapStatus: 'absent', truncated: false, graphObserved: true },
+            },
+        }, { kind: 'crawlPage', id: JSON.stringify([crawlId, baseUrl]), value: { crawlId, page: {
+            url: baseUrl, statusCode: 200, robotsMeta: 'noindex', title: 'Docs',
+            inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2,
+        } } }];
+        const { site, host, sqlite, auditContributors, auditCalls } = await hostFixture(baseUrl, { cloudPlacement: true, cloudRows: rows });
+        const contributor = 'happier.test-seo-working';
+        auditContributors.push(contributor);
+        const before = sqlite.statements.length;
+        await expect(host.invokeAction('audit/run', { siteId: site.id },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } })).resolves.toMatchObject({
+            crawl: { crawlId }, findings: expect.arrayContaining([expect.objectContaining({ code: 'noindex', urls: [baseUrl] })]),
+            extensions: [],
+        });
+        expect(auditCalls).toEqual([]);
+        await expect(host.invokeAction('audit/run', { siteId: site.id, includeExtensions: true },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } })).resolves.toMatchObject({
+            extensions: [expect.objectContaining({ code: 'healthy_extension', source: contributor })],
+        });
+        expect(sqlite.statements.length).toBe(before);
+    });
+
     it('reads a Cloud GSC report from Home with no selected Machine', async () => {
         const { baseUrl } = await siteFixture();
         const cloudRows: GrowthRow[] = [
@@ -1009,7 +1042,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         } } });
         const before = sqlite.statements.length;
         const result = await host.invokeAction('gsc/report', { siteId: site.id },
-            { surface: 'ui', accountScope: { serverId: 'server', accountId: 'requester' } });
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } });
         expect(result).toMatchObject({ daily: [{ date: '2026-12-04', impressions: 20 }, { date: '2026-12-05', impressions: 50 }],
             queries: [{ key: 'growth', impressions: 50 }], latestFinalDate: '2026-12-05',
             opportunities: { notInTopRows: [`${baseUrl}/unobserved`] },
@@ -1017,7 +1050,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(result).toHaveProperty('opportunities.notInTopRows', [`${baseUrl}/unobserved`]);
         await expect(host.invokeAction('gsc/report', { siteId: site.id, compareDeployCrawlId: 'cloud-deploy-crawl',
             connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } },
-        { surface: 'ui', accountScope: { serverId: 'server', accountId: 'requester' } }))
+        { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
             .resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
         expect(sqlite.statements.length).toBe(before);
     });

@@ -47,7 +47,7 @@ type PlacementRecord = Readonly<{ revision: number; placement: GrowthPlacement }
 type PlacementRefusal = Readonly<z.infer<typeof growthPlacementRefusalSchema>>;
 type PlacementResult = Readonly<z.infer<typeof growthPlacementResultSchema>>;
 type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
-type Page = Readonly<{ take: number; afterId?: string }>;
+type Page = Readonly<{ take: number; afterId?: string; idPrefix?: string }>;
 type MoveSitePlacementInput = Readonly<{
     siteId: string;
     revision: number;
@@ -274,7 +274,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         const afterKey = page.afterId === undefined ? undefined : prefix + encodeId(page.afterId);
         return inReadSnapshot(async tx => {
             const rows = await tx.userKVStore.findMany({
-                where: { accountId, key: { startsWith: prefix, gt: afterKey } },
+                where: { accountId, key: { startsWith: prefix + (page.idPrefix === undefined ? '' : encodeId(page.idPrefix)), gt: afterKey } },
                 orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true },
             });
             return rows.map(({ key, value }) => {
