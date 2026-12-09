@@ -12,6 +12,7 @@ import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutabl
     type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
+import { isMachineAvailabilityProjectionFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionBinding } from './pluginSurfaceActionDispatch';
 import { createPluginSurfaceActionFailure as failure } from './actionFailure';
 
@@ -141,6 +142,8 @@ export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSur
         const database = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'database');
         if (database) return database;
     }
+    // Machine admission's availability fact is the typed cause; it passes through.
+    if (loaded?.kind === 'error' && isMachineAvailabilityProjectionFailure(loaded.reason)) return failure('unavailable', loaded.reason);
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;
     if (!loaded.inputs.pluginUiProjection) return unavailable();

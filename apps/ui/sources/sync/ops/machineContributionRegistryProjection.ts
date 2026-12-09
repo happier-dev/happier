@@ -294,6 +294,18 @@ function classifyMachinePluginTransportError(error: unknown): MachinePluginTrans
     return 'error';
 }
 
+const MACHINE_AVAILABILITY_REASONS = {
+    machine_setup_requires_manage: true, machine_offline: true, machine_stopped: true, machine_suspended: true,
+    machine_installation_missing: true, machine_revoked: true, machine_replaced: true,
+} as const satisfies Record<MachineAvailabilityDiagnosticV1['reason'], true>;
+
+/** True when a projection read settled on Machine admission's own availability fact. */
+export function isMachineAvailabilityProjectionFailure(
+    reason: MachineContributionRegistryProjectionFailureReason | 'unavailable',
+): reason is MachineAvailabilityDiagnosticV1['reason'] {
+    return Object.hasOwn(MACHINE_AVAILABILITY_REASONS, reason);
+}
+
 /** Projection reads expose recovery categories, never arbitrary peer codes or prose. */
 function classifyMachineProjectionReadError(error: unknown): MachineContributionRegistryProjectionFailureReason {
     if (isRpcError(error) && error.rpcErrorCode === 'target_unavailable' && error.details && 'reason' in error.details) {
