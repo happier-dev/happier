@@ -53,8 +53,12 @@ it.each([null, 'default'])('refuses an unresolved selected account model (%s) be
   })).toThrow(expect.objectContaining({ details: { failureCause: expect.objectContaining({ failureReason: 'model_selection_required' }) } }));
 });
 
-it('leaves native login and default model untouched without a selected key account', () => {
-  const request = { launchEnvironment: { values: { CODEX_HOME: '/stored-native' }, unset: [] } };
+it('preserves ordinary native workload identity without a selected model source', () => {
+  const request = { launchEnvironment: { values: {
+    CODEX_HOME: '/stored-native',
+    OPENAI_FEDERATION_RULE_ID: 'ordinary-rule',
+    OPENAI_IDENTITY_TOKEN_FILE: '/ordinary-token-file',
+  }, unset: [] } };
   expect(prepareCodexConnectedAccountKeyRequest(request)).toBe(request);
 });
 
@@ -142,11 +146,16 @@ it('uses the selected workspace-token home through the registered runner and dro
     if (!prepare) throw new Error('Registered runner launch preparation is unavailable');
     const purpose = CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE;
     const environment = { CODEX_HOME: '/isolated-account-fixture', CODEX_ACCESS_TOKEN: 'ambient-access-token',
-      codex_api_key: 'another-account', OPENAI_API_KEY: 'ambient-api-key', KEEP_ME: 'same-value' };
+      codex_api_key: 'another-account', OPENAI_API_KEY: 'ambient-api-key', KEEP_ME: 'same-value',
+      OPENAI_FEDERATION_RULE_ID: 'ambient-federation', openai_identity_token_file: '/ambient-token-file',
+      OPENAI_IDENTITY_TOKEN_SOURCE: 'file', OPENAI_SPIFFE_AUDIENCE: 'ambient-audience', OPENAI_SPIFFE_ID: 'ambient-id' };
     const prepared = prepare({ purposes: [purpose], launchEnvironment: { values: environment, unset: [] } });
     expect(prepared.materialization).toEqual({ v: 1, kind: 'configFile', rootPath: environment.CODEX_HOME, relativePaths: ['auth.json'] });
     expect(prepared.launchEnvironment.values).toEqual({ CODEX_HOME: environment.CODEX_HOME, KEEP_ME: 'same-value' });
-    expect(prepared.launchEnvironment.unset).toEqual(expect.arrayContaining(['CODEX_ACCESS_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY']));
+    expect(prepared.launchEnvironment.unset).toEqual(expect.arrayContaining([
+      'CODEX_ACCESS_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_FEDERATION_RULE_ID', 'OPENAI_IDENTITY_TOKEN_FILE',
+      'OPENAI_IDENTITY_TOKEN_SOURCE', 'OPENAI_SPIFFE_AUDIENCE', 'OPENAI_SPIFFE_ID',
+    ]));
 
     const account = { service: CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE, accountId: 'workspace-account' };
     const request = { launchEnvironment: { values: environment, unset: [] }, connectedAccounts: [{ purpose, account }] };

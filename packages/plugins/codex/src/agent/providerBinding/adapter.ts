@@ -19,6 +19,12 @@ export const CODEX_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   'OPENAI_API_KEY',
   'CODEX_API_KEY',
   'CODEX_ACCESS_TOKEN',
+  // Codex selects workload identity before its account file when any marker is set.
+  'OPENAI_FEDERATION_RULE_ID',
+  'OPENAI_IDENTITY_TOKEN_FILE',
+  'OPENAI_IDENTITY_TOKEN_SOURCE',
+  'OPENAI_SPIFFE_AUDIENCE',
+  'OPENAI_SPIFFE_ID',
 ] as const);
 
 export const CODEX_PROVIDER_BINDING_ENGINE_CONFIG_FIELDS_V1 = Object.freeze([
