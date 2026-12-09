@@ -104,8 +104,8 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     errorTtlMs: 0,
   });
 
-  // Managed installs follow the release-age rule; external installs retain their
-  // proven package, including when a user switches between legacy and current packages.
+  // Managed installs check the declared stable channel. External installs
+  // retain the package detected on the current Machine.
   const readLatestVersion = async (
     runtimeSpec: AgentCliRuntimeDescriptor,
     install: AgentCliUpdateFacts,
