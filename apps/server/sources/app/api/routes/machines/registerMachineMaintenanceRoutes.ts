@@ -91,7 +91,7 @@ const RepairRebootUpstreamFailureResponseSchema = z.union([
     }),
 ]);
 
-function repairRebootHttpStatus(result: ManagedServerRepairDispatchResult): number {
+function repairRebootHttpStatus(result: ManagedServerRepairDispatchResult): 200 | 403 | 404 | 409 | 502 | 503 {
     if (result.ok) return 200;
     if (result.error === 'machine_unavailable') return 404;
     if (result.error === 'repair_not_enrolled') return 403;
