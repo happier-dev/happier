@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import { packageNameOfSpecifier, readWorkspacePackages, resolveWorkspaceSource } from '../../../../cli-common/sourceRuntimeEntries.mjs';
 import { compileUniversalPluginUiCommonJs } from './universalCommonJsCompiler.js';
@@ -15,6 +16,22 @@ for (const [name, { root }] of packages) {
 }
 
 describe('bundled account authentication UI portability', () => {
+    it('bundles the advertised Muse Account authentication entry for browsers', async () => {
+        const muse = entries.find(({ name }) => name === '@happier-dev/plugins-muse');
+        if (!muse) throw new Error('Muse Account authentication export is missing');
+
+        const result = await build({
+            entryPoints: [join(muse.root, muse.entry)],
+            bundle: true,
+            platform: 'browser',
+            format: 'esm',
+            conditions: ['happier-source'],
+            metafile: true,
+            write: false,
+        });
+        expect(Object.values(result.metafile.outputs).flatMap(output => output.exports)).toContain('activate');
+    });
+
     it.each(entries)('$name compiles its real app entry without Node built-ins', async ({ root, entry }) => {
         const compiled = await compileUniversalPluginUiCommonJs({
             projectRoot: root,

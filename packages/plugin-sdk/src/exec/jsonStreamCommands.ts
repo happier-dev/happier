@@ -1,6 +1,4 @@
 /** @moduleRealm daemon */
-import { randomUUID } from 'node:crypto';
-
 import { isPluginError, PluginError } from '../errors.js';
 import { isRecord, type JsonValue } from '../identity.js';
 import type { PluginProcessResult, PluginProtocolClientHandle } from '../services/io.js';
@@ -72,7 +70,7 @@ export function createJsonStreamCommandClient(input: Readonly<{
     async request(command, timeout) {
       if (terminalError) throw terminalError;
 
-      const id = randomUUID();
+      const id = globalThis.crypto.randomUUID();
       let alarm: ReturnType<typeof setTimeout> | undefined;
       const response = new Promise<JsonValue>((resolve, reject) => {
         pending.set(id, {
