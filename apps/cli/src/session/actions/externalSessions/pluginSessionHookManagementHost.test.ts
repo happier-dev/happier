@@ -1330,6 +1330,35 @@ describe('createPluginSessionHookManagementHost', () => {
         expect(fixture.listener.enable).not.toHaveBeenCalled();
     });
 
+    it('restores active Hook ingress before the first Agent demand on a cold daemon', async () => {
+        const fixture = createFixture({
+            cold: true,
+            dependencyOverrides: {
+                readInventory: vi.fn(async () => ({
+                    ok: true as const,
+                    records: [inventoryRecord(fixtureHostInstallationId)],
+                    diagnostics: [],
+                })),
+            },
+        });
+        await fixture.host.hydrate({ reason: 'bootstrap' });
+
+        await expect(fixture.host.status({
+            machineId: 'machine-1',
+            intent: 'passive_inventory',
+            agent,
+            limit: 50,
+        })).resolves.toMatchObject({
+            ok: true,
+            rows: [{ status: {
+                state: 'installed_enabled',
+                installationId: fixtureHostInstallationId,
+            } }],
+        });
+        expect(fixture.listener.enable).toHaveBeenCalledWith('event-principal');
+        expect(fixture.applyInstallationAction).not.toHaveBeenCalled();
+    });
+
     it.each([null, 'omitted'] as const)('restores and rotates an installed hook with matcher %s without changing settings', async (matcher) => {
         const record = installationRecord();
         const ownedEntry = record.ownedEntries[0]!;

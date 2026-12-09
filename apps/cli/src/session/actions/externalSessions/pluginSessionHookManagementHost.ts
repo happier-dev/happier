@@ -871,18 +871,18 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
     };
 
     const loadRecord = async (
-        mutation: PluginSessionHookInstallationMutationInputV1,
+        target: Pick<PluginSessionHookInstallationMutationInputV1, 'agent' | 'installationId'>,
     ): Promise<ExternalSessionHookInstallationRecord | null> => {
         const record = await dependencies.readInstallationRecord(recordPath({
             activeServerDir,
-            agent: mutation.agent,
-            installationId: mutation.installationId,
+            agent: target.agent,
+            installationId: target.installationId,
         }));
         return record
             && record.machineId === input.machineId
-            && record.qualifiedAgent.pluginId === mutation.agent.pluginId
-            && record.qualifiedAgent.localId === mutation.agent.localId
-            && record.hostInstallationId === mutation.installationId
+            && record.qualifiedAgent.pluginId === target.agent.pluginId
+            && record.qualifiedAgent.localId === target.agent.localId
+            && record.hostInstallationId === target.installationId
             ? record
             : null;
     };
@@ -947,29 +947,26 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                                 ),
                                 async (): Promise<'next' | 'stop'> => {
                                 if (disposed || !featureEnabled()) return 'stop';
-                                const current = findCurrentRuntime(
-                                    registryLease.registry,
-                                    inventoryRecord.qualifiedAgent,
-                                );
-                                if (!current) return 'next';
-                                const record =
-                                    await dependencies.readInstallationRecord(
-                                        recordPath({
-                                            activeServerDir,
-                                            agent: inventoryRecord.qualifiedAgent,
-                                            installationId:
-                                                inventoryRecord.installationId,
-                                        }),
-                                    );
+                                const record = await loadRecord({
+                                    agent: inventoryRecord.qualifiedAgent,
+                                    installationId: inventoryRecord.installationId,
+                                });
                                 if (disposed || !featureEnabled()) return 'stop';
-                                if (!record) return 'next';
-                                if (
-                                    record.state !== 'active'
-                                    || record.hostInstallationId
-                                        !== inventoryRecord.installationId
-                                ) {
-                                    return 'next';
+                                if (record?.state !== 'active') return 'next';
+                                const registry = registryLease.registry;
+                                const agent = record.qualifiedAgent;
+                                let current = findCurrentRuntime(registry, agent);
+                                if (!current) {
+                                    // Enabled custody keeps this Hook active across daemon
+                                    // restarts even when the Agent has no other work.
+                                    await registry.activateContributionsOnDemand([{
+                                        ...agent,
+                                        family: 'agents',
+                                    }]);
+                                    if (disposed || !featureEnabled()) return 'stop';
+                                    current = findCurrentRuntime(registry, agent);
                                 }
+                                if (!current) return 'next';
                                 const variant = resolveStructurallyCompatibleVariant(
                                     current,
                                     record,
