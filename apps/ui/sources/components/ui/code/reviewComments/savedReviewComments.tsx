@@ -30,7 +30,7 @@ type Labels = ReturnType<typeof buildReviewCommentLabels>;
  * The saved Review notes at one line (or one file): its findings first, as the line's glance, then its
  * comments in the order they arrived, on the comment slot's one edge.
  */
-export function SavedReviewCommentNotes(props: Readonly<{
+export const SavedReviewCommentNotes = React.memo(function SavedReviewCommentNotes(props: Readonly<{
     comments: readonly ReviewCommentV1[];
     serverId?: string;
 }>) {
@@ -47,7 +47,7 @@ export function SavedReviewCommentNotes(props: Readonly<{
                     : <SavedReviewCommentNote key={comment.id} comment={comment} labels={labels} />)}
         </View>
     );
-}
+});
 
 /** Where on the file the note sits, as the change header says it ("line 2", "lines 4–6"); a file note says nothing. */
 function lineMeta(comment: ReviewCommentV1): string | undefined {
@@ -124,6 +124,7 @@ export function useSavedReviewCommentLines(params: Readonly<{
     lines: readonly CodeLine[];
     serverId?: string;
 }>) {
+    const previousByLineIdRef = React.useRef<ReadonlyMap<string, readonly ReviewCommentV1[]> | null>(null);
     const commentsByLineId = React.useMemo(() => {
         const result = new Map<string, ReviewCommentV1[]>();
         for (const comment of params.comments ?? []) {
@@ -137,6 +138,24 @@ export function useSavedReviewCommentLines(params: Readonly<{
             if (comments) comments.push(comment);
             else result.set(lineId, [comment]);
         }
+        const previous = previousByLineIdRef.current;
+        if (previous) {
+            let allEqual = previous.size === result.size;
+            const reconciled = new Map<string, readonly ReviewCommentV1[]>();
+            for (const [lineId, nextList] of result) {
+                const prevList = previous.get(lineId);
+                if (prevList && prevList.length === nextList.length && nextList.every((item, idx) => prevList[idx] === item)) {
+                    reconciled.set(lineId, prevList);
+                } else {
+                    allEqual = false;
+                    reconciled.set(lineId, nextList);
+                }
+            }
+            if (allEqual) return previous;
+            previousByLineIdRef.current = reconciled;
+            return reconciled;
+        }
+        previousByLineIdRef.current = result;
         return result;
     }, [params.comments, params.filePath, params.previousFilePath, params.lines, params.source]);
     const renderAfterLine = React.useCallback((line: CodeLine) => {

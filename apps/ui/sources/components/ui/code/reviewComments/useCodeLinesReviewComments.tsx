@@ -36,6 +36,138 @@ function buildDraftsByResolvedLineId(params: Readonly<{
     return map;
 }
 
+/**
+ * Isolated leaf owning inline comment text and save state so keystrokes render only
+ * this composer and never invalidate `renderAfterLine` or sibling diff lines.
+ */
+function ActiveReviewCommentComposer(props: Readonly<{
+    initialBody: string;
+    filePath: string;
+    source: ReviewCommentSource;
+    lines: readonly CodeLine[];
+    targetLine: CodeLine;
+    activeCommentRangeLines: readonly CodeLine[] | null;
+    contextRadius: number;
+    existing: ReviewCommentDraft | null;
+    onClose: () => void;
+    onUpsertDraft?: (draft: ReviewCommentDraft) => void | Promise<void>;
+    onDeleteDraft?: (commentId: string) => void;
+    onError?: (message: string) => void;
+    savingRef: React.MutableRefObject<boolean>;
+}>) {
+    const {
+        initialBody,
+        filePath,
+        source,
+        lines,
+        targetLine,
+        activeCommentRangeLines,
+        contextRadius,
+        existing,
+        onClose,
+        onUpsertDraft,
+        onDeleteDraft,
+        onError,
+        savingRef,
+    } = props;
+    const [commentBody, setCommentBody] = React.useState(initialBody);
+    const [saving, setSaving] = React.useState(false);
+    const attemptedDraft = React.useRef<ReviewCommentDraft | null>(null);
+    const mountedRef = React.useRef(true);
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            savingRef.current = false;
+        };
+    }, [savingRef]);
+
+    const handleSave = React.useCallback(() => {
+        if (savingRef.current) return;
+        const body = commentBody.trim();
+        if (!body) {
+            onError?.(t('files.reviewComments.errors.empty'));
+            return;
+        }
+
+        const previous = attemptedDraft.current;
+        const draft = previous?.body === body ? previous : activeCommentRangeLines && activeCommentRangeLines.length > 1
+            ? buildReviewCommentDraftFromCodeLineRange({
+                filePath,
+                source,
+                lines,
+                rangeLines: activeCommentRangeLines,
+                body,
+                contextRadius,
+                existing: existing ? { id: existing.id, createdAt: existing.createdAt } : null,
+            })
+            : buildReviewCommentDraftFromCodeLine({
+                filePath,
+                source,
+                lines,
+                targetLine,
+                body,
+                contextRadius,
+                existing: existing ? { id: existing.id, createdAt: existing.createdAt } : null,
+            });
+        const submittedDraft = {
+            ...draft,
+            ...(existing?.includeInPrompt !== undefined ? { includeInPrompt: existing.includeInPrompt } : {}),
+        };
+        attemptedDraft.current = submittedDraft;
+        const fail = (error: unknown) => {
+            savingRef.current = false;
+            if (mountedRef.current) setSaving(false);
+            onError?.(error instanceof Error ? error.message : t('common.error'));
+        };
+        try {
+            const write = onUpsertDraft?.(submittedDraft);
+            if (write) {
+                savingRef.current = true;
+                setSaving(true);
+                void write.then(() => {
+                    savingRef.current = false;
+                    if (mountedRef.current) setSaving(false);
+                    onClose();
+                }, fail);
+            } else {
+                onClose();
+            }
+        } catch (error) {
+            fail(error);
+        }
+    }, [
+        activeCommentRangeLines,
+        commentBody,
+        contextRadius,
+        existing,
+        filePath,
+        lines,
+        onClose,
+        onError,
+        onUpsertDraft,
+        savingRef,
+        source,
+        targetLine,
+    ]);
+
+    const handleDelete = React.useMemo(() => existing ? () => {
+        onDeleteDraft?.(existing.id);
+        onClose();
+    } : undefined, [existing, onClose, onDeleteDraft]);
+
+    return (
+        <ReviewCommentInlineComposer
+            value={commentBody}
+            onChange={setCommentBody}
+            saving={saving}
+            onCancel={onClose}
+            onDelete={handleDelete}
+            onSave={handleSave}
+        />
+    );
+}
+
 export function useCodeLinesReviewComments(params: {
     enabled: boolean;
     filePath: string;
@@ -65,16 +197,15 @@ export function useCodeLinesReviewComments(params: {
     const [activeCommentLineId, setActiveCommentLineId] = React.useState<string | null>(null);
     const [activeCommentRangeLines, setActiveCommentRangeLines] = React.useState<readonly CodeLine[] | null>(null);
     const [activeEditingDraftId, setActiveEditingDraftId] = React.useState<string | null>(null);
-    const [commentBody, setCommentBody] = React.useState('');
-    const [saving, setSaving] = React.useState(false);
-    const attemptedDraft = React.useRef<ReviewCommentDraft | null>(null);
+    const [initialCommentBody, setInitialCommentBody] = React.useState('');
+    const [composerSessionId, setComposerSessionId] = React.useState(0);
+    const savingRef = React.useRef(false);
 
     const closeComposer = React.useCallback(() => {
-        attemptedDraft.current = null;
         setActiveCommentLineId(null);
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(null);
-        setCommentBody('');
+        setInitialCommentBody('');
     }, []);
 
     const draftsByLineId = React.useMemo(() => buildDraftsByResolvedLineId({
@@ -92,19 +223,19 @@ export function useCodeLinesReviewComments(params: {
     }, [activeCommentLineId, activeCommentRangeLines, enabled]);
 
     const onPressAddComment = React.useCallback((line: CodeLine) => {
-        if (!enabled || saving) return;
+        if (!enabled || savingRef.current) return;
         if (line.renderIsHeaderLine) return;
 
-        attemptedDraft.current = null;
         const existingDraft = (draftsByLineId.get(line.id) ?? [])[0] ?? null;
         setActiveCommentLineId((prev) => (prev === line.id ? null : line.id));
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(existingDraft?.id ?? null);
-        setCommentBody(existingDraft?.body ?? '');
-    }, [draftsByLineId, enabled, saving]);
+        setInitialCommentBody(existingDraft?.body ?? '');
+        setComposerSessionId((prev) => prev + 1);
+    }, [draftsByLineId, enabled]);
 
     const onPressAddCommentRange = React.useCallback((rangeLines: readonly CodeLine[]) => {
-        if (!enabled || saving) return;
+        if (!enabled || savingRef.current) return;
         const filtered = rangeLines.filter((line) => !line.renderIsHeaderLine);
         if (resolveReviewCommentRangeSide(source, filtered) === null) {
             onError?.(t('files.selectionFailed'));
@@ -113,23 +244,23 @@ export function useCodeLinesReviewComments(params: {
         const endLine = filtered[filtered.length - 1];
         if (!endLine) return;
 
-        attemptedDraft.current = null;
         const existingDraft = (draftsByLineId.get(endLine.id) ?? [])[0] ?? null;
         setActiveCommentLineId(endLine.id);
         setActiveCommentRangeLines(filtered);
         setActiveEditingDraftId(existingDraft?.id ?? null);
-        setCommentBody(existingDraft?.body ?? '');
-    }, [draftsByLineId, enabled, onError, saving, source]);
+        setInitialCommentBody(existingDraft?.body ?? '');
+        setComposerSessionId((prev) => prev + 1);
+    }, [draftsByLineId, enabled, onError, source]);
 
     const startEditingDraft = React.useCallback((line: CodeLine, draft: ReviewCommentDraft) => {
-        if (!enabled || saving) return;
+        if (!enabled || savingRef.current) return;
         if (line.renderIsHeaderLine) return;
-        attemptedDraft.current = null;
         setActiveCommentLineId(line.id);
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(draft.id);
-        setCommentBody(draft.body);
-    }, [enabled, saving]);
+        setInitialCommentBody(draft.body);
+        setComposerSessionId((prev) => prev + 1);
+    }, [enabled]);
 
     const renderAfterLine = React.useCallback((line: CodeLine) => {
         if (!enabled) return null;
@@ -159,67 +290,21 @@ export function useCodeLinesReviewComments(params: {
                 ) : null}
 
                 {isActive ? (
-                    <ReviewCommentInlineComposer
-                        value={commentBody}
-                        onChange={setCommentBody}
-                        saving={saving}
-                        onCancel={closeComposer}
-                        onDelete={existing ? () => {
-                            onDeleteDraft?.(existing.id);
-                            closeComposer();
-                        } : undefined}
-                        onSave={() => {
-                            if (saving) return;
-                            const body = commentBody.trim();
-                            if (!body) {
-                                onError?.(t('files.reviewComments.errors.empty'));
-                                return;
-                            }
-
-                            const previous = attemptedDraft.current;
-                            const draft = previous?.body === body ? previous : activeCommentRangeLines && activeCommentRangeLines.length > 1
-                                ? buildReviewCommentDraftFromCodeLineRange({
-                                    filePath,
-                                    source,
-                                    lines,
-                                    rangeLines: activeCommentRangeLines,
-                                    body,
-                                    contextRadius,
-                                    existing: existing ? { id: existing.id, createdAt: existing.createdAt } : null,
-                                })
-                                : buildReviewCommentDraftFromCodeLine({
-                                    filePath,
-                                    source,
-                                    lines,
-                                    targetLine: line,
-                                    body,
-                                    contextRadius,
-                                    existing: existing ? { id: existing.id, createdAt: existing.createdAt } : null,
-                                });
-                            const submittedDraft = {
-                                ...draft,
-                                ...(existing?.includeInPrompt !== undefined ? { includeInPrompt: existing.includeInPrompt } : {}),
-                            };
-                            attemptedDraft.current = submittedDraft;
-                            const fail = (error: unknown) => {
-                                setSaving(false);
-                                onError?.(error instanceof Error ? error.message : t('common.error'));
-                            };
-                            try {
-                                const write = onUpsertDraft?.(submittedDraft);
-                                if (write) {
-                                    setSaving(true);
-                                    void write.then(() => {
-                                        closeComposer();
-                                        setSaving(false);
-                                    }, fail);
-                                } else {
-                                    closeComposer();
-                                }
-                            } catch (error) {
-                                fail(error);
-                            }
-                        }}
+                    <ActiveReviewCommentComposer
+                        key={`${line.id}:${activeEditingDraftId ?? 'new'}:${composerSessionId}`}
+                        initialBody={initialCommentBody}
+                        filePath={filePath}
+                        source={source}
+                        lines={lines}
+                        targetLine={line}
+                        activeCommentRangeLines={activeCommentRangeLines}
+                        contextRadius={contextRadius}
+                        existing={existing}
+                        onClose={closeComposer}
+                        onUpsertDraft={onUpsertDraft}
+                        onDeleteDraft={onDeleteDraft}
+                        onError={onError}
+                        savingRef={savingRef}
                     />
                 ) : null}
             </View>
@@ -229,16 +314,16 @@ export function useCodeLinesReviewComments(params: {
         activeCommentRangeLines,
         activeEditingDraftId,
         closeComposer,
-        commentBody,
+        composerSessionId,
         contextRadius,
         draftsByLineId,
         enabled,
         filePath,
+        initialCommentBody,
         lines,
         onDeleteDraft,
         onError,
         onUpsertDraft,
-        saving,
         source,
         startEditingDraft,
     ]);

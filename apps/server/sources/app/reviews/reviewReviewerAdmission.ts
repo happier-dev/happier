@@ -9,12 +9,22 @@ export function reviewReviewerPrincipalKey(principal: PrincipalRefV1): string {
         : principal.kind === 'team' ? `team:${principal.teamId}` : `group:${principal.teamId}:${principal.groupId}`;
 }
 
+export type AdmittedReviewRequestedReviewerRow = Readonly<{
+    id: string;
+    reviewId: string;
+    roundOrdinal: number;
+    principal: PrincipalRefV1;
+    required: boolean;
+    eligibleAccounts: readonly Readonly<{ accountId: string }>[];
+}>;
+
 /** A request's eligible people are resolved once, when its round is admitted. */
 export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<{
     reviewId: string;
     roundOrdinal: number;
     reviewers: readonly Readonly<{ principal: PrincipalRefV1; required: boolean }>[];
-}>): Promise<void> {
+}>): Promise<readonly AdmittedReviewRequestedReviewerRow[]> {
+    if (input.reviewers.length === 0) return [];
     const teamIds = [...new Set(input.reviewers.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []))];
     const groupIds = [...new Set(input.reviewers.flatMap(({ principal }) => principal.kind === 'group' ? [principal.groupId] : []))];
     const membership = { status: 'active', account: { status: 'active' }, team: { archivedAt: null },
@@ -43,13 +53,27 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
     for (const chunk of portableQueryChunks({ values: requests, bindingsPerValue: 7 })) {
         await tx.reviewRequestedReviewer.createMany({ data: [...chunk] });
     }
-    const eligibleAccounts = requests.flatMap(request => {
+    const admittedRows: AdmittedReviewRequestedReviewerRow[] = [];
+    const eligibleAccounts: Array<{ requestId: string; accountId: string }> = [];
+    for (const request of requests) {
         const principal = request.principal;
         const accountIds = principal.kind === 'account' ? [principal.accountId]
             : principal.kind === 'team' ? teamAccounts.get(principal.teamId) ?? [] : groupAccounts.get(principal.groupId) ?? [];
-        return accountIds.map(accountId => ({ requestId: request.id, accountId }));
-    });
+        const accounts = accountIds.map(accountId => {
+            eligibleAccounts.push({ requestId: request.id, accountId });
+            return { accountId };
+        });
+        admittedRows.push({
+            id: request.id,
+            reviewId: request.reviewId,
+            roundOrdinal: request.roundOrdinal,
+            principal: request.principal,
+            required: request.required,
+            eligibleAccounts: accounts,
+        });
+    }
     for (const chunk of portableQueryChunks({ values: eligibleAccounts, bindingsPerValue: 2 })) {
         await tx.reviewRequestedReviewerAccount.createMany({ data: [...chunk] });
     }
+    return admittedRows;
 }

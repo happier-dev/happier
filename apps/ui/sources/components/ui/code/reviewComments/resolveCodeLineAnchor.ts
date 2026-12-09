@@ -12,6 +12,59 @@ type CodeLineAnchorResolution = Readonly<{
     lines: readonly CodeLine[];
 }>;
 
+type CodeLineAnchorSideIndex = Readonly<{
+    candidates: readonly CodeLine[];
+    lineByNumber: ReadonlyMap<number | null, CodeLine>;
+}>;
+
+type CodeLineAnchorCacheEntry = {
+    file?: CodeLineAnchorSideIndex;
+    before?: CodeLineAnchorSideIndex;
+    after?: CodeLineAnchorSideIndex;
+};
+
+const codeLineAnchorIndexCache = new WeakMap<readonly CodeLine[], CodeLineAnchorCacheEntry>();
+
+function getCodeLineAnchorSideIndex(
+    lines: readonly CodeLine[],
+    source: ReviewCommentSource,
+    side: 'before' | 'after' | undefined,
+): CodeLineAnchorSideIndex {
+    const key: keyof CodeLineAnchorCacheEntry = source === 'file' ? 'file' : side === 'before' ? 'before' : 'after';
+    let entry = codeLineAnchorIndexCache.get(lines);
+    const cached = entry?.[key];
+    if (cached) return cached;
+
+    const candidates: CodeLine[] = [];
+    const lineByNumber = new Map<number | null, CodeLine>();
+    for (const line of lines) {
+        if (line.renderIsHeaderLine) continue;
+        if (source === 'file') {
+            candidates.push(line);
+            lineByNumber.set(line.newLine ?? line.sourceIndex + 1, line);
+        } else if (side === 'before') {
+            const oldLine = line.oldLine;
+            if (oldLine !== null) {
+                candidates.push(line);
+                lineByNumber.set(oldLine, line);
+            }
+        } else {
+            const newLine = line.newLine;
+            if (newLine !== null) {
+                candidates.push(line);
+                lineByNumber.set(newLine, line);
+            }
+        }
+    }
+    const index: CodeLineAnchorSideIndex = { candidates, lineByNumber };
+    if (!entry) {
+        entry = {};
+        codeLineAnchorIndexCache.set(lines, entry);
+    }
+    entry[key] = index;
+    return index;
+}
+
 /** Resolves navigation against the displayed source. Never establishes change authority. */
 export function resolveCodeLineAnchor(params: Readonly<{
     filePath: string;
@@ -27,12 +80,9 @@ export function resolveCodeLineAnchor(params: Readonly<{
     if (params.source === 'file' && (side || anchor.kind === 'diffLine')) return unresolved('unsupported');
     if (params.source === 'diff' && (!side || anchor.kind === 'fileLine')) return unresolved('unsupported');
 
-    const candidates = params.lines.filter((line) => !line.renderIsHeaderLine && (
-        params.source === 'file' || (side === 'before' ? line.oldLine !== null : line.newLine !== null)
-    ));
+    const { candidates, lineByNumber } = getCodeLineAnchorSideIndex(params.lines, params.source, side);
     const lineNumber = (line: CodeLine) => params.source === 'diff' && side === 'before'
         ? line.oldLine : line.newLine ?? line.sourceIndex + 1;
-    const lineByNumber = new Map(candidates.map((line) => [lineNumber(line), line]));
     const matchesHash = (line: CodeLine, hash?: string) => !hash || reviewCommentCodeLineMatchesHash({ source: params.source, line, lineHash: hash });
     const target = anchor.kind === 'fileLine' ? anchor.startLine
         : anchor.kind === 'diffLine' ? (side === 'before' ? anchor.oldLine : anchor.newLine)

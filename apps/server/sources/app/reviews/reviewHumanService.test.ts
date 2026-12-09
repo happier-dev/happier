@@ -19,11 +19,11 @@ describe('admitted Review attention inventory', () => {
             },
             reviewRequestedReviewer: {
                 findFirst: async () => { reads.push('eligibility'); return { id: request.id }; },
-                findMany: async () => [request],
+                findMany: async () => { reads.push('eligibility'); return [request]; },
             },
             reviewVerdict: {
                 findUnique: async () => { reads.push('previous'); return verdict; },
-                findMany: async () => [verdict],
+                findMany: async () => { reads.push('previous'); return [verdict]; },
             },
             artifact: { findMany: async () => [{ id: 'review', kind: 'v1:other:review.v1', accountId: 'person',
                 account: { encryptionMode: 'plain' }, grants: [] }] },

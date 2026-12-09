@@ -91,17 +91,24 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         ...artifactReceivedCandidateArms(access, actorAccountId, 20 + (reviewIds?.length ?? 0))].map(arm =>
         tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...conditions, arm] },
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: parsed.limit + 1,
-            select: { id: true, createdAt: true, updatedAt: true, reviewMetadata: true },
+            select: { id: true, accountId: true, createdAt: true, updatedAt: true, reviewMetadata: true },
         }))), (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id.localeCompare(left.id), parsed.limit + 1)
-        .map(row => { const { artifactId: _artifactId, ...metadata } = row.reviewMetadata!; return { ...metadata, reviewId: row.id, createdAt: row.createdAt, updatedAt: row.updatedAt }; });
+        .map(row => { const { artifactId: _artifactId, ...metadata } = row.reviewMetadata!; return { ...metadata, reviewId: row.id, ownerAccountId: row.accountId, createdAt: row.createdAt, updatedAt: row.updatedAt }; });
     const page = rows.slice(0, parsed.limit);
-    const [byId, capabilities] = await Promise.all([
+    if (page.length === 0) return { items: [], cursor: null };
+    const sharedIds = page.filter(row => row.ownerAccountId !== actorAccountId).map(row => row.reviewId);
+    const [byId, sharedCapabilities] = await Promise.all([
         readAdmittedReviewCountsInTx(tx, page.map(row => row.reviewId)),
-        resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: page.map(row => row.reviewId) }),
+        sharedIds.length === 0
+            ? Promise.resolve(new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>())
+            : resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds }),
     ]);
     const needsYou = await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId,
         reviews: page.flatMap(row => {
-            const access = capabilities.get(row.reviewId);
+            if (row.ownerAccountId === actorAccountId) {
+                return [{ reviewId: row.reviewId, ownerAccountId: row.ownerAccountId, level: 'owner' as const, encryptionMode: null }];
+            }
+            const access = sharedCapabilities.get(row.reviewId);
             return access ? [{ ...access, reviewId: row.reviewId }] : [];
         }),
         facts: new Map(page.map(row => [row.reviewId, { currentRoundOrdinal: row.currentRoundOrdinal,

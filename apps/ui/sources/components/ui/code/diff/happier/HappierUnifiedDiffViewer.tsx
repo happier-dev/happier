@@ -18,16 +18,43 @@ import { UnifiedDiffFoldToggleRow } from './UnifiedDiffFoldToggleRow';
 import { DiffFindOpenedFoldRow } from '../DiffFindOpenedFoldRow';
 import { t } from '@/text';
 import { composeDiffLineSlots } from '../hunks/composeDiffLineSlots';
-import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 
-function applyReviewSeparators(lines: readonly CodeLine[], unifiedDiff: string): readonly CodeLine[] {
-    const hunks = parseUnifiedDiffHunks(unifiedDiff);
-    const hasRevisionContext = lines.some(candidate => candidate.hunkIndex === null && candidate.kind === 'context');
+const HUNK_HEADER_RE = /^\s*@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)\r?$/;
+const EMPTY_FOLD_REGIONS: readonly ReturnType<typeof collapseUnifiedDiffContext>['regions'][number][] = Object.freeze([]);
+
+type ParsedHunkHeader = Readonly<{
+    newStart: number;
+    newLines: number;
+    sectionHeading: string;
+}>;
+
+function parseHunkHeaderFromLine(line: CodeLine): ParsedHunkHeader | null {
+    const match = HUNK_HEADER_RE.exec(line.renderCodeText);
+    if (!match) return null;
+    return {
+        newStart: Number(match[3]),
+        newLines: Number(match[4] ?? 1),
+        sectionHeading: (match[5] ?? '').trim(),
+    };
+}
+
+function applyReviewSeparators(lines: readonly CodeLine[]): readonly CodeLine[] {
+    const hunksByIndex = new Map<number, ParsedHunkHeader>();
+    let hasRevisionContext = false;
+    for (const candidate of lines) {
+        if (candidate.hunkIndex === null && candidate.kind === 'context') {
+            hasRevisionContext = true;
+        } else if (candidate.kind === 'header' && candidate.hunkIndex !== null) {
+            const parsed = parseHunkHeaderFromLine(candidate);
+            if (parsed) hunksByIndex.set(candidate.hunkIndex, parsed);
+        }
+    }
+    if (hunksByIndex.size === 0) return lines;
     return lines.map((line) => {
         if (line.kind !== 'header' || line.hunkIndex === null) return line;
-        const hunk = hunks[line.hunkIndex];
+        const hunk = hunksByIndex.get(line.hunkIndex);
         if (!hunk) return line;
-        const previous = hunks[line.hunkIndex - 1];
+        const previous = hunksByIndex.get(line.hunkIndex - 1);
         const hidden = hasRevisionContext ? 0 : Math.max(0, hunk.newStart - (previous ? previous.newStart + previous.newLines : 1));
         const text = hidden > 0
             ? [t('hunkReview.unchangedLines', { count: hidden }), hunk.sectionHeading].filter(Boolean).join('  ')
@@ -57,8 +84,16 @@ export const HappierUnifiedDiffViewer = React.memo<UnifiedDiffViewerProps>((prop
             hideFilePrelude: true,
             intraLineDiff,
         });
-        return reviewSeparators ? applyReviewSeparators(built, props.unifiedDiff) : built;
+        return reviewSeparators ? applyReviewSeparators(built) : built;
     }, [intraLineDiff, props.precomputedLines, props.unifiedDiff, reviewSeparators]);
+
+    const lineIndexById = React.useMemo(() => {
+        const map = new Map<string, number>();
+        for (let i = 0; i < lines.length; i += 1) {
+            map.set(lines[i]!.id, i);
+        }
+        return map;
+    }, [lines]);
 
     const [expansion, setExpansion] = React.useState(() => ({
         filePath: props.filePath,
@@ -87,27 +122,37 @@ export const HappierUnifiedDiffViewer = React.memo<UnifiedDiffViewerProps>((prop
         return indices;
     }, [canFold, expansion.indices, lines, props.isCommentActive]);
 
+    const ordinaryFolded = React.useMemo(() => {
+        if (!canFold) return { lines, regions: EMPTY_FOLD_REGIONS };
+        return collapseUnifiedDiffContext({
+            lines,
+            contextThreshold,
+            contextRadius,
+            expandedLineIndices: expandedForComments,
+        });
+    }, [canFold, contextRadius, contextThreshold, expandedForComments, lines]);
+
+    const findScrollIndex = React.useMemo(() => {
+        if (!canFold || !props.findActive || !props.scrollToLineId || refoldedFindLine === props.scrollToLineId) return -1;
+        return lineIndexById.get(props.scrollToLineId) ?? -1;
+    }, [canFold, lineIndexById, props.findActive, props.scrollToLineId, refoldedFindLine]);
+
+    const findOpenedRegion = React.useMemo(() => {
+        if (findScrollIndex < 0) return null;
+        return ordinaryFolded.regions.find((region) => findScrollIndex >= region.hiddenStartIndex && findScrollIndex < region.hiddenStartIndex + region.hiddenCount) ?? null;
+    }, [findScrollIndex, ordinaryFolded.regions]);
+
     const folded = React.useMemo(() => {
-        if (!canFold) return { lines, regions: [] as const };
+        if (!canFold || !findOpenedRegion || findScrollIndex < 0) return ordinaryFolded;
         const expandedLineIndices = new Set(expandedForComments);
-        if (props.findActive && props.scrollToLineId && refoldedFindLine !== props.scrollToLineId) {
-            const currentIndex = lines.findIndex((line) => line.id === props.scrollToLineId);
-            if (currentIndex >= 0) expandedLineIndices.add(currentIndex);
-        }
+        expandedLineIndices.add(findScrollIndex);
         return collapseUnifiedDiffContext({
             lines,
             contextThreshold,
             contextRadius,
             expandedLineIndices,
         });
-    }, [canFold, contextRadius, contextThreshold, expandedForComments, lines, props.findActive, props.scrollToLineId, refoldedFindLine]);
-
-    const findOpenedRegion = React.useMemo(() => {
-        if (!canFold || !props.findActive || !props.scrollToLineId || refoldedFindLine === props.scrollToLineId) return null;
-        const ordinary = collapseUnifiedDiffContext({ lines, contextThreshold, contextRadius, expandedLineIndices: expandedForComments });
-        const index = lines.findIndex((line) => line.id === props.scrollToLineId);
-        return ordinary.regions.find((region) => index >= region.hiddenStartIndex && index < region.hiddenStartIndex + region.hiddenCount) ?? null;
-    }, [canFold, props.findActive, props.scrollToLineId, refoldedFindLine, lines, contextThreshold, contextRadius, expandedForComments]);
+    }, [canFold, contextRadius, contextThreshold, expandedForComments, findOpenedRegion, findScrollIndex, lines, ordinaryFolded]);
 
     const foldRegionsByAfterLineId = React.useMemo(() => {
         const map = new Map<string, { hiddenStartIndex: number; hiddenCount: number }>();

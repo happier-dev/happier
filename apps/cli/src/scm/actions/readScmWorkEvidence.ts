@@ -104,20 +104,21 @@ export async function readScmWorkEvidence(input: Readonly<{
             ...route, request, onNonRepository: () => notRepositoryResponse<ScmBranchListResponse>(),
             runWithBackend: async ({ context, selection: { backend } }) => {
                 git = context.detection.mode === '.git';
-                const branch = backend.branchList ? await backend.branchList({ context, request })
-                    : { success: false as const, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED };
-                if (!backend.pullRequestListStates || (!branch.success && branch.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY)) {
+                const branchPromise = backend.branchList
+                    ? backend.branchList({ context, request })
+                    : Promise.resolve({ success: false as const, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED });
+                // The branch list and all three PR states are independent reads on this admitted checkout.
+                const prPromise = backend.pullRequestListStates
+                    ? backend.pullRequestListStates({ context, request: { states } })
+                        .then(({ results }) => results.map(result => result.ok ? result.response : result.error))
+                        .catch((error): readonly ScmPullRequestListResponse[] => {
+                            const failure = projectScmBackendFailure(error);
+                            return states.map(() => failure);
+                        })
+                    : Promise.resolve(undefined);
+                const [branch, replies] = await Promise.all([branchPromise, prPromise]);
+                if (!replies || (!branch.success && branch.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY)) {
                     return branch;
-                }
-
-                // The branch list and all three states can use this checkout's one admitted route.
-                let replies: readonly ScmPullRequestListResponse[];
-                try {
-                    const { results } = await backend.pullRequestListStates({ context, request: { states } });
-                    replies = results.map(result => result.ok ? result.response : result.error);
-                } catch (error) {
-                    const failure = projectScmBackendFailure(error);
-                    replies = states.map(() => failure);
                 }
                 return { ...branch, prStateReplies: replies };
             },

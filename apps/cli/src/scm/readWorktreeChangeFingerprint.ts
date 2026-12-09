@@ -15,8 +15,79 @@ export type WorktreeChangeFingerprintResult =
     | Readonly<{ kind: 'available'; fingerprint: string }>
     | Readonly<{ kind: 'unavailable' }>;
 
+function extractPathAfterSpaces(record: string, spaceCount: number): string | null {
+    let cursor = 0;
+    for (let i = 0; i < spaceCount; i += 1) {
+        const nextSpace = record.indexOf(' ', cursor);
+        if (nextSpace < 0) return null;
+        cursor = nextSpace + 1;
+    }
+    return cursor < record.length ? record.slice(cursor) : null;
+}
+
+/**
+ * Extract every worktree-divergent or untracked path directly from
+ * `git status --porcelain=v2 -z --branch --untracked-files=all --no-renames --ignore-submodules=none`,
+ * avoiding redundant full-index `git diff --name-only` and full-tree `git ls-files --others` spawns.
+ */
+function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
+    const records = stdout.split('\0');
+    const paths = new Set<string>();
+    for (let i = 0; i < records.length; i += 1) {
+        const record = records[i];
+        if (!record) continue;
+        const kind = record[0];
+        if (kind === '#') continue;
+        if (kind === '?') {
+            const path = record.slice(2);
+            if (path) paths.add(path);
+            continue;
+        }
+        if (kind === '1') {
+            const worktreeStatus = record[3];
+            const sub = record.slice(5, 9);
+            const dirtySubmodule = sub[0] === 'S' && (sub[2] === 'M' || sub[3] === 'U');
+            if (worktreeStatus !== '.' || dirtySubmodule) {
+                const path = extractPathAfterSpaces(record, 8);
+                if (path) paths.add(path);
+            }
+            continue;
+        }
+        if (kind === 'u') {
+            const path = extractPathAfterSpaces(record, 10);
+            if (path) paths.add(path);
+            continue;
+        }
+        if (kind === '2') {
+            // `--no-renames` suppresses rename/copy entries; skip the paired origPath record defensively.
+            const worktreeStatus = record[3];
+            if (worktreeStatus !== '.') {
+                const path = extractPathAfterSpaces(record, 9);
+                if (path) paths.add(path);
+            }
+            i += 1;
+        }
+    }
+    return [...paths].sort();
+}
+
 export async function readWorktreeChangeFingerprint(cwd: string): Promise<WorktreeChangeFingerprintResult> {
     try {
+        // Porcelain v2 always emits repo-root-relative paths regardless of cwd, and already
+        // covers worktree edits, unmerged files, dirty submodules, and all untracked entries.
+        const status = await runScmCommand({
+            bin: 'git', cwd,
+            args: ['status', '--porcelain=v2', '-z', '--branch',
+                '--untracked-files=all', '--no-renames', '--ignore-submodules=none'],
+        });
+        if (!status.success) return { kind: 'unavailable' };
+
+        const hash = createHash('sha256').update(JSON.stringify(status.stdout));
+        const paths = extractPendingPathsFromPorcelainV2(status.stdout);
+        if (paths.length === 0) {
+            return { kind: 'available', fingerprint: `sha256:${hash.digest('hex')}` };
+        }
+
         // Relative to the request's cwd: a placed Session's Git reports the target's own absolute paths,
         // which this Machine's path space (the workspace source's addressing) does not contain.
         const root = await runScmCommand({ bin: 'git', cwd, args: ['rev-parse', '--show-cdup'] });
@@ -24,31 +95,6 @@ export async function readWorktreeChangeFingerprint(cwd: string): Promise<Worktr
         // Remove Git's line terminator only: spaces/newlines can belong to the directory name.
         const repoRoot = resolve(cwd, root.stdout.replace(/\n$/, ''));
 
-        const [status, modified, untracked] = await Promise.all([
-            runScmCommand({
-                bin: 'git', cwd: repoRoot,
-                args: ['status', '--porcelain=v2', '-z', '--branch',
-                    '--untracked-files=all', '--no-renames', '--ignore-submodules=none'],
-            }),
-            runScmCommand({
-                bin: 'git', cwd: repoRoot,
-                args: ['diff', '--name-only', '-z', '--no-ext-diff',
-                    '--no-textconv', '--ignore-submodules=none'],
-            }),
-            runScmCommand({
-                bin: 'git', cwd: repoRoot,
-                args: ['ls-files', '-z', '--others', '--exclude-standard'],
-            }),
-        ]);
-        if (!status.success || !modified.success || !untracked.success) return { kind: 'unavailable' };
-
-        // The SCM snapshot's porcelain-v2 basis includes staged blob identities and modes.
-        // Status alone misses successive pending edits. Git supplies the pending/untracked
-        // names separately so we need neither another status parser nor a full workspace scan.
-        // Unlike ls-files --modified, diff also exposes dirty submodule contents.
-        const hash = createHash('sha256').update(JSON.stringify(status.stdout));
-        const paths = [...new Set([...modified.stdout.split('\0'), ...untracked.stdout.split('\0')]
-            .filter(Boolean))].sort();
         const entries = await mapWithConcurrency(paths, 16, async relativePath => {
             const filePath = join(repoRoot, relativePath);
             // Git ran where the workspace lives (the admitted source); its entries are read there too.

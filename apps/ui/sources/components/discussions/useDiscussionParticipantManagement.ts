@@ -155,9 +155,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         const retirement = accountLifetime.onRetire(() => abort.abort());
         // Resource changes still re-admit the roster, including policy/access.
         const watch = watchMountedDiscussions({ scope: accountLifetime.scope, address: { serverId: accountLifetime.scope.serverId },
-            onInvalidated: (discussionIds, _revisions, _readStateOnlyIds, _docArtifactIds, messageChanges) => {
+            onInvalidated: (discussionIds, _revisions, readStateOnlyIds, _docArtifactIds, messageChanges) => {
                 const change = messageChanges?.get(discussionId);
-                if (!discussionIds.includes(discussionId) || change?.exactOnly || change?.appendedSeq !== undefined) return;
+                if (!discussionIds.includes(discussionId) || readStateOnlyIds?.has(discussionId) || change?.exactOnly || change?.appendedSeq !== undefined) return;
                 admitted.current = null;
                 if (demand.current > 0) void refresh(abort.signal);
                 else {
