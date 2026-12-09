@@ -576,7 +576,7 @@ describe('session trigger form', () => {
         });
     });
 
-    it('supports all 7 U2 session lifecycle event kinds and numeric threshold filter helpers', () => {
+    it('offers emitted U2 events and keeps all seven saved event definitions editable', () => {
         const u2Kinds = [
             'contextNearLimit',
             'usageLimitOrAuthFailed',
@@ -587,8 +587,10 @@ describe('session trigger form', () => {
             'planProposed',
         ] as const;
 
+        expect(SESSION_TRIGGER_WHEN_KINDS.filter((kind) => u2Kinds.some((u2Kind) => u2Kind === kind)))
+            .toEqual(['usageLimitOrAuthFailed', 'sessionIdle']);
+
         for (const kind of u2Kinds) {
-            expect(SESSION_TRIGGER_WHEN_KINDS).toContain(kind);
             const built = buildTriggerDefinition({
                 when: { kind },
                 enabled: true,

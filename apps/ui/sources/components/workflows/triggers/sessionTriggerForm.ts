@@ -31,9 +31,22 @@ import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type Workfl
  * decides nothing about admission, which the trigger owner refuses with its typed reason.
  */
 
+type SessionLifecycleKind = keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1;
+
+// Keep persisted definitions readable. Offer a lifecycle kind for new triggers once it has an emitter.
+export const SESSION_LIFECYCLE_AUTHORING_KINDS: readonly SessionLifecycleKind[] = [
+    'turnStarts',
+    'turnEnds',
+    'needsYou',
+    'sessionArchived',
+    'sessionStarts',
+    'usageLimitOrAuthFailed',
+    'sessionIdle',
+];
+
 /** The session kinds, in 07 S16's order. */
 export const SESSION_TRIGGER_WHEN_KINDS = [
-    ...Object.keys(AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1) as Array<keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1>,
+    ...SESSION_LIFECYCLE_AUTHORING_KINDS,
     ...projectFollowEventConditionPickerV1({ usage: 'habit' }).flatMap(({ condition }) =>
         condition.kind === 'schedule' || condition.kind === 'prComment' || condition.kind === 'ciFailed' ? [condition.kind] : []),
 ];

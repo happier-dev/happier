@@ -17,7 +17,7 @@ import type { WorkflowActivityLiveFact } from '@/sync/domains/workflows/workflow
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
-import { buildTriggerDefinition, createDefaultWhen, isSessionLifecycleWhen, SESSION_TRIGGER_WHEN_KINDS, type TriggerWhenValue } from './sessionTriggerForm';
+import { buildTriggerDefinition, createDefaultWhen, isSessionLifecycleWhen, SESSION_LIFECYCLE_AUTHORING_KINDS, SESSION_TRIGGER_WHEN_KINDS, type TriggerWhenValue } from './sessionTriggerForm';
 import { ACTION_PHASE_GLYPHS, resolveTriggerEventGroup, TRIGGER_LIFECYCLE_GLYPHS } from './triggerEventGroups';
 import { isDeployFinishedTrigger } from './formatTriggerSummary';
 export { isDeployFinishedTrigger } from './formatTriggerSummary';
@@ -28,7 +28,7 @@ type SessionEventKind = keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V
 /** The Session starts in menu order: "A session starts" leads its group (lab round 1116c), the rest as declared. */
 export const WORKFLOW_SESSION_EVENT_KINDS: readonly SessionEventKind[] = Object.freeze([
     'sessionStarts' satisfies SessionEventKind,
-    ...(Object.keys(AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1) as SessionEventKind[]).filter((kind) => kind !== 'sessionStarts'),
+    ...SESSION_LIFECYCLE_AUTHORING_KINDS.filter((kind) => kind !== 'sessionStarts'),
 ]);
 
 /** A plugin-declared Event on the trigger set's Machine, as the trigger-event catalog presents it. */
@@ -260,7 +260,8 @@ export function buildWorkflowTriggerStartOptions(
         for (const event of pluginEvents) if (event.eventRef.pluginId === pluginId) append(event, pluginName ?? '', 'plugins');
     }
     const currentId = current ? readWorkflowTriggerStartId(current.when) : null;
-    if (current && currentId !== null && !options.some((option) => option.id === currentId)) {
+    if (current && !isSessionLifecycleWhen(current.when) && currentId !== null
+        && !options.some((option) => option.id === currentId)) {
         options.push({ id: currentId, group: '', section: 'plugins',
             title: currentId === DEPLOY_FINISHED_START_ID ? t('workflows.triggers.card.deployFinished') : current.title, glyph: 'lightning' });
     }
