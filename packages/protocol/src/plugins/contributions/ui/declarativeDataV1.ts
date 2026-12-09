@@ -31,9 +31,11 @@ export const PluginDeclarativeTableNodeV1Schema = lazyZodSchema(() => z.strictOb
 export const PluginDeclarativeRowsNodeV1Schema = lazyZodSchema(() => z.extend(PluginDeclarativeTableNodeV1Schema, { kind: z.literal('rows') }));
 const chart = z.strictObject({ kind: z.literal('chart'), label: PluginLocalizedStringV2Schema,
   data: PluginDeclarativeDataSourceV1Schema, rows: z.array(z.string().check(z.minLength(1))), x: PluginDeclarativeDataFieldV1Schema });
+const partial = z.strictObject({ field: PluginDeclarativeDataFieldV1Schema, label: PluginLocalizedStringV2Schema });
 /** Legacy x/y is N=1; neutral long rows declare exactly one series/value mapping. */
 export const PluginDeclarativeChartNodeV1Schema = lazyZodSchema(() => z.union([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(chart, { style: z.enum(['bar', 'line']), y: PluginDeclarativeDataFieldV1Schema })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(chart, { style: z.enum(['bar', 'line']), y: PluginDeclarativeDataFieldV1Schema,
+    partial: z.optional(partial) })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(chart, { style: z.enum(['bar', 'line', 'area']), series: PluginDeclarativeDataFieldV1Schema,
     value: PluginDeclarativeDataFieldV1Schema })),
 ]));
@@ -76,6 +78,7 @@ export function validatePluginDeclarativeDataNodeFieldTypesV1(node: PluginDeclar
   if ((node.kind === 'rows' || node.kind === 'table') && node.mark && node.mark.field.type !== 'boolean') throw new Error('declarative_data_field_invalid');
   if (node.kind === 'chart' && (node.x.type === 'boolean' || ('y' in node ? node.y.type !== 'number'
     : node.series.type !== 'string' || node.value.type !== 'number'))) throw new Error('declarative_data_field_invalid');
+  if (node.kind === 'chart' && 'y' in node && node.partial && node.partial.field.type !== 'boolean') throw new Error('declarative_data_field_invalid');
   if ((node.kind === 'rows' || node.kind === 'table') && node.columns.some((entry) => entry.proportion && entry.field.type !== 'number')) throw new Error('declarative_data_field_invalid');
 }
 
@@ -83,7 +86,8 @@ export function validatePluginDeclarativeDataNodeFieldTypesV1(node: PluginDeclar
 export function validatePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNodeV1, output?: unknown): void {
   validatePluginDeclarativeDataNodeFieldTypesV1(node);
   const fields = node.kind === 'metric' ? [node.value, ...(node.comparison ? [node.comparison.value] : [])]
-    : node.kind === 'chart' ? [node.x, ...('y' in node ? [node.y] : [node.series, node.value])] : [...node.columns.map((entry) => entry.field), ...(node.mark ? [node.mark.field] : [])];
+    : node.kind === 'chart' ? [node.x, ...('y' in node ? [node.y, ...(node.partial ? [node.partial.field] : [])] : [node.series, node.value])]
+      : [...node.columns.map((entry) => entry.field), ...(node.mark ? [node.mark.field] : [])];
   if (node.data.kind === 'resource') {
     const inputValidator = compilePluginJsonSchema(node.data.inputSchema);
     if (node.data.input !== undefined && !isValidPluginJsonSchemaValue(inputValidator, node.data.input)) throw new Error('declarative_data_input_invalid');
@@ -123,7 +127,13 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
   }
   const rows = readPluginDeclarativeDataRowsV1(value, node.rows);
   if (node.kind === 'chart') {
-    if ('y' in node) return { ...node, data: { kind: 'value', value: rows.map((row) => ({ x: readPluginDeclarativeDataFieldV1(row, node.x), y: readPluginDeclarativeDataFieldV1(row, node.y) })) }, rows: [], x: { path: ['x'], type: node.x.type }, y: { path: ['y'], type: 'number' } };
+    if ('y' in node) return {
+      ...node, data: { kind: 'value', value: rows.map(row => ({
+        x: readPluginDeclarativeDataFieldV1(row, node.x), y: readPluginDeclarativeDataFieldV1(row, node.y),
+        ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) } : {}),
+      })) }, rows: [], x: { path: ['x'], type: node.x.type }, y: { path: ['y'], type: 'number' },
+      ...(node.partial ? { partial: { ...node.partial, field: { path: ['partial'], type: 'boolean' } } } : {}),
+    };
     return { ...node, data: { kind: 'value', value: rows.map(row => ({ x: readPluginDeclarativeDataFieldV1(row, node.x),
       series: readPluginDeclarativeDataFieldV1(row, node.series), value: readPluginDeclarativeDataFieldV1(row, node.value) })) },
       rows: [], x: { path: ['x'], type: node.x.type }, series: { path: ['series'], type: 'string' }, value: { path: ['value'], type: 'number' } };

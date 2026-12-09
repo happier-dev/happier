@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseStatementReadSavedQueryInputV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, parsePluginHostActionInvocation, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createWorkBoardArtifactBoundary } from '../../../protocol/src/boards/workBoardArtifactV1.testkit.js';
@@ -12,6 +12,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { WidgetInstanceActionInputSchemasV1 } from '../../../protocol/src/widgets/actionsV1.js';
 import { resolveWidgetBindingsV1 } from '../../../protocol/src/widgets/widgetInstanceV1.js';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../../../protocol/src/deployments/deploymentActionIdsV1.js';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
 import { createRegisteredWorkbenchFixture, definitionRead, sourceRefusalCode } from './databaseWorkbench.testkit.js';
 import { plugin as registeredPlugin } from './manifest.js';
@@ -93,6 +94,103 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
+    it('saves a Product Analytics chart and reads it once through the Board under the viewer’s identity', async () => {
+        const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: surface.owner.boardId, name: 'Product' })]);
+        const boardStore = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(surface.accountId) });
+        const boards = createWorkBoardWidgetActionPortV1(boardStore);
+        const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
+        const widget = registeredPlugin.manifest.contributes?.ui?.views?.find(view => view.id === ANALYTICS_VIEW_WIDGET_ID);
+        const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
+        if (widget?.container !== 'widget' || !widget.inputs || !resource) throw new Error('The saved-view definition is unavailable');
+        const bucketMs = 3_600_000;
+        const query = { operation: 'trend', input: { serverId: 'home', environmentId: 'prod', since: 0, until: 1.5 * bucketMs, bucketMs } } as const;
+        const productSource = { kind: 'product-analytics', query } as const;
+        const presentation = { kind: 'chart', measure: 'events' } as const;
+        let saved: { header: Record<string, unknown>; body: string } | undefined;
+        let writes = 0;
+        const reads: string[] = [];
+        const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+        function bindRequester(accountId: string) {
+            const signal = new AbortController().signal;
+            const execute = async (action: string, input: unknown): Promise<unknown> => {
+                if (action === 'artifact.create') {
+                    writes++;
+                    saved = input as typeof saved;
+                    return { artifactId, revision };
+                }
+                if (action === 'artifact.get') {
+                    return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: saved ? {
+                        artifactId, revision, ownerAccountId: surface.accountId, header: saved.header,
+                        body: saved.body, access: accountId === surface.accountId ? 'owner' : 'view',
+                        publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+                    } : null });
+                }
+                if (action === 'widgets.item.add') {
+                    const { surface: target, instance } = WidgetInstanceActionInputSchemasV1['widgets.item.add'].parse(input);
+                    const response = await boards.apply(target, { kind: 'add', instance }, { surface: 'ui' }, signal);
+                    if (!response.ok) throw new PluginError({ code: response.errorCode });
+                    return response.result;
+                }
+                if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) throw new Error(`Unexpected fixture Action ${action}`);
+                expect(parsePluginHostActionInvocation(action, input).input).toEqual(query);
+                reads.push(accountId);
+                if (accountId === 'refused') throw new PluginError({ code: 'deployment_access_denied' });
+                return { ok: true, result: { totalEvents: 15, uniqueActors: 12, buckets: [
+                    { at: 0, events: 10, uniqueActors: 8 }, { at: bucketMs, events: 5, uniqueActors: 4 },
+                ] } };
+            };
+            return { requesterAccount: { accountId }, signal, services: { actions: {
+                execute: execute as ActionsService['execute'],
+                observe: unavailable,
+                executeAdmittedTargetedOperation: unavailable,
+                observeAdmittedTargetedOperation: unavailable,
+                executeWithExecutionOrigin: unavailable,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+            } satisfies ActionsService } };
+        }
+        try {
+            const owner = bindRequester(surface.accountId);
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
+                title: 'Visits', source: productSource, presentation,
+            }, owner)).resolves.toMatchObject({ artifactId });
+            await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
+                artifactId, serverId: surface.serverId, accountId: surface.accountId, boardId: surface.owner.boardId, instanceId: 'visits',
+            }, owner);
+            const placement = (await boardStore.readBoard(surface.owner.boardId))?.widgets?.[0]?.instance;
+            expect(placement?.bindings).toEqual({ artifactId: { kind: 'value', value: artifactId } });
+            expect(reads).toEqual([]);
+            if (!placement) throw new Error('The widget was not placed');
+            const binding = resolveWidgetBindingsV1({
+                instance: placement, fields: widget.inputs.fields, context: {}, viewerValues: {},
+                validateValue: () => ({ status: 'valid' }),
+            });
+            if (binding.status !== 'ready') throw new Error('The saved-view reference did not bind');
+            const viewer = bindRequester('second-viewer');
+            const document = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'board-visits', launchInput: binding.input },
+                readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, viewer) }),
+            }))));
+            expect(document.root.children).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    kind: 'chart', style: 'line',
+                    partial: { field: { path: ['partial'], type: 'boolean' }, label: '(to date)' },
+                    data: { kind: 'value', value: { rows: [
+                        { key: new Date(0).toISOString(), value: 10, partial: false },
+                        { key: `${new Date(bucketMs).toISOString()} (to date)`, value: 5, partial: true },
+                    ] } },
+                }),
+                expect.objectContaining({ kind: 'text', text: expect.stringContaining('(to date)') }),
+            ]));
+            expect(reads).toEqual(['second-viewer']);
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+            expect(reads).toEqual(['second-viewer', 'refused']);
+            expect(writes).toBe(1);
+        } finally {
+            await kit.dispose();
+        }
+    });
+
     it('saves one reference, lets a second viewer and an agent read one bounded result each, and preserves refusal', async () => {
         const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: surface.owner.boardId, name: 'Orders' })]);
         const boardStore = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(surface.accountId) });

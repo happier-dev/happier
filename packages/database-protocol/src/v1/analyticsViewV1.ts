@@ -1,8 +1,8 @@
-import { DatabaseValueV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
-    HAPPIER_CLOUD_TERMS_VERSION, type ProtocolSchemaOutput,
+    HAPPIER_CLOUD_TERMS_VERSION, type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -16,9 +16,19 @@ const artifactRevision = defineProtocolObject({
     bodyVersion: artifactVersion,
 } satisfies Record<keyof ArtifactRevisionV1, typeof artifactVersion>, closed);
 
-export const DataViewRefV1Schema = defineProtocolObject({
+const DatabaseQueryViewRefV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('database-query'), savedQuery: SavedDatabaseQueryRefV1Schema,
 }, closed);
+const analytics = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+const ProductAnalyticsViewRefV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('product-analytics'),
+    collectorMachineId: id.optional(),
+    query: defineProtocolUnion([
+        defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
+        defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
+    ]),
+}, closed);
+export const DataViewRefV1Schema = defineProtocolUnion([DatabaseQueryViewRefV1Schema, ProductAnalyticsViewRefV1Schema]);
 export type DataViewRefV1 = ProtocolSchemaOutput<typeof DataViewRefV1Schema>;
 
 export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
@@ -37,38 +47,52 @@ const AnalyticsViewPresentationV1Schema = defineProtocolObject({
 export const AnalyticsViewParametersV1Schema = defineProtocolArray(DatabaseValueV1Schema);
 const AnalyticsViewTitleV1Schema = defineProtocolString({ minLength: 1 });
 
-const AnalyticsViewDefinitionInputV1Fields = {
-    title: AnalyticsViewTitleV1Schema,
-    source: DataViewRefV1Schema,
-    presentation: AnalyticsViewPresentationV1Schema,
-    parameters: AnalyticsViewParametersV1Schema.optional(),
-} as const;
+const ProductAnalyticsPresentationV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('chart'),
+    measure: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('uniqueActors')]),
+}, closed);
 
-export const AnalyticsViewDefinitionInputV1Schema = defineProtocolObject(AnalyticsViewDefinitionInputV1Fields, closed);
+function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
+    return defineProtocolObject({
+        ...fields,
+        source: DataViewRefV1Schema,
+        presentation: defineProtocolUnion([AnalyticsViewPresentationV1Schema, ProductAnalyticsPresentationV1Schema]),
+        parameters: AnalyticsViewParametersV1Schema.optional(),
+    }, closed);
+}
+
+export const AnalyticsViewDefinitionInputV1Schema = analyticsViewSchema({ title: AnalyticsViewTitleV1Schema });
 export type AnalyticsViewDefinitionInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewDefinitionInputV1Schema>;
 
 type OpenedArtifact = Pick<ReturnType<typeof ArtifactDocumentV1Schema.parse>,
     'artifactId' | 'ownerAccountId' | 'access' | 'publicAudience' | 'sharedWithTeamScope' | 'revision' | 'header' | 'body'>;
 type ArtifactFacts = Omit<OpenedArtifact, 'header' | 'body'>;
 
-export type SavedAnalyticsViewV1 = Readonly<AnalyticsViewDefinitionInputV1 & ArtifactFacts & {
+type ViewDefinition = Pick<AnalyticsViewDefinitionInputV1, 'source' | 'presentation' | 'parameters'>;
+
+function resolveViewDefinition({ source, presentation, parameters }: ViewDefinition) {
+    if (source.kind === 'database-query' && presentation.kind === 'table') return { source, presentation, parameters };
+    if (source.kind === 'product-analytics' && presentation.kind === 'chart' && parameters === undefined) {
+        return { source, presentation };
+    }
+    throw new PluginError({ code: 'analytics_view_invalid' });
+}
+
+export type SavedAnalyticsViewV1 = Readonly<ReturnType<typeof resolveViewDefinition> & ArtifactFacts & {
     v: 1;
+    title: string;
     hostedDataViewId?: string;
 }>;
 
-const ViewArtifactBodyV1Schema = defineProtocolObject({
+const ViewArtifactBodyV1Schema = analyticsViewSchema({
     v: defineProtocolLiteral(1),
-    source: AnalyticsViewDefinitionInputV1Fields.source,
-    presentation: AnalyticsViewDefinitionInputV1Fields.presentation,
-    parameters: AnalyticsViewDefinitionInputV1Fields.parameters,
     hostedDataViewId: id.optional(),
-}, closed);
+});
 
-export function encodeAnalyticsViewArtifact(definition: Pick<SavedAnalyticsViewV1, 'title' | 'source' | 'presentation' | 'parameters' | 'hostedDataViewId'>) {
-    const { source, presentation, parameters, hostedDataViewId } = definition;
+export function encodeAnalyticsViewArtifact(definition: ViewDefinition & Pick<SavedAnalyticsViewV1, 'title' | 'hostedDataViewId'>) {
     return {
         header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: AnalyticsViewTitleV1Schema.parse(definition.title.trim()) },
-        body: JSON.stringify({ v: 1, source, presentation, parameters, hostedDataViewId }),
+        body: JSON.stringify({ v: 1, ...resolveViewDefinition(definition), hostedDataViewId: definition.hostedDataViewId }),
     };
 }
 
@@ -79,22 +103,21 @@ export function openAnalyticsViewArtifact(artifact: OpenedArtifact | null): Save
     const title = AnalyticsViewTitleV1Schema.safeParse(artifact.header.title);
     if (!title.success || typeof artifact.body !== 'string') throw new PluginError({ code: 'analytics_view_invalid' });
     try {
-        const { v, presentation, source, parameters, hostedDataViewId } = ViewArtifactBodyV1Schema.parse(JSON.parse(artifact.body));
+        const definition = ViewArtifactBodyV1Schema.parse(JSON.parse(artifact.body));
         const { artifactId, ownerAccountId, access, publicAudience, sharedWithTeamScope, revision } = artifact;
-        return { v, source, presentation, title: title.data, artifactId, ownerAccountId, access,
-            publicAudience, revision, ...(parameters === undefined ? {} : { parameters }),
-            ...(hostedDataViewId === undefined ? {} : { hostedDataViewId }),
+        return { ...resolveViewDefinition(definition), v: definition.v, hostedDataViewId: definition.hostedDataViewId,
+            title: title.data, artifactId, ownerAccountId, access, publicAudience, revision,
             ...(sharedWithTeamScope ? { sharedWithTeamScope } : {}) };
     } catch {
         throw new PluginError({ code: 'analytics_view_invalid' });
     }
 }
 
-export const AnalyticsViewUpdateInputV1Schema = defineProtocolObject({
+export const AnalyticsViewUpdateInputV1Schema = analyticsViewSchema({
     artifactId: id,
     expectedRevision: artifactRevision,
-    ...AnalyticsViewDefinitionInputV1Fields,
-}, closed);
+    title: AnalyticsViewTitleV1Schema,
+});
 export type AnalyticsViewUpdateInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewUpdateInputV1Schema>;
 
 export const AnalyticsViewUpdateResultV1Schema = defineProtocolObject({

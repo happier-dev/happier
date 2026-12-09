@@ -22,6 +22,7 @@ import {
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
+import { isProductAnalyticsView, readProductAnalyticsChart } from './viewProductAnalytics.js';
 import {
     consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
@@ -80,6 +81,10 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             },
             async run({ artifactId, parameters, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
+                if (isProductAnalyticsView(view)) {
+                    if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
+                    return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context));
+                }
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
                     operation: 'statement.run', mode: 'read',
                     savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
@@ -105,8 +110,8 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 return readAnalyticsViewSeries(context, input, runStatement);
             },
             async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
-                const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
-                return context.services.actions.observe(queryReadAction, view.source.savedQuery, invalidate, { signal: context.signal });
+                const { queryRef } = await readAnalyticsViewSeriesDefinition(context, viewRef);
+                return context.services.actions.observe(queryReadAction, queryRef, invalidate, { signal: context.signal });
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.update]: {

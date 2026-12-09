@@ -82,7 +82,7 @@ export async function updateAnalyticsView(
 ): Promise<AnalyticsViewUpdateResultV1> {
     const { artifactId, expectedRevision, ...definition } = input;
     const current = await readAnalyticsView(context, artifactId);
-    const parameters = definition.parameters ?? current.parameters;
+    const parameters = definition.parameters ?? (definition.source.kind === 'database-query' ? current.parameters : undefined);
     const executableChanged = !pluginJsonValuesEqual(current.source, definition.source) ||
         !pluginJsonValuesEqual(current.parameters ?? [], parameters ?? []);
     const { hostedDataViewId } = current;
@@ -108,6 +108,9 @@ export async function consentToHostedAnalyticsView(
     }
     if (!pluginJsonValuesEqual(current.revision, revision)) {
         throw new PluginError({ code: 'version_mismatch' });
+    }
+    if (current.source.kind !== 'database-query') {
+        throw new PluginError({ code: 'data_view_invalid_request' });
     }
     const definition = await readAnalyticsViewSourceDefinition(context, queryReadAction, current.source.savedQuery);
     if (isPluginActionApprovalRequestCreated(definition)) {

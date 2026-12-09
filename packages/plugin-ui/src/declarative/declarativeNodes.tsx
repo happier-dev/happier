@@ -433,9 +433,11 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
             }
             return <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
                 viewportHeight={context.widgetPresentation?.geometry?.height} renderPlotOverlay={renderPlotOverlay}
+                {...(node.partial ? { partialLabel: context.localize(node.partial.label) } : {})}
                 points={rows.map((row) => {
                     const x = readPluginDeclarativeDataFieldV1(row, node.x);
-                    return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)) };
+                    return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)),
+                        ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) === true } : {}) };
                 })} />;
         }
         const cells = rows.map((row) => node.columns.map((column) => readPluginDeclarativeDataFieldV1(row, column.field)));

@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { AnalyticsViewReadInputV1Schema } from './viewActions.js';
+import { productAnalyticsChartNodes } from './viewProductAnalytics.js';
 
 const columnKey = (index: number) => `c${index}`;
 const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
@@ -49,6 +50,13 @@ const runtime: PluginDynamicResourceRuntime = {
         if (value !== null && typeof value === 'object' && 'ok' in value && value.ok === false) {
             const failure = value as DatabaseFailureV1;
             throw new PluginError({ code: failure.code, details: failure });
+        }
+        if (value && typeof value === 'object' && 'chart' in value && 'title' in value && typeof value.title === 'string') {
+            const children: PluginUiDeclarativeNodeV2[] = [
+                { kind: 'text', text: value.title },
+                ...productAnalyticsChartNodes(value as Parameters<typeof productAnalyticsChartNodes>[0]),
+            ];
+            return JSON.stringify(definePluginDeclarativeDocumentV1({ version: 1, root: { kind: 'stack', gap: 'medium', children } }));
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
             throw new PluginError({ code: 'analytics_view_invalid_source_result' });

@@ -5,7 +5,8 @@ import { StackedSeriesChart, type StackedSeriesChartProps } from './StackedSerie
 export type HappierDataChartProps = Readonly<{
   label: string;
   style: 'bar' | 'line';
-  points: readonly HappierDataPoint[];
+  points: readonly (HappierDataPoint & { partial?: boolean })[];
+  partialLabel?: string;
   theme: HappierUiTheme;
   viewportHeight?: number;
   /** The points' first read is still in flight: the chart holds its own frame (see the series owner). */
@@ -17,10 +18,18 @@ export type HappierDataChartProps = Readonly<{
 
 /**
  * Public single-series adapter. Geometry, interaction and exact values belong to the series owner.
- * Its points are plain data with no "now", so the series draws in one ink rather than singling out its last bar.
+ * The caller marks incomplete points using the source's coverage.
  */
 export function HappierDataChart(props: HappierDataChartProps) {
+  const points = props.points.map((point, index) => ({ ...point, id: String(index) }));
+  const { partialLabel } = props;
+  const partialIds = partialLabel === undefined ? [] : points.filter(point => point.partial).map(point => point.id);
   return <StackedSeriesChart theme={props.theme} label={props.label} variant={props.style} size="full" barEmphasis="none"
     viewportHeight={props.viewportHeight} pending={props.pending} renderPlotOverlay={props.renderPlotOverlay} testID={props.testID}
-    series={[{ id: 'value', label: props.label, points: props.points.map((point, index) => ({ ...point, id: String(index) })) }]} />;
+    {...(partialLabel !== undefined && partialIds.length > 0
+      ? props.style === 'line'
+        ? { marks: partialIds.map(bucketId => ({ seriesId: 'value', bucketId, label: partialLabel, hollow: true })) }
+        : { partialBucketIds: partialIds, partialLabel }
+      : {})}
+    series={[{ id: 'value', label: props.label, points }]} />;
 }

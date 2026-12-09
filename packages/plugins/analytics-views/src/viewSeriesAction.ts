@@ -16,7 +16,10 @@ export async function readAnalyticsViewSeriesDefinition(
     if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
         throw new PluginError({ code: 'version_mismatch' });
     }
-    return view;
+    if (view.source.kind !== 'database-query' || view.presentation.kind !== 'table') {
+        throw new PluginError({ code: 'analytics_view_invalid' });
+    }
+    return { queryRef: view.source.savedQuery, mapping: view.presentation.series, parameters: view.parameters };
 }
 
 export async function readAnalyticsViewSeries(
@@ -24,13 +27,11 @@ export async function readAnalyticsViewSeries(
     { viewRef, range }: AnalyticsViewSeriesInputV1,
     runStatement: PluginContributionRef,
 ): Promise<AnalyticsViewSeriesResult> {
-    const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
-    const queryRef = view.source.savedQuery;
+    const { queryRef, mapping, parameters } = await readAnalyticsViewSeriesDefinition(context, viewRef);
     const provenance = { queryRef };
-    const mapping = view.presentation.series;
     if (!mapping) return { unavailable: 'period_measure_mapping_required', provenance } as const;
     const operand: DatabaseStatementReadSavedQueryInputV1 = {
-        operation: 'statement.run', mode: 'read', savedQuery: queryRef, parameters: [...(view.parameters ?? [])], range,
+        operation: 'statement.run', mode: 'read', savedQuery: queryRef, parameters: [...(parameters ?? [])], range,
     };
     let output: unknown;
     try {

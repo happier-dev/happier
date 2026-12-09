@@ -12090,6 +12090,13 @@ ID and revision for Automation placement. Home's typed delivery refusal
 passes through the View Action. Use matching UI, daemon, Protocol, plugin, and
 Home builds for this development cut.
 
+The unreleased 0.3 Analytics View Artifact also accepts the closed
+`product-analytics` source with a trend or breakdown query and chart
+presentation. Reads use the existing Product Analytics Action under the
+viewer’s identity. Saved-query Views retain their existing Artifact grammar.
+Matching plugin, Protocol and UI hosts are required for native chart Views
+and their optional declarative partial-point marker.
+
 In unreleased 0.3, the Account-scoped V3 Automation Run detail can include the
 exact `hostedDataViewArtifactId` from a hosted Run's publication pin. It lets
 the person open the saved View through the existing Artifact path and renew
