@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -175,101 +175,130 @@ test('external postgres authority keeps shared services without allocating or wa
   assert.match(persistedEnv, /^S3_BUCKET=/m);
 });
 
-test('postgres managed infra retains its service, readiness wait, and persisted connection state across restart', async (t) => {
-  const baseDir = await mkdtemp(join(tmpdir(), 'happier-postgres-infra-'));
+for (const { caseName, stateDirectory, major, mountPath } of [
+  { caseName: 'fresh', stateDirectory: 'pgdata-18', major: 18, mountPath: '/var/lib/postgresql' },
+  { caseName: 'retained', stateDirectory: 'pgdata', major: 16, mountPath: '/var/lib/postgresql/data' },
+]) {
+  test(`postgres managed infra keeps the ${caseName} database image and mount across restart`, async (t) => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-postgres-infra-'));
+    t.after(() => rm(baseDir, { recursive: true, force: true }));
+
+    const statePath = join(baseDir, 'happier-server', 'infra', stateDirectory);
+    if (caseName === 'retained') await mkdir(statePath, { recursive: true });
+
+    const envPath = join(baseDir, 'env');
+    await writeFile(envPath, [
+      'HAPPIER_DB_PROVIDER=postgres',
+      'HAPPIER_STACK_PG_USER=postgres-user',
+      'HAPPIER_STACK_PG_PASSWORD=postgres-password',
+      'HAPPIER_STACK_PG_DATABASE=postgres-database',
+      '',
+    ].join('\n'), 'utf8');
+
+    const allocatedStarts = [];
+    let nextPort = 42_000;
+    const dockerCalls = [];
+    const postgresWaits = [];
+    let redisWaits = 0;
+
+    const result = await ensureHappyServerManagedInfra(
+      {
+        stackName: 'main',
+        baseDir,
+        serverPort: 3005,
+        publicServerUrl: 'http://127.0.0.1:3005',
+        envPath,
+        env: { HAPPIER_DB_PROVIDER: 'postgres' },
+        quiet: true,
+        skipMinioInit: true,
+      },
+      {
+        ensureDockerComposeImpl: async () => {},
+        pickNextFreeTcpPortImpl: async (start) => {
+          allocatedStarts.push(start);
+          return nextPort++;
+        },
+        dockerComposeImpl: async (input) => dockerCalls.push(input),
+        waitForHealthyPostgresImpl: async (input) => postgresWaits.push(input),
+        waitForHealthyRedisImpl: async () => { redisWaits += 1; },
+      },
+    );
+
+    const compose = await readFile(result.composePath, 'utf8');
+    const persistedEnv = await readFile(envPath, 'utf8');
+    assert.deepEqual(allocatedStarts, [4_005, 42_001, 42_002, 42_003]);
+    assert.equal(postgresWaits.length, 1);
+    assert.equal(postgresWaits[0].pgUser, 'postgres-user');
+    assert.equal(postgresWaits[0].pgDb, 'postgres-database');
+    assert.equal(redisWaits, 1);
+    assert.equal(dockerCalls.length, 1);
+    assert.match(compose, new RegExp(`^    image: postgres:${major}-alpine@sha256:[a-f0-9]{64}$`, 'm'));
+    assert.ok(compose.includes(`    - "${statePath}:${mountPath}"`));
+    assert.match(compose, /^  redis:/m);
+    assert.match(compose, /^  minio:/m);
+    assert.equal(
+      result.env.DATABASE_URL,
+      'postgresql://postgres-user:postgres-password@127.0.0.1:42000/postgres-database',
+    );
+    assert.match(persistedEnv, /^HAPPIER_STACK_PG_PORT=42000$/m);
+    assert.match(persistedEnv, /^HAPPIER_STACK_PG_USER=postgres-user$/m);
+    assert.match(persistedEnv, /^HAPPIER_STACK_PG_PASSWORD=postgres-password$/m);
+    assert.match(persistedEnv, /^HAPPIER_STACK_PG_DATABASE=postgres-database$/m);
+
+    // Docker creates the host directory when it starts a fresh database.
+    await mkdir(statePath, { recursive: true });
+    allocatedStarts.length = 0;
+    dockerCalls.length = 0;
+    postgresWaits.length = 0;
+    redisWaits = 0;
+    const restarted = await ensureHappyServerManagedInfra(
+      {
+        stackName: 'main',
+        baseDir,
+        serverPort: 3005,
+        publicServerUrl: 'http://127.0.0.1:3005',
+        envPath,
+        env: parseEnvText(persistedEnv),
+        quiet: true,
+        skipMinioInit: true,
+      },
+      {
+        ensureDockerComposeImpl: async () => {},
+        pickNextFreeTcpPortImpl: async (start) => {
+          allocatedStarts.push(start);
+          return nextPort++;
+        },
+        dockerComposeImpl: async (input) => dockerCalls.push(input),
+        waitForHealthyPostgresImpl: async (input) => postgresWaits.push(input),
+        waitForHealthyRedisImpl: async () => { redisWaits += 1; },
+      },
+    );
+
+    assert.equal(restarted.env.DATABASE_URL, result.env.DATABASE_URL);
+    assert.deepEqual(allocatedStarts, []);
+    assert.equal(postgresWaits.length, 1);
+    assert.equal(redisWaits, 1);
+    assert.equal(dockerCalls.length, 1);
+    assert.equal(await readFile(restarted.composePath, 'utf8'), compose);
+  });
+}
+
+test('managed postgres does not start when both versioned data directories are present', async (t) => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'happier-postgres-ambiguous-infra-'));
   t.after(() => rm(baseDir, { recursive: true, force: true }));
-
-  const envPath = join(baseDir, 'env');
-  await writeFile(envPath, [
-    'HAPPIER_DB_PROVIDER=postgres',
-    'HAPPIER_STACK_PG_USER=postgres-user',
-    'HAPPIER_STACK_PG_PASSWORD=postgres-password',
-    'HAPPIER_STACK_PG_DATABASE=postgres-database',
-    '',
-  ].join('\n'), 'utf8');
-
-  const allocatedStarts = [];
-  let nextPort = 42_000;
-  const dockerCalls = [];
-  const postgresWaits = [];
-  let redisWaits = 0;
-
-  const result = await ensureHappyServerManagedInfra(
-    {
-      stackName: 'main',
-      baseDir,
-      serverPort: 3005,
-      publicServerUrl: 'http://127.0.0.1:3005',
-      envPath,
-      env: { HAPPIER_DB_PROVIDER: 'postgres' },
-      quiet: true,
-      skipMinioInit: true,
-    },
-    {
-      ensureDockerComposeImpl: async () => {},
-      pickNextFreeTcpPortImpl: async (start) => {
-        allocatedStarts.push(start);
-        return nextPort++;
-      },
-      dockerComposeImpl: async (input) => dockerCalls.push(input),
-      waitForHealthyPostgresImpl: async (input) => postgresWaits.push(input),
-      waitForHealthyRedisImpl: async () => { redisWaits += 1; },
-    },
-  );
-
-  const compose = await readFile(result.composePath, 'utf8');
-  const persistedEnv = await readFile(envPath, 'utf8');
-  assert.deepEqual(allocatedStarts, [4_005, 42_001, 42_002, 42_003]);
-  assert.equal(postgresWaits.length, 1);
-  assert.equal(postgresWaits[0].pgUser, 'postgres-user');
-  assert.equal(postgresWaits[0].pgDb, 'postgres-database');
-  assert.equal(redisWaits, 1);
-  assert.equal(dockerCalls.length, 1);
-  assert.match(compose, /^  postgres:/m);
-  assert.match(compose, /^  redis:/m);
-  assert.match(compose, /^  minio:/m);
-  assert.equal(
-    result.env.DATABASE_URL,
-    'postgresql://postgres-user:postgres-password@127.0.0.1:42000/postgres-database',
-  );
-  assert.match(persistedEnv, /^HAPPIER_STACK_PG_PORT=42000$/m);
-  assert.match(persistedEnv, /^HAPPIER_STACK_PG_USER=postgres-user$/m);
-  assert.match(persistedEnv, /^HAPPIER_STACK_PG_PASSWORD=postgres-password$/m);
-  assert.match(persistedEnv, /^HAPPIER_STACK_PG_DATABASE=postgres-database$/m);
-
-  allocatedStarts.length = 0;
-  dockerCalls.length = 0;
-  postgresWaits.length = 0;
-  redisWaits = 0;
-  const restarted = await ensureHappyServerManagedInfra(
-    {
-      stackName: 'main',
-      baseDir,
-      serverPort: 3005,
-      publicServerUrl: 'http://127.0.0.1:3005',
-      envPath,
-      env: parseEnvText(persistedEnv),
-      quiet: true,
-      skipMinioInit: true,
-    },
-    {
-      ensureDockerComposeImpl: async () => {},
-      pickNextFreeTcpPortImpl: async (start) => {
-        allocatedStarts.push(start);
-        return nextPort++;
-      },
-      dockerComposeImpl: async (input) => dockerCalls.push(input),
-      waitForHealthyPostgresImpl: async (input) => postgresWaits.push(input),
-      waitForHealthyRedisImpl: async () => { redisWaits += 1; },
-    },
-  );
-
-  assert.equal(restarted.env.DATABASE_URL, result.env.DATABASE_URL);
-  assert.deepEqual(allocatedStarts, []);
-  assert.equal(postgresWaits.length, 1);
-  assert.equal(redisWaits, 1);
-  assert.equal(dockerCalls.length, 1);
-  assert.match(await readFile(restarted.composePath, 'utf8'), /^  postgres:/m);
+  for (const directory of ['pgdata', 'pgdata-18']) {
+    await mkdir(join(baseDir, 'happier-server', 'infra', directory), { recursive: true });
+  }
+  await assert.rejects(ensureHappyServerManagedInfra({
+    stackName: 'main',
+    baseDir,
+    serverPort: 3005,
+    publicServerUrl: 'http://127.0.0.1:3005',
+    env: { HAPPIER_DB_PROVIDER: 'postgres' },
+  }, {
+    ensureDockerComposeImpl: async () => {},
+    dockerComposeImpl: async () => assert.fail('Compose attempted to start with two possible database directories'),
+  }), /Both PostgreSQL 16/);
 });
 
 test('applyHappyServerMigrations delegates every provider to one canonical dispatcher', async () => {

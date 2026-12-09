@@ -101,13 +101,13 @@ Example `docker-compose.yml` (Postgres + local files backend):
 ```yaml
 services:
   db:
-    image: postgres:17
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     environment:
       POSTGRES_DB: happier
       POSTGRES_USER: happier
       POSTGRES_PASSWORD: change-me
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
 
   relay:
     image: happierdev/relay-server:latest
@@ -127,9 +127,25 @@ services:
       - db
 
 volumes:
-  pgdata:
+  pgdata18:
   happier-relay-data:
 ```
+
+#### Upgrade an existing PostgreSQL database
+
+The PostgreSQL 18 examples are for fresh 0.3 installs. Keep your existing PostgreSQL image major and data mount until you are ready to move the database. Happier Stack keeps its previous PostgreSQL 16 image when the stack has a retained `pgdata` directory. Fresh managed databases use a separate `pgdata-18` directory. PostgreSQL 18 images mount the parent directory at `/var/lib/postgresql` and initialize a versioned cluster beneath it.
+
+1. Prepare a separate PostgreSQL 18 instance with a fresh volume, the required database role and extensions, and an empty database. Stop all Happier writers before taking the final dump.
+2. With PostgreSQL 18 client tools, copy the database into that empty destination. Set `OLD_DATABASE_URL` and `NEW_DATABASE_URL` to the two connections.
+
+   ```bash
+   pg_dump --format=custom --file=happier.dump "$OLD_DATABASE_URL" &&
+   pg_restore --exit-on-error --single-transaction --no-owner --dbname="$NEW_DATABASE_URL" happier.dump
+   ```
+
+3. If either command fails, keep Happier pointed at the old database and resolve the reported error. After a successful restore, verify the expected data, configure Happier with the new `DATABASE_URL`, and check `/ready`. Keep the old database volume and dump as recovery copies.
+
+See the [PostgreSQL upgrade guide](https://www.postgresql.org/docs/18/upgrading.html) for extension, role, and compatibility requirements.
 
 For S3/Minio instead of local files, set `HAPPIER_FILES_BACKEND=s3` and the `S3_*` env vars (see [Environment variables](/self-hosting/env)).
 
@@ -299,6 +315,8 @@ Use this if you want a production setup: an external database, and optional Redi
 - Optional: Redis for scaling realtime across multiple API replicas (`REDIS_URL` + `HAPPIER_SOCKET_ADAPTER=redis-streams`)
 
 ## Scaling guidance (reference profiles)
+
+Before changing the PostgreSQL major in a scaled deployment, stop all API and worker writers and follow the [database upgrade procedure](#upgrade-an-existing-postgresql-database).
 
 These are **reference points from our local full-compose validation runs**, not a universal production guarantee. They are useful as a starting point for Docker / Dokploy sizing, but you should still watch Prometheus/Grafana and re-measure on your own hardware.
 
@@ -506,13 +524,13 @@ This example uses Postgres + Minio. Redis is optional and only needed for multi-
 ```yaml
 services:
   db:
-    image: postgres:17
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     environment:
       POSTGRES_DB: happier
       POSTGRES_USER: happier
       POSTGRES_PASSWORD: change-me
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
 
   minio:
     image: minio/minio
@@ -553,18 +571,18 @@ services:
       - minio
 
 volumes:
-  pgdata:
+  pgdata18:
   minio:
 ```
 
 ### Full flavor (single process, MySQL 8.0.17+)
 
-This example uses MySQL 8.0.17+ + Minio.
+This fresh-install example uses MySQL 8.4 LTS and Minio. For an existing MySQL 8.0 database, back up the database, run the MySQL Shell Upgrade Checker, and verify that application accounts use an authentication plugin supported by 8.4. MySQL 8.4 disables `mysql_native_password` by default. Follow the [MySQL upgrade procedure](https://dev.mysql.com/doc/refman/8.4/en/upgrade-paths.html) before changing the image for an existing volume.
 
 ```yaml
 services:
   db:
-    image: mysql:8.0
+    image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
     environment:
       MYSQL_DATABASE: happier
       MYSQL_ROOT_PASSWORD: change-me

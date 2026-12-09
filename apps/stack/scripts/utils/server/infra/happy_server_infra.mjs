@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -60,7 +60,7 @@ export async function stopHappyServerManagedInfra({ stackName, baseDir, removeVo
 
 function buildComposeYaml({
   infraDir,
-  includePostgres,
+  postgres,
   pgPort,
   pgUser,
   pgPassword,
@@ -73,8 +73,8 @@ function buildComposeYaml({
   s3Bucket,
 }) {
   // Keep it explicit (no env substitution); we generate this file per stack.
-  const postgresService = includePostgres ? `  postgres:
-    image: postgres:16-alpine
+  const postgresService = postgres ? `  postgres:
+    image: ${postgres.image}
     environment:
       POSTGRES_USER: ${pgUser}
       POSTGRES_PASSWORD: ${pgPassword}
@@ -82,7 +82,7 @@ function buildComposeYaml({
     ports:
       - "127.0.0.1:${pgPort}:5432"
     volumes:
-      - "${join(infraDir, 'pgdata')}:/var/lib/postgresql/data"
+      - "${join(infraDir, postgres.dataDirectory)}:${postgres.mountPath}"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${pgUser} -d ${pgDb}"]
       interval: 2s
@@ -93,7 +93,7 @@ function buildComposeYaml({
 
   return `services:
 ${postgresService}  redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:${redisPort}:6379"
@@ -325,6 +325,26 @@ export async function ensureHappyServerManagedInfra({
   await ensureDockerComposeImpl();
   await mkdir(infraDir, { recursive: true });
 
+  let postgres = null;
+  if (managedPostgres) {
+    // The generator historically gave every PostgreSQL 16 cluster the same host directory.
+    // Check directory names so host access to postgres-owned cluster files is unnecessary.
+    const entries = await readdir(infraDir);
+    const hasPostgres16 = entries.includes('pgdata');
+    if (hasPostgres16 && entries.includes('pgdata-18')) {
+      throw new Error('[infra] Both PostgreSQL 16 (pgdata) and 18 (pgdata-18) directories exist. Choose the active cluster and move the other directory to a backup location before starting managed PostgreSQL.');
+    }
+    postgres = hasPostgres16 ? {
+      image: 'postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf',
+      dataDirectory: 'pgdata',
+      mountPath: '/var/lib/postgresql/data',
+    } : {
+      image: 'postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411',
+      dataDirectory: 'pgdata-18',
+      mountPath: '/var/lib/postgresql',
+    };
+  }
+
   // Reserve known ports (if present) to avoid picking duplicates when auto-filling.
   for (const key of INFRA_RESERVED_PORT_KEYS) {
     if (!managedPostgres && key === 'HAPPIER_STACK_PG_PORT') continue;
@@ -437,7 +457,7 @@ export async function ensureHappyServerManagedInfra({
   const projectName = composeProjectName(stackName);
   const yaml = buildComposeYaml({
     infraDir,
-    includePostgres: managedPostgres,
+    postgres,
     pgPort,
     pgUser,
     pgPassword,

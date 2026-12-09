@@ -1,6 +1,6 @@
 services:
   prometheus:
-    image: ${HAPPIER_PROMETHEUS_IMAGE:-prom/prometheus:v2.54.1}
+    image: ${HAPPIER_PROMETHEUS_IMAGE:-prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94}
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -21,7 +21,7 @@ services:
       - target
 
   alertmanager:
-    image: ${HAPPIER_ALERTMANAGER_IMAGE:-prom/alertmanager:v0.27.0}
+    image: ${HAPPIER_ALERTMANAGER_IMAGE:-prom/alertmanager:v0.27.0@sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5}
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
@@ -35,7 +35,7 @@ services:
       - observability
 
   grafana:
-    image: ${HAPPIER_GRAFANA_IMAGE:-grafana/grafana:11.2.0}
+    image: ${HAPPIER_GRAFANA_IMAGE:-grafana/grafana:11.2.0@sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f}
     environment:
       GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-change-me}

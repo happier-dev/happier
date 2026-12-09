@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 120
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_DB: happier
           POSTGRES_USER: happier
@@ -129,7 +129,7 @@ jobs:
     timeout-minutes: 120
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
         env:
           MYSQL_ROOT_PASSWORD: happier
           MYSQL_DATABASE: happier
@@ -212,7 +212,7 @@ jobs:
     timeout-minutes: 120
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_DB: happier
           POSTGRES_USER: happier
@@ -273,7 +273,7 @@ jobs:
     timeout-minutes: 120
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
         env:
           MYSQL_ROOT_PASSWORD: happier
           MYSQL_DATABASE: happier

@@ -277,10 +277,10 @@ test('database-affecting server releases invoke the shared MySQL 8 source contra
       `${jobName} should remain active for schedule/manual runs and selectable for reusable calls`,
     );
   }
-  assert.equal(
+  assert.match(
     extendedDb.jobs['db-contract-mysql'].services.mysql.image,
-    'mysql:8.0',
-    'the release gate should remain backed by a real MySQL 8 service',
+    /^mysql:8\.4@sha256:[a-f0-9]{64}$/,
+    'the release gate should remain backed by a pinned MySQL 8.4 service',
   );
   assert.match(
     extendedDb.jobs['db-contract-mysql'].steps
