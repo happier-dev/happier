@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as specs from './actionSpecs.js';
 import { actionSpecToActionDefinitionV1, projectActionDefinitionForExternalDiscovery } from './actionCatalog.js';
+import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 
 describe('declaration-owned permission-changing disclosure', () => {
@@ -26,6 +27,25 @@ describe('declaration-owned permission-changing disclosure', () => {
       input: { anchor: 'appearance.themeMode', value: 'dark' }, context: { surface: 'agent' },
       settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required).toBe(false);
   });
+  it('requires a person when an agent requests a database access change while the mounted editor saves directly', () => {
+    const actionId = 'action.invoke';
+    const spec = specs.getActionSpec(actionId);
+    const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'selected' };
+    const args = { actionId, spec, profileActionId: DATABASE_ACCESS_SET_ACTION_ID_V1,
+      input: { target, agentAccess: 'readWriteNoApproval' }, defaultSafety: 'danger', defaultConfirmation: true,
+      settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [DATABASE_ACCESS_SET_ACTION_ID_V1]: ['agent'] } },
+    } as const;
+    const mounted = resolveActionApprovalRouting({ ...args, reviewAdmitted: true,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
+    expect(mounted.required).toBe(false);
+    expect(mounted.uiConfirmationRequired).toBeUndefined();
+    const agent = { surface: 'agent', authority: 'account_automation' } as const;
+    expect(resolveActionApprovalRouting({ ...args, profileActionId: DATABASE_ACCESS_READ_ACTION_ID_V1,
+      input: { target }, defaultSafety: 'safe', defaultConfirmation: false, context: agent }).required).toBe(false);
+    expect(resolveActionApprovalRouting({ ...args, context: agent }))
+      .toMatchObject({ required: true, deciderRequirement: 'person' });
+  });
+
   it('asks a person for external MCP permission changes until the person waives MCP for that Action', () => {
     // Owner 2026-12-04: MCP shares the Agent default; the Account's MCP row on the Action can waive it.
     for (const [actionId, input] of [
