@@ -712,3 +712,78 @@ describe('Sentry selected-event read', () => {
     expect(result.failure.class).toBe('permission');
   });
 });
+
+describe('Real Sentry Cloud detail payload compatibility', () => {
+  it('projects stats["30d"] into eventTrend14d when stats["14d"] is absent', async () => {
+    const harness = client(respond({
+      id: '1234',
+      status: 'unresolved',
+      stats: {
+        '24h': [[1700000000, 3]],
+        '30d': [[1697408000, 12], [1700000000, 5]],
+      },
+    }));
+    const result = await readSentryIssueProjection(harness.client, {
+      instance: INSTANCE,
+      entryId: '1234',
+      projection: 'overview',
+      nowMs: 0,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.value.kind !== 'overview') return;
+    expect(result.value.eventTrend).toEqual([{ atMs: 1700000000000, count: 3 }]);
+    expect(result.value.eventTrend14d).toEqual([
+      { atMs: 1697408000000, count: 12 },
+      { atMs: 1700000000000, count: 5 },
+    ]);
+  });
+
+  it('fetches /issues/{id}/tags/ when issue.tags omits topValues, and fails soft on error', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(respond({
+        id: '1234',
+        status: 'unresolved',
+        tags: [{ key: 'environment', name: 'Environment', totalValues: 10 }],
+      }))
+      .mockResolvedValueOnce(respond([
+        {
+          key: 'environment',
+          name: 'Environment',
+          totalValues: 10,
+          topValues: [{ value: 'production', name: 'production', count: 8 }],
+        },
+      ]));
+    const result = await readSentryIssueProjection({ request }, {
+      instance: INSTANCE,
+      entryId: '1234',
+      projection: 'tags',
+      nowMs: 0,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.value.kind !== 'tags') return;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(new URL(String(request.mock.calls[1]?.[0]?.url)).pathname)
+      .toBe('/api/0/organizations/42/issues/1234/tags/');
+    expect(result.value.tags[0]?.topValues).toEqual([
+      { value: 'production', name: 'production', count: 8 },
+    ]);
+
+    // Fail-soft when /tags/ returns 404: preserves the base issue.tags projection.
+    const fallbackRequest = vi.fn()
+      .mockResolvedValueOnce(respond({
+        id: '1234',
+        status: 'unresolved',
+        tags: [{ key: 'environment', name: 'Environment', totalValues: 10 }],
+      }))
+      .mockResolvedValueOnce(respond({ detail: 'not found' }, {}, 404));
+    const fallback = await readSentryIssueProjection({ request: fallbackRequest }, {
+      instance: INSTANCE,
+      entryId: '1234',
+      projection: 'tags',
+      nowMs: 0,
+    });
+    expect(fallback.ok).toBe(true);
+    if (!fallback.ok || fallback.value.kind !== 'tags') return;
+    expect(fallback.value.tags[0]).toMatchObject({ key: 'environment', totalValues: 10, topValues: [] });
+  });
+});

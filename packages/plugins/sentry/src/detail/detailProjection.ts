@@ -492,7 +492,7 @@ export type SentryEventTrendPointV1 = Readonly<{
  */
 export function projectSentryEventTrend(
   stats: unknown,
-  window: '24h' | '14d',
+  window: '24h' | '14d' | '30d',
 ): readonly SentryEventTrendPointV1[] | null {
   if (!isRecord(stats)) return null;
   const series = stats[window];

@@ -87,6 +87,12 @@ export function buildSentryIssueUrl(input: SentryIssueRouteInputV1): string {
   return new URL(issueBasePath(input.instance, input.entryId), origin).toString();
 }
 
+/** The issue's tag-distribution collection (`topValues` omitted by real Sentry Cloud on the base issue GET). */
+export function buildSentryIssueTagsUrl(input: SentryIssueRouteInputV1): string {
+  const origin = assertRoutableSentryInstance(input.instance);
+  return new URL(`${issueBasePath(input.instance, input.entryId)}tags/`, origin).toString();
+}
+
 /** The issue's immutable project selects the assignable member/team directory. */
 export function buildSentryProjectPeopleUrl(input: Readonly<{
   instance: SentryInvokedInstanceV1; projectId: string; kind: 'members' | 'teams'; cursor?: string;

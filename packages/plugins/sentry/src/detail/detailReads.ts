@@ -41,6 +41,7 @@ import { readSentryNextPageRelation } from '../api/sentryLinkHeader.js';
 import {
   buildSentryIssueEventUrl,
   buildSentryIssueEventsUrl,
+  buildSentryIssueTagsUrl,
   buildSentryIssueUrl,
   buildSentryTagValuesUrl,
   type SentryEventSelectorV1,
@@ -243,7 +244,8 @@ export function projectIssueOverview(body: Readonly<Record<string, unknown>>): S
     SENTRY_DETAIL_BOUNDS_V1,
   );
   const eventTrend = projectSentryEventTrend(body['stats'], '24h');
-  const eventTrend14d = projectSentryEventTrend(body['stats'], '14d');
+  const eventTrend14d = projectSentryEventTrend(body['stats'], '14d')
+    ?? projectSentryEventTrend(body['stats'], '30d');
   return Object.freeze({
     kind: 'overview' as const,
     ...(assignee === undefined ? {} : { assignee }),
@@ -301,7 +303,23 @@ export async function readSentryIssueProjection(
     case 'overview':
       return Object.freeze({ ok: true as const, value: projectIssueOverview(body) });
     case 'tags': {
-      const tags = projectSentryIssueTags(body['tags'], SENTRY_DETAIL_BOUNDS_V1);
+      let tags = projectSentryIssueTags(body['tags'], SENTRY_DETAIL_BOUNDS_V1);
+      // Real Sentry Cloud omits `topValues` on GET /issues/{id}/; enrich once from /issues/{id}/tags/ (fail-soft).
+      if (tags.tags.length > 0 && tags.tags.every((tag) => tag.topValues.length === 0)) {
+        try {
+          const tagsUrl = buildSentryIssueTagsUrl({ instance: input.instance, entryId: input.entryId });
+          const tagsOutcome = await client.request({ url: tagsUrl, operation: 'tagValues' });
+          if (tagsOutcome.kind === 'response') {
+            const decodedTags = decodeBody(tagsOutcome.response, 'tagValues', input.nowMs);
+            if (decodedTags.ok && Array.isArray(decodedTags.body)) {
+              const enriched = projectSentryIssueTags(decodedTags.body, SENTRY_DETAIL_BOUNDS_V1);
+              if (enriched.tags.some((tag) => tag.topValues.length > 0)) tags = enriched;
+            }
+          }
+        } catch {
+          // Fail soft: retain the base issue.tags projection.
+        }
+      }
       return Object.freeze({
         ok: true as const,
         value: Object.freeze({
