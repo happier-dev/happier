@@ -1,5 +1,7 @@
-import type { Server, Socket } from "socket.io";
+import { Server, type Socket } from "socket.io";
+import { ClusterAdapter } from "socket.io-adapter";
 import { z } from "zod/mini";
+import { readLocalSocketRoom } from "@/app/api/socket/socketRoomDiscovery";
 import { ArtifactHumanPresenceLocationV1Schema, SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, type ArtifactHumanPresenceLocationV1, type ArtifactHumanPresenceSnapshotV1, type SessionHumanPresenceLocationV1, type SessionHumanPresencePendingMessageEditV1, type SessionHumanPresenceSnapshotV1, type SessionHumanPresenceTypingSetV1 } from '@happier-dev/protocol/sessions';
 import { type SessionAccessAccountSummaryV1 } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -135,6 +137,20 @@ export function createSessionHumanPresenceService(input: Readonly<{
     // Delivery belongs to the socket's actual node. A second node may
     // reproject the room after the same event, but cannot deliver twice to it.
     const artifactSnapshotsBySocket = new WeakMap<Socket, Map<string, string>>();
+    // Some owner-level socket tests provide only the namespace methods needed
+    // for their assertion. The real Socket.IO Server always has this adapter;
+    // keep the lifecycle hook optional so presence does not make those callers
+    // construct an unrelated transport fixture.
+    const socketAdapter = io.sockets?.adapter;
+    const isClusterAdapter = socketAdapter instanceof ClusterAdapter;
+    const isSingleReplicaServer = io instanceof Server && !isClusterAdapter;
+
+    function hasLocalRoom(room: string): boolean {
+        const rooms = socketAdapter?.rooms;
+        if (!rooms) return true;
+        const members = rooms.get(room);
+        return members !== undefined && members.size > 0;
+    }
 
     function mayWatchArtifact(socket: Pick<Socket, 'data'>): boolean {
         return socket.data.clientType === 'user-scoped' && socket.data.authAuthority === 'present_user'
@@ -144,7 +160,9 @@ export function createSessionHumanPresenceService(input: Readonly<{
 
     async function projectArtifact(artifactId: string, room: string): Promise<void> {
         if (!io.sockets.adapter.rooms.has(room)) return;
-        const roomSockets = await io.in(room).fetchSockets();
+        const roomSockets = isSingleReplicaServer
+            ? readLocalSocketRoom(io, room)
+            : await io.in(room).fetchSockets();
         const fetchedSocketIds = new Set(roomSockets.map(socket => socket.id));
         const sockets = roomSockets.filter(socket => mayWatchArtifact(socket) && socket.data.userId);
         const accountIds = [...new Set(sockets.map(socket => socket.data.userId!))];
@@ -202,7 +220,11 @@ export function createSessionHumanPresenceService(input: Readonly<{
         const { sessionId, discussionId } = location;
         const room = sessionHumanPresenceLocationRoom(location);
         if (location.artifactId !== undefined) return projectArtifact(location.artifactId, room);
-        const sockets = (await io.in(room).fetchSockets()).filter(socket =>
+        if (!isClusterAdapter && socketAdapter?.rooms && !hasLocalRoom(room)) return;
+        const fetchedSockets = isSingleReplicaServer
+            ? readLocalSocketRoom(io, room)
+            : await io.in(room).fetchSockets();
+        const sockets = fetchedSockets.filter(socket =>
             (socket.data.clientType === "user-scoped"
                 || (sessionId !== undefined && socket.data.clientType === "session-scoped"
                     && socket.data.humanPresencePendingMessageEdits !== undefined))
@@ -592,13 +614,6 @@ export function createSessionHumanPresenceService(input: Readonly<{
         if (!unchanged) schedule([location]);
     }
 
-    function scheduleSessionAccessChanged(sessionId: string): void {
-        input.onSessionAccessChanged?.(sessionId);
-        // HumanPresenceLocation has a single Session room variant (`{ sessionId }`),
-        // so queuing it directly is O(1) and avoids scanning unrelated server sockets.
-        schedule([{ sessionId }]);
-    }
-
     const onClusterAccessChanged = (raw: unknown): void => {
         const location = parseSessionHumanPresenceAccessChangedServerPayload(raw);
         if (location === null) {
@@ -608,11 +623,13 @@ export function createSessionHumanPresenceService(input: Readonly<{
             );
             return;
         }
-        // Receiving nodes reuse the ordinary projection owner. It fetches the
-        // current room and rechecks every socket's exact credential before any
-        // Account-level dedupe; the cluster message carries no trusted actors.
-        if (location.sessionId !== undefined) scheduleSessionAccessChanged(location.sessionId);
-        else schedule([location]);
+        // Always notify this node's other live-access owner for Session transitions.
+        if (location.sessionId !== undefined) input.onSessionAccessChanged?.(location.sessionId);
+        // Only pods holding local sockets in this room need to run cluster-wide
+        // fetchSockets + DB recheck; skipping empty pods prevents an O(N^2)
+        // multi-replica fan-out storm while every affected pod still reprojects.
+        if (!hasLocalRoom(sessionHumanPresenceLocationRoom(location))) return;
+        schedule([location]);
     };
     if (input.clusterAccessChangePublicationEnabled === true) {
         io.on(SESSION_HUMAN_PRESENCE_ACCESS_CHANGED_SERVER_EVENT, onClusterAccessChanged);
@@ -620,8 +637,15 @@ export function createSessionHumanPresenceService(input: Readonly<{
 
     const unsubscribeAccessChanges = subscribeHumanPresenceAccessChanges({
         locationChanged: location => {
-            if (location.sessionId !== undefined) scheduleSessionAccessChanged(location.sessionId);
-            else schedule([location]);
+            if (location.sessionId !== undefined) input.onSessionAccessChanged?.(location.sessionId);
+            // When cluster publication notifies peers, an originating pod with
+            // zero local sockets in the room leaves projection to the pods that
+            // actually hold sockets in it.
+            if (input.clusterAccessChangePublicationEnabled === true
+                && !hasLocalRoom(sessionHumanPresenceLocationRoom(location))) {
+                return;
+            }
+            schedule([location]);
         },
         ...(input.clusterAccessChangePublicationEnabled === true ? {
             publishLocationChanged: (location: PresenceLocation) => {
@@ -641,11 +665,6 @@ export function createSessionHumanPresenceService(input: Readonly<{
         if (socket && location?.artifactId !== undefined) artifactSnapshotsBySocket.get(socket)?.delete(room);
         if (socket && location) clearTyping(socket, location);
     };
-    // Some owner-level socket tests provide only the namespace methods needed
-    // for their assertion. The real Socket.IO Server always has this adapter;
-    // keep the lifecycle hook optional so presence does not make those callers
-    // construct an unrelated transport fixture.
-    const socketAdapter = io.sockets?.adapter;
     socketAdapter?.on("leave-room", onLeaveRoom);
 
     function publishVisibilityChanges(locations: readonly (string | PresenceLocation)[]): void {

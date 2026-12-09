@@ -71,7 +71,7 @@ export async function readMachineRpcTargetPresence(params: Readonly<{
             if (classifyMachineAvailabilityState(machine) !== 'available') return 'disconnected';
         }
         const snapshot = await readSocketRoomSnapshot({ io: params.io,
-            room: getMachineSocketRoom(params.userId, machineId), timeoutMs: params.fetchTimeoutMs });
+            room: getMachineSocketRoom(params.userId, machineId), timeoutMs: params.fetchTimeoutMs, requireComplete: true });
         const targets = snapshot.sockets as RpcAckResponseEmitter[];
         const daemons = targets.filter(target => target.data?.clientType === 'machine-scoped'
             && target.data.machineId === machineId);
@@ -126,7 +126,7 @@ export async function discoverRpcTargets(params: Readonly<{
             ...(canUsePartial ? { acceptPartial: async sockets => selectRpcTarget({
                 targets: await admitTargets(sockets as RpcAckResponseEmitter[]),
                 excludedSocketId: params.excludedSocketId, answeringClient: params.answeringClient,
-            }).type === 'target' } : {}),
+            }).type === 'target' } : { requireComplete: true }),
         });
         const targets = snapshot.sockets as RpcAckResponseEmitter[];
         observedTargets = targets;

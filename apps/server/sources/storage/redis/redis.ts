@@ -226,6 +226,70 @@ export function createRedisSocketClusterRelayAdmissionClient(): Redis {
     return createSocketClusterRedisConnection({ kind: "relay-admission" }).client;
 }
 
+export type RedisRateLimitConnection = Readonly<{
+    client: Redis;
+    close: () => void;
+}>;
+
+/**
+ * Dedicated fail-fast Redis connection for cluster-shared API rate limiting.
+ * Kept off the socket-cluster adapter connection namespace so it never affects
+ * Socket.IO cluster membership or adapter blocking reads, and fails fast on
+ * outages so the rate-limit store can fall back to bounded per-pod enforcement.
+ */
+export function createRedisRateLimitClient(input: Readonly<{ url?: string }> = {}): RedisRateLimitConnection {
+    const url = input.url?.trim() || process.env.REDIS_URL?.trim();
+    if (!url) {
+        throw new Error("REDIS_URL is not set");
+    }
+    const client = new Redis(url, {
+        connectionName: "happier-rate-limit",
+        enableOfflineQueue: false,
+        maxRetriesPerRequest: 0,
+        socketTimeout: 2_000,
+        retryStrategy: (attempt) => Math.min(attempt * 50, 2_000),
+    });
+    let nextDiagnosticAt = 0;
+    let suppressedSinceLastDiagnostic = 0;
+    const onError = (error: unknown): void => {
+        const now = Date.now();
+        if (now < nextDiagnosticAt) {
+            suppressedSinceLastDiagnostic += 1;
+            return;
+        }
+        warn(
+            {
+                module: "api-rate-limit-redis",
+                event: "client_error",
+                errorClass: classifyRedisSocketError(error),
+                suppressedSinceLastDiagnostic,
+            },
+            "API rate-limit Redis client error",
+        );
+        suppressedSinceLastDiagnostic = 0;
+        nextDiagnosticAt = now + REDIS_SOCKET_ERROR_DIAGNOSTIC_INTERVAL_MS;
+    };
+    const onReady = (): void => {
+        nextDiagnosticAt = 0;
+        suppressedSinceLastDiagnostic = 0;
+    };
+    const detach = (): void => {
+        client.off("error", onError);
+        client.off("ready", onReady);
+        client.off("end", detach);
+    };
+    client.on("error", onError);
+    client.on("ready", onReady);
+    client.once("end", detach);
+    return {
+        client,
+        close: () => {
+            detach();
+            client.disconnect(false);
+        },
+    };
+}
+
 export function getRedisSocketClusterClient(): Redis {
     if (!_socketClusterRedis) {
         const url = process.env.REDIS_URL?.trim();

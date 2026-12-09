@@ -50,13 +50,46 @@ export interface SocketRoomSnapshot {
     readonly error?: unknown;
 }
 
+export function hasLocalSocketRoom(io: Server, room: string | string[]): boolean {
+    const rooms = io.sockets.adapter.rooms;
+    if (typeof room === 'string') {
+        const members = rooms.get(room);
+        return members !== undefined && members.size > 0;
+    }
+    for (const selected of room) {
+        const members = rooms.get(selected);
+        if (members !== undefined && members.size > 0) return true;
+    }
+    return false;
+}
+
 export function readLocalSocketRoom(io: Server, room: string | string[]): Socket[] {
-    const ids = typeof room === 'string' ? io.sockets.adapter.rooms.get(room) ?? []
-        : new Set(room.flatMap(selected => [...(io.sockets.adapter.rooms.get(selected) ?? [])]));
-    return [...ids].flatMap(id => {
-        const socket = io.sockets.sockets.get(id);
-        return socket?.connected ? [socket] : [];
-    });
+    const rooms = io.sockets.adapter.rooms;
+    const sockets = io.sockets.sockets;
+    if (typeof room === 'string') {
+        const ids = rooms.get(room);
+        if (!ids || ids.size === 0) return [];
+        const result: Socket[] = [];
+        for (const id of ids) {
+            const socket = sockets.get(id);
+            if (socket?.connected) result.push(socket);
+        }
+        return result;
+    }
+    if (room.length === 0) return [];
+    const seen = new Set<string>();
+    const result: Socket[] = [];
+    for (const selected of room) {
+        const ids = rooms.get(selected);
+        if (!ids || ids.size === 0) continue;
+        for (const id of ids) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const socket = sockets.get(id);
+            if (socket?.connected) result.push(socket);
+        }
+    }
+    return result;
 }
 
 /** Positive replies supplement the adapter census; they never establish absence or uniqueness. */
@@ -72,10 +105,30 @@ export function registerSocketRoomDiscovery(io: Server): void {
         if (io.sockets.adapter instanceof ClusterAdapter) io.serverSideEmit(JOIN_EVENT, { room });
     });
     io.on(JOIN_EVENT, (raw: unknown) => {
+        const subscribers = roomJoinSubscribers.get(io);
+        if (!subscribers || subscribers.size === 0) return;
         const joined = joinedSchema.safeParse(raw);
         if (joined.success) notify(joined.data.room);
     });
     io.on(QUERY_EVENT, (raw: unknown) => {
+        // O(1) local room pre-check avoids Zod + regex parsing on the N-1 pods
+        // that hold no local sockets in the queried room(s).
+        if (typeof raw !== 'object' || raw === null) return;
+        const rawRoom = (raw as { room?: unknown }).room;
+        if (typeof rawRoom === 'string') {
+            if (!hasLocalSocketRoom(io, rawRoom)) return;
+        } else if (Array.isArray(rawRoom)) {
+            let anyLocal = false;
+            for (const selected of rawRoom) {
+                if (typeof selected === 'string' && hasLocalSocketRoom(io, selected)) {
+                    anyLocal = true;
+                    break;
+                }
+            }
+            if (!anyLocal) return;
+        } else {
+            return;
+        }
         const query = querySchema.safeParse(raw);
         if (!query.success) return;
         const { room, responseEvent } = query.data;
@@ -104,6 +157,12 @@ export async function readSocketRoomSnapshot(params: Readonly<{
     room: string | string[];
     timeoutMs?: number;
     acceptPartial?: (sockets: readonly SocketRoomCarrier[]) => Promise<boolean>;
+    /**
+     * When true (and no `acceptPartial` predicate is provided), the caller can
+     * only act on a complete adapter census and would discard any partial
+     * streaming reply, so skip the redundant cluster-wide `QUERY_EVENT` broadcast.
+     */
+    requireComplete?: boolean;
 }>): Promise<SocketRoomSnapshot> {
     const { io, room } = params;
     const query = io.in(room);
@@ -113,6 +172,13 @@ export async function readSocketRoomSnapshot(params: Readonly<{
     // Socket.IO Server installs the streaming responder at its composition root.
     if (!(io instanceof Server) || !(io.sockets.adapter instanceof ClusterAdapter)) {
         return { sockets: await fetch(), complete: true };
+    }
+    if (params.requireComplete === true && !params.acceptPartial) {
+        try {
+            return { sockets: await fetch(), complete: true };
+        } catch (error) {
+            return { sockets: [], complete: false, error };
+        }
     }
 
     const sockets = new Map<string, SocketRoomCarrier>(readLocalSocketRoom(io, room).map(socket => [socket.id, socket]));

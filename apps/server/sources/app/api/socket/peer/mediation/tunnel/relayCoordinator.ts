@@ -264,22 +264,6 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
         }
     }
 
-    function parseFrameMessage(value: unknown): FrameMessage | null {
-        const record = readRecord(value);
-        if (!record) return null;
-        const attachmentId = readBoundedString(record.attachmentId);
-        const messageOwnerRouteId = readBoundedString(record.ownerRouteId);
-        const machineSocketId = readBoundedString(record.machineSocketId);
-        const envelope = PeerTcpTunnelRelayEnvelopeSchema.safeParse(record.envelope);
-        if (!attachmentId || !messageOwnerRouteId || !machineSocketId || !envelope.success) return null;
-        return {
-            attachmentId,
-            ownerRouteId: messageOwnerRouteId,
-            machineSocketId,
-            envelope: envelope.data,
-        };
-    }
-
     function cleanupMemoryGrants(nowMs: number): void {
         for (const [grantId, expiresAt] of consumedGrantExpById) {
             if (expiresAt <= nowMs) consumedGrantExpById.delete(grantId);
@@ -451,6 +435,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
             removeMachineAttachment(attachmentId);
             return;
         }
+        if (input.config.mode !== "redis") return;
         input.io.serverSideEmit(DETACH_EVENT, {
             attachmentId,
             ownerRouteId: owner?.ownerRouteId ?? ownerRouteId,
@@ -466,6 +451,7 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
             }
             return;
         }
+        if (input.config.mode !== "redis") return;
         input.io.serverSideEmit(DISCONNECT_EVENT, {
             attachmentId: request.attachmentId,
             ownerRouteId: request.ownerRouteId,
@@ -513,46 +499,63 @@ export function createPeerTcpTunnelRelayCoordinator(input: Readonly<{
     }
 
     function handleAttach(value: unknown): void {
-        const request = parseAttachRequest(value);
-        if (!request || !input.io.sockets.sockets.has(request.machineSocketId)) return;
-        replyToPeer(value, request, installLocalAttachment(request).status);
+        const record = readRecord(value);
+        if (!record || typeof record.machineSocketId !== "string" || !input.io.sockets.sockets.has(record.machineSocketId)) {
+            return;
+        }
+        const request = parseAttachRequest(record);
+        if (!request) return;
+        replyToPeer(record, request, installLocalAttachment(request).status);
     }
 
     function handleDetach(value: unknown): void {
-        const request = parseDetachRequest(value);
+        const record = readRecord(value);
+        if (!record) return;
+        if (record.targetRouteId !== undefined && record.targetRouteId !== ownerRouteId) return;
+        if (record.targetRouteId === undefined
+            && (typeof record.attachmentId !== "string" || !machineAttachmentsById.has(record.attachmentId))) {
+            return;
+        }
+        const request = parseDetachRequest(record);
         if (!request) return;
-        if (request.targetRouteId !== undefined && request.targetRouteId !== ownerRouteId) return;
         const current = machineAttachmentsById.get(request.attachmentId);
         if (!current || current.request.ownerRouteId !== request.ownerRouteId) {
-            if (request.targetRouteId === ownerRouteId) replyToPeer(value, request, 'not_local');
+            if (request.targetRouteId === ownerRouteId) replyToPeer(record, request, 'not_local');
             return;
         }
         removeMachineAttachment(request.attachmentId);
-        replyToPeer(value, request, 'detached');
+        replyToPeer(record, request, 'detached');
     }
 
     function handleFrame(value: unknown): void {
-        const message = parseFrameMessage(value);
-        if (!message) return;
-        if (message.ownerRouteId !== ownerRouteId) return;
-        const owner = ownerAttachmentById.get(message.attachmentId);
-        if (!owner || owner.machineSocketId !== message.machineSocketId) return;
-        void owner.onMachineEnvelope(message.envelope, message.machineSocketId);
+        // Fast-reject non-owner pods on route/attachment/socket identity BEFORE
+        // running Zod validation over tunnel data frames.
+        const record = readRecord(value);
+        if (!record || record.ownerRouteId !== ownerRouteId) return;
+        const attachmentId = readBoundedString(record.attachmentId);
+        if (!attachmentId) return;
+        const owner = ownerAttachmentById.get(attachmentId);
+        if (!owner || record.machineSocketId !== owner.machineSocketId) return;
+        const envelope = PeerTcpTunnelRelayEnvelopeSchema.safeParse(record.envelope);
+        if (!envelope.success) return;
+        void owner.onMachineEnvelope(envelope.data, owner.machineSocketId);
     }
 
     async function handleDisconnect(value: unknown): Promise<void> {
-        const message = parseDetachRequest(value);
-        if (!message || message.ownerRouteId !== ownerRouteId) return;
+        const record = readRecord(value);
+        if (!record || record.ownerRouteId !== ownerRouteId) return;
+        const message = parseDetachRequest(record);
+        if (!message) return;
         const owner = ownerAttachmentById.get(message.attachmentId);
         if (!owner) {
-            replyToPeer(value, message, 'not_owner');
+            replyToPeer(record, message, 'not_owner');
             return;
         }
         try {
             await owner.onMachineDisconnect();
-            replyToPeer(value, message, 'delivered');
+            replyToPeer(record, message, 'delivered');
         } catch {
-            replyToPeer(value, message, 'rejected');
+            replyToPeer(record, message, 'rejected');
         }
     }
 
