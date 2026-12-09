@@ -50,11 +50,18 @@ describe('R11 navigation', () => {
   type WorkerReply = { status: number; body: unknown };
   let alphaReply: WorkerReply;
   let starsReply: WorkerReply;
+  let unsubscribeReply: number | 'offline' = 200;
+  const unsubscribePosts: { url: string; body: string }[] = [];
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/api/github/stars')
         return Response.json(starsReply.body, { status: starsReply.status });
+      if (url.startsWith('/api/alpha/unsubscribe?') && init?.method === 'POST') {
+        unsubscribePosts.push({ url, body: String(init.body) });
+        if (unsubscribeReply === 'offline') throw new TypeError('Failed to fetch');
+        return new Response(null, { status: unsubscribeReply });
+      }
       if (url === '/api/alpha/email' && init?.method === 'POST') {
         return new Response(JSON.stringify(alphaReply.body), {
           status: alphaReply.status,
@@ -71,6 +78,8 @@ describe('R11 navigation', () => {
     ).IS_REACT_ACT_ENVIRONMENT = true;
     starsReply = { status: 503, body: { error: 'unavailable' } };
     fetchMock.mockClear();
+    unsubscribeReply = 200;
+    unsubscribePosts.length = 0;
     vi.stubGlobal('fetch', fetchMock);
   });
 
@@ -203,6 +212,22 @@ describe('R11 navigation', () => {
     );
   });
 
+  it.each([
+    ['confirmed', /Email confirmed/, false],
+    ['unsubscribed', /Unsubscribed/, false],
+    ['expired', /Confirmation link expired/, true],
+    ['invalid', /This email link is invalid/, true],
+    ['unavailable', /Email links are unavailable/, true],
+  ])('shows the %s email-link result and cleans the URL', async (state, title, retry) => {
+    window.history.replaceState(null, '', `/?alpha=email-${state}&ref=x#alpha`);
+    const container = await mountNav();
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.querySelector('#wl-title')?.textContent).toMatch(title);
+    expect(Boolean(dialog?.querySelector('input[type="email"]'))).toBe(retry);
+    expect(window.location.search).toBe('?ref=x');
+    expect(window.location.hash).toBe('');
+  });
+
   it('opens on the Discord return, shows the joined state and cleans the URL', async () => {
     window.history.replaceState(null, '', '/?alpha=discord-joined&ref=x#alpha');
     const container = await mountNav();
@@ -232,5 +257,59 @@ describe('R11 navigation', () => {
       dialog.querySelector('a[href="/api/alpha/discord"]')?.textContent,
     ).toMatch(/Try Discord again/);
     expect(window.location.search).toBe('');
+  });
+
+  async function openUnsubscribeStep() {
+    const token = 'c0ffee00-0000-4000-8000-000000000001.unsubscribe.0.sig_-';
+    window.history.replaceState(null, '', `/?alpha=email-unsubscribe&t=${token}&ref=x#alpha`);
+    const container = await mountNav();
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="wl-title"]')!;
+    return { token, dialog };
+  }
+
+  async function pressUnsubscribe(dialog: HTMLElement) {
+    await act(async () => dialog.querySelector<HTMLButtonElement>('.wl-primary')!.click());
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(dialog.querySelector('[aria-busy="true"]')).toBeNull();
+    });
+  }
+
+  it('asks before unsubscribing, keeps the link token out of the URL, then posts the one-click form', async () => {
+    const { token, dialog } = await openUnsubscribeStep();
+    expect(dialog.querySelector('#wl-title')?.textContent).toMatch(/Leave the Alpha list/);
+    expect(dialog.querySelector('input[type="email"]')).toBeNull();
+    expect(window.location.search).toBe('?ref=x');
+    expect(window.location.hash).toBe('');
+    expect(unsubscribePosts).toEqual([]);
+    const button = dialog.querySelector<HTMLButtonElement>('.wl-primary');
+    expect(button?.textContent).toMatch(/Unsubscribe/);
+    expect(document.activeElement).toBe(button);
+
+    await pressUnsubscribe(dialog);
+    expect(unsubscribePosts).toEqual([{
+      url: `/api/alpha/unsubscribe?t=${encodeURIComponent(token)}`,
+      body: 'List-Unsubscribe=One-Click',
+    }]);
+    expect(dialog.querySelector('#wl-title')?.textContent).toMatch(/^Unsubscribed/);
+    expect(dialog.querySelector('.wl-primary')).toBeNull();
+  });
+
+  it.each([
+    [400, /This email link is invalid/],
+    [503, /Email links are unavailable/],
+  ])('shows the Worker result when the unsubscribe post returns %s', async (status, title) => {
+    unsubscribeReply = status;
+    const { dialog } = await openUnsubscribeStep();
+    await pressUnsubscribe(dialog);
+    expect(dialog.querySelector('#wl-title')?.textContent).toMatch(title);
+  });
+
+  it('keeps the unsubscribe step with a retry when happier.dev cannot be reached', async () => {
+    unsubscribeReply = 'offline';
+    const { dialog } = await openUnsubscribeStep();
+    await pressUnsubscribe(dialog);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toMatch(/Couldn’t reach happier.dev/);
+    expect(dialog.querySelector('.wl-primary')?.textContent).toMatch(/Unsubscribe/);
   });
 });

@@ -1,0 +1,29 @@
+Happier 0.3 Alpha is here. One workspace for every agent.
+
+Happier 0.3 brings your coding agents, the machines they run on and the people you work with into one place. Start a session on your laptop, steer it from your phone, and pick it up again anywhere.
+
+See what’s in 0.3: https://happier.dev/
+
+
+INSTALL IT ON A MACHINE YOU CONTROL
+
+Run this on the computer, VPS or dev box where your agents work:
+
+    curl -fsSL https://happier.dev/install-alpha | bash
+
+Then sign in from the app on your phone or in the browser. Sessions stay end-to-end encrypted on the way.
+
+
+THREE THINGS TO TRY FIRST
+
+1. Approve from anywhere. When an agent asks for permission, answer from whichever device is closest.
+2. Review before you merge. Read the diff, leave a note and send the agent back to work.
+3. Bring your team. Share a session or a machine with the people you choose.
+
+
+WHAT WE’D LIKE TO HEAR
+
+- Anything that broke, with the `happier --version` output.
+- The flow you reached for and couldn’t find.
+
+Talk to us and other alpha testers in Discord (https://discord.gg/W6Pb8KuHfg), or open an issue on GitHub (https://github.com/happier-dev/happier).

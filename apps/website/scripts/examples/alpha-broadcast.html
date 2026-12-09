@@ -1,0 +1,30 @@
+<!--
+  Example broadcast body. alpha-broadcast.mjs wraps it in the Happier email layout (worker/email/layout.ts),
+  which adds the header, the default typography, dark mode and the footer with the unsubscribe link.
+  Write plain HTML: h1 (with an optional <span class="dim"> second line), h2, h3, p, ul, ol, blockquote,
+  pre, code, img (give it width="504" to fill the column), hr, links, <p class="note"> for small print,
+  and one <a class="button" href="..."> for the primary action.
+-->
+<h1>Happier 0.3 Alpha is here.<br><span class="dim">One workspace for every agent.</span></h1>
+<p>Happier 0.3 brings your coding agents, the machines they run on and the people you work with into one place. Start a session on your laptop, steer it from your phone, and pick it up again anywhere.</p>
+<a class="button" href="https://happier.dev/">See what’s in 0.3</a>
+<img src="https://happier.dev/images/og.png" width="504" alt="Happier: one client for every AI coding agent.">
+<h2>Install it on a machine you control</h2>
+<p>Run this on the computer, VPS or dev box where your agents work:</p>
+<pre><code>curl -fsSL https://happier.dev/install-alpha | bash</code></pre>
+<p>Then sign in from the app on your phone or in the browser. Sessions stay end-to-end encrypted on the way.</p>
+<h2>Three things to try first</h2>
+<ol>
+  <li><strong>Approve from anywhere.</strong> When an agent asks for permission, answer from whichever device is closest.</li>
+  <li><strong>Review before you merge.</strong> Read the diff, leave a note and send the agent back to work.</li>
+  <li><strong>Bring your team.</strong> Share a session or a machine with the people you choose.</li>
+</ol>
+<h3>What we’d like to hear</h3>
+<ul>
+  <li>Anything that broke, with the <code>happier --version</code> output.</li>
+  <li>The flow you reached for and couldn’t find.</li>
+</ul>
+<blockquote>Every alpha build ships from the same open-source repository as the stable releases.</blockquote>
+<hr>
+<p>Talk to us and other alpha testers in <a href="https://discord.gg/W6Pb8KuHfg">Discord</a>, or open an issue on <a href="https://github.com/happier-dev/happier">GitHub</a>.</p>
+<p class="note">You can update or remove Happier at any time; your sessions stay on your machines.</p>

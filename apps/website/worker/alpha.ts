@@ -1,6 +1,16 @@
+import { admitAlphaContact, confirmAlphaContact, normalizeAlphaEmail, unsubscribeAlphaContact, type AlphaDatabase } from './email/contacts.ts';
+import { confirmTemplate } from './email/confirmTemplate.ts';
+import { base64url, importHmacKey, utf8 } from './email/encoding.ts';
+import { CONFIRM_LIFETIME_MS, CONFIRM_PATH, makeListLink, UNSUBSCRIBE_PATH, verifyListToken, type EmailLinkResult } from './email/links.ts';
+import { sendListEmail } from './email/ses.ts';
+
 export interface AlphaEnv {
-    KIT_FORM_ID?: string;
-    KIT_API_KEY?: string;
+    ALPHA_DB?: AlphaDatabase;
+    ALPHA_FROM?: string;
+    ALPHA_LIST_SIGNING_KEY?: string;
+    SES_REGION?: string;
+    AWS_SES_ACCESS_KEY_ID?: string;
+    AWS_SES_SECRET_ACCESS_KEY?: string;
     ALPHA_EMAIL_RATE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> };
     DISCORD_CLIENT_ID?: string;
     DISCORD_CLIENT_SECRET?: string;
@@ -9,14 +19,12 @@ export interface AlphaEnv {
     DISCORD_BOT_TOKEN?: string;
 }
 
-const KIT_API = 'https://api.kit.com/v4';
 const DISCORD_API = 'https://discord.com/api/v10';
 const discordHttpHeaders = { 'User-Agent': 'DiscordBot (https://happier.dev, 1.0)' };
 const DISCORD_CALLBACK_PATH = '/api/alpha/discord/callback';
 const DISCORD_COOKIE = '__Host-alpha-discord';
 const DISCORD_COOKIE_ATTRIBUTES = 'Path=/; HttpOnly; Secure; SameSite=Lax';
 const DISCORD_COOKIE_LIFETIME_SECONDS = 600;
-const EMAIL_ADDRESS = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
 
 const emailErrorStatus = { invalid_email: 400, rate_limited: 429, unavailable: 503 } as const;
 type EmailError = keyof typeof emailErrorStatus;
@@ -28,8 +36,12 @@ const noStore = { 'Cache-Control': 'no-store' };
 // not ok and is logged below. ('error' throws in Workers without fetch_redirect_error.)
 // Upstream failures surface to the visitor only as "unavailable"; log the step and
 // the provider's status and error text (never credentials) so Workers Logs show why.
-async function logUpstreamFailure(step: string, response: Response): Promise<void> {
-    const detail = (await response.text().catch(() => '')).slice(0, 300);
+async function logUpstreamFailure(step: string, response: Response | { errorName: string }, includeDetail = true): Promise<void> {
+    if ('errorName' in response) {
+        console.warn(`alpha ${step} failed`, response.errorName);
+        return;
+    }
+    const detail = includeDetail ? (await response.text().catch(() => '')).slice(0, 300) : '';
     console.warn(`alpha ${step} failed`, response.status, detail);
 }
 
@@ -39,7 +51,13 @@ function emailResult(error?: EmailError): Response {
         : Response.json({ state: 'confirm_sent' }, { headers: noStore });
 }
 
-async function submitEmail(request: Request, env: AlphaEnv): Promise<Response> {
+function consentSource(request: Request, origin: string): string {
+    const referer = request.headers.get('Referer');
+    const url = referer && URL.canParse(referer) ? new URL(referer) : null;
+    return url?.origin === origin ? url.pathname : '/';
+}
+
+async function submitEmail(request: Request, url: URL, env: AlphaEnv): Promise<Response> {
     if (request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
         return emailResult('invalid_email');
     }
@@ -47,44 +65,96 @@ async function submitEmail(request: Request, env: AlphaEnv): Promise<Response> {
     const payload: unknown = await request.json().catch(() => null);
     if (!payload || typeof payload !== 'object') return emailResult('invalid_email');
     if ('website' in payload && typeof payload.website === 'string' && payload.website !== '') return emailResult();
-    const email = 'email' in payload && typeof payload.email === 'string' ? payload.email.trim() : '';
-    if (email.length > 254 || !EMAIL_ADDRESS.test(email)) return emailResult('invalid_email');
+    const email = 'email' in payload && typeof payload.email === 'string' ? normalizeAlphaEmail(payload.email) : null;
+    if (!email) return emailResult('invalid_email');
 
-    const { KIT_FORM_ID: formId, KIT_API_KEY: apiKey, ALPHA_EMAIL_RATE_LIMITER: limiter } = env;
+    const {
+        ALPHA_DB: db, ALPHA_FROM: from, ALPHA_LIST_SIGNING_KEY: secret, SES_REGION: region,
+        AWS_SES_ACCESS_KEY_ID: accessKey, AWS_SES_SECRET_ACCESS_KEY: secretKey, ALPHA_EMAIL_RATE_LIMITER: limiter,
+    } = env;
     const ip = request.headers.get('CF-Connecting-IP');
-    if (!formId || !/^\d+$/.test(formId) || !apiKey || !limiter || !ip) {
-        console.warn('alpha email not configured', { formId: Boolean(formId), apiKey: Boolean(apiKey), limiter: Boolean(limiter), ip: Boolean(ip) });
+    if (!db || !from || !secret || !region || !accessKey || !secretKey || !limiter || !ip) {
+        console.warn('alpha email not configured', {
+            db: Boolean(db), from: Boolean(from), signingKey: Boolean(secret), region: Boolean(region),
+            accessKey: Boolean(accessKey), secretKey: Boolean(secretKey), limiter: Boolean(limiter), ip: Boolean(ip),
+        });
         return emailResult('unavailable');
     }
 
     try {
         if (!(await limiter.limit({ key: ip })).success) return emailResult('rate_limited');
-        const headers = { 'X-Kit-Api-Key': apiKey, 'Content-Type': 'application/json' };
-        // Kit defaults API-created subscribers to confirmed. Create new subscribers
-        // as inactive so the form's confirmation email can perform double opt-in.
-        const subscriber = await fetch(`${KIT_API}/subscribers`, {
-            method: 'POST', headers, redirect: 'manual',
-            body: JSON.stringify({ email_address: email, state: 'inactive' }),
-        });
-        if (subscriber.status === 422) return emailResult('invalid_email');
-        if (subscriber.status === 429) return emailResult('rate_limited');
-        if (!subscriber.ok) { await logUpstreamFailure('kit subscriber', subscriber); return emailResult('unavailable'); }
+        const now = Date.now();
+        const contact = await admitAlphaContact(db, email, consentSource(request, url.origin), new Date(now).toISOString());
+        if (!contact) return emailResult();
 
-        const form = await fetch(`${KIT_API}/forms/${formId}/subscribers`, {
-            method: 'POST', headers, redirect: 'manual',
-            body: JSON.stringify({ email_address: email }),
-        });
-        if (form.status === 429) return emailResult('rate_limited');
-        if (!form.ok) { await logUpstreamFailure('kit form', form); return emailResult('unavailable'); }
+        const key = await importHmacKey(utf8.encode(secret));
+        const [confirm, unsubscribe] = await Promise.all([
+            makeListLink(url.origin, key, contact.id, 'confirm', now),
+            makeListLink(url.origin, key, contact.id, 'unsubscribe'),
+        ]);
+        const response = await sendListEmail({ region, accessKey, secretKey }, {
+            from, to: email, unsubscribe, ...confirmTemplate({ origin: url.origin, email, confirmUrl: confirm }),
+        }).catch((error: unknown) => ({ errorName: error instanceof Error ? error.name : 'unknown' }));
+        if ('errorName' in response || !response.ok) {
+            // SES errors can contain recipient data. Keep the provider status only.
+            await logUpstreamFailure('SES send', response, false);
+            return emailResult('unavailable');
+        }
         return emailResult();
     } catch (error) {
-        console.warn('alpha email threw', error instanceof Error ? error.message : String(error));
+        console.warn('alpha email threw', error instanceof Error ? error.name : 'unknown');
         return emailResult('unavailable');
     }
 }
 
-function base64url(bytes: Uint8Array): string {
-    return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+function linkResult(state: EmailLinkResult, oneClick: boolean): Response {
+    if (oneClick) {
+        const status = state === 'unsubscribed' ? 200 : state === 'unavailable' ? 503 : 400;
+        return new Response(null, { status, headers: noStore });
+    }
+    return new Response(null, {
+        status: 302,
+        headers: { ...noStore, Location: `/?alpha=email-${state}#alpha`, 'Referrer-Policy': 'no-referrer' },
+    });
+}
+
+async function handleEmailLink(request: Request, url: URL, env: AlphaEnv, purpose: 'confirm' | 'unsubscribe') {
+    const oneClick = request.method === 'POST';
+    const { ALPHA_DB: db, ALPHA_LIST_SIGNING_KEY: secret } = env;
+    if (!db || !secret) {
+        console.warn('alpha email not configured', { db: Boolean(db), signingKey: Boolean(secret) });
+        return linkResult('unavailable', oneClick);
+    }
+
+    try {
+        const now = Date.now();
+        const token = await verifyListToken(secret, url.searchParams.get('t') ?? '', purpose, now);
+        if (token.state !== 'valid') return linkResult(token.state, oneClick);
+        if (purpose === 'unsubscribe' && !oneClick) {
+            // Link scanners and prefetchers open links with GET. Ask on the page instead; its button
+            // posts the same RFC 8058 one-click form a mail provider sends.
+            const step = new URLSearchParams({ alpha: 'email-unsubscribe', t: url.searchParams.get('t') ?? '' });
+            return new Response(null, {
+                status: 302,
+                headers: { ...noStore, Location: `/?${step}#alpha`, 'Referrer-Policy': 'no-referrer' },
+            });
+        }
+        if (oneClick) {
+            const form = await request.formData().catch(() => null);
+            if (form?.get('List-Unsubscribe') !== 'One-Click') return linkResult('invalid', true);
+        }
+        const timestamp = new Date(now).toISOString();
+        if (purpose === 'unsubscribe') {
+            const contact = await unsubscribeAlphaContact(db, token.id, timestamp);
+            return linkResult(contact ? 'unsubscribed' : 'invalid', oneClick);
+        }
+        const issuedAt = new Date(token.expiry - CONFIRM_LIFETIME_MS).toISOString();
+        const contact = await confirmAlphaContact(db, token.id, issuedAt, timestamp);
+        return linkResult(contact ? 'confirmed' : 'invalid', false);
+    } catch (error) {
+        console.warn('alpha email link threw', error instanceof Error ? error.name : 'unknown');
+        return linkResult('unavailable', oneClick);
+    }
 }
 
 function discordRedirect(location: string, cookie: string, maxAge: number): Response {
@@ -181,8 +251,15 @@ async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise
 
 export function handleAlpha(request: Request, url: URL, env: AlphaEnv): Response | Promise<Response> | undefined {
     if (url.pathname === '/api/alpha/email') {
-        if (request.method === 'POST') return submitEmail(request, env);
+        if (request.method === 'POST') return submitEmail(request, url, env);
         return new Response(null, { status: 405, headers: { ...noStore, Allow: 'POST' } });
+    }
+    if (url.pathname === CONFIRM_PATH || url.pathname === UNSUBSCRIBE_PATH) {
+        const confirmed = url.pathname === CONFIRM_PATH;
+        if (request.method === 'GET' || (!confirmed && request.method === 'POST')) {
+            return handleEmailLink(request, url, env, confirmed ? 'confirm' : 'unsubscribe');
+        }
+        return new Response(null, { status: 405, headers: { ...noStore, Allow: confirmed ? 'GET' : 'GET, POST' } });
     }
     if (url.pathname === '/api/alpha/discord' || url.pathname === DISCORD_CALLBACK_PATH) {
         if (request.method === 'GET') return handleDiscord(request, url, env);
