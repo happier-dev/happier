@@ -7,7 +7,7 @@
   "repository": "happier-dev/happier",
   "type": "module",
   "engines": {
-    "node": ">=18.17"
+    "node": ">=22.19.0"
   },
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -43,6 +43,7 @@
     "examples/child-token/index.ts",
     "package.json",
     "README.md",
+    "CHANGELOG.md",
     "API.md"
   ],
   "happier": {
@@ -91,7 +92,7 @@
     "@happier-dev/session-core": "0.0.0",
     "@happier-dev/sync-client": "0.0.0",
     "socket.io-client": "^4.8.4",
-    "undici": "^6.23.0",
+    "undici": "^8.14.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

@@ -2,8 +2,8 @@
 
 Typed client for Happier's authenticated Action API and live Sessions.
 
-The current Developer Preview requires Node.js 18.17 or newer and supports
-server-side Node.js use through the package's ESM root export. Use NodeNext (or
+The upcoming 0.3 alpha requires Node.js 22.19.0 or newer for
+server-side use through the package's ESM root export. Use NodeNext (or
 an equivalent ESM-aware configuration); CommonJS `require()` and package deep
 imports are not public entry points. This development branch also adds a browser
 HTTP transport through the same root export. Browser requests require an origin

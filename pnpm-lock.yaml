@@ -898,8 +898,8 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
       undici:
-        specifier: ^6.23.0
-        version: 6.27.0
+        specifier: ^8.14.1
+        version: 8.14.1
       ws:
         specifier: 8.21.1
         version: 8.21.1
@@ -5154,8 +5154,8 @@ importers:
         specifier: ^4.8.4
         version: 4.8.4(supports-color@8.1.1)
       undici:
-        specifier: ^6.23.0
-        version: 6.27.0
+        specifier: ^8.14.1
+        version: 8.14.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -18255,6 +18255,10 @@ packages:
   undici@7.30.0:
     resolution: {integrity: sha512-dkrQXeHSaoamnItlYbmzG0wFYrM0ZwDxCIg0A7aKjTyyhh9svRzCNFEzV+Vm05/yehjCzjDZ31KXfGEjYSztDQ==}
     engines: {node: '>=20.18.1'}
+
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
+    engines: {node: '>=22.19.0'}
 
   undici@8.5.0:
     resolution: {integrity: sha512-xamtWoB1EshgjpmlXd7GGm2VfdDtw1+rD8uhry8pSNW3If6S8E0m2T2+orSKeZXEn/aPJMviCpDBA65WJt8zhg==}
@@ -33543,6 +33547,8 @@ snapshots:
   undici@6.27.0: {}
 
   undici@7.30.0: {}
+
+  undici@8.14.1: {}
 
   undici@8.5.0: {}
 
