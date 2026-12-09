@@ -232,15 +232,15 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
         ? null
         : readTransactionRetryGateConfigFromEnv(process.env, provider);
     if (retryGateConfig && options.writeLaneKey) {
-        const laneMaxWaitMs = options.deadlineAtMs === undefined
-            ? retryGateConfig.maxWaitMs
-            : Math.max(0, Math.min(retryGateConfig.maxWaitMs, options.deadlineAtMs - Date.now()));
-        // Held across every attempt, so a retry keeps its turn in the lane.
-        const releaseLane = await transactionWriteLanes.acquire(options.writeLaneKey, laneMaxWaitMs);
+        // Held across every attempt, so a retry keeps its turn in the lane. Like the gate, a
+        // deadline-bound request never waits on the lane: it takes the lane only when it is free.
+        const releaseLane = options.deadlineAtMs === undefined
+            ? await transactionWriteLanes.acquire(options.writeLaneKey, retryGateConfig.maxWaitMs)
+            : transactionWriteLanes.tryAcquire(options.writeLaneKey);
         try {
             return await inTx(fn, { ...options, writeLaneKey: undefined });
         } finally {
-            releaseLane();
+            releaseLane?.();
         }
     }
     let conflicts = 0;

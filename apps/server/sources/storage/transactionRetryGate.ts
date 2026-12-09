@@ -164,6 +164,13 @@ export class TransactionWriteLanes {
         });
     }
 
+    /** Takes the lane only when nobody holds it right now; returns null instead of waiting. */
+    tryAcquire(key: string): TransactionGateRelease | null {
+        if (this.lanes.has(key)) return null;
+        this.lanes.set(key, []);
+        return this.releaseFor(key);
+    }
+
     private releaseFor(key: string): TransactionGateRelease {
         let released = false;
         return () => {

@@ -170,6 +170,30 @@ describe("inTx", () => {
         expect(transactionRetryGate.activeCount).toBe(0);
     });
 
+    it("does not hold a deadline-bound transaction behind a busy account write lane", async () => {
+        restoreEnv(envSnapshot);
+        applyEnvValues({
+            HAPPY_DB_PROVIDER: undefined,
+            HAPPIER_DB_PROVIDER: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
+        });
+
+        const { inTx } = await import("./inTx");
+        const { transactionWriteLanes } = await import("./transactionRetryGate");
+        const releaseHolder = await transactionWriteLanes.acquire("account:a", 60_000);
+        try {
+            const run = inTx(async () => 3, { deadlineAtMs: Date.now() + 9_000, writeLaneKey: "account:a" });
+            const outcome = await Promise.race([
+                run.then((value) => ({ value })),
+                new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 1_000)),
+            ]);
+            expect(outcome).toEqual({ value: 3 });
+        } finally {
+            releaseHolder();
+        }
+        expect(transactionWriteLanes.activeLaneCount).toBe(0);
+    });
+
     it("does not use the retry gate for a nested inTx or when disabled", async () => {
         restoreEnv(envSnapshot);
         applyEnvValues({
