@@ -155,7 +155,16 @@ describe('generic GitHub release binary managed source adapter', () => {
     } finally {
       clock.mockRestore();
     }
-    expect(await getManagedBinaryDepStatus(descriptor)).toMatchObject({ installed: true, installedVersion: '1.2.5' });
+    const updated = await getManagedBinaryDepStatus(descriptor);
+    expect(updated).toMatchObject({ installed: true, installedVersion: '1.2.5' });
+
+    fetchReleaseMock.mockRejectedValueOnce(new Error('Vendor release lookup unavailable'));
+    const failed = await adapter.installOrUpgrade();
+    expect(failed).toMatchObject({ ok: false, logPath: expect.any(String) });
+    expect(failed.logPath).not.toBe(updated.lastInstallLogPath);
+    expect(await getManagedBinaryDepStatus(descriptor)).toMatchObject({
+      installed: true, installedVersion: '1.2.5', lastInstallLogPath: failed.logPath,
+    });
   });
 
   it('selects the Codex ACP host adapter by its installable identity without consulting Agent catalog hooks', async () => {

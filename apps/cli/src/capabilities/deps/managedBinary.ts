@@ -1,5 +1,5 @@
 import { accessSync, constants as fsConstants } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configuration } from '../../configuration';
 import { resolveExistingManagedJavaScriptRuntimeCommand } from '@/packagedRuntime/js/managedJavaScriptRuntime';
@@ -55,15 +55,21 @@ export function resolveExistingManagedBinaryPath(descriptor: InstallableDependen
 }
 
 const managedBinaryStateFilename = 'install-state.json';
+const lastInstallLogFilename = 'last-install-log';
 
 export async function stageManagedBinaryState(
   candidateDir: string,
-  state: ManagedBinaryState,
+  installedVersion: string | null,
 ): Promise<void> {
-  await writeFile(join(candidateDir, managedBinaryStateFilename), JSON.stringify(state, null, 2), 'utf8');
+  await writeFile(join(candidateDir, managedBinaryStateFilename), JSON.stringify({ installedVersion }), 'utf8');
 }
 
-export async function readManagedBinaryState(installDir: string): Promise<ManagedBinaryState> {
+export async function recordManagedBinaryInstallAttempt(installDir: string, logPath: string): Promise<void> {
+  await mkdir(installDir, { recursive: true });
+  await writeFile(join(installDir, lastInstallLogFilename), logPath, 'utf8');
+}
+
+async function readManagedBinaryPayloadState(installDir: string): Promise<ManagedBinaryState> {
   try {
     const raw = await readFile(join(installDir, 'current', managedBinaryStateFilename), 'utf8').catch((error: unknown) => {
       if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
@@ -78,6 +84,14 @@ export async function readManagedBinaryState(installDir: string): Promise<Manage
   } catch {
     return { installedVersion: null, lastInstallLogPath: null };
   }
+}
+
+export async function readManagedBinaryState(installDir: string): Promise<ManagedBinaryState> {
+  const [payload, lastInstallLogPath] = await Promise.all([
+    readManagedBinaryPayloadState(installDir),
+    readFile(join(installDir, lastInstallLogFilename), 'utf8').catch(() => null),
+  ]);
+  return { installedVersion: payload.installedVersion, lastInstallLogPath: lastInstallLogPath || payload.lastInstallLogPath };
 }
 
 async function detectLatestVersionCheck(descriptor: InstallableDependencyDescriptor, env?: NodeJS.ProcessEnv): Promise<LatestVersionCheck> {

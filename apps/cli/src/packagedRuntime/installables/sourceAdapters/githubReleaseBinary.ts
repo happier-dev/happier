@@ -27,6 +27,7 @@ import { createConfiguredBinaryRuntimeInstallableAdapter } from './configuredBin
 import {
   managedBinaryInstallDir as managedInstallDir,
   readManagedBinaryState as readManagedInstallState,
+  recordManagedBinaryInstallAttempt,
   stageManagedBinaryState,
   resolveExistingManagedBinaryPath as resolveManagedBinPath,
 } from '@/capabilities/deps/managedBinary';
@@ -88,9 +89,10 @@ async function readInstalledVersion(descriptor: InstallableDependencyDescriptor,
   return result.ok ? parseInstalledVersionFromOutput(primaryCommand(descriptor), result.stdout) : null;
 }
 
-async function writeInstallLog(params: Readonly<{ logPath: string; lines: readonly string[] }>): Promise<void> {
+async function writeInstallLog(params: Readonly<{ installRoot: string; logPath: string; lines: readonly string[] }>): Promise<void> {
   await mkdir(dirname(params.logPath), { recursive: true });
   await writeFile(params.logPath, `${params.lines.join('\n')}\n`, 'utf8');
+  await recordManagedBinaryInstallAttempt(params.installRoot, params.logPath);
 }
 
 function isGitHubReleaseBinaryDescriptor(
@@ -120,6 +122,7 @@ async function installGitHubReleaseBinary(
   selectedAsset?: ManagedDependencyReleaseAsset,
 ): Promise<RuntimeInstallableInstallResult> {
   const logPath = join(options.env ? join(resolveHappyHomeDirFromEnvironment(options.env), 'logs') : configuration.logsDir, `install-${descriptor.key}-${Date.now()}.log`);
+  const installRoot = managedInstallDir(descriptor, options.env);
   let errorCode: RuntimeInstallableInstallErrorCode | undefined = 'download-failed';
   try {
     options.signal?.throwIfAborted();
@@ -127,7 +130,6 @@ async function installGitHubReleaseBinary(
     options.signal?.throwIfAborted();
     errorCode = undefined;
     const asset = selectedAsset ?? policy.selectReleaseAsset(release, currentReleaseRuntime());
-    const installRoot = managedInstallDir(descriptor, options.env);
     const scratchDir = await createManagedToolScratchDir({
       installDir: installRoot,
       prefix: descriptor.key,
@@ -179,6 +181,7 @@ async function installGitHubReleaseBinary(
       }
       errorCode = undefined;
       await writeInstallLog({
+        installRoot,
         logPath,
         lines: [
           '# source: github_release_binary',
@@ -189,10 +192,7 @@ async function installGitHubReleaseBinary(
           `# version: ${asset.version ?? 'unknown'}`,
         ],
       });
-      await stageManagedBinaryState(candidateDir, {
-        installedVersion: asset.version,
-        lastInstallLogPath: logPath,
-      });
+      await stageManagedBinaryState(candidateDir, asset.version);
       await promoteManagedCurrentInstall({
         signal: options.signal,
         installRoot,
@@ -212,11 +212,7 @@ async function installGitHubReleaseBinary(
         || (error instanceof Error && error.name === 'AbortError'))) throw error;
     const errorMessage = error instanceof Error ? error.message : 'Install failed';
     try {
-      await writeInstallLog({ logPath, lines: [errorMessage] });
-      await writeManagedInstallState(descriptor, {
-        installedVersion: (await readManagedInstallState(managedInstallDir(descriptor, options.env))).installedVersion,
-        lastInstallLogPath: logPath,
-      }, options.env);
+      await writeInstallLog({ installRoot, logPath, lines: [errorMessage] });
     } catch {
     }
     return {
