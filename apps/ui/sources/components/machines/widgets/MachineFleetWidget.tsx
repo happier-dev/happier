@@ -285,12 +285,13 @@ function FleetBody(props: MachineWidgetBodyProps) {
   // two online rows, then fills any remaining slot with unknown presence.
   const calmCount = listed ? Math.max(0, presence.online.length - (ranked.length || 2)) : 0;
   const listedAttentionCount = listed ? ranked.length : 0;
+  const offlineGroups = useFleetOfflineGroups(size === 'large' ? NO_FLEET_ROWS : offline);
   const folded = React.useMemo(() => {
     if (!hasFleetRows || size === 'large') return null;
-    if (size === 'tall') return describeFleetUnreachable(offline,
+    if (size === 'tall') return describeFleetUnreachable(offlineGroups,
       count => t('machines.widgets.body.fleet.offlineGroup', { count }), false);
-    return describeFleetRest(calmCount, offline, listedAttentionCount);
-  }, [calmCount, hasFleetRows, language, listedAttentionCount, offline, size]);
+    return describeRest(calmCount, offlineGroups, listedAttentionCount);
+  }, [calmCount, hasFleetRows, language, listedAttentionCount, offlineGroups, size]);
   const reportWindow = useFleetWindowDemand(serverId);
   const door = useMachinesDoor();
   const router = useRouter();
@@ -543,12 +544,23 @@ function useFleetRowOrder(expanded: boolean, candidates: readonly FleetMachine[]
   }, [byKey, candidates, expanded, ranked]);
 }
 
-/** "4 others are calm · studio is offline": the machines a small size does not list, in one quiet line. */
-export function describeRest(calm: readonly FleetMachine[], offline: readonly FleetMachine[], listed: number): string | null {
-  return describeFleetRest(calm.length, offline, listed);
+type FleetOfflineGroups = ReadonlyMap<string | null, Readonly<{ name: string; count: number }>>;
+
+export function useFleetOfflineGroups(offline: readonly FleetMachine[]): FleetOfflineGroups {
+  return React.useMemo(() => {
+    const groups = new Map<string | null, { name: string; count: number }>();
+    for (const entry of offline) {
+      const word = entry.nativeWord ?? null;
+      const group = groups.get(word);
+      if (group) group.count += 1;
+      else groups.set(word, { name: entry.name, count: 1 });
+    }
+    return groups;
+  }, [offline]);
 }
 
-function describeFleetRest(calmCount: number, offline: readonly FleetMachine[], listed: number): string | null {
+/** "4 others are calm · studio is offline": the machines a small size does not list, in one quiet line. */
+export function describeRest(calmCount: number, offline: FleetOfflineGroups, listed: number): string | null {
   const parts: string[] = [];
   if (calmCount > 0) parts.push(listed > 0 ? t('machines.widgets.body.fleet.othersCalm', { count: calmCount }) : t('machines.widgets.body.fleet.allCalm', { count: calmCount }));
   const unreachable = describeFleetUnreachable(offline, (count, name) => count === 1
@@ -560,17 +572,10 @@ function describeFleetRest(calmCount: number, offline: readonly FleetMachine[], 
 
 /** Keep the existing folded line while counting Machines under their own status words. */
 function describeFleetUnreachable(
-  entries: readonly FleetMachine[],
+  groups: FleetOfflineGroups,
   formatOffline: (count: number, name: string) => string,
   showSingleName: boolean,
 ): string {
-  const groups = new Map<string | null, { name: string; count: number }>();
-  for (const entry of entries) {
-    const word = entry.nativeWord ?? null;
-    const group = groups.get(word);
-    if (group) group.count += 1;
-    else groups.set(word, { name: entry.name, count: 1 });
-  }
   return Array.from(groups, ([word, { name, count }]) => word === null ? formatOffline(count, name)
     : showSingleName && count === 1 ? `${name} · ${word}` : `${word} · ${count}`).join(' · ');
 }

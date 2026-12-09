@@ -29,13 +29,16 @@ export const RAIL_POPOVER_HEAD_TRAILING_INSET_PX = HAPPIER_COLLECTION_LIST_METRI
  * against the rows beneath it without saying there is more.
  */
 export function RailPopoverRosterList(
-  props: Readonly<{ testID: string; children: React.ReactNode }>
+  props: Readonly<{ testID: string; children: React.ReactNode; initialViewportHeight?: number }>
     & Pick<ScrollViewProps, 'keyboardShouldPersistTaps'>,
 ) {
   const { theme } = useUnistyles();
   const fades = useScrollEdgeFades({ enabledEdges: { top: true, bottom: true } });
   const scrollRef = React.useRef<ScrollView>(null);
-  const tracker = React.useMemo(() => createScrollViewNearViewportTracker(scrollRef, false, { overscan: false }), []);
+  const { initialViewportHeight } = props;
+  const tracker = React.useMemo(() => createScrollViewNearViewportTracker(scrollRef, false, {
+    overscan: false, initialViewportHeight,
+  }), [initialViewportHeight]);
   // The same fill the floating panel paints behind this list, so the fade dissolves into it.
   const fadeColor = useGlassSurfaceColor(theme.colors.edge.floatingFill, 'floating', false);
   return (

@@ -3,6 +3,7 @@ import { Platform, View, type TextInput } from 'react-native';
 import { useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark, HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker, type CollectionVirtualizerRequest, type PageCollectionGeometry } from '@happier-dev/plugin-ui/advanced';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMachineCollection, useMachineCollectionPresenceRows, useMachineFleetPresence, useMachineCollectionRowPresence } from '@/components/settings/machines/collection/useMachineCollection';
@@ -34,8 +35,9 @@ import { useMachineSummarySettingValue } from '@/components/machines/summary/use
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
-import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { readNearViewportBuildWindow } from '@/components/widgets/nearViewport';
 import { useMachineResourceRefreshing, useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -72,8 +74,10 @@ import { measureInWindow } from '@/components/ui/popover/measure';
 import { unionWindowFlightRects } from '@/components/ui/motion/rectFlight';
 
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
+import { useMachineAttentionRowReader } from '@/components/machines/attention/useMachineAttentionRow';
+import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 
-import { MachinesNeedsYouGroup, MachinesSinceYouLastLooked, selectLatestGuardAction } from './MachinesPopoverAttention';
+import { MachineNeedsYouRosterRow, MachinesSinceYouLastLooked, selectLatestGuardAction } from './MachinesPopoverAttention';
 import { RAIL_POPOVER_HEAD_TRAILING_INSET_PX, RailPopoverRoster, RailPopoverRosterList, RailPopoverRosterRule } from './RailPopoverRoster';
 import type { SidebarFooterPopoverContentProps } from './SidebarFooterPopoverButton';
 
@@ -237,34 +241,11 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
 
     const closeSearch = () => { setQuery(null); setFilters(EMPTY_MACHINE_FILTER); };
     const showOfflineMatches = () => { setQuery(null); setFoldOpen(true); setFoldQuery(normalizedQuery); };
-    // One hairline between each section that shows (round 3): blocks are listed in order, and every one after the
-    // first carries the rule above it.
-    const blocks: Array<Readonly<{ key: string; node: React.ReactNode }>> = [];
-    if (latestGuardAction) blocks.push({ key: 'since', node: <MachinesSinceYouLastLooked latest={latestGuardAction} /> });
-    const attentionRowCount = searching ? 0 : rankedKeys.length;
-    if (attentionRowCount > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup subjects={rankedKeys.map(key => entriesByKey.get(key)!)} nowMs={nowMs} onOpen={open} /> });
-    shownSections.forEach((section, index) => blocks.push({ key: section.key, node: (
-        <MachinesPopoverSection
-            section={section}
-            firstRowIndex={shownSections.slice(0, index).reduce((count, previous) => count + previous.rows.length, attentionRowCount)}
-            metrics={summarySetting.metrics}
-            count={searching ? t('allMachines.matchCount', { count: section.rows.length, total: sectionTotals.get(section.key) ?? section.rows.length }) : undefined}
-            thisComputerMachineId={thisComputerMachineId}
-            onOpenRow={openRow}
-        />
-    ) }));
-    if (!searching) {
-        // A Home this device is signed out of has nothing to list: it says why, with the way back in.
-        signedOutGroups.filter(group => !sections.some(section => section.serverId === group.serverId && section.rows.length > 0)).forEach(group => blocks.push({
-            key: `signedOut:${group.serverId}`,
-            node: (
-                <>
-                    {model.showMachinesGroupedByServer ? <CollectionListGroupLabel title={group.serverName} /> : null}
-                    <SignedOutHomeLine serverId={group.serverId} home={group.serverName} onSignIn={signIn} />
-                </>
-            ),
-        }));
-    }
+    const showGuard = latestGuardAction !== null;
+    const hasRosterRows = (!searching && rankedKeys.length > 0) || shownSections.length > 0;
+    // A Home with no readable roster has its own recovery action in the same scroller.
+    const signedOutSections = searching ? []
+        : signedOutGroups.filter(group => !sections.some(section => section.serverId === group.serverId && section.rows.length > 0));
     return (
         <RailPopoverRoster
             testID="sidebar-machines-popover-content"
@@ -352,15 +333,20 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             {/* The panel opens between the header and the list, so the rows beneath are its live preview. */}
             {customizing ? <MachineSummaryCustomizePanel onDone={() => setCustomizing(false)} /> : null}
             {/* The list scrolls inside a fixed frame: the head, the offline fold and the add rows never move. */}
-            <RailPopoverRosterList testID="sidebar-machines-list">
+            <RailPopoverRosterList testID="sidebar-machines-list" initialViewportHeight={props.maxHeight}>
                 {loading ? (
                     <Item testID="sidebar-machines-loading" title={t('common.loading')} density="compact" mode="info"
                         showChevron={false} pressableStyle={collectionListStyles.row} />
                 ) : null}
-                {blocks.map((block, index) => (
-                    <React.Fragment key={block.key}>
-                        {index > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
-                        {block.node}
+                {latestGuardAction ? <MachinesSinceYouLastLooked latest={latestGuardAction} /> : null}
+                <MachinesRosterRows rankedKeys={rankedKeys} entriesByKey={entriesByKey} searching={searching}
+                    sections={shownSections} sectionTotals={sectionTotals} showGuard={showGuard}
+                    metrics={summarySetting.metrics} thisComputerId={thisComputerMachineId} onOpen={open} onOpenRow={openRow} />
+                {signedOutSections.map((group, index) => (
+                    <React.Fragment key={group.serverId}>
+                        {showGuard || hasRosterRows || index > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
+                        {model.showMachinesGroupedByServer ? <CollectionListGroupLabel title={group.serverName} /> : null}
+                        <SignedOutHomeLine serverId={group.serverId} home={group.serverName} onSignIn={signIn} />
                     </React.Fragment>
                 ))}
                 {searching && normalizedQuery && offlineMatches > 0 ? (
@@ -370,7 +356,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     <Text testID="sidebar-machines-search-empty" style={styles.searchEmpty}>{t('allMachines.searchNoMatch', { query: normalizedQuery })}</Text>
                 ) : null}
                 {searching ? null : (
-                    <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail" leading={blocks.length > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
+                    <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail"
+                        leading={showGuard || hasRosterRows || signedOutSections.length > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                         onOpen={href => open(href, 'SidebarMachines.openPool')} />
                 )}
             </RailPopoverRosterList>
@@ -395,47 +382,90 @@ const WorkingTotal = React.memo(function WorkingTotal() {
     );
 });
 
-/**
- * One group of online machines: its name and count, the column names on its line, then its rows. With a search, the
- * count says how many of the group's online machines match.
- */
-const MachinesPopoverSection = React.memo(function MachinesPopoverSection(props: Readonly<{
-    section: MachineCollectionSection;
-    /** How many rows the sections above hold: this section's rows start no higher than that many row heights. */
-    firstRowIndex: number;
+type RosterHeading = Readonly<{ title: string; count: string | number; rule: boolean }>;
+type RosterCell = Readonly<{ key: string; heading?: RosterHeading }> & (
+    Readonly<{ kind: 'attention'; last: boolean }> | Readonly<{ kind: 'machine'; row: MachineCollectionRow }>
+);
+
+const rosterGeometry: PageCollectionGeometry = {
+    width: null, headerHeight: 0, defaultRowHeight: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+    rowHeight: () => PAGE_ROW_TOUCH_MIN_HEIGHT_PX, rowTabOrder: true,
+};
+const readRosterKey = (cell: RosterCell) => cell.key;
+const ignoreRosterHandle = () => {};
+
+/** Heading and first row share a cell so the Tab bridge sees one logical sequence of controls. */
+const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonly<{
+    rankedKeys: readonly string[];
+    entriesByKey: ReadonlyMap<string, MachineAttentionEntry>;
+    searching: boolean;
+    sections: readonly MachineCollectionSection[];
+    sectionTotals: ReadonlyMap<string, number>;
+    showGuard: boolean;
     metrics: readonly MachineSummaryMetric[];
-    /** Replaces the group's own count while searching ("4 of 14"). */
-    count?: string;
-    thisComputerMachineId: string | null;
+    thisComputerId: string | null;
+    onOpen: (href: string, tag: string) => void;
     onOpenRow: (row: MachineCollectionRow, identity?: readonly unknown[]) => void;
 }>) {
-    const { section } = props;
-    const title = section.archived ? t('managedCleanup.archiveTitle') : section.title ?? t('settingsOverview.machineOnline');
-    return (
-        <>
-            <CollectionListGroupLabel first title={title} count={props.count ?? section.rows.length}
-                trailing={<MachineSummaryColumnCaptions metrics={props.metrics} />} />
-            {/* A fleet-sized roster builds only the rows near its list's viewport (and the prebuild window below
-                it, so Tab always has a built row to move to); the others hold their place by height. */}
-            {section.rows.map((row, index) => (
-                <NearViewportWindow
-                    key={machineCollectionRowKey(row)}
-                    id={machineCollectionRowKey(row)}
-                    testID={`sidebar-machines-row-window.${machineCollectionRowKey(row)}`}
-                    pinned={false}
-                    overscan
-                    estimatedTop={(props.firstRowIndex + index) * PAGE_ROW_TOUCH_MIN_HEIGHT_PX}
-                    estimatedHeight={PAGE_ROW_TOUCH_MIN_HEIGHT_PX}
-                >
-                    <MachinesPopoverRow
-                        row={row}
-                        thisComputer={row.kind === 'machine' && row.machineId === props.thisComputerMachineId}
-                        onOpen={props.onOpenRow}
-                    />
-                </NearViewportWindow>
-            ))}
-        </>
-    );
+    const { rankedKeys, searching, sections, sectionTotals, showGuard, metrics, thisComputerId, onOpen, onOpenRow } = props;
+    const tracker = useOptionalPluginUiScrollActivityTracker();
+    // Keep the roster's build-ahead range on the shared window. Row meters still read the scroller's visible range.
+    const buildTracker = React.useMemo(() => tracker && {
+        ...tracker, getWindow: () => readNearViewportBuildWindow(tracker, true),
+    }, [tracker]);
+    const active = useLayoutPresentationActive();
+    const reader = useMachineAttentionRowReader(props.entriesByKey);
+    const language = usePreferredLanguage();
+    const [disclosure, setDisclosure] = React.useState(() => ({ keys: rankedKeys, expanded: new Set(rankedKeys.slice(0, 1)) }));
+    if (disclosure.keys !== rankedKeys) {
+        const expanded = new Set(rankedKeys.filter(key => disclosure.expanded.has(key)));
+        const first = rankedKeys[0];
+        if (first !== undefined && !disclosure.keys.includes(first)) expanded.add(first);
+        setDisclosure({ keys: rankedKeys, expanded });
+    }
+    const toggle = React.useCallback((key: string) => setDisclosure(current => {
+        const expanded = new Set(current.expanded);
+        if (!expanded.delete(key)) expanded.add(key);
+        return { keys: current.keys, expanded };
+    }), []);
+    const cells = React.useMemo(() => {
+        void language;
+        const result: RosterCell[] = [];
+        if (!searching) rankedKeys.forEach((key, index) => result.push({
+            key, kind: 'attention', last: index === rankedKeys.length - 1,
+            heading: index === 0 ? { title: t('machineAttention.groups.needsYou'), count: rankedKeys.length, rule: showGuard } : undefined,
+        }));
+        for (const section of sections) {
+            const heading: RosterHeading = {
+                title: section.archived ? t('managedCleanup.archiveTitle') : section.title ?? t('settingsOverview.machineOnline'),
+                count: searching ? t('allMachines.matchCount', { count: section.rows.length, total: sectionTotals.get(section.key) ?? section.rows.length }) : section.rows.length,
+                rule: showGuard || result.length > 0,
+            };
+            section.rows.forEach((row, index) => result.push({
+                key: machineCollectionRowKey(row), kind: 'machine', row, heading: index === 0 ? heading : undefined,
+            }));
+        }
+        return result;
+    }, [language, rankedKeys, searching, sections, sectionTotals, showGuard]);
+    const request = React.useMemo<CollectionVirtualizerRequest<RosterCell>>(() => ({
+        kind: 'flat', role: 'group', items: cells, keyForItem: readRosterKey, onHandle: ignoreRosterHandle,
+        testID: 'sidebar-machines-list.rows',
+        renderItem: cell => <>
+            {cell.heading ? <>
+                {cell.heading.rule ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
+                <CollectionListGroupLabel first title={cell.heading.title} count={cell.heading.count}
+                    trailing={cell.kind === 'machine' ? <MachineSummaryColumnCaptions metrics={metrics} /> : undefined} />
+            </> : null}
+            {cell.kind === 'attention'
+                ? <MachineNeedsYouRosterRow rowKey={cell.key} reader={reader} first={cell.heading !== undefined}
+                    last={cell.last} expanded={disclosure.expanded.has(cell.key)} toggle={toggle} onOpen={onOpen} />
+                : <MachinesPopoverRow row={cell.row} thisComputer={cell.row.kind === 'machine' && cell.row.machineId === thisComputerId}
+                    onOpen={onOpenRow} />}
+            </>,
+    }), [cells, disclosure.expanded, metrics, onOpen, onOpenRow, reader, thisComputerId, toggle]);
+    return buildTracker && cells.length > 0
+        ? <PageCollectionVirtualizer request={request} geometry={rosterGeometry} tracker={buildTracker} tabStopKey={null} active={active} />
+        : null;
 });
 
 /** The head's counts: "● 4 of 7 online · 49 working" on one line, or how old the summary is, with Retry, when it stopped answering. */

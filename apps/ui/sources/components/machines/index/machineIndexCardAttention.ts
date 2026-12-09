@@ -19,25 +19,34 @@ function sameStatements(left: ReadonlyMap<string, MachineAttentionEntry>, right:
  */
 export function useMachineIndexCardAttention<Item extends CardAttentionItem>(
     grid: boolean,
-    subjects: readonly MachineAttentionEntry[],
+    rankedKeys: readonly string[],
+    entriesByKey: ReadonlyMap<string, MachineAttentionEntry>,
     sections: readonly Readonly<{ items: readonly Item[] }>[],
     machineKey: (item: Item) => string | null,
 ): ReadonlyMap<string, MachineAttentionEntry> {
     const published = React.useRef(NO_CARD_ATTENTION);
-    const next = React.useMemo(() => {
-        if (!grid) return NO_CARD_ATTENTION;
-        const stated = new Map<string, MachineAttentionEntry>();
-        const byMachine = new Map(subjects.map(entry => [entry.key, entry]));
+    const displayedCards = React.useMemo(() => {
+        if (!grid) return null;
+        const cards = new Map<string, string>();
         for (const section of sections) {
             for (const item of section.items) {
                 if (item.reason !== null) continue;
                 const key = machineKey(item);
-                const entry = key === null ? undefined : byMachine.get(key);
-                if (entry) stated.set(item.key, entry);
+                if (key !== null) cards.set(key, item.key);
             }
         }
+        return cards;
+    }, [grid, machineKey, sections]);
+    const next = React.useMemo(() => {
+        if (!displayedCards) return NO_CARD_ATTENTION;
+        const stated = new Map<string, MachineAttentionEntry>();
+        for (const key of rankedKeys) {
+            const cardKey = displayedCards.get(key);
+            const entry = entriesByKey.get(key);
+            if (cardKey !== undefined && entry) stated.set(cardKey, entry);
+        }
         return stated;
-    }, [grid, machineKey, sections, subjects]);
+    }, [displayedCards, entriesByKey, rankedKeys]);
     if (next !== published.current && !sameStatements(next, published.current)) published.current = next;
     return published.current;
 }

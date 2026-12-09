@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
+import { ItemList } from '@/components/ui/lists/ItemList';
 
 import { MachinesNeedsYouList } from './MachinesNeedsYouList';
 import type { MachineAttentionEntry } from './collectMachineAttention';
@@ -22,10 +24,60 @@ function entry(level: 'needs_you' | 'look'): MachineAttentionEntry {
 const theme = createThemeFixture() as unknown as { colors: { state: { attention: { textForeground: string }; danger: { textForeground: string } } } };
 const colorsOf = (node: { props: { style?: unknown } }): unknown[] => [node.props.style].flat(Infinity as 1)
     .map(style => (style as { color?: unknown } | null)?.color).filter(Boolean);
+const listProps = (subjects: readonly MachineAttentionEntry[]) => ({
+    keys: subjects.map(entry => entry.key), entriesByKey: new Map(subjects.map(entry => [entry.key, entry])),
+});
 
 describe('Machines needing you', () => {
+    it.each([860, 390])('windows the attention header at %i px and reveals the latest row and action', async (width) => {
+        const subjects = Array.from({ length: 40 }, (_, index) => ({
+            ...entry('needs_you'), key: `m${index}`, machineId: `m${index}`, name: `Machine ${index}`,
+        }));
+        const changed = { ...subjects[36]!, name: 'Updated machine', attention: { level: 'needs_you', reasons: [{
+            key: 'disk', level: 'needs_you', since: 1, metric: 'disk', kind: 'disk_full',
+            volumeId: 'data', volumeLabel: 'New data disk', nextStep: 'free_up_space',
+        }] } } as MachineAttentionEntry;
+        const sentences = await import('@/components/machines/summary/machineResourceSentences');
+        const prepare = vi.spyOn(sentences, 'describeMachineLookDetail');
+        const opened = vi.fn();
+        const row = 'machines.needs-you.home-a.m36';
+        const compact = width === 390;
+        const page = (entries: readonly MachineAttentionEntry[]) => <ItemList testID="machine-page">
+            <MachinesNeedsYouList {...listProps(entries)} compact={compact} onOpen={opened} />
+        </ItemList>;
+        let offset = 0;
+        const node = { getBoundingClientRect: () => ({ top: -offset, left: 0, width, height: 2400 }) };
+        const screen = await renderScreen(page(subjects), { createNodeMock: (element) => {
+            if (element.props.testID === 'machine-page') return { getInnerViewNode: () => node };
+            if (element.props.testID === 'machines.needs-you.rows') return node;
+            return null;
+        } });
+        try {
+            const scroller = screen.findHostByTestId('machine-page');
+            await act(async () => invokeTestInstanceHandler(scroller, 'onLayout', {
+                nativeEvent: { layout: { x: 0, y: 0, width, height: 180 } },
+            }));
+            expect.soft(screen.findAll(node => typeof node.type === 'string'
+                && /^machines\.needs-you\.home-a\.m\d+$/.test(String(node.props.testID))).length).toBeLessThan(20);
+            expect.soft(screen.findByTestId(row) !== null, 'offscreen detail mounted').toBe(false);
+            prepare.mockClear();
+            await screen.update(page(subjects.map(entry => entry.key === changed.key ? changed : entry)));
+            expect.soft(prepare, 'detail preparation during an offscreen receipt').not.toHaveBeenCalled();
+            await act(async () => {
+                offset = 1750;
+                invokeTestInstanceHandler(scroller, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y: offset } } });
+            });
+            expect(screen.findHostByTestId(row).props.accessibilityLabel).toContain('Updated machine');
+            await screen.pressByTestIdAsync(compact ? row : `${row}.action`);
+            expect(opened).toHaveBeenLastCalledWith(changed, { id: 'storage', prepare: 'lowDisk', volumeId: 'data' });
+        } finally {
+            await screen.unmount();
+            prepare.mockRestore();
+        }
+    });
+
     it('draws the reason word in the one attention amber at both levels, never the failure rose', async () => {
-        const screen = await renderScreen(<MachinesNeedsYouList subjects={[entry('needs_you'), entry('look')]} nowMs={Date.now()} onOpen={() => {}} />);
+        const screen = await renderScreen(<MachinesNeedsYouList {...listProps([entry('needs_you'), entry('look')])} nowMs={Date.now()} onOpen={() => {}} />);
         const words = screen.findAllByType('Text').filter(node => /memory/i.test(String(node.props.children)) && colorsOf(node).length > 0);
         expect(words.length).toBeGreaterThanOrEqual(2);
         for (const word of words) {
@@ -37,7 +89,7 @@ describe('Machines needing you', () => {
     it('names a machine whose only problem is failing services, and opens its Services (TH MB-2)', async () => {
         const opened: unknown[] = [];
         const failing = { ...entry('look'), key: 'eadc', machineId: 'eadc', name: 'eadc', attention: { level: 'calm', reasons: [] }, failingServices: 8 } as MachineAttentionEntry;
-        const screen = await renderScreen(<MachinesNeedsYouList subjects={[entry('needs_you'), failing]} nowMs={Date.now()} onOpen={(_entry, tab) => opened.push(tab)} />);
+        const screen = await renderScreen(<MachinesNeedsYouList {...listProps([entry('needs_you'), failing])} nowMs={Date.now()} onOpen={(_entry, tab) => opened.push(tab)} />);
         expect(screen.findByTestId('machines.needs-you.home-a.eadc')).not.toBeNull();
         await screen.pressByTestIdAsync('machines.needs-you.home-a.eadc.action');
         expect(opened).toEqual([{ id: 'services' }]);
@@ -45,7 +97,7 @@ describe('Machines needing you', () => {
 
     it('says a machine\'s failing services beside its resource reason, so they are counted where it is listed (TH MB-2)', async () => {
         const both = { ...entry('look'), key: 'eadc', machineId: 'eadc', name: 'eadc', failingServices: 8 } as MachineAttentionEntry;
-        const screen = await renderScreen(<MachinesNeedsYouList subjects={[both]} nowMs={Date.now()} onOpen={() => {}} />);
+        const screen = await renderScreen(<MachinesNeedsYouList {...listProps([both])} nowMs={Date.now()} onOpen={() => {}} />);
         const row = screen.findByTestId('machines.needs-you.home-a.eadc');
         expect(row).not.toBeNull();
         expect(String(row!.props.accessibilityLabel)).toContain('machineAttention.words.servicesFailing');
@@ -53,7 +105,7 @@ describe('Machines needing you', () => {
 
     it('on a phone keeps each row light: the row opens its reason\'s tab and no bordered button stands under it', async () => {
         const opened: unknown[] = [];
-        const screen = await renderScreen(<MachinesNeedsYouList subjects={[entry('needs_you'), entry('look')]} nowMs={Date.now()} compact
+        const screen = await renderScreen(<MachinesNeedsYouList {...listProps([entry('needs_you'), entry('look')])} nowMs={Date.now()} compact
             onOpen={(_entry, tab) => opened.push(tab)} />);
         expect(screen.findByTestId('machines.needs-you.home-a.needs_you.action')).toBeNull();
         await screen.pressByTestIdAsync('machines.needs-you.home-a.needs_you');

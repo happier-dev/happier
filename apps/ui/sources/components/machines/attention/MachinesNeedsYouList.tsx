@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker, type CollectionVirtualizerRequest, type PageCollectionGeometry } from '@happier-dev/plugin-ui/advanced';
 
 import {
     describeMachineAttentionWord,
@@ -15,12 +16,18 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import type { MachineAttentionEntry } from './collectMachineAttention';
+import { useMachineAttentionRow, useMachineAttentionRowReader, type MachineAttentionRowReader } from './useMachineAttentionRow';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 
 /**
@@ -29,7 +36,8 @@ import type { MachinePageTabParams } from '@/components/machines/page/machinePag
  * Absent when every machine is calm. The caller turns a target into the link of its own door.
  */
 export const MachinesNeedsYouList = React.memo(function MachinesNeedsYouList(props: Readonly<{
-    subjects: readonly MachineAttentionEntry[];
+    keys: readonly string[];
+    entriesByKey: ReadonlyMap<string, MachineAttentionEntry>;
     nowMs?: number;
     /** Opens the machine (no tab) or the tab its reason leads to. */
     onOpen: (entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => void;
@@ -37,30 +45,47 @@ export const MachinesNeedsYouList = React.memo(function MachinesNeedsYouList(pro
     compact?: boolean;
     testID?: string;
 }>) {
-    // The same machines the fleet sentence counts, so a row's failing services are named here too (TH MB-2).
-    const { subjects } = props;
+    const { keys, compact, onOpen, nowMs, testID = 'machines.needs-you' } = props;
+    const reader = useMachineAttentionRowReader(props.entriesByKey);
+    const tracker = useOptionalPluginUiScrollActivityTracker() ?? untrackedPage;
+    const active = useLayoutPresentationActive();
+    const width = React.useContext(PageFrameWidthsContext)?.column ?? null;
+    const { minHeightPx } = usePageRowMetrics();
+    const geometry = React.useMemo<PageCollectionGeometry>(() => ({
+        width, headerHeight: 0, defaultRowHeight: minHeightPx, rowHeight: () => minHeightPx, rowTabOrder: true,
+    }), [width, minHeightPx]);
+    const request = React.useMemo<CollectionVirtualizerRequest<string>>(() => ({
+        kind: 'flat', role: 'group', items: keys, keyForItem: readKey, onHandle: ignoreHandle, testID: `${testID}.rows`,
+        renderItem: key => <MachineNeedsYouItem reader={reader} rowKey={key} nowMs={nowMs} onOpen={onOpen} compact={compact === true} />,
+    }), [compact, keys, nowMs, onOpen, reader, testID]);
     usePreferredLanguage();
-    const nowMs = props.nowMs ?? Date.now();
-    if (subjects.length === 0) return null;
+    if (keys.length === 0) return null;
     return (
         // A titled section with its count, then the table (lab mIdx): content lists lie flat with no card (owner 11-15
         // ~15:45Z), like the table's own sections and Monitoring's Needs you. The phone's list groups bring their own gap.
-        <View testID={props.testID ?? 'machines.needs-you'} style={props.compact ? undefined : stylesheet.root}>
-            <ItemGroup title={t('machineAttention.groups.needsYou')} titleAccessory={<ManagedSectionCount count={subjects.length} />} surface="none">
-                {subjects.map(entry => <MachineNeedsYouItem key={entry.key} entry={entry} nowMs={nowMs} onOpen={props.onOpen} compact={props.compact === true} />)}
+        <View testID={testID} style={compact ? undefined : stylesheet.root}>
+            <ItemGroup title={t('machineAttention.groups.needsYou')} titleAccessory={<ManagedSectionCount count={keys.length} />} surface="none">
+                <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null} active={active} />
             </ItemGroup>
         </View>
     );
 });
 
+const untrackedPage = createNearViewportTracker({ initialViewportHeight: 0, quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX });
+const readKey = (key: string) => key;
+const ignoreHandle = () => {};
+
 const MachineNeedsYouItem = React.memo(function MachineNeedsYouItem(props: Readonly<{
-    entry: MachineAttentionEntry;
-    nowMs: number;
+    reader: MachineAttentionRowReader;
+    rowKey: string;
+    nowMs?: number;
     onOpen: (entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => void;
     compact: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const { entry } = props;
+    const entry = useMachineAttentionRow(props.reader, props.rowKey);
+    usePreferredLanguage();
+    if (!entry) return null;
     const reason = selectHeadlineReason(entry.attention);
     const tone = resolveMachineAttentionWordColor(theme.colors);
     // A machine listed only for its failing services says so in its word and opens its Services.
@@ -68,7 +93,7 @@ const MachineNeedsYouItem = React.memo(function MachineNeedsYouItem(props: Reado
         : { label: t('machineAttention.actions.review'), tab: SERVICES_TAB };
     const word = reason ? describeMachineAttentionWord(reason)
         : t('machineAttention.words.servicesFailing', { count: entry.failingServices ?? 0 });
-    const detail = reason ? describeMachineLookDetail(entry, reason, props.nowMs) : undefined;
+    const detail = reason ? describeMachineLookDetail(entry, reason, props.nowMs ?? Date.now()) : undefined;
     return (
         <Item
             testID={`machines.needs-you.${entry.serverId}.${entry.machineId}`}

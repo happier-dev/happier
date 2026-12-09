@@ -218,8 +218,7 @@ describe('Machine fleet without managed inventory', () => {
             const orderedDetails = readSummary.mock.calls.reduce((count, [input]) => count
                 + ('lookSubjects' in input ? input.lookSubjects.length : 0), 0);
             expect.soft(orderedDetails, 'ordered details materialized for the summary').toBe(0);
-            const offlineVisits = visitsOffline.mock.calls.reduce((count, [, rows]) => count + rows.length, 0);
-            expect.soft(offlineVisits, 'offline rows visited to rebuild the sentence').toBe(0);
+            expect.soft(visitsOffline, 'offline sentence preparations on a detail receipt').not.toHaveBeenCalled();
             const reclassified = readSummary.mock.calls.reduce((count, [input]) => count + ('subjects' in input ? input.subjects.length : 0), 0);
             expect.soft(reclassified, 'summary subjects handed to the ranker').toBe(0);
             expect.soft(prepareRow.mock.calls.length, 'row descriptions prepared for an offscreen receipt').toBe(0);

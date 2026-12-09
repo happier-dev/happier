@@ -1,7 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
-import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
@@ -30,9 +28,11 @@ import { useMachineResourceSummary } from '@/sync/domains/machines/resources/use
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachineField } from '@/sync/store/hooks';
 import { useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
+import { useMachineAttentionRow, type MachineAttentionRowReader } from '@/components/machines/attention/useMachineAttentionRow';
 import type { MachineGuardActionEntry } from '@/sync/domains/machines/resources/useMachineAttention';
 
 /**
@@ -41,46 +41,23 @@ import type { MachineGuardActionEntry } from '@/sync/domains/machines/resources/
  * action and "Open <machine>". Each further one folds to its name and reason on one line and opens in place.
  * Absent when every machine is calm.
  */
-export const MachinesNeedsYouGroup = React.memo(function MachinesNeedsYouGroup(props: Readonly<{
-    subjects: readonly MachineAttentionEntry[];
-    nowMs: number;
-    onOpen: (href: string, tag: string) => void;
-}>) {
-    const { subjects } = props;
-    return (
-        <View testID="sidebar-machines-needs-you" style={stylesheet.needsYou}>
-            <CollectionListGroupLabel first title={t('machineAttention.groups.needsYou')} count={subjects.length} />
-            {subjects.map((entry, index) => (
-                <MachineNeedsYouWindow key={entry.key} entry={entry} index={index} nowMs={props.nowMs} onOpen={props.onOpen} />
-            ))}
-        </View>
-    );
-});
-
-type MachineNeedsYouProps = Readonly<{
-    entry: MachineAttentionEntry;
-    nowMs: number;
+type MachineNeedsYouRosterRowProps = Readonly<{
+    rowKey: string;
+    reader: MachineAttentionRowReader;
+    first: boolean;
+    last: boolean;
+    expanded: boolean;
+    toggle: (key: string) => void;
     onOpen: (href: string, tag: string) => void;
 }>;
 
-/** The shell holds disclosure and measured height when the roster puts its row body away. */
-const MachineNeedsYouWindow = React.memo(function MachineNeedsYouWindow(props: MachineNeedsYouProps & Readonly<{ index: number }>) {
-    const { entry, index } = props;
-    const [expanded, setExpanded] = React.useState(index === 0);
-    const toggle = React.useCallback(() => setExpanded(value => !value), []);
-    return (
-        <NearViewportWindow id={entry.key} testID={`sidebar-machines-needs-you-window.${entry.serverId}.${entry.machineId}`}
-            pinned={false} overscan estimatedTop={index * PAGE_ROW_TOUCH_MIN_HEIGHT_PX} estimatedHeight={PAGE_ROW_TOUCH_MIN_HEIGHT_PX}>
-            <MachineNeedsYouRow entry={entry} first={index === 0} expanded={expanded} toggle={toggle} nowMs={props.nowMs} onOpen={props.onOpen} />
-        </NearViewportWindow>
-    );
+export const MachineNeedsYouRosterRow = React.memo(function MachineNeedsYouRosterRow(props: MachineNeedsYouRosterRowProps) {
+    const entry = useMachineAttentionRow(props.reader, props.rowKey);
+    return entry ? <MachineNeedsYouRow {...props} entry={entry} /> : null;
 });
 
-const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: MachineNeedsYouProps & Readonly<{
-    first: boolean;
-    expanded: boolean;
-    toggle: () => void;
-}>) {
+function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ entry: MachineAttentionEntry }>) {
+    usePreferredLanguage();
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { entry, expanded, onOpen } = props;
@@ -89,17 +66,17 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Machine
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
     const action = resolveMachineReasonAction(reason);
     const word = describeMachineAttentionWord(reason);
-    const detail = describeMachineReasonDetail(reason, props.nowMs);
+    const detail = describeMachineReasonDetail(reason, Date.now());
     const workText = working > 0 ? t('machineDetailPage.work.working', { count: working }) : t('machineDetailPage.work.none');
     const target = { machineId: entry.machineId, serverId: entry.serverId };
     const id = `sidebar-machines-needs-you.${entry.serverId}.${entry.machineId}`;
     const platform = useMachineField(entry.machineId, 'metadata', 'platform', { serverId: entry.serverId });
     const glyph = resolveMachineKindGlyph({ isThisComputer: false, platform: typeof platform === 'string' ? platform : null });
     return (
-        <View testID={id} style={props.first ? styles.entry : [styles.entry, styles.entryAfter]}>
+        <View testID={id} style={[styles.entry, !props.first && styles.entryAfter, props.last && styles.needsYou]}>
             <HappierPressable
                 testID={`${id}.header`}
-                onPress={props.toggle}
+                onPress={() => props.toggle(props.rowKey)}
                 accessibilityRole="button"
                 accessibilityLabel={`${entry.name}, ${word}`}
                 expanded={expanded}
@@ -151,7 +128,7 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Machine
             )}
         </View>
     );
-});
+}
 
 /** The open row's meters: the summary, its alert marks and their live demand exist only while the row stands open. */
 function MachineNeedsYouReadings(props: Readonly<{ entry: MachineAttentionEntry; testID: string }>) {

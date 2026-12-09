@@ -15,6 +15,7 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { checkCollectionFilterValue, readCollectionFilterProperty, removeCollectionFilterCondition } from '@/dev/testkit/harness/collectionFilterDriver';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -323,7 +324,7 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
     });
 
-    it('keeps offline and zero-metric roster marks quiet while their row shells still measure', async () => {
+    it('keeps offline and zero-metric roster marks quiet while the roster still measures', async () => {
         const { MachineResourceLiveDemand } = await import('@/sync/domains/machines/resources/useMachineResourceLiveDemand');
         const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
         const machines = [
@@ -339,7 +340,7 @@ describe('SidebarMachinesPopoverContent', () => {
         const screen = await renderPopover({ createNodeMock: element => {
             const testID = element.props.testID;
             if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content };
-            if (typeof testID === 'string' && testID.startsWith('sidebar-machines-row-window.')) {
+            if (testID === 'sidebar-machines-list.rows' || (typeof testID === 'string' && testID.startsWith('sidebar-machines-row-window.'))) {
                 return { getBoundingClientRect: () => { shellProbes++; return { left: 0, top: 0, width: 360, height: 60 }; } };
             }
             if (element.props.collapsable !== false) return null;
@@ -422,7 +423,7 @@ describe('SidebarMachinesPopoverContent', () => {
         state.pools = [];
         state.source = source([]);
         const screen = await renderPopover();
-        const row = `sidebar-machines-row-window.managed:${HOME}:${pending.id}`;
+        const row = `sidebar-machines-row.${HOME}.${pending.id}`;
         expect(screen.findByTestId(row)).toBeTruthy();
         const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
         state.managed = { [HOME]: [{ ...pending, allocation: 'confirmed-absent', desired: 'delete', archivedAt: 1 }] };
@@ -793,6 +794,7 @@ describe('SidebarMachinesPopoverContent', () => {
         const contentHeight = 400 * 64;
         const viewportHeight = 400;
         let originReads = 0;
+        let attachments = 0;
         let shellReads = 0;
         let offset = 0;
         let height = contentHeight;
@@ -803,8 +805,13 @@ describe('SidebarMachinesPopoverContent', () => {
         const screen = await renderPopover({ createNodeMock: (element: { props?: { testID?: unknown } }) => {
             const testID = element.props?.testID;
             if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content, scrollTo() {} };
+            if (testID === 'sidebar-machines-list.rows') return { getBoundingClientRect: () => {
+                shellReads++;
+                return { left: 0, top: -offset, width: 360, height };
+            } };
             if (typeof testID !== 'string' || (!testID.startsWith('sidebar-machines-needs-you-window.')
                 && !testID.startsWith('sidebar-machines-row-window.'))) return null;
+            attachments++;
             const index = Number(/worker-(\d+)$/.exec(testID)?.[1]);
             return { getBoundingClientRect: () => {
                 shellReads++;
@@ -813,6 +820,7 @@ describe('SidebarMachinesPopoverContent', () => {
             } };
         } });
         const attachReads = { origin: originReads, shells: shellReads };
+        expect.soft(attachments, 'roster shells attached on open').toBeLessThan(30);
         originReads = 0; shellReads = 0;
         const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
         await act(async () => {
@@ -829,30 +837,55 @@ describe('SidebarMachinesPopoverContent', () => {
                 contentSize: { width: 360, height }, layoutMeasurement: { width: 360, height: viewportHeight } } });
         });
         const id = (index: number) => `sidebar-machines-needs-you.${HOME}.worker-${index}`;
+        const drawnCells = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props?.dataSet?.collectionRow === 'string');
+        const physicalExtent = (grown: boolean) => {
+            const root = screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'sidebar-machines-list.rows')[0];
+            return root?.children.reduce((extent, node) => {
+                if (typeof node === 'string') return extent;
+                if (node.props['aria-hidden'] === true) return extent + node.props.style.height;
+                return extent + PAGE_ROW_TOUCH_MIN_HEIGHT_PX
+                    + (grown && node.props.dataSet?.collectionRow === JSON.stringify([HOME, 'worker-1']) ? 80 : 0);
+            }, 0);
+        };
+        const initialExtent = physicalExtent(false);
         expect(screen.getTextContent()).toContain('40');
         const initial = built();
-        expect(initial).toHaveLength(12);
+        expect(drawnCells().length).toBeLessThan(30);
+        expect(initial.length).toBeLessThan(24);
         expect(initial.slice(0, 3)).toEqual([`${id(0)}.header`, `${id(1)}.header`, `${id(2)}.header`]);
         expect(screen.findByTestId(`${id(0)}.readings`)).not.toBeNull();
         const second = screen.findAll(node => node.props?.testID === `${id(1)}.header` && typeof node.props?.onPress === 'function')[0]!;
         await act(async () => { second.props.onPress(); });
         expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
         originReads = 0; shellReads = 0;
-        await act(async () => { height += 80; list.props.onContentSizeChange?.(360, height); });
+        await act(async () => {
+            const secondCell = drawnCells().find(cell => cell.props.dataSet.collectionRow === JSON.stringify([HOME, 'worker-1']));
+            secondCell?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: PAGE_ROW_TOUCH_MIN_HEIGHT_PX + 80 } } });
+            height += 80;
+            list.props.onContentSizeChange?.(360, height);
+        });
         const expansionReads = { origin: originReads, shells: shellReads };
-        await scroll(2_000);
+        originReads = 0; shellReads = 0;
+        await scroll(80);
+        const bucketReads = { origin: originReads, shells: shellReads };
+        await scroll(36 * PAGE_ROW_TOUCH_MIN_HEIGHT_PX + 80);
         expect(built()).toContain(`${id(39)}.header`);
         expect(built()).not.toContain(`${id(1)}.header`);
         expect(screen.findByTestId(`${id(1)}.readings`)).toBeNull();
+        await scroll(397 * PAGE_ROW_TOUCH_MIN_HEIGHT_PX + 80);
+        // The normal section sorts by display name, so worker-99 is the logical tail.
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-99`)).not.toBeNull();
+        if (initialExtent !== undefined) expect(physicalExtent(true)).toBe(initialExtent + 80);
         await scroll(0);
         expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
         expect(screen.getTextContent()).toContain('40');
         await screen.pressByTestIdAsync(`${id(1)}.open`);
         expect(routerPush).toHaveBeenLastCalledWith(`/machines/worker-1?serverId=${HOME}`);
-        expect({ attachReads, layoutReads, expansionReads }).toEqual({
-            attachReads: { origin: 1, shells: 402 },
-            layoutReads: { origin: 1, shells: 402 },
-            expansionReads: { origin: 1, shells: 402 },
+        expect.soft({ attachReads, layoutReads, bucketReads, expansionReads }).toEqual({
+            attachReads: { origin: 1, shells: 1 },
+            layoutReads: { origin: 1, shells: 1 },
+            bucketReads: { origin: 0, shells: 0 },
+            expansionReads: { origin: 1, shells: 1 },
         });
     });
 

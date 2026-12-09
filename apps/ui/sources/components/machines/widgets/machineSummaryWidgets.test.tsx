@@ -997,21 +997,9 @@ describe('Vitals attention block', () => {
       series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
       attention: attentionResources.attention,
     });
-    const entries = statedAbove
-      ? [
-          {
-            key: `${HOME}:m1`,
-            serverId: HOME,
-            machineId: 'm1',
-            name: 'm1',
-            online: true,
-            attention: attentionResources.attention,
-            lastAutomaticAction: null,
-          },
-        ]
-      : [];
+    const statedKeys = statedAbove ? [JSON.stringify([HOME, 'm1'])] : [];
     const screen = await renderScreen(
-      <MachineAttentionStatedAbove entries={entries as never}>
+      <MachineAttentionStatedAbove keys={statedKeys}>
         <WidgetPresentationProvider
           value={{
             size: 'medium',
@@ -1165,6 +1153,16 @@ describe('Machines widget presentation', () => {
       await receipt({ ...renamed, managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } });
       expect(screen.getTextContent()).toContain(`Lab · ${real.t('managedPower.asleep')}`);
       expect(screen.getTextContent()).not.toContain(french);
+      const stopping = createMachineFixture({
+        id: 'relay', active: false, activeAt: at - 86_400_000,
+        metadata: { ...createMachineFixture().metadata!, displayName: 'Relay', host: 'relay' },
+        managedInputRuntime: { nativeReady: false, wakeState: null, state: 'stopping' },
+      });
+      await receipt(stopping);
+      expect(screen.getTextContent()).toContain(`Lab · ${real.t('managedPower.asleep')}`);
+      expect(screen.getTextContent()).toContain(`Relay · ${real.t('managedPower.stopPending')}`);
+      await receipt({ ...stopping, active: true, activeAt: at, managedInputRuntime: null });
+      expect(screen.getTextContent()).not.toContain(real.t('managedPower.stopPending'));
     } finally {
       await screen.unmount();
       commitPreferredLanguage(locale);
@@ -1931,13 +1929,21 @@ describe('Machines widget presentation', () => {
         const offlineKeys = new Set(machines.slice(40).map(row => JSON.stringify([serverId, row.id])));
         expect.soft(merge.mock.calls.flat(2).filter(key => offlineKeys.has(key)), 'offline keys merged on rank swap').toHaveLength(0);
         if (size === 'small' || size === 'wide') expect.soft(merge, 'preview does not build the expanded order').not.toHaveBeenCalled();
+        if (size === 'small' || size === 'wide') {
+          await act(async () => push({ ...machines[1]!, daemonStateVersion: 3,
+            daemonState: { resources: { ...resources, attention: { level: 'calm', reasons: [] } } } }));
+          expect(order()).toEqual(['rank-000', 'rank-002']);
+          expect.soft(offlineVisits, 'offline visits after attention membership changes from 40 to 39').toBe(0);
+          expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.othersCalm');
+          expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.manyOffline');
+        }
         if (size !== 'large') {
           const offline = machines[40]!;
           await act(async () => push({ ...offline, active: true, activeAt: at + 1 }));
           expect(offlineVisits, 'new offline membership refreshes the summary').toBeGreaterThanOrEqual(359);
           offlineVisits = 0;
           await act(async () => commitPreferredLanguage(locale === 'fr' ? 'en' : 'fr'));
-          expect(offlineVisits, 'translated offline summary refreshes with the locale').toBeGreaterThanOrEqual(359);
+          expect(offlineVisits, 'locale-only copy changes reuse the plain offline tally').toBe(0);
         }
       } finally {
         await screen.unmount();

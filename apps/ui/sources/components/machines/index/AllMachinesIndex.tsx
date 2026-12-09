@@ -77,7 +77,7 @@ import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePool
 import { MachinesDashboardArea } from '@/components/machines/widgets/MachinesDashboardArea';
 import { MachineAttentionStatedAbove } from '@/components/machines/widgets/machineAttentionStatedAbove';
 
-const NO_ATTENTION_ENTRIES: readonly MachineAttentionEntry[] = [];
+const NO_ATTENTION_KEYS: readonly string[] = [];
 const NO_ITEMS: MachineIndexItem[] = [];
 
 const NO_MACHINE_KEYS: readonly Readonly<{ serverId: string; machineId: string }>[] = [];
@@ -296,9 +296,6 @@ function AllMachinesIndexBody() {
     const needsYouKeys = React.useMemo(() => new Set(lookKeys), [lookKeys]);
     const lookCount = lookKeys.length;
     const lookSubject = lookCount === 1 ? entriesByKey.get(lookKeys[0]!) : undefined;
-    const lookSubjects = React.useMemo(() => lookKeys.map(key => entriesByKey.get(key)!), [entriesByKey, lookKeys]);
-    const attentionSubjects = React.useMemo(() => rankedKeys === lookKeys ? lookSubjects : rankedKeys.map(key => entriesByKey.get(key)!),
-        [entriesByKey, lookKeys, lookSubjects, rankedKeys]);
     const openAttention = React.useCallback((entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => {
         const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target: { machineId: entry.machineId, serverId: entry.serverId },
             ...(tab ? { tab } : {}) }) as never));
@@ -377,8 +374,9 @@ function AllMachinesIndexBody() {
     });
     // Only the cards the Collection displays can state a reason above the dashboard.
     // A read/access reason keeps its existing priority over resource attention.
-    const cardAttention = useMachineIndexCardAttention(view === 'grid', attentionSubjects, model.sections, presetMachineKey);
-    const cardAttentionEntries = React.useMemo(() => [...cardAttention.values()], [cardAttention]);
+    const cardAttention = useMachineIndexCardAttention(view === 'grid', rankedKeys, entriesByKey, model.sections, presetMachineKey);
+    const cardAttentionKeys = React.useMemo(() => Array.from(cardAttention.values(), entry => entry.key), [cardAttention]);
+    const shownLookKeys = holding ? NO_ATTENTION_KEYS : lookKeys;
     const summarySetting = useMachineSummarySettingValue();
     // Metric columns say something only while a listed machine reports; when none is online they would be columns of
     // "—", so the table says each machine's presence instead (the no-metrics layout).
@@ -414,7 +412,8 @@ function AllMachinesIndexBody() {
                 phone={deviceType === 'phone'}
             />
             {/* The list names each reason here; the grid states it in each machine's existing status line. */}
-            {view === 'list' ? <MachinesNeedsYouList subjects={holding ? NO_ATTENTION_ENTRIES : lookSubjects} onOpen={openAttention} compact={deviceType === 'phone'} testID="machines.index.needs-you" /> : null}
+            {view === 'list' ? <MachinesNeedsYouList keys={shownLookKeys} entriesByKey={entriesByKey}
+                onOpen={openAttention} compact={deviceType === 'phone'} testID="machines.index.needs-you" /> : null}
         </>
     );
     // A Home that could not list its machines ends in that fact; an unread created-machine inventory is
@@ -448,7 +447,7 @@ function AllMachinesIndexBody() {
         <>
             {besideList ? null : <MachineCollectionList variant="configuration" viewModel={viewModel} addOptions={addOptions} collection={collection} poolProjections={poolProjections} />}
             {items.length > 0 ? (
-                <MachineAttentionStatedAbove entries={view === 'list' ? attentionSubjects : cardAttentionEntries}>
+                <MachineAttentionStatedAbove keys={view === 'list' ? shownLookKeys : cardAttentionKeys}>
                     <ItemGroup header="none" surface="none" style={stylesheet.afterMachines}>
                         <MachinesDashboardArea fleet={fleet} attention={attention} />
                     </ItemGroup>
@@ -481,7 +480,7 @@ function AllMachinesIndexBody() {
                 minCardWidth={CARD_MIN_WIDTH_PX}
                 header={header}
                 // Needs you (the subjects its own selector lists) ends the head with its own space; else the count line does.
-                {...(view === 'list' && !holding && lookSubjects.length > 0 ? {} : { sheetAfter: 'line' as const })}
+                {...(view === 'list' && shownLookKeys.length > 0 ? {} : { sheetAfter: 'line' as const })}
                 loading={answerPending}
                 empty={empty}
                 {...(offlineFoldable ? { footer: (

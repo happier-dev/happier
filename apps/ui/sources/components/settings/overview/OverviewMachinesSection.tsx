@@ -20,6 +20,7 @@ import {
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import {
   describeRest,
+  useFleetOfflineGroups,
   useMachineFleetModel,
 } from '@/components/machines/widgets/MachineFleetWidget';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -59,9 +60,9 @@ export const OverviewMachinesSection = React.memo(
       },
       [router],
     );
-    const offline = presence.offline;
+    const offlineGroups = useFleetOfflineGroups(presence.offline);
     const language = usePreferredLanguage();
-    const offlineDescription = React.useMemo(() => describeRest([], offline, 0), [offline, language]);
+    const offlineDescription = React.useMemo(() => describeRest(0, offlineGroups, 0), [offlineGroups, language]);
     const failed = status === 'error' || status === 'signedOut';
     const reading = !failed && !settled && machineCount === 0;
     const summary = reading || (failed && machineCount === 0)
