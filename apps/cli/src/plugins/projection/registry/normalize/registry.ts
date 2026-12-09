@@ -308,7 +308,9 @@ export function toActionDefinition(definition: PluginActionContributionV2): Reso
       // contributed Actions. It is intentionally independent from an
       // author-declared presentation surface, so manifests never grow a
       // parallel `api` declaration that can drift from the public ingress.
-      api: true,
+      // A person-only Action needs a person, which an API token is not; this
+      // one decision covers SDK, HTTP and PAT-backed MCP `action_execute`.
+      api: definition.personOnly !== true,
       plugin: definition.surfaces.includes('plugin'),
     },
     ...(definition.contextualDefaults ? { contextualDefaults: definition.contextualDefaults } : {}),

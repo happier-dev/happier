@@ -415,6 +415,31 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     }
   });
 
+  it('refuses a person-only Action to an agent Session requester on another Account\'s Machine', async () => {
+    const member = { token: `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`, encryption: null };
+    const { context } = createSharedBotContributedContext('session');
+    const source = context.externalActionExecutionAuthorization!;
+    if (!('sessionActionOrigin' in source.binding)) throw new Error('Expected an admitted Session fixture');
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...source, binding: { ...source.binding, custodianAccountId: 'machine-owner' },
+    });
+    for (const personOnly of [true, false]) {
+      const effect = vi.fn();
+      const runtime = createExternalActionRuntime('global', 'acme.external', effect, undefined, undefined, undefined, undefined,
+        'safe', undefined, personOnly ? { surfaces: ['ui', 'cli', 'plugin'], placementBindings: [], personOnly: true } : { surfaces: ['agent'] });
+      const lease: PluginRuntimeRegistryLease = { registry: runtime, source: 'ephemeral',
+        durableRevision: runtime.durableRevision ?? -1, release: async () => {} };
+      const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => lease });
+      const result = await createExternalActionExecutor(request => invoke(request, member)).execute('action.invoke', {
+        action: { pluginId: 'acme.external', localId: 'inspect' }, input: {},
+      }, { ...context, externalActionExecutionAuthorization: authorization });
+      expect(result).toMatchObject(personOnly
+        ? { ok: false, errorCode: 'plugin_action_unavailable' }
+        : { ok: true, result: { surface: 'agent' } });
+      expect(effect).toHaveBeenCalledTimes(personOnly ? 0 : 1);
+    }
+  });
+
   it.each(['same-account', 'foreign-executor', 'unverified-source'] as const)(
     'uses only the admitted Session Account for a replayed Review publication (%s)', scenario =>
     withConfiguredDaemonTestHome({ prefix: 'review-publication-replay-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {

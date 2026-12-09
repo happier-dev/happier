@@ -9,6 +9,9 @@ permission check and a confirmation dialog five times.
 In unreleased 0.3 source, bundled UI Actions explicitly declare `agent` and
 `plugin` so agents and plugin callers can invoke the same intent. A UI Action
 with a person-only requirement declares `personOnly: true` and omits `agent`.
+The host also withholds its implicit `api` surface from such an Action, so API
+tokens (SDK, HTTP and token-backed MCP `action_execute`) receive
+`plugin_action_unavailable`.
 The database row download uses that exception because it needs a person-selected
 file destination. Agents can use `rows/export` to obtain the content.
 `definePlugin` preserves the authored surfaces. All callers go through the

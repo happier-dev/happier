@@ -34,7 +34,7 @@ export function createExternalActionRuntime(
   dangerLevel: 'safe' | 'writesRemote' = 'safe',
   activationOnly?: () => void,
   actionOptions: Readonly<{
-    localId?: string; surfaces?: readonly ('cli' | 'mcp' | 'agent' | 'plugin' | 'ui')[]; overlappingTool?: true; unavailable?: true;
+    localId?: string; surfaces?: readonly ('cli' | 'mcp' | 'agent' | 'plugin' | 'ui')[]; overlappingTool?: true; unavailable?: true; personOnly?: true;
     pluginVersion?: string; inputSchema?: object; resultSchema?: object; occurrenceId?: PluginRuntimeOccurrenceId;
     sourceCustody?: PluginSourceCustodyV1;
     inputHints?: PluginActionContributionV2['inputHints'];
@@ -78,6 +78,7 @@ export function createExternalActionRuntime(
         actions: (actionOptions.overlappingTool ? ['inspect', 'actions/inspect'] : [localId]).map((id) => ({
           id,
           title: 'Inspect',
+          ...(actionOptions.personOnly ? { personOnly: true } : {}),
           scopes: [scope],
           // `api` deliberately is not an author-visible Action surface.
           surfaces: actionOptions.surfaces ?? ['cli'],
