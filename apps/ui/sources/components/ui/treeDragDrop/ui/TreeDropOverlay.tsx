@@ -79,7 +79,7 @@ const stylesheet = StyleSheet.create(() => ({
     },
 }));
 
-export function TreeDropOverlay(props: TreeDropOverlayProps): React.ReactElement {
+const TreeDropOverlayInner = React.memo(function TreeDropOverlayInner(props: TreeDropOverlayProps): React.ReactElement {
     const { shared, indentPx } = props;
     const frameInset = props.frameInsetPx ?? 0;
     const lineInset = frameInset + (props.lineInsetPx ?? 0);
@@ -152,7 +152,7 @@ export function TreeDropOverlay(props: TreeDropOverlayProps): React.ReactElement
             height: shared.overlayHeight.value,
             opacity: isLine ? 1 : 0,
         };
-    });
+    }, [displayLeft, displayTop, indentPx, lineInset, shared]);
 
     const outlineStyle = useAnimatedStyle(() => {
         const isOutline = shared.overlayVisible.value > 0
@@ -170,7 +170,7 @@ export function TreeDropOverlay(props: TreeDropOverlayProps): React.ReactElement
             opacity: isOutline ? 1 : 0,
             transform: [{ scale: flashScale }],
         };
-    });
+    }, [displayLeft, displayTop, flash.progress, frameInset, shared]);
 
     return (
         <Animated.View
@@ -186,7 +186,7 @@ export function TreeDropOverlay(props: TreeDropOverlayProps): React.ReactElement
                 style={[styles.indicatorContainer, lineStyle]}
             >
                 <TreeDropIndicatorLine
-                    visual={{ kind: 'line', targetId: '', edge: 'top', depth: 0 }}
+                    visual={EMPTY_LINE_VISUAL}
                     indentPx={0}
                     style={lineFillStyle}
                 />
@@ -197,16 +197,22 @@ export function TreeDropOverlay(props: TreeDropOverlayProps): React.ReactElement
                 style={[styles.indicatorContainer, outlineStyle]}
             >
                 <TreeDropOutline
-                    visual={{ kind: 'outline', targetId: '' }}
+                    visual={EMPTY_OUTLINE_VISUAL}
                     radius={props.outlineRadius}
                     style={outlineFillStyle}
                 />
             </Animated.View>
         </Animated.View>
     );
+});
+
+export function TreeDropOverlay(props: TreeDropOverlayProps): React.ReactElement {
+    return <TreeDropOverlayInner {...props} />;
 }
 
 // The indicator components own their own theming; the overlay sizes them to
 // fill its animated container, which carries the resolved geometry.
 const lineFillStyle = { width: '100%' as const };
 const outlineFillStyle = { width: '100%' as const, height: '100%' as const };
+const EMPTY_LINE_VISUAL = Object.freeze({ kind: 'line' as const, targetId: '', edge: 'top' as const, depth: 0 });
+const EMPTY_OUTLINE_VISUAL = Object.freeze({ kind: 'outline' as const, targetId: '' });

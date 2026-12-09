@@ -9,14 +9,23 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
  * Composer surfaces should consume the session keyboard scaffold so Reanimated/RNKC
  * can own frame-accurate movement without React renders during the keyboard transition.
  */
+function selectVisibleKeyboardHeight(state: Readonly<{ isVisible: boolean; height: number }>): number {
+    return state.isVisible ? state.height : 0;
+}
+
 export function useKeyboardHeight(): number {
     const safeArea = useSafeAreaInsets();
-    const keyboard = useKeyboardState();
+    const selected = useKeyboardState(selectVisibleKeyboardHeight) as
+        | number
+        | Readonly<{ isVisible: boolean; height: number }>;
+    const visibleHeight = typeof selected === 'number'
+        ? selected
+        : (selected?.isVisible ? selected.height : 0);
 
-    if (!keyboard.isVisible) return 0;
+    if (visibleHeight <= 0) return 0;
 
     // `react-native-keyboard-controller`'s `height` includes the bottom inset on iOS.
     // Android edge-to-edge keyboard height does not include it, so subtracting would under-report.
     const deduction = Platform.OS === 'ios' ? safeArea.bottom : 0;
-    return Math.max(0, keyboard.height - deduction);
+    return Math.max(0, visibleHeight - deduction);
 }

@@ -8,11 +8,16 @@ import { useDeviceType } from '@/utils/platform/responsive';
 export function useSessionSwitcherInputEnabled(): boolean {
     const deviceType = useDeviceType();
     const modalOwnsInput = useOptionalModal()?.isKeyboardLiftSuppressedByModal === true;
+    const eligible = Platform.OS !== 'web' && deviceType === 'phone';
     const [keyboardVisible, setKeyboardVisible] = React.useState(false);
     React.useEffect(() => {
+        if (!eligible) {
+            setKeyboardVisible((prev) => (prev ? false : prev));
+            return;
+        }
         const shown = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboardVisible(true));
         const hidden = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboardVisible(false));
         return () => { shown.remove(); hidden.remove(); };
-    }, []);
-    return Platform.OS !== 'web' && deviceType === 'phone' && !keyboardVisible && !modalOwnsInput;
+    }, [eligible]);
+    return eligible && !keyboardVisible && !modalOwnsInput;
 }

@@ -141,7 +141,7 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
 
     const pulseStyle = useAnimatedStyle(() => ({
         transform: [{ scale: pulseScale.value }],
-    }));
+    }), [pulseScale]);
 
     // Tier selection: liquid only at `full` level, non-stale, and where Skia runs.
     const useLiquid = motion.effectsEnabled && !stale && isLiquidFillSupported();
@@ -163,7 +163,7 @@ export const ContextGauge = React.memo(function ContextGauge(props: ContextGauge
             return Math.round(raw / 5) * 5;
         },
         (bucket, previous) => {
-            if (previous == null || bucket !== previous) {
+            if (previous != null && bucket !== previous) {
                 runOnJS(updateLabelBucket)(bucket);
             }
         },

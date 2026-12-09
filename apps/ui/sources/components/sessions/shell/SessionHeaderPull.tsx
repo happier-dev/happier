@@ -66,7 +66,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** "Pull for all tabs" / "Release for all tabs", fading in with the pull. Also used by the dev fixture. */
-export function SessionHeaderPullHint(props: Readonly<{
+export const SessionHeaderPullHint = React.memo(function SessionHeaderPullHint(props: Readonly<{
     progress: SharedValue<number>;
     offset: SharedValue<number>;
     ready: boolean;
@@ -92,7 +92,7 @@ export function SessionHeaderPullHint(props: Readonly<{
             </Text>
         </Animated.View>
     );
-}
+});
 
 /** The whole header band: follows the pull and shows the hint above itself. */
 export function SessionHeaderPullHost(props: Readonly<{
@@ -120,7 +120,7 @@ export function SessionHeaderPullHost(props: Readonly<{
     }, []);
 
     useAnimatedReaction(() => readySV.value, (next, previous) => {
-        if (next === previous) return;
+        if (previous == null || next === previous) return;
         scheduleOnRN(setReady, next);
         // One tick as the threshold is crossed outward; none on the way back.
         if (next && previous === false) scheduleOnRN(hapticsSelection);
@@ -162,7 +162,7 @@ export function SessionHeaderPullHost(props: Readonly<{
 
     return (
         <SessionHeaderPullContext.Provider value={context}>
-            <SessionHeaderPullHint progress={progress} offset={offset} ready={ready} top={props.hintTop} />
+            {available ? <SessionHeaderPullHint progress={progress} offset={offset} ready={ready} top={props.hintTop} /> : null}
             <Animated.View style={[props.style, bandStyle]} testID={props.testID}>
                 {props.children}
             </Animated.View>

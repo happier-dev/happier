@@ -244,6 +244,19 @@ export function SessionSwitcherBand(props: Readonly<{
         if (!docked) frame.setActive(true);
     }, [contentHeight, count, frame, measureViewport, prepare, reveal, rowBottoms, syncOn, viewportHeight]);
 
+    const startPanel = React.useCallback((mode: SessionSwitcherMode, sideHaptics: boolean) => {
+        const prepared = prepare();
+        const rows = prepared.rows[mode];
+        if (!scrubbed.value) {
+            index.value = rows.length > 0 ? 0 : -1;
+        }
+        showPanel(mode, false);
+        if (sideHaptics) {
+            // The end of the list answers with a firmer tick, then springs back on release.
+            void (rows.length > 0 ? hapticsSelection() : hapticsMedium());
+        }
+    }, [index, prepare, scrubbed, showPanel]);
+
     React.useLayoutEffect(() => {
         const current = panelRef.current;
         if (!current) return;
@@ -318,7 +331,7 @@ export function SessionSwitcherBand(props: Readonly<{
         setSelected(current && at >= 0 ? current.prepared.rows[current.mode][at] ?? null : null);
     }, []);
     useAnimatedReaction(() => index.value, (at, previous) => {
-        if (at !== previous) scheduleOnRN(selectIndex, at);
+        if (previous != null && at !== previous) scheduleOnRN(selectIndex, at);
     }, [selectIndex]);
 
     const settings = React.useMemo(() => ({
@@ -349,7 +362,6 @@ export function SessionSwitcherBand(props: Readonly<{
                 if (phase.value !== 'held') phase.value = 'idle';
                 scrubbed.value = false;
                 maxAbsX.value = 0;
-                scheduleOnRN(prepare);
             })
             .onStart((event) => {
                 'worklet';
@@ -371,9 +383,7 @@ export function SessionSwitcherBand(props: Readonly<{
                     scroll.value = 0;
                     ghost.value = 1;
                     finishSettle(open, 1, reducedMotion);
-                    scheduleOnRN(showPanel, start.direction, false);
-                    // The end of the list answers with a firmer tick, then springs back on release.
-                    scheduleOnRN(available > 0 ? hapticsSelection : hapticsMedium);
+                    scheduleOnRN(startPanel, start.direction, true);
                     return;
                 }
                 if (start.phase === 'lift') {
@@ -381,7 +391,7 @@ export function SessionSwitcherBand(props: Readonly<{
                     count.value = countUp.value;
                     index.value = countUp.value > 0 ? 0 : -1;
                     scroll.value = 0;
-                    scheduleOnRN(showPanel, 'up', false);
+                    scheduleOnRN(startPanel, 'up', false);
                     return;
                 }
                 phase.value = start.phase;
@@ -470,8 +480,8 @@ export function SessionSwitcherBand(props: Readonly<{
         return Gesture.Simultaneous(pan, hold);
     }, [
         anchorIndex, anchorY, barScrolls, contentHeight, count, countNext, countPrevious, countUp, finish, gestureEnabled,
-        ghost, holdEnabled, index, lastY, lift, lockReached, maxAbsX, open, phase, prepare, reducedMotion, rowBottoms,
-        reveal, scroll, scrubbed, settings, showPanel, viewportHeight,
+        ghost, holdEnabled, index, lastY, lift, lockReached, maxAbsX, open, phase, reducedMotion, rowBottoms,
+        reveal, scroll, scrubbed, settings, startPanel, viewportHeight,
     ]);
 
     // Docked, the list scrolls by dragging; a drag that moves cancels the row press under it.
@@ -496,7 +506,12 @@ export function SessionSwitcherBand(props: Readonly<{
         // From the lock on, the bar says what letting go on it does.
         opacity: phase.value === 'scrub' ? 1 : 0,
         transform: [{ translateY: -lift.value }],
-    }), [index, lift, phase]);
+    }), [lift, phase]);
+
+    const handleAllSessions = React.useCallback(() => {
+        closeNow();
+        router.navigate('/');
+    }, [closeNow, router]);
 
     const controls = React.useMemo<SessionSwitcherBandControls>(() => ({ dock, step: switcher.step }), [dock, switcher.step]);
     const current = panel?.prepared.current ?? null;
@@ -548,7 +563,7 @@ export function SessionSwitcherBand(props: Readonly<{
                             scroll={scroll}
                             reducedMotion={reducedMotion}
                             onOpenRow={openRow}
-                            onAllSessions={() => { closeNow(); router.navigate('/'); }}
+                            onAllSessions={handleAllSessions}
                         />
                     </View>
                     </GestureDetector>

@@ -16,7 +16,9 @@ import { botFaceLoopSteps, startBotFaceSteps } from './botFaceSteps';
  * timing). A raster face (`raster`) paints every drawing on one Skia surface, each image shown by a UI-thread opacity;
  * other faces keep one layer per drawing. React renders the drawings once.
  */
-export function BotFaceLoopPlayer(props: Readonly<{
+const LAYER_BASE_STYLE = Object.freeze({ position: 'absolute' as const, left: 0, top: 0 });
+
+export const BotFaceLoopPlayer = React.memo(function BotFaceLoopPlayer(props: Readonly<{
   loop: BotFaceLoop;
   seed: number;
   size: number;
@@ -33,21 +35,22 @@ export function BotFaceLoopPlayer(props: Readonly<{
   }, [loop, seed, step]);
   const shown = React.useMemo(() => loop.frames.map(frame => frame.drawing), [loop]);
   const drawings = React.useMemo(() => (raster ? loop.drawings.map(look => raster(look)) : null), [loop, raster]);
+  const boxStyle = React.useMemo(() => ({ width: props.size, height: props.size }), [props.size]);
   if (drawings) return <BotFaceLoopSurface drawings={drawings} step={step} shown={shown} size={props.size} />;
   return (
-    <View style={{ width: props.size, height: props.size }}>
+    <View style={boxStyle}>
       {loop.drawings.map((look, drawing) => (
         <BotFaceLoopLayer key={drawing} step={step} shown={shown} drawing={drawing}>{props.children(look)}</BotFaceLoopLayer>
       ))}
     </View>
   );
-}
+});
 
 /**
  * The loop's drawings on one canvas the size of its widest stage, placed where each drawing's own stage stands (a turned
  * drawing is `pad` wider each side than the face). Their Skia images live as long as these drawings.
  */
-function BotFaceLoopSurface(props: Readonly<{
+const BotFaceLoopSurface = React.memo(function BotFaceLoopSurface(props: Readonly<{
   drawings: readonly BotFaceRasterDrawing[];
   step: SharedValue<number>;
   shown: readonly number[];
@@ -56,15 +59,23 @@ function BotFaceLoopSurface(props: Readonly<{
   const { drawings, step, shown, size } = props;
   const images = React.useMemo(() => drawings.map(drawing => makeBotFaceSkImage(drawing.image)), [drawings]);
   React.useEffect(() => () => { for (const image of images) image?.dispose(); }, [images]);
-  const stage = drawings.reduce((widest, drawing) => Math.max(widest, drawing.pad), 0);
+  const stage = React.useMemo(
+    () => drawings.reduce((widest, drawing) => Math.max(widest, drawing.pad), 0),
+    [drawings],
+  );
+  const boxStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
+  const canvasStyle = React.useMemo(
+    () => ({ position: 'absolute' as const, left: -stage, top: -stage, width: size + 2 * stage, height: size + 2 * stage }),
+    [size, stage],
+  );
   return (
-    <View style={{ width: size, height: size }}>
+    <View style={boxStyle}>
       <Canvas
         pointerEvents="none"
         accessible={false}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={{ position: 'absolute', left: -stage, top: -stage, width: size + 2 * stage, height: size + 2 * stage }}
+        style={canvasStyle}
       >
         {drawings.map((drawing, index) => {
           const image = images[index];
@@ -76,9 +87,9 @@ function BotFaceLoopSurface(props: Readonly<{
       </Canvas>
     </View>
   );
-}
+});
 
-function BotFaceLoopImage(props: Readonly<{
+const BotFaceLoopImage = React.memo(function BotFaceLoopImage(props: Readonly<{
   image: SkImage;
   step: SharedValue<number>;
   shown: readonly number[];
@@ -88,13 +99,19 @@ function BotFaceLoopImage(props: Readonly<{
   smooth: boolean;
 }>) {
   const { step, shown, drawing } = props;
-  const opacity = useDerivedValue(() => ((shown[step.get()] ?? shown[0]) === drawing ? 1 : 0));
+  const opacity = useDerivedValue(
+    () => ((shown[step.get()] ?? shown[0]) === drawing ? 1 : 0),
+    [drawing, shown, step],
+  );
   return <Image image={props.image} x={props.at} y={props.at} width={props.side} height={props.side} fit="fill"
     sampling={botFaceSampling(props.smooth)} opacity={opacity} />;
-}
+});
 
-function BotFaceLoopLayer(props: Readonly<{ step: SharedValue<number>; shown: readonly number[]; drawing: number; children: React.ReactNode }>) {
+const BotFaceLoopLayer = React.memo(function BotFaceLoopLayer(props: Readonly<{ step: SharedValue<number>; shown: readonly number[]; drawing: number; children: React.ReactNode }>) {
   const { step, shown, drawing } = props;
-  const style = useAnimatedStyle(() => ({ opacity: (shown[step.get()] ?? shown[0]) === drawing ? 1 : 0 }));
-  return <Animated.View pointerEvents="none" style={[{ position: 'absolute', left: 0, top: 0 }, style]}>{props.children}</Animated.View>;
-}
+  const style = useAnimatedStyle(
+    () => ({ opacity: (shown[step.get()] ?? shown[0]) === drawing ? 1 : 0 }),
+    [drawing, shown, step],
+  );
+  return <Animated.View pointerEvents="none" style={[LAYER_BASE_STYLE, style]}>{props.children}</Animated.View>;
+});

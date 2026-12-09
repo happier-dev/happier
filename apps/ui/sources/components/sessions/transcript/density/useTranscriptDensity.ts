@@ -12,9 +12,41 @@ import {
 import type { Settings } from '@/sync/domains/settings/settings';
 import { getDeviceType } from '@/utils/platform/responsive';
 
+let cachedWindowDeviceType: 'phone' | 'tablet' | null = null;
+let stopWindowClassWatch: (() => void) | null = null;
+const windowClassListeners = new Set<() => void>();
+
+function readWindowDeviceTypeSnapshot(): 'phone' | 'tablet' {
+    if (stopWindowClassWatch !== null && cachedWindowDeviceType !== null) {
+        return cachedWindowDeviceType;
+    }
+    return getDeviceType();
+}
+
 function subscribeWindowClass(notify: () => void): () => void {
-    const subscription = Dimensions.addEventListener('change', notify);
-    return () => subscription?.remove();
+    if (windowClassListeners.size === 0) {
+        cachedWindowDeviceType = getDeviceType();
+        const subscription = Dimensions.addEventListener('change', () => {
+            const next = getDeviceType();
+            if (next === cachedWindowDeviceType) return;
+            cachedWindowDeviceType = next;
+            for (const listener of windowClassListeners) {
+                listener();
+            }
+        });
+        stopWindowClassWatch = () => {
+            subscription?.remove();
+        };
+    }
+    windowClassListeners.add(notify);
+    return () => {
+        windowClassListeners.delete(notify);
+        if (windowClassListeners.size === 0) {
+            stopWindowClassWatch?.();
+            stopWindowClassWatch = null;
+            cachedWindowDeviceType = null;
+        }
+    };
 }
 
 /**
@@ -22,7 +54,7 @@ function subscribeWindowClass(notify: () => void): () => void {
  * every resize, so a transcript row can read its density without joining the window's resize stream.
  */
 export function useWindowDeviceType(): 'phone' | 'tablet' {
-    return React.useSyncExternalStore(subscribeWindowClass, getDeviceType, getDeviceType);
+    return React.useSyncExternalStore(subscribeWindowClass, readWindowDeviceTypeSnapshot, getDeviceType);
 }
 
 /** The transcript's density on this device now: the saved choice, with Auto resolved by the window class. */

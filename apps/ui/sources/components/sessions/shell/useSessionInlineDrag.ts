@@ -80,8 +80,13 @@ function pointerFromAbsoluteCoordinates(absoluteX: number | null | undefined, ab
 }
 
 function hideOverlay(target: TreeDropOverlaySharedValues): void {
-    target.overlayVisible.value = 0;
-    target.overlayKind.value = TREE_DROP_OVERLAY_KIND_NONE;
+    'worklet';
+    if (target.overlayVisible.value !== 0) {
+        target.overlayVisible.value = 0;
+    }
+    if (target.overlayKind.value !== TREE_DROP_OVERLAY_KIND_NONE) {
+        target.overlayKind.value = TREE_DROP_OVERLAY_KIND_NONE;
+    }
 }
 
 export function writeSessionListDropOverlayGeometry(target: TreeDropOverlaySharedValues, geometry: TreeDropVisualGeometry): void {
@@ -187,9 +192,6 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
             hideOverlay(overlayShared);
             callbacksRef.current.onDragCancel?.({ sessionKey, groupKey });
         };
-        const clearOverlay = () => {
-            hideOverlay(overlayShared);
-        };
 
         return Gesture.Pan()
             .minDistance(ENTITY_DRAG_ACTIVATION_DISTANCE_PX)
@@ -198,7 +200,7 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
                 'worklet';
                 didEnd.value = false;
                 didStartDrag.value = false;
-                scheduleOnRN(clearOverlay);
+                hideOverlay(overlayShared);
             })
             .onUpdate((e) => {
                 'worklet';
@@ -214,7 +216,7 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
                 didEnd.value = true;
                 didStartDrag.value = false;
                 if (!didDrag) {
-                    scheduleOnRN(clearOverlay);
+                    hideOverlay(overlayShared);
                 } else if (success === false) {
                     scheduleOnRN(fireDragCancel);
                 } else {
@@ -229,21 +231,29 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
                 }
                 const didDrag = didStartDrag.value === true;
                 didStartDrag.value = false;
-                scheduleOnRN(didDrag ? fireDragCancel : clearOverlay);
+                if (didDrag) {
+                    scheduleOnRN(fireDragCancel);
+                } else {
+                    hideOverlay(overlayShared);
+                }
             })
             .onTouchesCancelled(() => {
                 'worklet';
                 const didDrag = didStartDrag.value === true;
                 didEnd.value = true;
                 didStartDrag.value = false;
-                scheduleOnRN(didDrag ? fireDragCancel : clearOverlay);
+                if (didDrag) {
+                    scheduleOnRN(fireDragCancel);
+                } else {
+                    hideOverlay(overlayShared);
+                }
             });
     // Only recreate when the row's identity changes — callbacks are read through a ref.
     }, [didEnd, didStartDrag, enabled, desktopPointer, groupKey, sessionKey, overlayShared]);
 
     const animatedStyle = useAnimatedStyle<ViewStyle>(() => ({
         opacity: enabled && isDragging ? HAPPIER_CARRIED_SOURCE_OPACITY : 1,
-    }));
+    }), [enabled, isDragging]);
 
     return { gesture, animatedStyle, dragSourceRef };
 }

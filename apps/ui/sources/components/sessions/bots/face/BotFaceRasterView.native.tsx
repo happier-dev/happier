@@ -39,11 +39,12 @@ export function botFaceSampling(smooth: boolean | undefined) {
 }
 
 /** Paints a raster face (device pixels) through Skia at its logical size. */
-export function BotFaceRasterView(
+export const BotFaceRasterView = React.memo(function BotFaceRasterView(
   props: Readonly<{ image: BotFaceRasterImage; size: number; testID?: string }>,
 ) {
-  const { image } = props;
+  const { image, size } = props;
   const skImage = React.useMemo(() => makeBotFaceSkImage(image), [image]);
+  const canvasStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
   React.useEffect(
     () => () => {
       skImage?.dispose();
@@ -57,19 +58,19 @@ export function BotFaceRasterView(
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       testID={props.testID}
-      style={{ width: props.size, height: props.size }}
+      style={canvasStyle}
     >
       {skImage ? (
         <Image
           image={skImage}
           x={0}
           y={0}
-          width={props.size}
-          height={props.size}
+          width={size}
+          height={size}
           fit="fill"
           sampling={botFaceSampling(image.smooth)}
         />
       ) : null}
     </Canvas>
   );
-}
+});
