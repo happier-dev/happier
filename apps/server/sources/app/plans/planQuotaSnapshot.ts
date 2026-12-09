@@ -64,6 +64,7 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
 export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     accountId: string; env: NodeJS.ProcessEnv; now?: Date; extraAlwaysOnServers?: number;
     entitlement?: HostedAccountLimitsResult;
+    vaultGenerationStart?: string | null;
 }>): Promise<AccountPlanQuotaV1 | null> {
     const now = input.now ?? new Date();
     const entitlement = input.entitlement
@@ -85,7 +86,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         readSandboxWalletInTx(tx, input.accountId, now),
         tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
             select: { dayKey: true, vaultBytes: true, measuredMask: true } }),
-        readBackupVaultGenerationStartInTx(tx, input.accountId),
+        input.vaultGenerationStart === undefined
+            ? readBackupVaultGenerationStartInTx(tx, input.accountId) : input.vaultGenerationStart,
         tx.usageGrant.findMany({ where: { ownerKind: 'account', ownerId: input.accountId,
             accountId: input.accountId, status: 'unredeemed', expiresAt: { gt: now } },
             orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],

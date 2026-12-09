@@ -1,4 +1,4 @@
-import { readBackupVaultReplacementInTx } from '@/app/backupVault/lifecycle';
+import { readBackupVaultGenerationStartInTx, readBackupVaultReplacementInTx } from '@/app/backupVault/lifecycle';
 import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happier-dev/protocol";
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
 
@@ -30,8 +30,8 @@ function withoutStoreSupporter({ storeOfferingId: _offering, ...offer }: Support
 }
 
 /**
- * Builds `GET /v1/account/plan` for one Account: 1 Account read, 1 pin count, 1 supporter-record
- * read. Offers follow the display bits: plan offers only with `plans`, the Supporter offer only with
+ * Builds `GET /v1/account/plan` for one Account. Offers follow the display bits:
+ * plan offers only with `plans`, the Supporter offer only with
  * `supporter` (falling back to public defaults on a server with no configured offer).
  */
 export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
@@ -60,34 +60,38 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const { account, resolved, team } = entitlement;
     const endsAt = (team ? team.planEndsAt : account.planEndsAt)?.getTime() ?? null;
     const renews = !team && account.planRenews;
-    const artifactUsage = resolved.limits.artifactStorageBytes === null
-        ? null : await readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement });
-    const alwaysOnCapacity = table.ok && (table.plans.size === 0 || table.config?.alwaysOn)
-        ? await readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null;
-    const showAlwaysOnOffer = alwaysOnCapacity && (alwaysOnCapacity.selfHosted || params.bits.plans);
-    // Both usage and the offer read the same active Machine enrollments.
-    const enrolledMachines = showAlwaysOnOffer
-        ? await readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined;
-    const managedServers = enrolledMachines?.length ?? (params.bits.plans && table.ok && table.plans.size > 0
-        ? await countAccountManagedServersInTx(tx, params.accountId) : undefined);
-    const serverMonitors = showAlwaysOnOffer ? await countAccountServerMonitorsInTx(tx, params.accountId) : undefined;
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
     const { billingReference, polar, revenueCat } = readBillingConfig(params.env);
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
-    const backupVaultReplacement = vault?.ok && vault.config
-        ? await readBackupVaultReplacementInTx(tx, params.accountId, vault.config) : undefined;
+    const vaultConfig = vault?.ok ? vault.config : null;
+    const includeQuota = params.includeQuota === true && params.bits.plans;
+    const readCapacity = table.ok && (table.plans.size === 0 || Boolean(table.config?.alwaysOn));
+    const showAlwaysOnOffer = readCapacity && (table.plans.size === 0 || params.bits.plans);
+    // Both usage and the offer consume the active enrollment projection.
+    const [artifactUsage, alwaysOnCapacity, enrolledMachines, managedServerCount, serverMonitors, vaultGenerationStart] =
+        await Promise.all([
+            resolved.limits.artifactStorageBytes === null
+                ? null : readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement }),
+            table.ok && readCapacity ? readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null,
+            showAlwaysOnOffer ? readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined,
+            !showAlwaysOnOffer && params.bits.plans && table.ok && table.plans.size > 0
+                ? countAccountManagedServersInTx(tx, params.accountId) : undefined,
+            showAlwaysOnOffer ? countAccountServerMonitorsInTx(tx, params.accountId) : undefined,
+            vaultConfig || includeQuota ? readBackupVaultGenerationStartInTx(tx, params.accountId) : null,
+        ]);
+    const managedServers = enrolledMachines?.length ?? managedServerCount;
+    const [backupVaultReplacement, quota] = await Promise.all([
+        vaultConfig ? readBackupVaultReplacementInTx(tx, params.accountId, vaultConfig, vaultGenerationStart) : undefined,
+        includeQuota ? readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now, vaultGenerationStart,
+            ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
+                table.config?.alwaysOn ? alwaysOnCapacity : null) }),
+            ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.managedServers.addOnUnits }) }) : null,
+    ]);
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
     const customerReferralsAvailable = params.bits.plans && billingReference === 'account' && Boolean(polar)
         && hasCustomerReferralPrice(config);
-    const quota = params.includeQuota && params.bits.plans
-        ? await readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now,
-            ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
-                table.config?.alwaysOn ? alwaysOnCapacity : null) }),
-            ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.status === 'active'
-                ? alwaysOnCapacity.managedServers.addOnUnits : 0 }) })
-        : null;
 
     return {
         plan: resolved.plan
@@ -148,7 +152,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 amountMinor: tier.amountMinor,
                 currency: tier.currency,
             })) }),
-            ...(showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
+            ...(alwaysOnCapacity && showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
                 homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,
                 homeName: resolvePublishedHomeDisplayName(params.env),
                 alwaysOn: {

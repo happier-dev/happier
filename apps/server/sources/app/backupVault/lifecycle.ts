@@ -34,12 +34,13 @@ export async function readBackupVaultGenerationStartInTx(tx: Tx, accountId: stri
     return (await readGenerationInTx(tx, accountId))?.retiredAt ?? null;
 }
 
-export async function readBackupVaultReplacementInTx(tx: Tx, accountId: string, config: BackupVaultConfig) {
-    const generation = await readGenerationInTx(tx, accountId);
-    if (!generation) return undefined;
+export async function readBackupVaultReplacementInTx(
+    tx: Tx, accountId: string, config: BackupVaultConfig, generationStart: string | null,
+) {
+    if (!generationStart) return undefined;
     const renewed = await readAccountBackupVaultInTx(tx, accountId, config) !== null;
     if (!renewed && await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { key: true } })) return undefined;
-    return { previousDeletedAt: generation.retiredAt, renewed };
+    return { previousDeletedAt: generationStart, renewed };
 }
 
 function attachedVaultPrefix(accountId: string, value: string): string {

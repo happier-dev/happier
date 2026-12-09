@@ -201,12 +201,29 @@ describe("Account plan state on a real database", () => {
     });
 
     it("makes zero quota meter reads on the default plan projection", async () => {
+        Object.assign(process.env, {
+            POLAR_ACCESS_TOKEN: "fixture-token",
+            POLAR_WEBHOOK_SECRET: "fixture-webhook",
+            HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({ v: 1, tiers: [
+                { id: "vault_100gb", storageBytes: 100_000_000_000, polarProductId: randomUUID(), amountMinor: 500, currency: "usd" },
+            ] }),
+            HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
+                v: 1, endpoint: "https://s3.us-east-005.backblazeb2.com", region: "us-east-005",
+                bucket: "test-vault", bucketId: "test-bucket", applicationKeyId: "test-key-id", applicationKey: "test-key",
+            }),
+        });
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const statements: string[] = [];
+        const generationReads: string[] = [];
         const client = await createDbMaintenanceClient('sqlite', undefined, {
             log: [{ emit: 'event', level: 'query' }],
         });
-        onDbClientQuery(client, event => statements.push(event.query));
+        onDbClientQuery(client, event => {
+            statements.push(event.query);
+            if (/^\s*SELECT\b/i.test(event.query) && event.params.includes(`backup-vault.generation.v1:${account.id}`)) {
+                generationReads.push(event.query);
+            }
+        });
         await client.$connect();
         const params = { accountId: account.id, env: process.env, bits: { plans: true, supporter: false },
             authentication: { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined } };
@@ -215,7 +232,9 @@ describe("Account plan state on a real database", () => {
             await client.$transaction(tx => readAccountPlanInTx(tx, params));
             expect(statements.filter(query => /HostedUsageBucket|UsageGrant|VoiceConversation|VoiceSessionLease/.test(query))).toEqual([]);
             statements.length = 0;
+            generationReads.length = 0;
             await client.$transaction(tx => readAccountPlanInTx(tx, { ...params, includeQuota: true }));
+            expect(generationReads).toHaveLength(1);
             expect(statements.some(query => /HostedUsageBucket|UsageGrant/.test(query))).toBe(true);
             // The one Voice quota read supplies both reservation charges and active sessions.
             const leaseReads = statements.filter(query => /VoiceSessionLease/i.test(query));
