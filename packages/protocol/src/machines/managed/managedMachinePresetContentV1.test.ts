@@ -55,7 +55,9 @@ const reviewedFacts = ManagedConfigurationFactsV1Schema.parse({
 });
 
 describe('Project files private preset default', () => {
-  it('retains an authored two-way choice through the existing plain envelope', () => {
+  const presetId = 'project-files-preset';
+
+  it('retains an authored two-way choice without a content policy in a plain envelope', () => {
     const authored = { ...content, projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' } };
     const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: authored });
     expect(openManagedMachinePresetContentV1({ presetId, mode: 'plain', content: sealed.content }))
