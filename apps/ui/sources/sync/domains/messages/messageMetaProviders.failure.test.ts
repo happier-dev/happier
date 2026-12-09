@@ -1,25 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const buildOverridesMock = vi.hoisted(() => vi.fn());
-
-vi.mock('@/agents/registry/registryUiBehavior', async () => {
-    const { createRegistryUiBehaviorModuleMock } = await import('@/dev/testkit/mocks/registryUiBehavior');
-    return createRegistryUiBehaviorModuleMock({
-        resolveAgentUiBehavior: () => ({
-            message: {
-                buildOverrides: buildOverridesMock,
-            },
-        }),
-    });
-});
-
 import { resolveProviderMessageMetaOverrides } from '@/sync/domains/messages/messageMetaProviders';
 
 describe('resolveProviderMessageMetaOverrides provider failures', () => {
     it('keeps caller overrides but emits a sanitized diagnostic when provider overrides throw', () => {
-        buildOverridesMock.mockImplementationOnce(() => {
-            throw new Error('boom secret-token');
-        });
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const passthrough = {
             happier: {
@@ -29,9 +13,35 @@ describe('resolveProviderMessageMetaOverrides provider failures', () => {
         } as const;
 
         try {
+            // Control: the real bundled descriptor builds reasoning metadata.
             expect(resolveProviderMessageMetaOverrides({
                 agentId: 'claude',
-                session: { id: 's1' },
+                session: {
+                    id: 's1',
+                    metadata: {
+                        sessionConfigOptionOverridesV1: {
+                            v: 1,
+                            updatedAt: 1,
+                            overrides: { reasoning_effort: { value: 'HIGH', updatedAt: 1 } },
+                        },
+                    },
+                },
+                metaOverrides: passthrough,
+            })).toMatchObject({ ...passthrough, reasoningEffort: 'high' });
+
+            // Fault input to that same descriptor interpreter, rather than a
+            // replacement registry decision or a fake buildOverrides function.
+            const session = {
+                id: 's1',
+                metadata: {
+                    get sessionConfigOptionOverridesV1() {
+                        throw new Error('boom secret-token');
+                    },
+                },
+            };
+            expect(resolveProviderMessageMetaOverrides({
+                agentId: 'claude',
+                session,
                 metaOverrides: passthrough,
             })).toEqual(passthrough);
 

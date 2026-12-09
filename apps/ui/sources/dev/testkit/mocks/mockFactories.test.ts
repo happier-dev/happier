@@ -1,7 +1,6 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { createSessionFixture } from '../fixtures/sessionFixtures';
 import { createAccountEncryptionModeModuleMock } from './accountEncryptionMode';
 import type { ExpoRouterParams } from './router';
 import { createTokenStorageModuleMock } from './tokenStorage';

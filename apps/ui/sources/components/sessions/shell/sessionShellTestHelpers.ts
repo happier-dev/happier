@@ -2,12 +2,9 @@ import { vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 type StorageModule = typeof import('@/sync/domains/state/storage');
-type RegistryUiBehaviorModule = typeof import('@/agents/registry/registryUiBehavior');
 type SessionShellModuleFactory = () => unknown | Promise<unknown>;
 type SessionShellImportOriginal = <T = unknown>() => Promise<T>;
 type SessionShellStorageModuleFactory = (importOriginal: SessionShellImportOriginal) => unknown | Promise<unknown>;
-type SessionShellRegistryUiBehaviorModuleFactory =
-    () => Partial<RegistryUiBehaviorModule> | Promise<Partial<RegistryUiBehaviorModule>>;
 type SessionDraftTextSnapshot = Readonly<{ sessionId: string; text: string }>;
 
 type InstallSessionShellCommonModuleMocksOptions = Readonly<{
@@ -16,7 +13,6 @@ type InstallSessionShellCommonModuleMocksOptions = Readonly<{
     text?: SessionShellModuleFactory;
     modal?: SessionShellModuleFactory;
     router?: SessionShellModuleFactory;
-    registryUiBehavior?: SessionShellRegistryUiBehaviorModuleFactory;
     storage?: SessionShellStorageModuleFactory;
 }>;
 
@@ -27,7 +23,6 @@ const sessionShellModuleState = vi.hoisted(() => ({
         text: undefined as SessionShellModuleFactory | undefined,
         modal: undefined as SessionShellModuleFactory | undefined,
         router: undefined as SessionShellModuleFactory | undefined,
-        registryUiBehavior: undefined as SessionShellRegistryUiBehaviorModuleFactory | undefined,
         storage: undefined as SessionShellStorageModuleFactory | undefined,
     },
     draftStateBySessionId: new Map<string, { currentValue: string }>(),
@@ -47,7 +42,6 @@ export function installSessionShellCommonModuleMocks(
         text: options.text,
         modal: options.modal,
         router: options.router,
-        registryUiBehavior: options.registryUiBehavior,
         storage: options.storage,
     };
 
@@ -99,15 +93,6 @@ export function installSessionShellCommonModuleMocks(
 
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock().module;
-    });
-
-    vi.mock('@/agents/registry/registryUiBehavior', async () => {
-        const activeOptions = sessionShellModuleState.options;
-        const { createRegistryUiBehaviorModuleMock } = await import('@/dev/testkit/mocks/registryUiBehavior');
-        const overrides = activeOptions.registryUiBehavior
-            ? await activeOptions.registryUiBehavior()
-            : undefined;
-        return createRegistryUiBehaviorModuleMock(overrides);
     });
 
     vi.mock('@/sync/domains/state/storage', async (importOriginal) => {

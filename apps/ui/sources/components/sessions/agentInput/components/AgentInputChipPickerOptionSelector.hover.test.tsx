@@ -13,30 +13,6 @@ vi.mock("react-native", async () => {
     return createReactNativeWebMock();
 });
 
-vi.mock("@/agents/registry/registryUiBehavior", async () => {
-    const { createRegistryUiBehaviorModuleMock } = await import("@/dev/testkit/mocks/registryUiBehavior");
-    return createRegistryUiBehaviorModuleMock({
-        resolveAgentUiBehavior: () => ({
-            permissions: {
-                footer: {
-                    usePermissionUpdates: false,
-                    forceReadOnlyAfterStop: true,
-                    supportsExecPolicyAmendment: false,
-                    stopHandling: "denyAndAbortRun",
-                },
-            },
-            newSession: {
-                supportsTranscriptStorageMode: () => false,
-            },
-        }),
-        resolveAgentUiBehaviorFromFlavor: () => null,
-        buildResumeCapabilityOptionsFromUiState: (opts) => ({ accountSettings: opts.settings }),
-        buildNewSessionOptionsFromUiState: () => null,
-        getNewSessionAgentInputExtraActionChips: () => undefined,
-        buildSpawnEnvironmentVariablesFromUiState: (opts) => opts.environmentVariables,
-    });
-});
-
 function flattenStyleFromCallback(
     styleProp: unknown,
     state: { pressed: boolean; hovered?: boolean },

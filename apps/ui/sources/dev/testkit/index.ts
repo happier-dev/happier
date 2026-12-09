@@ -13,8 +13,6 @@
 // state owner, which reaches Home features/HTTP through display-name lookup.
 // Import it from `mocks/machineAdministrationTargetSelection` after transport
 // installation when the suite also uses Home boundaries.
-// Registry UI mocks derive ids from the real bundled plugin catalog. Their
-// consumers already use `mocks/registryUiBehavior`; keep that graph off this root.
 // Storage mocks parse real Settings, which loads the Agent/Voice catalogs.
 // Keep them and the specialized ChatList boundary behind `mocks/storage` and
 // `harness/chatListHarness` so unrelated render/hook tests stay light.

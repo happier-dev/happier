@@ -26,11 +26,6 @@ const platformState = vi.hoisted(() => ({
     os: 'ios' as 'ios' | 'android',
 }));
 
-vi.mock('@/agents/registry/registryUiBehavior', async () => {
-    const { createRegistryUiBehaviorModuleMock } = await import('@/dev/testkit/mocks/registryUiBehavior');
-    return createRegistryUiBehaviorModuleMock();
-});
-
 installMessageViewCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
