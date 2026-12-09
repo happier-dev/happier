@@ -85,6 +85,11 @@ Happier reads the language model pages from the Cloudflare account catalog
 using your bound token. If catalog access is refused, check the token and
 account ID. You can still add a supported model ID manually. [Cloudflare catalog](https://developers.cloudflare.com/ai/models/)
 
+For account Chat, Responses and Messages, use the public header editor to set
+`cf-aig-allowed-providers`, `cf-aig-provider-order` or `cf-aig-provider-sort: price`.
+The allowlist restricts which providers can serve a model. Order and price
+change the preference among eligible providers. [Cloudflare multi-provider routing](https://developers.cloudflare.com/ai-gateway/features/routing/multi-provider-routing/)
+
 ## Configure account Responses and Messages
 
 The **Cloudflare AI Gateway (Account)** connection uses the same account base

@@ -555,6 +555,10 @@ configured gateway. [Dynamic routes](https://developers.cloudflare.com/ai-gatewa
 and [model aliases](https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/)
 are configured in Cloudflare.
 
+Account endpoint declarations expose optional vendor headers for an allowed
+provider list, preferred provider order and price sort through the shared
+Provider header editor. The gateway chooses eligible providers. [Multi-provider routing](https://developers.cloudflare.com/ai-gateway/features/routing/multi-provider-routing/)
+
 **Cloudflare AI Gateway (Auto Router)** uses Chat at
 `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/compat`. Its single
 catalog model is `cloudflare/auto`. The chosen AI Gateway Run token goes in

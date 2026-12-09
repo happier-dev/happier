@@ -21,6 +21,9 @@ const accountGatewayHeaders = {
   publicHeaderHints: {
     ...publicHeaderHints,
     'cf-aig-gateway-id': 'Select the Cloudflare gateway for account requests.',
+    'cf-aig-allowed-providers': 'Limit routing to comma-separated provider IDs.',
+    'cf-aig-provider-order': 'Try these comma-separated provider IDs first, in order.',
+    'cf-aig-provider-sort': 'Set to price to try remaining providers from lowest to highest token price.',
   },
 };
 const accountBearer = { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } as const;

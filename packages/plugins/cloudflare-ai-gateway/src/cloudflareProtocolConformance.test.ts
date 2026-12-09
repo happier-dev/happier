@@ -28,12 +28,20 @@ const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/openai';
 const policies = { 'cf-aig-collect-log': 'false', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true' };
 const source = () => ProviderContributionV1Schema.parse(declaration);
 
-it.each(['openai-responses', 'anthropic'] as const)('uses the account bearer and exact Cloudflare URL for %s', protocol => {
-  const provider = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === 'cloudflare-ai-gateway-account'));
+it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the account bearer and gateway routing controls for %s', protocol => {
+  const providerId = protocol === 'openai-chat' ? 'cloudflare-ai-gateway' : 'cloudflare-ai-gateway-account';
+  const provider = ProviderContributionV1Schema.parse(CLOUDFLARE_MANIFEST.contributes.providers.find(row => row.id === providerId));
   const endpoint = provider.endpointTemplates.find(row => row.protocol === protocol);
   if (!endpoint) throw new Error('Expected the Cloudflare account wire family');
   const accountUrl = 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1';
-  const headers = { 'cf-aig-gateway-id': 'gateway' };
+  const routing = {
+    'cf-aig-allowed-providers': 'google-vertex-ai,anthropic',
+    'cf-aig-provider-order': 'google-vertex-ai',
+    'cf-aig-provider-sort': 'price',
+  };
+  const headers = { 'cf-aig-gateway-id': 'gateway', ...routing };
+  for (const header of Object.keys(routing)) expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
+  for (const header of Object.keys(routing)) expect(endpoint.publicHeaders?.[header]).toBeUndefined();
   const accountConnection = ProviderConnectionV1Schema.parse({ ...connection(),
     source: { kind: 'contribution', contributionKey: `${CLOUDFLARE_MANIFEST.id}/${provider.id}` },
     endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl: accountUrl, publicHeaders: headers }],
