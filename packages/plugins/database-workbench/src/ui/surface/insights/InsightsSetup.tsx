@@ -2,8 +2,7 @@ import * as React from 'react';
 import type { DatabaseDescriptorV1, DatabaseStatsObservationV1, DatabaseTargetV1, DatabaseTaskEvidenceV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATS_ENABLE_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { isPluginActionConfirmationDeclined, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import {
   Action,
   Button,
@@ -18,7 +17,7 @@ import {
   usePluginTranslation,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { databaseActionSettlement } from '../../actionSettlement.js';
+import { databaseActionSettlement, databaseBriefComposeError } from '../../actionSettlement.js';
 import { useDatabaseAccess } from '../../hooks.js';
 import { workbenchTargetKey } from '../../workbench.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
@@ -155,24 +154,8 @@ function SetupTaskControl({ task, placement, title, accessibilityLabel, presenta
     },
     idempotencyKey: () => globalThis.crypto.randomUUID(),
     onSettled(execution) {
-      const result = projectPluginActionControlExecutionV1(execution, t);
-      if (isPluginActionConfirmationDeclined(result)) return;
-      if (result.status === 'pending') return;
-      if ('code' in result) {
-        setError(result);
-        return;
-      }
-      const handoff = result.status === 'success' ? SessionInputHandoffResultV1Schema.safeParse(result.result) : null;
-      const delivered = handoff?.success ? handoff.data : null;
-      if (delivered?.kind === 'composed' || delivered?.kind === 'authoringResult' || delivered?.kind === 'cancelled') {
-        setError(null);
-        return;
-      }
-      const details = delivered?.kind === 'failed' ? delivered.failure.errorCode
-        : delivered?.kind === 'unavailable' ? delivered.reason : undefined;
-      setError({ title: t('plugins.database.insights.composerUnavailable', 'The brief could not be opened in the Composer.'),
-        ...(typeof details === 'string' ? { details } : {}),
-      });
+      const error = databaseBriefComposeError(execution, t);
+      if (error !== undefined) setError(error);
     },
   });
   return <><Action.Control {...control} title={title} variant="secondary" {...presentation}

@@ -17,15 +17,16 @@ import {
   type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport, ProtocolWorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/protocol';
-import { SessionInputHandoffResultV1Schema, type SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
+import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, TriageSessionHandoffResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { prepareTriageSessionHandoffV1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
-import { Action, Button, ErrorState, Row, Stack, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, Row, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { databaseFindingBaseline } from '../../../insights/brief.js';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
 import { createDatabaseBriefHandoffControl } from '../../../insights/migration.js';
+import { databaseBriefComposeError } from '../../actionSettlement.js';
 import { useWorkbenchInstance } from '../../hooks.js';
 import { statementByKey } from './statements.js';
 
@@ -42,7 +43,6 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
   finding?: DatabaseFindingV1; lead?: React.ReactNode;
 }>) {
   const t = usePluginTranslation();
-  const surface = useSurfaceContext();
   const host = usePluginHostApi();
   const { client } = useWorkbenchInstance();
   const build = useExecutePluginAction(buildAction);
@@ -109,7 +109,7 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
         : cause instanceof Error ? cause.message : undefined });
     }
   };
-  const settled = (execution: PluginUiActionControlExecution) => {
+  const settleInvestigation = (execution: PluginUiActionControlExecution) => {
     const result = projectPluginActionControlExecutionV1(execution, t);
     if (isPluginActionConfirmationDeclined(result)) return;
     if ('code' in result) {
@@ -132,17 +132,24 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
         : { title: missing, ...(typeof code === 'string' ? { details: code } : {}) });
       return;
     }
-    const handoff = SessionInputHandoffResultV1Schema.safeParse(value);
-    const kind = handoff.success ? handoff.data.kind : null;
-    setError(kind === 'composed' || kind === 'authoringResult' || kind === 'cancelled' ? null : { title: message });
+    setError({ title: message });
   };
-  const openDraft = (handoff: Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>) =>
-    createDatabaseBriefHandoffControl(prepare, { handoff, idempotencyKey: () => globalThis.crypto.randomUUID(), onSettled: settled });
-  const currentSession = surface.target.kind === 'session' ? surface.target.sessionId : null;
-  const sessionChoice: SessionInputHandoffInputV1['sessionChoice'] | null = currentSession ? {
-    kind: 'existing',
-    session: surface.accountScope ? { selector: 'sessions', addresses: [{ serverId: surface.accountScope.serverId, sessionId: currentSession }] } : currentSession,
-  } : null;
+  const selectRecipient = async (signal: AbortSignal): Promise<Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'> | null> => {
+    setError(null);
+    const recipient = await host.selectActionInput({
+      hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' },
+      sessionCandidateQuery: { workspace: 'any' },
+    }, { signal });
+    if (recipient.kind !== 'sessionAddress') return null;
+    return { v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [recipient.session] } }, delivery: 'compose' };
+  };
+  const directCompose = createDatabaseBriefHandoffControl(prepare, {
+    handoff: selectRecipient, idempotencyKey: () => globalThis.crypto.randomUUID(),
+    onSettled(execution) {
+      const error = databaseBriefComposeError(execution, t);
+      if (error !== undefined) setError(error);
+    },
+  });
   const prepareInvestigation = async ({ signal }: Readonly<{ signal: AbortSignal }>) => {
     setError(null);
     // The configured Action can outlive this pane and its Resource demand.
@@ -159,11 +166,10 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
     <Row gap="small" align="center" wrap>
       {lead}
       <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
-        controller={{ prepare: prepareInvestigation, onSettled: settled }}
+        controller={{ prepare: prepareInvestigation, onSettled: settleInvestigation }}
         title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
-      {sessionChoice ? <Action.Control
-        {...openDraft({ v: 1, sessionChoice, delivery: 'compose' })}
-        title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" /> : null}
+      <Action.Control {...directCompose}
+        title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" />
       {!sourceSelection ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
         title={finding
           ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')

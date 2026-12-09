@@ -8,8 +8,9 @@ import { buildDatabaseFindingBriefV1 } from './brief.js';
 export type DatabaseMigrationTask = Extract<DatabaseTaskEvidenceV1, { kind: 'setup' | 'connection' | 'migration' }>
     & Readonly<{ kind: 'migration' }>;
 
+type HandoffDestination = Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>;
 type HandoffOptions = Readonly<{
-    handoff: Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>;
+    handoff: HandoffDestination | ((signal: AbortSignal) => Promise<HandoffDestination | null>);
     idempotencyKey(): string;
     onSettled?(execution: PluginUiActionControlExecution): void;
 }>;
@@ -36,9 +37,11 @@ export function createDatabaseBriefHandoffControl(
         controller: {
             async prepare({ signal }) {
                 if (signal.aborted) return null;
+                const handoff = typeof options.handoff === 'function' ? await options.handoff(signal) : options.handoff;
+                if (!handoff || signal.aborted) return null;
                 const prepared = await brief(signal);
                 if (!prepared || signal.aborted) return null;
-                const input: SessionInputHandoffInputV1 = { ...options.handoff,
+                const input: SessionInputHandoffInputV1 = { ...handoff,
                     input: { text: prepared.text, forgeEvidence: prepared.evidence },
                     idempotencyKey: options.idempotencyKey() };
                 return { input: projectNativeJsonValueForTransport(input) };

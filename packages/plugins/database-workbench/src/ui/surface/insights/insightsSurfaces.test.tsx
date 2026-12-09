@@ -779,6 +779,10 @@ describe('Database Insights surfaces', () => {
     const { finding } = findingRead;
     const detail = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) =>
       projectNativeJsonValueForTransport(findingRead));
+    const pickedSession = { serverId: 'picked-home', sessionId: 'picked-session' };
+    const pickRecipient = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['selectActionInput']>>()
+      .mockResolvedValueOnce({ kind: 'cancelled' })
+      .mockResolvedValue({ kind: 'sessionAddress', session: pickedSession });
     const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
       ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
     }));
@@ -802,6 +806,7 @@ describe('Database Insights surfaces', () => {
       surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       handlers: { ...resources, watchResource, replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
+        selectActionInput: pickRecipient,
         actionControl: actionControl.handler,
         executeAction: call => call.action === dismissId ? dismiss(call) : call.action === listId ? list(call)
           : call.action === readId ? detail(call) : call.action === buildId ? build(call) : nativeRead(call) },
@@ -838,24 +843,39 @@ describe('Database Insights surfaces', () => {
         request: { setupInput: { sourceScope: observation.sourceScope },
           initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'statements' }] } },
       });
-      await act(async () => { await actionControl.press(entry === 'workbench' ? 'Ask for investigation' : 'Send brief'); });
+      await act(async () => { await actionControl.press('Send brief'); });
+      expect(handoff).not.toHaveBeenCalled();
+      await act(async () => { await actionControl.press('Send brief'); });
+      expect(pickRecipient.mock.lastCall?.[0].request).toMatchObject({
+        hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' },
+      });
+      const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(handoffInput).toMatchObject({ delivery: 'compose', sessionChoice: {
+        kind: 'existing', session: { selector: 'sessions', addresses: [pickedSession] },
+      } });
+      const evidence = JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text);
+      expect(evidence).toMatchObject({
+        baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
+        currentDetail: { evidenceIdentity: 'observation-b', summary: { calls: '2100001' } },
+      });
       if (entry === 'workbench') {
+        await act(async () => { await actionControl.press('Ask for investigation'); });
         expect(handoff.mock.lastCall?.[0]).toMatchObject({ action: TRIAGE_SESSION_HANDOFF_ACTION_REF_V1, input: { handoff: {
           configuredActionId: 'investigate', sessionChoice: { kind: 'new' }, delivery: 'compose',
           context: { kind: 'databaseFinding', workspace: scope.workspace },
           evidence: [{ kind: 'databaseFinding', source: { target: descriptor.target, recordKey: 'q-lines',
             baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis } } }],
         } } });
-      } else {
-        const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
-        expect(handoffInput).toMatchObject({ delivery: 'compose', sessionChoice: {
-          kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: scope.workspace.serverId, sessionId: 'session-1' }] },
-        } });
-        expect(JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text)).toMatchObject({
-          baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
-          currentDetail: { evidenceIdentity: 'observation-b', summary: { calls: '2100001' } },
-        });
       }
+      handoff.mockResolvedValueOnce({ ok: true, result: { kind: 'unavailable', reason: 'configuredDestinationUnavailable' } });
+      await act(async () => { await actionControl.press('Send brief'); });
+      await page.press(await page.getByRole('button', { name: 'Details' }));
+      expect(await page.queryByText('configuredDestinationUnavailable')).toBeTruthy();
+      handoff.mockResolvedValueOnce({ ok: true, result: { kind: 'authoringResult',
+        result: { kind: 'unavailable', reason: 'client_unavailable' } } });
+      await act(async () => { await actionControl.press('Send brief'); });
+      if (!(await page.queryByText('client_unavailable'))) await page.press(await page.getByRole('button', { name: 'Details' }));
+      expect(await page.queryByText('client_unavailable')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
       await settle();
       expect(dismiss.mock.calls.map(([call]) => call.input)).toEqual([{ target: descriptor.target, dismissalKey }]);
@@ -1900,7 +1920,9 @@ describe('Database Insights surfaces', () => {
         target: { kind: 'session', sessionId: 'session-1' },
       }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...resourceHandlers(), executeAction, actionControl: actionControl.handler, openSurface, openAutomationEvent },
+      handlers: { ...resourceHandlers(), executeAction, actionControl: actionControl.handler, openSurface, openAutomationEvent,
+        selectActionInput: async () => ({ kind: 'sessionAddress', session: { serverId: scope.workspace.serverId, sessionId: 'session-1' } }),
+      },
     });
     function findingCalls() {
       return executeAction.mock.calls.map(([call]) => call).filter(call => call.action === readId || call.action === buildId);
