@@ -1,5 +1,9 @@
 import type { z } from 'zod/mini';
 import {
+    COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1,
+    CommunityIndexPublisherCredentialV1Schema,
+} from '@happier-dev/protocol/registries';
+import {
     ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1,
     ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
     ACCOUNT_DIRECTORY_PREFERRED_HOME_HTTP_PATH_V1,
@@ -270,6 +274,11 @@ export function createAccountDirectoryClient(
             buildAccountDirectoryHomeLoginAssertionHttpPathV1(homeServerIdentityId),
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(HomeLoginAssertionRequestV1Schema.parse({ v: 1, homeServerIdentityId, ...body })) },
             HomeLoginAssertionResponseV1Schema,
+        ),
+        requestCommunityIndexPublisherCredential: (signal?: AbortSignal) => request(
+            COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1,
+            { method: 'POST', ...(signal ? { signal } : {}) },
+            CommunityIndexPublisherCredentialV1Schema,
         ),
     };
 }

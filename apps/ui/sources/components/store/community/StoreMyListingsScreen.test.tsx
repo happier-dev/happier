@@ -29,6 +29,8 @@ vi.mock('@/modal', async () => {
 
 const { Modal, ModalProvider } = await import('@/modal');
 const { StoreMyListingsScreen } = await import('./StoreMyListingsScreen');
+// Warm the lazy action executor once before timed UI assertions.
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const accountId = 'account-publisher';
 const listing = (overrides: Record<string, unknown>) => ({
@@ -90,9 +92,13 @@ afterEach(async () => {
 async function open(slug: string | null) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
+  const features = createRootLayoutFeaturesResponse();
+  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', true))
+    throw new Error('Unable to enable the Community Index');
   served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }],
+    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
     route: (request) => {
+      if (request.path === '/v1/features') return Response.json(features);
       if (!request.path.startsWith('/v1/community-index/')) return undefined;
       if (request.path === '/v1/community-index/mine') {
         reads += 1;
@@ -106,9 +112,6 @@ async function open(slug: string | null) {
     },
   });
   const serverId = served.homes.home!.id;
-  const features = createRootLayoutFeaturesResponse();
-  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', true))
-    throw new Error('Unable to enable the Community Index');
   primeServerFeaturesSnapshot({
     serverId,
     snapshot: { status: 'ready', features },
@@ -265,6 +268,46 @@ describe('Store → My listings', () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.withdraw')).toBeNull(),
       );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('edits gallery, cover and category metadata via store.listing.update_metadata without creating a version', async () => {
+    const { screen, writes } = await open('warm-paper');
+    try {
+      await vi.waitFor(
+        () => expect(screen.findByTestId('store.mine.details.category')).not.toBeNull(),
+        { timeout: 10_000 },
+      );
+      screen.changeTextByTestId('store.mine.details.category', 'editorial-systems');
+      screen.changeTextByTestId('store.mine.details.cover', 'cover-hero.png');
+      screen.changeTextByTestId('store.mine.details.gallery', 'shot-1.png, shot-2.png, shot-1.png');
+      await flushHookEffects();
+      await screen.pressByTestIdAsync('store.mine.details.save');
+
+      await vi.waitFor(
+        () => {
+          const failure = screen.findByTestId('store.mine.details.failure');
+          if (failure) throw new Error(`Save failed: ${String(failure.props.title)}`);
+          expect(writes).toHaveLength(1);
+        },
+        { timeout: 10_000 },
+      );
+      expect(writes[0]!.method).toBe('PATCH');
+      expect(writes[0]!.path).toBe('/v1/community-index/listings/warm-paper');
+      expect(writes[0]!.body).toEqual({
+        category: 'editorial-systems',
+        cover: 'cover-hero.png',
+        galleryKeys: ['shot-1.png', 'shot-2.png'],
+      });
+      await vi.waitFor(() =>
+        expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull(),
+      );
+      // Version count stays unchanged (2 versions) and save button disables after clean patch.
+      expect(screen.findByTestId('store.mine.version.5')).not.toBeNull();
+      expect(screen.findByTestId('store.mine.version.6')).not.toBeNull();
+      expect(screen.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
     } finally {
       await screen.unmount();
     }

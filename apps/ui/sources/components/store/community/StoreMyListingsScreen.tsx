@@ -47,6 +47,7 @@ import { ROW_MARK_PX } from '../StoreKindPage';
 import { storeKindWord } from '../catalog/storeKindCopy';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
+  readStoreListingGalleryKeys,
   readStoreListingTags,
   readStorePublishLicence,
   STORE_PUBLISH_LICENCES,
@@ -441,6 +442,9 @@ function draftOf(listing: MyListing): DetailsDraft {
     summary: listing.summary,
     description: listing.markdownDescription,
     tags: listing.tags.join(', '),
+    category: listing.category ?? '',
+    cover: listing.cover ?? '',
+    galleryKeys: listing.galleryKeys.join(', '),
     ...readStorePublishLicence(listing.license),
     byline: listing.publisherByline,
   };
@@ -464,6 +468,13 @@ function patchOf(
     patch.markdownDescription = draft.description;
   const tags = readStoreListingTags(draft.tags);
   if (tags.join('\n') !== listing.tags.join('\n')) patch.tags = tags;
+  const category = draft.category?.trim() || null;
+  if (category !== listing.category) patch.category = category;
+  const cover = draft.cover?.trim() || null;
+  if (cover !== listing.cover) patch.cover = cover;
+  const galleryKeys = readStoreListingGalleryKeys(draft.galleryKeys ?? '');
+  if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n'))
+    patch.galleryKeys = galleryKeys;
   const license = storePublishLicenceName(draft);
   if (license !== listing.license) patch.license = license;
   const byline = draft.byline.trim();
@@ -531,6 +542,9 @@ function ListingDetail(
         ? {}
         : { markdownDescription: patch.markdownDescription }),
       ...(patch.tags === undefined ? {} : { tags: patch.tags }),
+      ...(patch.category === undefined ? {} : { category: patch.category }),
+      ...(patch.cover === undefined ? {} : { cover: patch.cover }),
+      ...(patch.galleryKeys === undefined ? {} : { galleryKeys: patch.galleryKeys }),
       ...(patch.license === undefined ? {} : { license: patch.license }),
       ...(patch.publisherByline === undefined
         ? {}
@@ -662,6 +676,60 @@ function ListingDetail(
                     'capabilities.store.community.publish.tagsLabel',
                   )}
                   onChangeText={(value) => update('tags', value)}
+                />
+              }
+            />
+            <Item
+              title={t('capabilities.store.community.publish.categoryLabel')}
+              subtitle={t('capabilities.store.community.publish.categoryHint')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.category"
+                  value={draft.category ?? ''}
+                  autoCapitalize="none"
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.categoryLabel',
+                  )}
+                  onChangeText={(value) => update('category', value)}
+                />
+              }
+            />
+            <Item
+              title={t('capabilities.store.community.publish.coverLabel')}
+              subtitle={t('capabilities.store.community.publish.coverHint')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.cover"
+                  value={draft.cover ?? ''}
+                  autoCapitalize="none"
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.coverLabel',
+                  )}
+                  onChangeText={(value) => update('cover', value)}
+                />
+              }
+            />
+            <Item
+              title={t('capabilities.store.community.publish.galleryLabel')}
+              subtitle={t('capabilities.store.community.publish.galleryHint')}
+              showChevron={false}
+              accessoryLayout="stacked"
+              rightElement={
+                <FieldTextInput
+                  testID="store.mine.details.gallery"
+                  value={draft.galleryKeys ?? ''}
+                  autoCapitalize="none"
+                  editable={editable}
+                  accessibilityLabel={t(
+                    'capabilities.store.community.publish.galleryLabel',
+                  )}
+                  onChangeText={(value) => update('galleryKeys', value)}
                 />
               }
             />

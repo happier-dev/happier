@@ -8,6 +8,9 @@ import {
     encodeMarkdownTextQuoteAnchor,
     type MarkdownTextQuoteAnchorV1,
 } from './markdownReviewAnchors';
+import { createPublicShareReviewClient } from './publicShareReviewClient';
+import { mountPublicShareReviewPanel } from './publicShareReviewPanel';
+import { renderPublicShareViewerLandingHtml } from './publicShareViewerLanding';
 
 function createArticle(html: string): HTMLElement {
     document.body.innerHTML = '';
@@ -185,5 +188,139 @@ describe('markdownReviewAnchors', () => {
 
         const selection = selectText(outside.firstChild!, 0, outside.firstChild!, 7);
         expect(captureMarkdownSelectionAnchor(article, selection)).toBeNull();
+    });
+
+    it('selects text in shared Markdown, posts an anchored comment, reloads to reveal it, and degrades when edited away', async () => {
+        const fragmentSecret = 'F'.repeat(43);
+        const randomBytes = (length: number) => new Uint8Array(length).fill(9);
+        const reviewOpen = {
+            commentMode: 'open' as const,
+            commentVisibility: 'everyone' as const,
+            sealedDiscussionKey: null,
+            email: { mode: 'plain' as const },
+        };
+        const storedComments: Array<{ id: string; mine: boolean; createdAt: number; content: unknown; reactions: [] }> = [];
+        const fetchMock: typeof fetch = vi.fn(async (_input, init) => {
+            const method = init?.method ?? 'GET';
+            if (method === 'GET') {
+                return new Response(JSON.stringify({ ...reviewOpen, comments: storedComments, nextBeforeSeq: null }));
+            }
+            if (method === 'POST') {
+                const body = JSON.parse(String(init?.body)) as { content: unknown };
+                const row = { id: `c-${storedComments.length + 1}`, mine: true, createdAt: Date.now(), content: body.content, reactions: [] as [] };
+                storedComments.push(row);
+                return new Response(JSON.stringify({ comment: row }));
+            }
+            return new Response(null, { status: 404 });
+        }) as unknown as typeof fetch;
+
+        const scrollIntoView = vi.fn();
+        Element.prototype.scrollIntoView = scrollIntoView;
+
+        const mountVisit = (markdownText: string) => {
+            document.body.innerHTML = '';
+            const reading = document.createElement('div');
+            const pre = document.createElement('pre');
+            pre.textContent = markdownText;
+            reading.appendChild(pre);
+            const panel = document.createElement('aside');
+            document.body.append(reading, panel);
+            const controller = new AbortController();
+            const client = createPublicShareReviewClient({
+                origin: 'https://share.preview.example.test',
+                lookupId: 'lookup-md',
+                guestSecret: 'g'.repeat(43),
+                fragmentSecret,
+                consent: false,
+                encrypted: false,
+                review: reviewOpen,
+                fetch: fetchMock,
+                randomBytes,
+            });
+            const reviewLayer = mountPublicShareReviewPanel(panel, {
+                client,
+                review: reviewOpen,
+                encrypted: false,
+                storage: null,
+                signal: controller.signal,
+            });
+            const anchors = createMarkdownReviewAnchorsV1(pre, {
+                onPick: reviewLayer.pick ? (anchor, label) => reviewLayer.pick?.(anchor, label) : undefined,
+                signal: controller.signal,
+            });
+            reviewLayer.connect(anchors);
+            return { pre, panel, anchors, controller };
+        };
+
+        // Visit 1: select text, click pick button, post anchored comment.
+        const first = mountVisit('# Release Plan\n\nKeep deployments reversible and observable.');
+        await vi.waitFor(() => expect(first.panel.querySelector('[data-comments-list]')?.getAttribute('aria-busy')).toBe('false'));
+
+        const textNode = first.pre.firstChild!;
+        const start = first.pre.textContent!.indexOf('reversible');
+        selectText(textNode, start, textNode, start + 'reversible'.length);
+        first.pre.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+
+        const pickBtn = document.querySelector<HTMLButtonElement>('button[data-markdown-review-pick]');
+        expect(pickBtn).not.toBeNull();
+        expect(pickBtn!.hidden).toBe(false);
+        pickBtn!.click();
+
+        const contextText = first.panel.querySelector('[data-comments-context] span')?.textContent;
+        expect(contextText).toBe('On "reversible"');
+
+        const nameInput = first.panel.querySelector<HTMLInputElement>('input[type="text"]')!;
+        const textarea = first.panel.querySelector<HTMLTextAreaElement>('textarea')!;
+        nameInput.value = 'Sam';
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.value = 'Let us verify rollback timing too.';
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        first.panel.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+        await vi.waitFor(() => expect(storedComments).toHaveLength(1));
+        first.controller.abort();
+        first.anchors.dispose();
+
+        // Visit 2 (reload): anchored comment renders its quote label and clicking highlights/scrolls to it.
+        const second = mountVisit('# Release Plan\n\nKeep deployments reversible and observable.');
+        await vi.waitFor(() => expect(second.panel.querySelector('[data-comment-where]')?.textContent).toBe('On "reversible"'));
+        second.panel.querySelector<HTMLElement>('[data-comment-thread]')!.click();
+        const highlighted = second.pre.querySelectorAll('mark[data-markdown-review-highlight]');
+        expect(highlighted).toHaveLength(1);
+        expect(highlighted[0]!.textContent).toBe('reversible');
+        expect(scrollIntoView).toHaveBeenCalledTimes(1);
+        second.controller.abort();
+        second.anchors.dispose();
+
+        // Visit 3 (republished with quoted text removed): degrades cleanly to "On an earlier version".
+        const third = mountVisit('# Release Plan\n\nEverything was rewritten.');
+        await vi.waitFor(() => expect(third.panel.querySelector('[data-comment-where]')?.textContent).toBe('On an earlier version'));
+        third.controller.abort();
+        third.anchors.dispose();
+    });
+
+    it('degrades safely on minimal DOM boundaries and ships landing CSS for highlights and selection picks', () => {
+        const minimalDoc = {
+            createElement: (tag: string) => ({
+                tag,
+                type: '',
+                textContent: '',
+                hidden: false,
+                setAttribute() {},
+                addEventListener() {},
+                remove() {},
+            }),
+        };
+        const minimalContainer = {
+            ownerDocument: minimalDoc,
+            addEventListener() {},
+        } as unknown as HTMLElement;
+
+        const anchors = createMarkdownReviewAnchorsV1(minimalContainer, { onPick: () => {} });
+        expect(() => anchors.dispose()).not.toThrow();
+
+        const html = renderPublicShareViewerLandingHtml({ entryUrl: '/v1/public-share-viewer/entry.js', delivery: 'isolated-origin' });
+        expect(html).toContain('data-markdown-review-highlight');
+        expect(html).toContain('data-markdown-review-pick');
     });
 });

@@ -29,6 +29,9 @@ export type StorePublishDraft = Readonly<{
   summary: string;
   description: string;
   tags: string;
+  category?: string;
+  cover?: string;
+  galleryKeys?: string;
   licence: StorePublishLicence;
   customLicence: string;
   byline: string;
@@ -89,6 +92,18 @@ export function readStoreListingTags(value: string): string[] {
   ];
 }
 
+/** Comma- or newline-separated gallery asset keys, trimmed and once each. */
+export function readStoreListingGalleryKeys(value: string): string[] {
+  return [
+    ...new Set(
+      value
+        .split(/[,\n]/u)
+        .map((key) => key.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
 /** The listing the person confirmed, or null while a required fact is still missing. */
 export function buildStorePublishInput(
   draft: StorePublishDraft,
@@ -105,10 +120,10 @@ export function buildStorePublishInput(
     title,
     summary: draft.summary.trim(),
     markdownDescription: draft.description,
-    galleryKeys: [],
+    galleryKeys: readStoreListingGalleryKeys(draft.galleryKeys ?? ''),
     tags: readStoreListingTags(draft.tags),
-    cover: null,
-    category: null,
+    cover: draft.cover?.trim() || null,
+    category: draft.category?.trim() || null,
     license,
     publisherByline,
     version: publication.payload.version,

@@ -20,9 +20,11 @@ import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useProfile } from '@/sync/store/hooks';
 import {
-  publishCommunityListing,
-  publishCommunityListingVersion,
+  publishCommunityListingToDestination,
+  publishCommunityListingVersionToDestination,
+  storePublishDestinationIndexUrl,
   type CommunityIndexPublisherFailure,
+  type StorePublishDestination,
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -52,7 +54,9 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
     publication: StorePublication;
     /** Present when this source item was already published to a listing; submits the next immutable version. */
     publishedAs?: StorePublishedAsV1;
-    onPublished?: (receipt: Readonly<{ slug: string; version: string }>) => Promise<void> | void;
+    /** Available publish destinations (Home index and/or connected Account Service Community Index). */
+    destinations?: readonly StorePublishDestination[];
+    onPublished?: (receipt: Readonly<{ slug: string; version: string; indexUrl: string }>) => Promise<void> | void;
     onOpenMyListings?: () => void;
   }>;
 
@@ -84,6 +88,21 @@ export function StorePublishSheet(
     customLicence: '',
     byline: profileName ?? '',
   }));
+  const defaultDestination = React.useMemo<StorePublishDestination>(
+    () => ({
+      kind: 'home',
+      id: `home:${props.scope.serverId}`,
+      label: t('capabilities.store.community.publish.listedOnValue'),
+      scope: props.scope,
+    }),
+    [props.scope],
+  );
+  const destinations = React.useMemo<readonly StorePublishDestination[]>(
+    () => (props.destinations && props.destinations.length > 0 ? props.destinations : [defaultDestination]),
+    [defaultDestination, props.destinations],
+  );
+  const [selectedDestinationId, setSelectedDestinationId] = React.useState<string>(() => destinations[0]!.id);
+  const selectedDestination = destinations.find((item) => item.id === selectedDestinationId) ?? destinations[0]!;
   const [consent, setConsent] = React.useState(false);
   const [phase, setPhase] = React.useState<Phase>({
     kind: 'draft',
@@ -101,21 +120,21 @@ export function StorePublishSheet(
   );
   const input = buildStorePublishInput(draft, props.publication);
   const byline = draft.byline.trim();
-  const { setChrome, onClose, scope, onOpenMyListings, publishedAs, onPublished, publication } = props;
+  const { setChrome, onClose, onOpenMyListings, publishedAs, onPublished, publication } = props;
 
   const publish = React.useCallback(async () => {
     if (!consent) return;
     if (!publishedAs && !input) return;
     setPhase({ kind: 'publishing' });
     const result = publishedAs
-      ? await publishCommunityListingVersion(scope, publishedAs.listingId, {
+      ? await publishCommunityListingVersionToDestination(selectedDestination, publishedAs.listingId, {
           version: publication.payload.version,
           payload: publication.payload,
         })
-      : await publishCommunityListing(scope, input!);
+      : await publishCommunityListingToDestination(selectedDestination, input!);
     if (result.ok) {
       try {
-        await onPublished?.(result.value);
+        await onPublished?.({ ...result.value, indexUrl: storePublishDestinationIndexUrl(selectedDestination) });
       } catch {
         // Recording source identity must never hide an already-committed publication receipt.
       }
@@ -125,7 +144,7 @@ export function StorePublishSheet(
         ? { kind: 'published', ...result.value }
         : { kind: 'draft', failure: result },
     );
-  }, [consent, input, onPublished, publication.payload, publishedAs, scope]);
+  }, [consent, input, onPublished, publication.payload, publishedAs, selectedDestination]);
 
   const published = phase.kind === 'published';
   const canPublish = phase.kind === 'draft' && consent && (publishedAs !== undefined || input !== null);
@@ -207,12 +226,13 @@ export function StorePublishSheet(
     { label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') },
     { label: t('capabilities.store.community.publish.byline'), value: byline },
     { label: t('capabilities.store.community.publish.licence'), value: storePublishLicenceName(draft) },
-    published
-      ? { label: t('capabilities.store.community.publish.link'), value: phase.slug }
-      : { label: t('capabilities.store.community.publish.listedOn'), value: t('capabilities.store.community.publish.listedOnValue') },
     ...(published
-      ? [{ label: t('capabilities.store.community.publish.version'), value: `v${phase.version}` }]
-      : []),
+      ? [
+          { label: t('capabilities.store.community.publish.listedOn'), value: selectedDestination.label },
+          { label: t('capabilities.store.community.publish.link'), value: phase.slug },
+          { label: t('capabilities.store.community.publish.version'), value: `v${phase.version}` },
+        ]
+      : [{ label: t('capabilities.store.community.publish.listedOn'), value: selectedDestination.label }]),
   ];
   const preview = (
     <View style={styles.preview} testID="store.publish.preview">
@@ -292,6 +312,27 @@ export function StorePublishSheet(
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
         <View style={styles.form}>
+          {destinations.length > 1 ? (
+            <HappierField
+              label={t('capabilities.store.community.publish.destinationLabel')}
+              description={t('capabilities.store.community.publish.destinationHint')}
+              theme={pluginTheme}
+            >
+              <HappierRadioChoiceList<string>
+                presentation="rows"
+                theme={pluginTheme}
+                options={destinations.map((dest) => ({
+                  id: dest.id,
+                  title: dest.label,
+                }))}
+                accessibilityLabel={t('capabilities.store.community.publish.destinationLabel')}
+                value={selectedDestination.id}
+                disabled={disabled}
+                onChange={setSelectedDestinationId}
+                testIDPrefix="store.publish.destination"
+              />
+            </HappierField>
+          ) : null}
           <HappierField
             label={t('capabilities.store.community.publish.titleLabel')}
             theme={pluginTheme}

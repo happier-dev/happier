@@ -216,6 +216,7 @@ function locateQuoteInContainer(
 }
 
 function clearHighlightsInContainer(container: HTMLElement): void {
+    if (typeof container.querySelectorAll !== 'function') return;
     const marks = container.querySelectorAll('mark[data-markdown-review-highlight]');
     const parents = new Set<Node>();
     for (const mark of marks) {
@@ -292,15 +293,20 @@ export function createMarkdownReviewAnchorsV1(
             if (pickButton) pickButton.hidden = true;
             options.onPick?.(picked.anchor, picked.label, picked.quote);
         }, { signal: lifecycle.signal });
-        (container.parentElement ?? document.body).appendChild(pickButton);
+        const host = container.parentElement ?? document.body;
+        if (host && typeof host.appendChild === 'function') host.appendChild(pickButton);
 
         const syncSelection = () => {
             pendingPick = captureMarkdownSelectionAnchor(container);
             if (pickButton) pickButton.hidden = pendingPick === null;
         };
-        container.addEventListener('mouseup', syncSelection, { signal: lifecycle.signal });
-        container.addEventListener('keyup', syncSelection, { signal: lifecycle.signal });
-        document.addEventListener('selectionchange', syncSelection, { signal: lifecycle.signal });
+        if (typeof container.addEventListener === 'function') {
+            container.addEventListener('mouseup', syncSelection, { signal: lifecycle.signal });
+            container.addEventListener('keyup', syncSelection, { signal: lifecycle.signal });
+        }
+        if (typeof document.addEventListener === 'function') {
+            document.addEventListener('selectionchange', syncSelection, { signal: lifecycle.signal });
+        }
     }
 
     function clearHighlight(): void {

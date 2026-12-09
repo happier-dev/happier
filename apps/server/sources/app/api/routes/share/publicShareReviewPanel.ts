@@ -322,7 +322,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         else if (review.commentMode === 'open') {
             footer.replaceChildren(composer);
             context.hidden = !picked;
-            contextText.textContent = picked ? `Pinned to ${picked.label}` : '';
+            contextText.textContent = picked ? (picked.label.startsWith('On ') ? picked.label : `Pinned to ${picked.label}`) : '';
             emailField.hidden = review.email.mode === 'hidden';
             encryption.hidden = !input.encrypted;
             text.placeholder = pickable() ? 'Add a comment… Choose Comment in the viewer tools to pin it.' : 'Add a comment…';

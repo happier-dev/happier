@@ -17,7 +17,7 @@ vi.mock('@/modal', async () => {
   return createModalModuleMock({ renderCustomModals: true }).module;
 });
 
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { showStorePublishSheet } = await import('./showStorePublishSheet');
 
 const accountId = 'account-publisher';
@@ -37,6 +37,7 @@ const pack: RegistryAssetPackPayloadV1 = {
 
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 afterEach(async () => {
+  Modal.hideAll();
   await served?.dispose();
   served = null;
   await standardCleanup();
@@ -45,7 +46,7 @@ afterEach(async () => {
 async function open(answer: (request: ServedHomeRequest) => Response) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }],
+    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
     route: (request) => {
       if (request.path !== '/v1/community-index/listings') return undefined;
       posts.push(request);
@@ -111,7 +112,7 @@ describe('Publish to Store', () => {
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const payload = freezeRegistryWorkflowV1({ version: '7', definition: { version: 1, inputs: [], defaults: {},
       blocks: [{ kind: 'wait', id: 'ship', document: { text: 'Ping ops@acme.test before shipping', references: [], attachments: [] } }] } });
-    served = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }], route: () => undefined });
+    served = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }], route: () => undefined });
     showStorePublishSheet({ scope: { serverId: served.homes.home!.id, accountId }, name: 'Release flow',
       publication: { registryKind: 'workflow', payload: payload!, removed: [{ label: 'Automations', detail: 'Morning timer' }] } });
     const screen = await renderScreen(<ModalProvider />);
@@ -161,6 +162,85 @@ describe('Publish to Store', () => {
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(
         false,
       );
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('lets a self-hosted user select the Account Service Community destination, acquires a scoped publisher credential, and publishes there', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const cloudEndpoint = 'https://cloud.example.test';
+    const cloudIdentityId = 'srv_cloud_community';
+    const directoryToken = `header.${btoa(JSON.stringify({ sub: accountId }))}.sig`;
+    const scopedPublisherToken = 'scoped-publisher-token-v1';
+
+    const cloudRequests: Array<{ path: string; method: string; auth: string | null; body: unknown }> = [];
+    const homePosts: ServedHomeRequest[] = [];
+    served = await serveActionHomes({
+      homes: [
+        { key: 'cloud', serverUrl: cloudEndpoint, accountId, serverIdentityId: cloudIdentityId, currentAccount: true },
+        { key: 'home', serverUrl: 'https://self-hosted.example.test', accountId, currentAccount: true },
+      ],
+      route: (request) => {
+        if (request.home === 'cloud') {
+          cloudRequests.push({
+            path: request.path,
+            method: request.method,
+            auth: request.headers.get('authorization'),
+            body: request.body,
+          });
+          if (request.path === '/v1/account-directory/community-index/publisher-credential') {
+            return Response.json({ token: scopedPublisherToken });
+          }
+          if (request.path === '/v1/community-index/listings') {
+            return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+          }
+          return undefined;
+        }
+        if (request.path === '/v1/community-index/listings') {
+          homePosts.push(request);
+          return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
+        }
+        return undefined;
+      },
+    });
+    await TokenStorage.accountDirectoryAuthCredentials.set(
+      { endpoint: cloudEndpoint, serverIdentityId: cloudIdentityId },
+      { token: directoryToken },
+    );
+
+    const homeId = served.homes.home!.id;
+    showStorePublishSheet({
+      scope: { serverId: homeId, accountId },
+      name: 'Line icons',
+      publication: { registryKind: 'asset', payload: pack, removed: [] },
+      destinations: [
+        { kind: 'home', id: `home:${homeId}`, label: 'Self-hosted Home', scope: { serverId: homeId, accountId } },
+        {
+          kind: 'account_service',
+          id: `account-service:${cloudIdentityId}`,
+          label: 'Happier Community (Cloud)',
+          endpoint: cloudEndpoint,
+          serverIdentityId: cloudIdentityId,
+        },
+      ],
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await screen.pressByTestIdAsync(`store.publish.destination:account-service:${cloudIdentityId}`);
+      await fillAndConsent(screen);
+      await screen.pressByTestIdAsync('store.publish.primary');
+
+      await vi.waitFor(() => expect(cloudRequests).toHaveLength(2));
+      expect(homePosts).toHaveLength(0);
+      expect(cloudRequests[0]!.path).toBe('/v1/account-directory/community-index/publisher-credential');
+      expect(cloudRequests[0]!.method).toBe('POST');
+      expect(cloudRequests[0]!.auth).toBe(`Bearer ${directoryToken}`);
+      expect(cloudRequests[1]!.path).toBe('/v1/community-index/listings');
+      expect(cloudRequests[1]!.method).toBe('POST');
+      expect(cloudRequests[1]!.auth).toBe(`Bearer ${scopedPublisherToken}`);
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(screen.getTextContent()).toContain('Happier Community (Cloud)');
     } finally {
       await screen.unmount();
     }
