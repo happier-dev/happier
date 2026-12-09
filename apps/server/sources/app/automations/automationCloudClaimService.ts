@@ -7,7 +7,7 @@ import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx } from '@/app/growth/growthStore';
-import { retainedScheduledPublication } from '@happier-dev/plugins-social/scheduled-posts';
+import { retainedScheduledPublication, selectedScheduledDraft } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
@@ -37,10 +37,12 @@ type ScheduledCloudCause = Readonly<{
 export type CloudAutomationClaim = CloudClaimBase & (
     Readonly<{ jobKind: 'seo_crawl'; siteId: string; placementRevision: number;
         seoTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'seo_crawl' }>; schedule: ScheduledCloudCause | null }>
-    | ScheduledCloudCause & (
+    | (Readonly<{ causeScheduledFor: number; occurrenceKey: string; triggerRevision?: number; manual?: true }> &
     Readonly<{ jobKind: 'social_publish'; siteId: string; scheduledPostId: string | null;
         teamId: string | null; recoveryOnly?: true; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
-    | Readonly<{ jobKind: 'gsc_sync'; siteId: string; gscTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }> | null }>
+    )
+    | ScheduledCloudCause & (
+    Readonly<{ jobKind: 'gsc_sync'; siteId: string; gscTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }> | null }>
     | Readonly<{ jobKind: 'data_view_run'; dataViewId: string; dataViewRevision: number }>)
 );
 
@@ -134,13 +136,20 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 ? { triggerId: run.triggerId, causeTriggerRevision: run.causeTriggerRevision,
                     causeScheduledFor: run.causeScheduledFor.getTime(), occurrenceKey: run.occurrenceKey } : null;
             const manualSeo = run?.cloudJobKind === 'seo_crawl' && run.causeKind === 'manual' && run.triggerId === null;
+            const manualSocial = run?.cloudJobKind === 'social_publish' && run.causeKind === 'manual'
+                && run.triggerId === null && run.occurrenceKey !== null;
+            const manualSocialRow = manualSocial && run.cloudScheduledPostId
+                ? await readScheduledSocialPostInTx(tx, run.accountId, run.cloudScheduledPostId) : null;
+            const socialCause = scheduledCause ?? (manualSocialRow && run?.occurrenceKey
+                ? { causeScheduledFor: manualSocialRow.value.scheduledAt, occurrenceKey: run.occurrenceKey, manual: true as const }
+                : null);
             if (!run || (run.cloudJobKind !== 'social_publish' && run.cloudJobKind !== 'gsc_sync'
                 && run.cloudJobKind !== 'seo_crawl' && run.cloudJobKind !== 'data_view_run')
                 || (run.cloudJobKind === 'data_view_run'
                     ? run.cloudDataViewId === null || run.cloudDataViewRevision === null
                     : run.cloudSiteId === null || !isVerifiedCloudGrowthJobKind(run.cloudJobKind))
                 || run.automationId === null
-                || (scheduledCause === null && !manualSeo)
+                || (scheduledCause === null && !manualSeo && !socialCause)
                 || !((run.state === 'queued' && run.dueAt <= now)
                     || ((run.state === 'claimed' || run.state === 'running')
                         && run.leaseExpiresAt !== null && run.leaseExpiresAt <= now))) {
@@ -156,10 +165,14 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     catch { /* An unreadable receipt cannot prove the provider outcome. */ }
                 }
                 const saved = receipt?.value;
-                const matching = saved != null && saved.automationId === run.automationId && saved.siteId === run.cloudSiteId
+                const selected = saved && scheduledCause ? selectedScheduledDraft(saved, scheduledCause.causeTriggerRevision) : saved;
+                const matching = selected != null && saved?.automationId === run.automationId && saved.siteId === run.cloudSiteId
                     && (saved.teamId ?? null) === run.cloudTeamId
-                    && saved.scheduledAt === scheduledCause?.causeScheduledFor;
-                const outcome = matching && saved ? saved.outcome : null;
+                    && selected.scheduledAt === socialCause?.causeScheduledFor;
+                const outcome = matching && saved && selected
+                    ? 'outcome' in selected ? selected.outcome
+                        : saved.activeDraftRevision === scheduledCause?.causeTriggerRevision ? saved.outcome : null
+                    : null;
                 const status = outcome && typeof outcome === 'object' && !Array.isArray(outcome)
                     && 'status' in outcome ? outcome.status : null;
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
@@ -204,9 +217,14 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                             ? seoTarget?.siteId === run.cloudSiteId && seoPlacement?.placement.kind === 'cloud'
                                 && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0
                             : run.cloudSiteId === null && run.cloudGrowthTarget === null)
-                && (manualSeo || (trigger?.enabled === true && trigger.deletedAt === null
+                && (manualSeo || manualSocial || (trigger?.enabled === true && trigger.deletedAt === null
                     && trigger.revision === scheduledCause?.causeTriggerRevision)) && handoffs.success;
-            if (!current) {
+            const socialCurrent = run.cloudJobKind !== 'social_publish' || (socialCause !== null
+                && (!manualSocial || (manualSocialRow?.value.automationId === run.automationId
+                    && manualSocialRow.value.siteId === run.cloudSiteId
+                    && (manualSocialRow.value.teamId ?? null) === run.cloudTeamId
+                    && handoffs.data?.every(({ handoff }) => handoff.binding.scheduledAt === socialCause.causeScheduledFor))));
+            if (!current || !socialCurrent) {
                 await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
                     previousState, state: recoveryOnly ? 'outcome_uncertain' : 'failed',
                     errorCode: recoveryOnly ? 'cloud_effect_outcome_unknown' : 'cloud_occurrence_superseded',
@@ -252,7 +270,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 ? { ...base, jobKind: 'seo_crawl', siteId: seoTarget.siteId, seoTarget,
                     placementRevision: seoPlacement.revision, schedule: scheduledCause }
                 : run.cloudJobKind === 'social_publish'
-                    ? { ...base, ...scheduledCause!, jobKind: 'social_publish', siteId: run.cloudSiteId!,
+                    ? { ...base, ...socialCause!, jobKind: 'social_publish', siteId: run.cloudSiteId!,
+                        ...(scheduledCause ? { triggerRevision: scheduledCause.causeTriggerRevision } : {}),
                         scheduledPostId: run.cloudScheduledPostId, teamId: run.cloudTeamId,
                         mediaHandoffs: handoffs.data!, ...(recoveryOnly ? { recoveryOnly: true as const } : {}) }
                     : run.cloudJobKind === 'gsc_sync'

@@ -33,7 +33,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
     createWorkflowTriggerActions, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
-import { createAutomationInTx, reconcileAutomationDefinition } from './automationCrudService';
+import { createAutomationInTx, reconcileAutomationDefinition, runAutomationNow } from './automationCrudService';
 
 describe('Cloud Automation occurrence', () => {
     let harness: LightSqliteHarness;
@@ -371,6 +371,7 @@ describe('Cloud Automation occurrence', () => {
     }
 
     it('disables a queued Cloud Social occurrence through the partial Workflow update without losing its target', async () => {
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
@@ -432,6 +433,52 @@ describe('Cloud Automation occurrence', () => {
         expect(await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { state: true } }))
             .toEqual({ state: 'failed' });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+    });
+
+    it.each(['now', 'rest'] as const)('claims a manual Cloud Social Post %s Run before its scheduled time without a Machine', async mode => {
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
+            plan: 'pro', planSource: 'manual' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        const scheduledAt = Date.now() + 60_000;
+        const store = createHostedGrowthStore(account.id);
+        await store.createPlacement(siteId, { kind: 'cloud' });
+        const definition = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+            v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
+                    version: 1, blocks: [{ kind: 'action', id: 'notice',
+                        actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }],
+                }) } },
+        }));
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', templateCiphertext: definition,
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish',
+            cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(scheduledAt), nextRunAt: new Date(scheduledAt) } },
+        } });
+        const saved = { id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
+            parts: [{ text: 'Post now' }, { text: 'Post rest' }], scheduledAt, automationId: automation.id,
+            outcome: null,
+            cloudCredential: { resourceId: 'secret-1', revision: 1 } };
+        expect(await store.createScheduledSocialPost(saved)).toMatchObject({ ok: true });
+        if (mode === 'rest') {
+            expect(await store.putScheduledSocialPost({ ...saved, outcome: { status: 'partial',
+                posts: [{ id: 'published-1', url: 'https://x.com/alice/status/published-1' }],
+                failedIndex: 1, cause: { code: 'provider_rejected' } } }, 1)).toMatchObject({ ok: true });
+        }
+        const run = await runAutomationNow({ accountId: account.id, automationId: automation.id });
+        expect(run).toMatchObject({ state: 'queued', cloudJobKind: 'social_publish',
+            cloudScheduledPostId: scheduledPostId });
+        const claim = await claimNextCloudAutomationRun({ workerId: randomUUID() });
+        expect(claim).toMatchObject({ runId: run?.id, jobKind: 'social_publish',
+            scheduledPostId, siteId, causeScheduledFor: scheduledAt, manual: true });
+        expect(await store.readScheduledSocialPost(scheduledPostId)).toMatchObject({ value: {
+            outcome: mode === 'now' ? null : expect.objectContaining({ status: 'partial' }),
+        } });
     });
 
     it('admits a due Cloud site with zero Machines and freezes the exact job target on the Run', async () => {

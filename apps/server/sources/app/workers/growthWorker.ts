@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
     readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
+import { disableAutomationInTx } from '@/app/automations/automationCrudService';
 import { recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage, type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
@@ -236,7 +237,17 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 : { kind: (claim.recoveryOnly && result.error !== 'verified_unsent')
                     || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
                     ? 'outcome_uncertain' as const : 'failed' as const, errorCode: result.error };
-            await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
+            const settled = await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
+            if (settled && claim.manual && result.ok && result.value.status !== 'partial') {
+                try {
+                    await inTx(tx => disableAutomationInTx(tx, { accountId: claim.requesterAccountId,
+                        automationId: claim.automationId }));
+                } catch (error) {
+                    warn({ module: 'growth-worker', runId: claim.runId,
+                        errorName: error instanceof Error ? error.name : 'unknown' },
+                    'Published Cloud Social post but could not disable its future schedule');
+                }
+            }
         } finally {
             cancelHeartbeat?.();
             if (activeOccurrences.get(claim.runId) === occurrence) activeOccurrences.delete(claim.runId);

@@ -43,6 +43,8 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
     const occurrence = { scheduledPostId: claim.scheduledPostId, automationId: claim.automationId,
         siteId: claim.siteId, scheduledFor: claim.causeScheduledFor,
         occurrenceKey: claim.occurrenceKey, teamId: claim.teamId,
+        ...(claim.triggerRevision !== undefined ? { triggerRevision: claim.triggerRevision } : {}),
+        ...(claim.manual ? { manual: true as const } : {}),
         ...(claim.recoveryOnly ? { recoveryOnly: true as const } : {}) };
     const execution: ScheduledPublishExecution = {
         signal, invokedAtMs: Date.now(),

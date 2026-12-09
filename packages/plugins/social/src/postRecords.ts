@@ -46,6 +46,10 @@ export type StoredPart = ReturnType<typeof part.parse>;
 export type StoredAttachment = NonNullable<StoredPart['media']>[number];
 export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
+const approvedScheduledDraft = defineProtocolObject({
+    triggerRevision: timestamp, parts, scheduledAt: timestamp, contentHash: sha256.optional(),
+    cloudCredential: cloudCredential.optional(), outcome: jsonValue.optional(),
+}, closed);
 
 /** Read only worker checkpoint evidence from the existing loose receipt format. */
 export function retainedScheduledPublication(outcome: unknown): Container | undefined {
@@ -64,17 +68,25 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
 }
 
 export const scheduledPosts = defineAccountCollection({
-    id: 'scheduled-posts', schemaVersion: 2, readableSchemaVersions: [1, 2],
+    id: 'scheduled-posts', schemaVersion: 3, readableSchemaVersions: [1, 2, 3],
     rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
     migrations: SOCIAL_COLLECTION_MIGRATIONS['scheduled-posts'],
     migrationArtifact: { artifactId: SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID, exportName: 'collectionMigrations' },
     schema: defineProtocolObject({
         id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
         siteId: text.optional(), teamId: text.optional(), cloudCredential: cloudCredential.optional(),
-        ...campaignFields, contentHash: sha256.optional(),
+        ...campaignFields, contentHash: sha256.optional(), approvedDrafts: defineProtocolArray(approvedScheduledDraft).optional(),
+        activeDraftRevision: timestamp.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
     }, closed),
 });
+
+export function selectedScheduledDraft(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision: number) {
+    const revisions = value.approvedDrafts;
+    if (!revisions) return { parts: value.parts, scheduledAt: value.scheduledAt,
+        contentHash: value.contentHash, cloudCredential: value.cloudCredential };
+    return revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null;
+}
 
 export function collection(context: PluginInvocationContext) {
     return requireAccountStorage(context, {

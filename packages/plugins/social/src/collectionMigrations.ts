@@ -8,5 +8,10 @@ export const SOCIAL_COLLECTION_MIGRATIONS = {
         fromSchemaVersion: 1,
         toSchemaVersion: 2,
         migrate: (value) => value,
+    }, {
+        id: 'scheduled-posts-v2-to-v3',
+        fromSchemaVersion: 2,
+        toSchemaVersion: 3,
+        migrate: (value) => value,
     }],
 } satisfies Readonly<Record<string, readonly PluginAccountCollectionMigration[]>>;

@@ -5,7 +5,7 @@ import type { Media, Part, Transport } from './providers/contract.js';
 export { hostedProviderForSecretPurpose, hostedSecretPurpose, isHostedSocialProvider } from './providerRegistry.js';
 export { SOCIAL_PLUGIN_ID } from './actionIds.js';
 export { connectedAccounts, invokeHostedSocialCredential } from './accounts.js';
-export { retainedScheduledPublication, scheduledPosts } from './postRecords.js';
+export { retainedScheduledPublication, scheduledPosts, selectedScheduledDraft } from './postRecords.js';
 export { detectSocialMediaType } from './media.js';
 export { readHostedSocialGrantFreshness, readHostedSocialGrantAccountId } from './providers.js';
 export type { HostedSocialProvider } from './providerRegistry.js';

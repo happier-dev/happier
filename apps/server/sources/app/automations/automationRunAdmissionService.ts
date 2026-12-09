@@ -493,7 +493,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 || automation.cloudDataViewId !== null || automation.cloudDataViewRevision !== null) {
                 return { kind: 'ineligible', reason: 'definitionInvalid' };
             }
-        } else if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
+        } else if ((cause.kind !== 'trigger' || cause.triggerKind !== 'schedule')
+            && !(automation.cloudJobKind === 'social_publish' && cause.kind === 'manual')) {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
         } else if (automation.cloudJobKind === 'gsc_sync') {
             const target = AutomationCloudGscTargetSchema.safeParse(automation.cloudGrowthTarget);
@@ -516,7 +517,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 handoff.binding.requesterAccountId !== automation.accountId
                 || handoff.binding.teamId !== automation.cloudTeamId
                 || handoff.binding.scheduledPostId !== automation.cloudScheduledPostId
-                || handoff.binding.scheduledAt !== cause.evidence.scheduledFor
+                || (cause.kind === 'trigger' && handoff.binding.scheduledAt !== cause.evidence.scheduledFor)
             ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
         } else if (automation.cloudJobKind === 'data_view_run') {
             if (!automation.cloudDataViewId || automation.cloudDataViewRevision === null
@@ -761,7 +762,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceKey: admissionOccurrenceKey({
                 automationId: request.automationId,
                 cause,
-                manualIdempotencyKey: request.manualIdempotencyKey,
+                manualIdempotencyKey: request.manualIdempotencyKey
+                    ?? (automation.cloudJobKind === 'social_publish' && cause.kind === 'manual' ? randomUUID() : undefined),
             }),
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,

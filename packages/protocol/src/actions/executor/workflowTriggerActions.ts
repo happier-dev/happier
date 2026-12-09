@@ -1177,10 +1177,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         // Legacy opening is read-only. Manual admission never upgrades or reconciles a definition.
         const value = await opened(row, false, caller);
         const placements = row.assignments.filter((assignment) => assignment.enabled);
-        if (placements.length === 0) refuse('target_unavailable');
-        if (!value.context.workspace) refuse('source_unavailable');
+        // A detached Cloud definition has no Machine to authorize here. The server
+        // remains the owner of its placement and requester admission.
+        if (placements.length === 0 && row.targetType !== null) refuse('target_unavailable');
+        if (placements.length > 0 && !value.context.workspace) refuse('source_unavailable');
         for (const placement of placements) {
-          await assertWrite(value.target, value.context, { machineId: placement.machineId, ...value.context.workspace },
+          await assertWrite(value.target, value.context, { machineId: placement.machineId, ...value.context.workspace! },
             caller, sessionId, false, true, admittedSession);
         }
       }

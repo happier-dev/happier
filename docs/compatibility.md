@@ -66,6 +66,21 @@ secret configuration until those occurrences settle. Home accepts classical
 handoffs for new writes before activation and X-Wing handoffs after activation.
 There is no released 0.2 reader of scheduled Cloud Social media handoffs.
 
+## Scheduled Social approved drafts (unreleased 0.3)
+
+The Social `scheduled-posts` Account collection advances from schema version 2
+to 3 with an optional list of immutable drafts keyed by Automation trigger
+revision. The identity migration keeps older rows readable without changing
+their content. An edit stages the prior and next drafts on the existing post
+row, then activates the next draft with the existing trigger update. A Run
+already admitted against the prior revision publishes that revision's draft.
+Each revision has its own provider publication key and retained receipt, so
+settling an earlier Run does not consume a later approved schedule.
+Cloud workers receive the admitted trigger revision with the existing claim;
+manual Cloud Runs use the currently selected post. Load matching 0.3 Social,
+Automation and Growth worker code before writing version 3 rows. The inspected
+`../0.2` basis `6b38678be9e` has no Social scheduled-post collection.
+
 ## Session reverse Action routing (unreleased 0.3)
 
 The fixed Session reverse-RPC method replaces per-Session method names in place.

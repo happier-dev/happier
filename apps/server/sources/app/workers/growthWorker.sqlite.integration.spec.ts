@@ -14,6 +14,8 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -508,7 +510,7 @@ describe('Growth worker SQLite execution', () => {
             String(request).includes('oauth2.googleapis.com/token'))).toHaveLength(tokenRequestsBeforeOauth + 1);
     });
 
-    it('publishes a due Cloud Social post from one sealed row with zero Machine assignments', async () => {
+    it.each(['due', 'due_staged', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const owner = await account('pro');
         const selectedTeam = await db.team.create({ data: { name: `Selected ${randomUUID()}`, paidSeats: 1 } });
         await db.teamMembership.create({ data: { teamId: selectedTeam.id, accountId: owner.id,
@@ -528,31 +530,96 @@ describe('Growth worker SQLite execution', () => {
             displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
         await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: selectedTeam.id,
             createdByAccountId: owner.id } });
-        const due = new Date(Date.now() - 1_000);
+        const due = new Date(Date.now() + (mode === 'due' || mode === 'due_staged' ? -1_000 : 60_000));
+        const definition = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+            v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
+                    version: 1, blocks: [{ kind: 'action', id: 'notice',
+                        actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }],
+                }) } },
+        }));
         const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition',
+            accountId: owner.id, name: 'Cloud Social', templateCiphertext: definition,
             templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
             cloudTeamId: selectedTeam.id,
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
         } });
+        if (mode === 'due_staged') {
+            await db.automationTrigger.updateMany({ where: { automationId: automation.id }, data: { revision: 1 } });
+        }
         expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId, teamId: selectedTeam.id,
             account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
-            parts: [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
+            parts: mode === 'manual_partial' ? [{ text: 'First post' }, { text: 'Remaining post' }]
+                : [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
+            ...(mode === 'due_staged' ? { activeDraftRevision: 0, approvedDrafts: [
+                { triggerRevision: 0, parts: [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime() },
+                { triggerRevision: 1, parts: [{ text: 'Approved edit' }], scheduledAt: due.getTime() },
+            ] } : {}),
             automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
         })).toMatchObject({ ok: true });
-        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: { id: 'tweet-1' } }),
-            { status: 201, headers: { 'content-type': 'application/json' } }));
-        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        let providerCalls = 0;
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+            providerCalls += 1;
+            return mode === 'manual_partial' && providerCalls === 2
+                ? new Response(JSON.stringify({ error: 'rate_limited' }),
+                    { status: 429, headers: { 'content-type': 'application/json' } })
+                : new Response(JSON.stringify({ data: { id: `tweet-${providerCalls}` } }),
+                    { status: 201, headers: { 'content-type': 'application/json' } });
+        });
+        if (mode === 'due' || mode === 'due_staged') {
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        } else {
+            expect(await runAutomationNow({ accountId: owner.id, automationId: automation.id,
+                idempotencyKey: randomUUID() })).toMatchObject({ state: 'queued' });
+        }
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
             select: { id: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
         await vi.waitFor(async () => {
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
-                select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
+                select: { state: true, errorCode: true } })).toEqual(mode === 'manual_partial'
+                ? { state: 'outcome_uncertain', errorCode: 'social_partial' }
+                : { state: 'succeeded', errorCode: null });
         }, { timeout: 3_000 });
-        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+        if (mode === 'manual_partial') {
+            await worker.stop();
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'partial' });
+            expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { enabled: true } }))
+                .toEqual({ enabled: true });
+            worker = execution.startGrowthWorker({ env });
+            expect(await runAutomationNow({ accountId: owner.id, automationId: automation.id,
+                idempotencyKey: randomUUID() })).toMatchObject({ state: 'queued' });
+            await vi.waitFor(async () => expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }, { id: 'tweet-3' }] }),
+            { timeout: 3_000 });
+            expect(fetch).toHaveBeenCalledTimes(3);
+            return;
+        }
+        if (mode === 'due_staged') {
+            const result = (await store.readScheduledSocialPost(scheduledPostId))!.value;
+            expect(result.outcome).toBeNull();
+            expect(result.approvedDrafts?.find(draft => draft.triggerRevision === 1)?.outcome)
+                .toMatchObject({ status: 'published' });
+            expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({ text: 'Approved edit' });
+            // Reclaim the persisted crash window after the receipt but before Run settlement.
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'running',
+                leaseExpiresAt: new Date(0), claimedByWorkerId: 'stopped-worker' } });
+            expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
+                .toEqual({ state: 'succeeded' });
+        } else {
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+        }
         expect(fetch).toHaveBeenCalledTimes(1);
+        if (mode === 'manual') {
+            await vi.waitFor(async () => expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },
+                select: { enabled: true } })).toEqual({ enabled: false }), { timeout: 3_000 });
+            await runAutomationScheduleWorkerPass({ now: new Date(due.getTime() + 1) });
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+            expect(fetch).toHaveBeenCalledTimes(1);
+        }
         expect(await usage(selectedTeam.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
         expect(await usage(owner.id, 'growth_social_jobs')).toBeNull();
     });

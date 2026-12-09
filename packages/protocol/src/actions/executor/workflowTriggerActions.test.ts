@@ -95,6 +95,20 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
+it('lets an Agent request a detached Cloud Social Run through server admission without a Machine assignment', async () => {
+  const f = fixture();
+  const runNow = vi.fn(async (automationId: string) => manualReceipt(automationId));
+  const actions = createWorkflowTriggerActions({ ...f.deps,
+    automations: { ...f.deps.automations, runNow } });
+  const added = await actions.add({ target: { kind: 'inline', definition }, project,
+    cloudGrowth: { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } },
+  });
+  await expect(actions.runNow({ automationId: added.set.automationId, idempotencyKey: 'post-now-1' }, ownCaller))
+    .resolves.toEqual(manualReceipt(added.set.automationId));
+  expect(runNow).toHaveBeenCalledWith(added.set.automationId, { idempotencyKey: 'post-now-1' }, ownCaller);
+});
+
 it('admits a Cloud Search Console interval without a Machine assignment', async () => {
   const f = fixture();
   const create = vi.fn(f.deps.automations.create);

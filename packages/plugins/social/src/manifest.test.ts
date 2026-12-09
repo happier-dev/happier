@@ -24,9 +24,10 @@ describe('Social contribution', () => {
                 automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
             }, closed),
         });
-        expect(scheduledPosts.schemaVersion).toBe(2);
+        expect(scheduledPosts.schemaVersion).toBe(3);
         expect(scheduledPosts.readableSchemaVersions).toContain(previous.schemaVersion);
         expect(scheduledPosts.migrations[0]).toMatchObject({ fromSchemaVersion: 1, toSchemaVersion: 2 });
+        expect(scheduledPosts.migrations[1]).toMatchObject({ fromSchemaVersion: 2, toSchemaVersion: 3 });
         const oldRow = previous.schema.parse({ id: 'post-1', account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' },
             parts: [{ text: 'Retained' }], scheduledAt: 2000, automationId: 'automation-1', outcome: null });
         expect(scheduledPosts.schema.parse(scheduledPosts.migrations[0]!.migrate(oldRow))).toEqual(oldRow);
