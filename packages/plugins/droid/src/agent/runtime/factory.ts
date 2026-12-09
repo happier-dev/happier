@@ -1,3 +1,4 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -82,8 +83,8 @@ export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: {
       return openDroid(request, context, prepared => context.protocols.acp.openExecutionRunV1(prepared.request, prepared.options));
     },
     openConversation(request, context) {
-      if (!context.protocols.acp.openExecutionRunConversationV1) throw new PluginError({ code: 'execution_run_protocol_unsupported', message: 'This host does not support retained detached ACP conversations.' });
-      return openDroid(request, context, prepared => context.protocols.acp.openExecutionRunConversationV1!(prepared.request, prepared.options));
+      const open = requireAcpExecutionRunConversation(context.protocols.acp);
+      return openDroid(request, context, prepared => open(prepared.request, prepared.options));
     },
   },
 } });

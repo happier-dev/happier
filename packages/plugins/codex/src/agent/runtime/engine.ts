@@ -1,3 +1,4 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentRuntime,
   AgentRuntimeFactory,
@@ -87,11 +88,8 @@ async function openCodexExecutionRunConversation(
   context: AgentExecutionRunRuntimeContextV1,
 ): Promise<AgentExecutionRunConversationRuntimeV1> {
   if (readCodexBackendMode(request) === 'acp') {
-    if (!context.protocols.acp.openExecutionRunConversationV1) {
-      throw new PluginError({ code: 'execution_run_protocol_unsupported',
-        message: 'This host does not support retained detached ACP conversations.' });
-    }
-    return await context.protocols.acp.openExecutionRunConversationV1(
+    const open = requireAcpExecutionRunConversation(context.protocols.acp);
+    return await open(
       request, buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
     );
   }

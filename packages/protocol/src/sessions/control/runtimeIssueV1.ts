@@ -53,6 +53,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_invalid_state: 'Agent startup encountered invalid local runtime state',
   agent_startup_model_reconciliation_failed: 'The selected model could not be applied during startup. Review the model selection, then retry the session.',
   agent_startup_failed: 'Agent startup failed',
+  agent_session_fork_unavailable: 'The requested native session fork is unavailable.',
   plugin_exec_system_tool_resolution_unavailable: 'Agent system-tool executable resolution is unavailable',
   plugin_exec_managed_dependency_resolution_unavailable: 'Agent managed-dependency executable resolution is unavailable',
   native_adapter_invocation_unavailable: 'Agent native runtime invocation is unavailable',

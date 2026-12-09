@@ -1,3 +1,4 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -81,10 +82,10 @@ export const createFxAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { te
       return context.protocols.acp.openExecutionRunV1({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
     },
     async openConversation(request, context) {
-      if (!context.protocols.acp.openExecutionRunConversationV1) throw new PluginError({ code: 'execution_run_protocol_unsupported', message: 'This host does not support retained detached ACP conversations.' });
+      const open = requireAcpExecutionRunConversation(context.protocols.acp);
       await verifyProviderBinding(request, context);
       const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
-      return context.protocols.acp.openExecutionRunConversationV1({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
+      return open({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
     },
   },
 } });

@@ -365,6 +365,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   history?: Readonly<{
     projectUserMessageProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
     projectPromptResponseProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
+    /** Project an exact turn anchor from a live ACP session_info_update. */
+    projectSessionInfoProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
     rewind?: AgentAcpRewindDefinition;
     fork?: Readonly<{
       methods: readonly [string, ...string[]];
@@ -372,6 +374,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       resumeSource?: true;
       /** Omit to keep the historical support of an existing fork codec. */
       fromMessage?: false;
+      /** Standard fork/load codec with an additional vendor capability for selected-turn targets. */
+      supportsNegotiatedTarget?(agentCapabilities: JsonValue): boolean;
       buildParams(input: Readonly<{
         sourceProviderSessionId: string;
         sourceCwd: string;

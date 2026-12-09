@@ -13,7 +13,7 @@ export const AGENT_DEFINITION = Object.freeze({
     sessionStorage: { direct: true, persisted: true },
     sessionCapabilities: {
       sessionListing: 'unsupported',
-      sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'unsupported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },

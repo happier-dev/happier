@@ -1,4 +1,4 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentAcpRuntimeOptions, AgentAcpToolNameResolver, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { projectCodeBuddyTerminalEvidence } from '../acp/failures.js';
@@ -72,10 +72,10 @@ export const createCodeBuddyAgentRuntime: AgentRuntimeFactory = () => ({
         } catch (error) { prepared.dispose(); throw error; }
       },
       async openConversation(request, context) {
-        if (!context.protocols.acp.openExecutionRunConversationV1) throw new PluginError({ code: 'execution_run_protocol_unsupported', message: 'This host does not support retained detached ACP conversations.' });
+        const open = requireAcpExecutionRunConversation(context.protocols.acp);
         const prepared = await prepare(request, context);
         try {
-          const runtime = await context.protocols.acp.openExecutionRunConversationV1(request, prepared.options);
+          const runtime = await open(request, prepared.options);
           return withDispose(runtime, async () => {
             try { await runtime.dispose(); } finally { prepared.dispose(); }
           });

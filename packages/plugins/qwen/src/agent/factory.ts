@@ -1,3 +1,4 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -64,10 +65,10 @@ export const createQwenAgentRuntime: AgentRuntimeFactory = () => ({ sessions: {
       } catch (error) { prepared.dispose(); throw error; }
     },
     async openConversation(request, context) {
-      if (!context.protocols.acp.openExecutionRunConversationV1) throw new PluginError({ code: 'execution_run_protocol_unsupported', message: 'This host does not support retained detached ACP conversations.' });
+      const open = requireAcpExecutionRunConversation(context.protocols.acp);
       const prepared = await prepare(request, context);
       try {
-        const runtime = await context.protocols.acp.openExecutionRunConversationV1(prepared.launchRequest, prepared.options);
+        const runtime = await open(prepared.launchRequest, prepared.options);
         return withDispose(runtime, async () => { try { await runtime.dispose(); } finally { prepared.dispose(); } });
       } catch (error) { prepared.dispose(); throw error; }
     },

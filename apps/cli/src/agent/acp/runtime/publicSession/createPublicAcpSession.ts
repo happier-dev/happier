@@ -4,7 +4,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicProviderTurns } from './providerTurns';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -851,9 +851,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const providerSteer = options.definition?.delivery?.steer;
   let inFlightSteerSupported = false;
   const historyFork = options.definition?.history?.fork;
-  const isHistoryForkSupported = () => {
-    if (!historyFork) return false;
-    return !historyFork.resumeSource || backend.getNegotiatedSessionCapabilities().resumeSession;
+  const isHistoryForkSupported = (hasTarget = false) => {
+    if (!historyFork || (hasTarget && historyFork.fromMessage === false)) return false;
+    const capabilities = backend.getNegotiatedSessionCapabilities();
+    if (historyFork.resumeSource && !capabilities.resumeSession) return false;
+    const supportsTarget = historyFork.supportsNegotiatedTarget;
+    if (!supportsTarget) return true;
+    return capabilities.forkSession && capabilities.loadSession
+      && (!hasTarget || supportsTarget(backend.getAgentCapabilities()));
   };
   let publishTail: Promise<void> = Promise.resolve();
   let disposePromise: Promise<void> | null = null;
@@ -1201,7 +1206,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             && !dependencies.signal.aborted && dependencies.isCurrent()) {
             publish({ kind: 'turn-progress', turnId, ...(retry === null ? {} : { retry }) });
           }
-          return;
         }
         if (message.name === 'thinking') {
           const payload = isRecord(message.payload) ? message.payload : null;
@@ -1215,7 +1219,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ? awaitableAdapter.projectUserMessageProviderCheckpoint ?? history?.projectUserMessageProviderCheckpoint
           : message.name === 'prompt_response_history'
             ? history?.projectPromptResponseProviderCheckpoint
-            : undefined;
+            : message.name === 'session_info_update'
+              ? history?.projectSessionInfoProviderCheckpoint
+              : undefined;
         if (!projectCheckpoint) return;
         const payload = AgentRuntimeJsonValueV1Schema.safeParse(message.payload);
         if (!payload.success) return;
@@ -2371,7 +2377,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             conversation: (historyFork ? historyForkSupported : capabilities.forkSession)
               ? 'supported'
               : 'unsupported',
-            fromMessage: historyForkSupported && historyFork?.fromMessage !== false ? 'supported' : 'unsupported',
+            fromMessage: isHistoryForkSupported(true) ? 'supported' : 'unsupported',
             protocol: 'acp',
           },
           sessionRollback: {
@@ -2914,8 +2920,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           cwd: request.cwd,
         });
       }
-      if (request.source.target && fork.fromMessage === false) {
-        throw new Error('This ACP Agent cannot fork from an exact turn');
+      if (fork.supportsNegotiatedTarget || fork.resumeSource) {
+        await backend.initializeForSessionOperation();
+        assertComposerCurrent(dependencies);
+      }
+      if (!isHistoryForkSupported(request.source.target !== undefined)) {
+        throw new PluginError({
+          code: 'agent_session_fork_unavailable',
+          message: 'The ACP peer did not negotiate support for the requested native fork.',
+          retryable: false,
+        });
       }
       if (fork.resumeSource) {
         await backend.initializeForSessionOperation();

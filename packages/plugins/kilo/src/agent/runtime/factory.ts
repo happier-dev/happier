@@ -5,8 +5,7 @@ import type {
   AgentSessionConfigurationSnapshot,
   AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import { normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { normalizeAcpPermissionIntent, requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KILO_PERMISSION_ENV } from '../permissions/kiloPermissionPolicy.js';
 
 import { buildKiloAcpEnv, buildKiloAcpToolNameResolver } from '../acp/callbacks.js';
@@ -85,13 +84,10 @@ export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
     },
     executionRunContextV1: {
       async openConversation(request, context) {
-        if (!context.protocols.acp.openExecutionRunConversationV1) {
-          throw new PluginError({ code: 'execution_run_protocol_unsupported',
-            message: 'This host does not support retained detached ACP conversations.' });
-        }
+        const open = requireAcpExecutionRunConversation(context.protocols.acp);
         const prepared = await createKiloAcpOptions(request);
         const runtimeOptions = prepared.options;
-        const conversation = await context.protocols.acp.openExecutionRunConversationV1({ ...request, launchEnvironment: prepared.launchEnvironment }, runtimeOptions);
+        const conversation = await open({ ...request, launchEnvironment: prepared.launchEnvironment }, runtimeOptions);
         return {
           ...conversation,
           async send(input, sendOptions) {

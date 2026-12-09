@@ -1,12 +1,12 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
-import { KIRO_ACP_RUNTIME_DEFINITION } from './agent/acp/runtimeDefinition.js';
 import { detectKiroCliAuthStatus } from './agent/auth/status.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { KIRO_ACP_COMMAND } from './agent/acp/preflight.js';
 import { KIRO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { kiroExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { createKiroAgentRuntime } from './agent/runtime/factory.js';
 
 const {
   id: KIRO_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -38,15 +38,7 @@ export const KIRO_PLUGIN = definePlugin({
       declaration: {
         title: 'Kiro',
         connectedAccounts: [],
-        runtime: {
-          kind: 'acp',
-          transport: {
-            kind: 'stdio',
-            executable: { kind: 'systemTool', id: 'kiro-cli' },
-            args: [...KIRO_ACP_COMMAND.args],
-          },
-          definition: KIRO_ACP_RUNTIME_DEFINITION,
-        },
+        runtime: { kind: 'custom' },
         cli: {
           displayName: 'Kiro CLI',
           executable: {
@@ -98,6 +90,10 @@ export const KIRO_PLUGIN = definePlugin({
           },
         },
       },
+      factory: createKiroAgentRuntime,
+      sessionRunnerFactory: { module: './agent/runtime/factory', export: 'createKiroAgentRuntime', runtimeApiVersion: 1,
+        externalSessionsExport: 'kiroExternalSessionsContribution' },
+      preflightSessionControls: { catalogs: { kind: 'acp', command: KIRO_ACP_COMMAND, modelConfigOptionId: 'model' } },
       externalSessions: kiroExternalSessionsContribution,
       cliAuth: {
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>

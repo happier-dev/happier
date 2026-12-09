@@ -1,3 +1,4 @@
+import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 
@@ -13,7 +14,6 @@ import type {
   AgentRuntimeContext,
   AgentSessionDisposeReason,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { buildCopilotAcpArgv } from '../acp/callbacks.js';
 import { COPILOT_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
@@ -48,10 +48,7 @@ export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
         return openCopilot(request, context, (prepared, options) => context.protocols.acp.openExecutionRunV1(prepared, options));
       },
       async openConversation(request, context) {
-        if (!context.protocols.acp.openExecutionRunConversationV1) throw new PluginError({
-          code: 'execution_run_protocol_unsupported', message: 'This host does not support retained detached ACP conversations.',
-        });
-        const open = context.protocols.acp.openExecutionRunConversationV1;
+        const open = requireAcpExecutionRunConversation(context.protocols.acp);
         return openCopilot(request, context, (prepared, options) => open(prepared, options));
       },
     },

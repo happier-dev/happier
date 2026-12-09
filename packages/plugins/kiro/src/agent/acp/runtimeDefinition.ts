@@ -1,9 +1,43 @@
+import { isRecord, PluginError, readString } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { KIRO_ACP_STDERR_RULES } from './transport.js';
 
+const CHECKPOINT_KIND = 'kiro_user_message_id';
+
 export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
   stderrRules: KIRO_ACP_STDERR_RULES,
+  history: {
+    projectSessionInfoProviderCheckpoint(input) {
+      if (!isRecord(input) || !isRecord(input._meta)) return null;
+      const { kiro } = input._meta;
+      if (!isRecord(kiro) || kiro.kind !== 'user_message_id_assigned') return null;
+      const messageId = readString(kiro.userMessageId);
+      return messageId === null ? null : { kind: CHECKPOINT_KIND, messageId };
+    },
+    fork: {
+      methods: ['session/fork'],
+      supportsNegotiatedTarget(capabilities) {
+        if (!isRecord(capabilities) || !isRecord(capabilities.sessionCapabilities)) return false;
+        const { fork } = capabilities.sessionCapabilities;
+        if (!isRecord(fork) || !isRecord(fork._meta)) return false;
+        return isRecord(fork._meta.kiro) && fork._meta.kiro.messageId === true;
+      },
+      buildParams({ sourceProviderSessionId, newCwd, providerCheckpoint }) {
+        const request = { sessionId: sourceProviderSessionId, cwd: newCwd, mcpServers: [] };
+        if (providerCheckpoint === undefined) return request;
+        const messageId = isRecord(providerCheckpoint) && providerCheckpoint.kind === CHECKPOINT_KIND
+          ? readString(providerCheckpoint.messageId)
+          : null;
+        if (messageId === null) {
+          throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
+            message: 'Kiro exact-turn fork requires an attested user message id.' });
+        }
+        return { ...request, _meta: { kiro: { messageId } } };
+      },
+      readProviderSessionId: response => isRecord(response) ? readString(response.sessionId) : null,
+    },
+  },
   mcp: { policy: 'pass_through' },
 } satisfies NonNullable<AgentAcpRuntimeOptions['definition']>);

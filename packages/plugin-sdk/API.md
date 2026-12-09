@@ -1523,6 +1523,7 @@
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
 | `./agents/runtime` | `canPublishSessionResumeIdentity` | value | daemon |
 | `./agents/runtime` | `compareVersions` | value | daemon |
+| `./agents/runtime` | `createAcpAgentRuntime` | value | any |
 | `./agents/runtime` | `createAcpSessionLoadResumeReachabilityProbe` | value | any |
 | `./agents/runtime` | `createAcpToolNameInferencePreset` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionBuffer` | value | daemon |
@@ -1546,6 +1547,7 @@
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
+| `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
 | `./agents/runtime` | `resolveOpenCodeStylePermissions` | value | any |
 | `./agents/runtime` | `resolvePromptCacheLastUseAtMs` | value | any |

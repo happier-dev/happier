@@ -3617,8 +3617,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "sessionCapabilities": {
       "sessionFork": {
-        "conversation": "unsupported",
-        "fromMessage": "unsupported"
+        "conversation": "supported",
+        "fromMessage": "supported"
       },
       "sessionListing": "unsupported",
       "sessionRollback": {
