@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listKimiCandidates } from './candidates.js';
 import { decode, encode, findKimiSession, fingerprint, KimiStoreError, listKimiSessions, record, resolveKimiStore } from './source.js';
 import { readKimiTranscript } from './wireTranscript.js';
@@ -31,7 +31,6 @@ function parseFrontier(raw: string, root: string, session: string): Frontier | n
     && Number.isSafeInteger(value.count) && Number(value.count) >= 0 && typeof value.hash === 'string' && typeof value.identity === 'string'
     ? { v: 1, source: String(value.source), session, identity: value.identity, count: Number(value.count), hash: value.hash } : null;
 }
-function fits(value: unknown, bytes: number): boolean { return isAgentExternalSessionsResultWithinByteBudget(ok(value), bytes); }
 function requireLimit(maxItems: number) { if (!Number.isSafeInteger(maxItems) || maxItems < 1) throw new KimiStoreError('invalid_request'); }
 const diagnostics = [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }];
 
@@ -68,18 +67,18 @@ export const kimiExternalSessionsContribution: AgentExternalSessionsContribution
     let start: number; let end: number;
     if (request.direction === 'older') { end = previous?.count ?? items.length; start = Math.max(0, end - request.maxItems); }
     else { start = previous?.count ?? 0; end = Math.min(items.length, start + request.maxItems); }
-    const build = (): AgentExternalSessionsTranscriptPage => {
+    const build = (start: number, end: number): AgentExternalSessionsTranscriptPage => {
       const more = request.direction === 'older' ? start > 0 : end < items.length;
       return { items: items.slice(start, end), hasMore: more,
         nextCursor: more ? encode(frontier(store.root, session.id, projection.identity, items.slice(0, request.direction === 'older' ? start : end))) : null,
         tailCursor: encode(frontier(store.root, session.id, projection.identity, items.slice(0, end))),
         ...(projection.partial ? { truncated: true, diagnostics } : {}) };
     };
-    while (!fits(build(), request.maxSerializedBytes)) {
-      if (end - start <= 1) throw new KimiStoreError('agent_error');
-      if (request.direction === 'older') start++; else end--;
-    }
-    return build();
+    const page = await fitAgentExternalSessionsTranscriptPage({
+      start, end, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes, build,
+    });
+    if (!page) throw new KimiStoreError('agent_error');
+    return page;
   }),
   readAfterTranscript: request => guarded(request, async () => {
     requireLimit(request.maxItems);
@@ -96,11 +95,14 @@ export const kimiExternalSessionsContribution: AgentExternalSessionsContribution
     // Keep the last valid index while the native replay is incomplete.
     if (projection.partial) return { outcome: 'read_failed' as const, diagnostics };
     if (previous.count === items.length) return { outcome: 'already_current' as const };
-    let end = Math.min(items.length, previous.count + request.maxItems);
-    const build = () => ({ outcome: 'advanced' as const, items: items.slice(previous.count, end),
+    const end = Math.min(items.length, previous.count + request.maxItems);
+    const build = (_start: number, end: number) => ({ outcome: 'advanced' as const, items: items.slice(previous.count, end),
       nextCursor: encode(frontier(store.root, session.id, projection.identity, items.slice(0, end))),
       boundary: fingerprint([store.root, session.id]), hasMore: end < items.length });
-    while (!fits(build(), request.maxSerializedBytes)) { if (end - previous.count <= 1) throw new KimiStoreError('agent_error'); end--; }
-    return build();
+    const page = await fitAgentExternalSessionsTranscriptPage({
+      start: previous.count, end, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes, build,
+    });
+    if (!page) throw new KimiStoreError('agent_error');
+    return page;
   }),
 };

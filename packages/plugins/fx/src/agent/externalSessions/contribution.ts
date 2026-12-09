@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -184,17 +184,20 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
         position = nextPosition;
       }
       if (older) items.reverse();
-      let hasMore = older ? position > 0 : position < count;
-      let nextCursor = hasMore ? encode({ ...base, position }) : null;
-      // If incremental estimate slightly underestimated due to cursor length/escape variance, trim from boundary.
-      while (items.length > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: {
-        items, nextCursor, tailCursor, hasMore, truncated, ...diagnostics,
-      } }, request.maxSerializedBytes)) {
-        if (older) { items.shift(); position += 1; } else { items.pop(); position -= 1; }
-        hasMore = older ? position > 0 : position < count;
-        nextCursor = hasMore ? encode({ ...base, position }) : null;
-      }
-      return { items, nextCursor, tailCursor, hasMore, truncated, ...diagnostics };
+      const page = await fitAgentExternalSessionsTranscriptPage({
+        start: 0, end: items.length, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes,
+        build: (start, end) => {
+          const nextPosition = older ? position + start : position - (items.length - end);
+          const hasMore = older ? nextPosition > 0 : nextPosition < count;
+          return {
+            items: items.slice(start, end),
+            nextCursor: hasMore ? encode({ ...base, position: nextPosition }) : null,
+            tailCursor, hasMore, truncated, ...diagnostics,
+          };
+        },
+      });
+      if (!page) throw new FxSourceError('agent_error');
+      return page;
     }),
     readAfterTranscript: request => guarded(request, async () => {
       const root = fxSessionsRoot(request.source, env());
@@ -319,7 +322,6 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
         itemsBytes += commaBytes + itemBytes;
         count++;
       }
-      const atEnd = count === projection.items.length;
       const makeNextCursor = (c: number) => encode({
         v: 1, root, id: request.remoteSessionId, identity: projection.identity,
         count: c, position: c, prefix: fxPrefix(projection.items, c, projection.sidecarWitness),
@@ -335,20 +337,21 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
           partial: false,
         } : {}),
       });
-      let nextCursor = makeNextCursor(count);
-      while (items.length > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: {
-        outcome: 'advanced', items, nextCursor, boundary: projection.identity, hasMore: count < projection.items.length,
-      } }, request.maxSerializedBytes)) {
-        items.pop();
-        count--;
-        nextCursor = makeNextCursor(count);
-      }
-      if (items.length === 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true as const, value: {
-        outcome: 'advanced', items, nextCursor, boundary: projection.identity, hasMore: count < projection.items.length,
-      } }, request.maxSerializedBytes)) {
-        throw new FxSourceError('agent_error');
-      }
-      return { outcome: 'advanced' as const, items, nextCursor, boundary: projection.identity, hasMore: !atEnd || count < projection.items.length };
+      const page = await fitAgentExternalSessionsTranscriptPage({
+        start: 0, end: items.length, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes,
+        build: (start, end) => {
+          const nextCount = count - (items.length - end);
+          return {
+            outcome: 'advanced' as const,
+            items: items.slice(start, end),
+            nextCursor: makeNextCursor(nextCount),
+            boundary: projection.identity,
+            hasMore: nextCount < projection.items.length,
+          };
+        },
+      });
+      if (!page) throw new FxSourceError('agent_error');
+      return page;
     }),
   };
 }

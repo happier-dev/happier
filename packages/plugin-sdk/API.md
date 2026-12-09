@@ -4061,6 +4061,7 @@
 | `./sessions/external` | `createExternalSessionContentMatchSnippet` | value | daemon |
 | `./sessions/external` | `deriveExternalSessionActivity` | value | daemon |
 | `./sessions/external` | `findExternalSessionContentMatchRange` | value | daemon |
+| `./sessions/external` | `fitAgentExternalSessionsTranscriptPage` | value | daemon |
 | `./sessions/external` | `getAgentExternalSessionsInvocationFailure` | value | daemon |
 | `./sessions/external` | `isAgentExternalSessionsFailureCode` | value | daemon |
 | `./sessions/external` | `isAgentExternalSessionsResultWithinByteBudget` | value | daemon |

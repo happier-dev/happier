@@ -1,7 +1,7 @@
 import { basename, dirname, join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage, AgentExternalSessionsResolvedIdentity } from '@happier-dev/plugin-sdk/sessions/external';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listKiloCandidates } from './candidates.js';
 import {
   computeKiloPrefixStatDigest, messageIds, readMessage, readTranscript, resolveKiloSessionDirs, unsupported,
@@ -119,7 +119,6 @@ function parseFrontier(raw: string, root: string, session: string): Frontier | n
   return null;
 }
 
-function fits(value: unknown, bytes: number): boolean { return isAgentExternalSessionsResultWithinByteBudget(ok(value), bytes); }
 const diagnostics = [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }];
 
 type LocatedItem = Readonly<{
@@ -129,39 +128,6 @@ type LocatedItem = Readonly<{
   msgItems: readonly AgentExternalSessionTranscriptItem[];
   lastPartName: string | null;
 }>;
-
-/** O(P) incremental byte-budget window selector. */
-function fitLocatedRange(
-  items: readonly LocatedItem[],
-  start: number,
-  end: number,
-  direction: 'older' | 'newer',
-  envelopeOverheadBytes: number,
-  maxSerializedBytes: number,
-): Readonly<{ start: number; end: number }> {
-  const count = end - start;
-  if (count <= 0) return { start, end };
-  const sizes = new Array<number>(count);
-  let totalBytes = 0;
-  for (let i = 0; i < count; i++) {
-    const bytes = Buffer.byteLength(JSON.stringify(items[start + i]!.item));
-    sizes[i] = bytes;
-    totalBytes += bytes + (i > 0 ? 1 : 0);
-  }
-  let lo = 0;
-  let hi = count;
-  while (envelopeOverheadBytes + totalBytes > maxSerializedBytes) {
-    if (hi - lo <= 1) throw new KiloStoreError('agent_error');
-    if (direction === 'older') {
-      totalBytes -= sizes[lo]! + 1;
-      lo += 1;
-    } else {
-      hi -= 1;
-      totalBytes -= sizes[hi]! + 1;
-    }
-  }
-  return { start: start + lo, end: start + hi };
-}
 
 function locateMessageProjection(proj: KiloMessageProjection): LocatedItem[] {
   const lastPartName = proj.partNames.length > 0 ? proj.partNames[proj.partNames.length - 1]! : null;
@@ -275,22 +241,14 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
         if (previous.count > items.length || fingerprint(items.slice(0, previous.count)) !== previous.hash) {
           throw new KiloStoreError('source_invalid');
         }
-        let start = request.direction === 'older' ? Math.max(0, previous.count - request.maxItems) : previous.count;
-        let end = request.direction === 'older' ? previous.count : Math.min(items.length, previous.count + request.maxItems);
-        const located: LocatedItem[] = items.map((item, idx) => ({
-          item,
-          messageId: '',
-          indexInMsg: idx,
-          msgItems: items,
-          lastPartName: null,
-        }));
+        const start = request.direction === 'older' ? Math.max(0, previous.count - request.maxItems) : previous.count;
+        const end = request.direction === 'older' ? previous.count : Math.min(items.length, previous.count + request.maxItems);
         const sample = encode({ v: 1, source: sourceHash, session: session.id, count: items.length, hash: '0'.repeat(43) });
         const overhead = Buffer.byteLength(JSON.stringify(ok({
           items: [], hasMore: true, nextCursor: sample, tailCursor: sample,
           ...(projection.partial ? { truncated: true, diagnostics } : {}),
         })));
-        ({ start, end } = fitLocatedRange(located, start, end, request.direction, overhead, request.maxSerializedBytes));
-        const buildV1 = (): AgentExternalSessionsTranscriptPage => {
+        const buildV1 = (start: number, end: number): AgentExternalSessionsTranscriptPage => {
           const more = request.direction === 'older' ? start > 0 : end < items.length;
           const nextCount = request.direction === 'older' ? start : end;
           const tailHash = fingerprint(items.slice(0, end));
@@ -303,12 +261,11 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
             ...(projection.partial ? { truncated: true, diagnostics } : {}),
           };
         };
-        let built = buildV1();
-        while (!fits(built, request.maxSerializedBytes)) {
-          if (end - start <= 1) throw new KiloStoreError('agent_error');
-          if (request.direction === 'older') start++; else end--;
-          built = buildV1();
-        }
+        const built = await fitAgentExternalSessionsTranscriptPage({
+          start, end, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes,
+          sizeHint: { emptyEnvelopeBytes: overhead, itemAt: index => items[index] }, build: buildV1,
+        });
+        if (!built) throw new KiloStoreError('agent_error');
         return built;
       }
 
@@ -417,15 +374,14 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
         reachedEnd = cursorMsgIdx >= activeIds.length;
       }
 
-      let start = request.direction === 'older' ? Math.max(0, collected.length - request.maxItems) : 0;
-      let end = request.direction === 'older' ? collected.length : Math.min(collected.length, request.maxItems);
+      const start = request.direction === 'older' ? Math.max(0, collected.length - request.maxItems) : 0;
+      const end = request.direction === 'older' ? collected.length : Math.min(collected.length, request.maxItems);
 
       const sample = sampleCursorV2(binding, session, projectId);
       const overhead = Buffer.byteLength(JSON.stringify(ok({
         items: [], hasMore: true, nextCursor: sample, tailCursor: sample,
         ...(partial ? { truncated: true, diagnostics } : {}),
       })));
-      ({ start, end } = fitLocatedRange(collected, start, end, request.direction, overhead, request.maxSerializedBytes));
 
       const makeFrontierAt = async (
         lastMessageId: string | null,
@@ -451,7 +407,7 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
         });
       };
 
-      const buildPage = async (): Promise<AgentExternalSessionsTranscriptPage> => {
+      const buildPage = async (start: number, end: number): Promise<AgentExternalSessionsTranscriptPage> => {
         const slice = collected.slice(start, end);
         const hasMore = request.direction === 'older'
           ? (!reachedStart || start > 0)
@@ -494,12 +450,11 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
         };
       };
 
-      let built = await buildPage();
-      while (!fits(built, request.maxSerializedBytes)) {
-        if (end - start <= 1) throw new KiloStoreError('agent_error');
-        if (request.direction === 'older') start++; else end--;
-        built = await buildPage();
-      }
+      const built = await fitAgentExternalSessionsTranscriptPage({
+        start, end, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes,
+        sizeHint: { emptyEnvelopeBytes: overhead, itemAt: index => collected[index]!.item }, build: buildPage,
+      });
+      if (!built) throw new KiloStoreError('agent_error');
       return built;
     }),
     readAfterTranscript: request => withStore(request, async store => {
@@ -592,8 +547,7 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
           const overhead = Buffer.byteLength(JSON.stringify(ok({
             outcome: 'advanced' as const, items: [], nextCursor: sample, boundary, hasMore: true,
           })));
-          let { end: take } = fitLocatedRange(deltaLocated, 0, maxTake, 'newer', overhead, request.maxSerializedBytes);
-          const buildDelta = async () => {
+          const buildDelta = async (_start: number, take: number) => {
             const slice = deltaLocated.slice(0, take);
             const hasMore = take < deltaLocated.length || consumedNewMsgs < newMsgIds.length;
             const last = slice[slice.length - 1]!;
@@ -624,12 +578,11 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
               hasMore,
             };
           };
-          let built = await buildDelta();
-          while (!fits(built, request.maxSerializedBytes)) {
-            if (take <= 1) throw new KiloStoreError('agent_error');
-            take--;
-            built = await buildDelta();
-          }
+          const built = await fitAgentExternalSessionsTranscriptPage({
+            start: 0, end: maxTake, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes,
+            sizeHint: { emptyEnvelopeBytes: overhead, itemAt: index => deltaLocated[index]!.item }, build: buildDelta,
+          });
+          if (!built) throw new KiloStoreError('agent_error');
           return built;
         }
       }
@@ -647,27 +600,22 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
       if (previous.count === items.length) return { outcome: 'already_current' as const };
       const boundary = fingerprint([sourceKey, session.id]);
       const initialEnd = Math.min(items.length, previous.count + request.maxItems);
-      const located: LocatedItem[] = items.map((item, idx) => ({
-        item, messageId: '', indexInMsg: idx, msgItems: items, lastPartName: null,
-      }));
       const sample = encode({ v: 1, source: previous.source, session: session.id, count: initialEnd, hash: '0'.repeat(43) });
       const overhead = Buffer.byteLength(JSON.stringify(ok({
         outcome: 'advanced' as const, items: [], nextCursor: sample, boundary, hasMore: true,
       })));
-      let { end } = fitLocatedRange(located, previous.count, initialEnd, 'newer', overhead, request.maxSerializedBytes);
-      const buildV1 = () => ({
+      const buildV1 = (start: number, end: number) => ({
         outcome: 'advanced' as const,
-        items: items.slice(previous.count, end),
+        items: items.slice(start, end),
         nextCursor: encode({ v: 1, source: previous.source, session: session.id, count: end, hash: fingerprint(items.slice(0, end)) }),
         boundary,
         hasMore: end < items.length,
       });
-      let built = buildV1();
-      while (!fits(built, request.maxSerializedBytes)) {
-        if (end - previous.count <= 1) throw new KiloStoreError('agent_error');
-        end--;
-        built = buildV1();
-      }
+      const built = await fitAgentExternalSessionsTranscriptPage({
+        start: previous.count, end: initialEnd, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes,
+        sizeHint: { emptyEnvelopeBytes: overhead, itemAt: index => items[index] }, build: buildV1,
+      });
+      if (!built) throw new KiloStoreError('agent_error');
       return built;
     }),
   };

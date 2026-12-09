@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { listGrokCandidates } from './candidates.js';
 import { decode, encode, fingerprint, findGrokSession, grokFailureCode, grokSessionsRoot, GrokSourceError,
@@ -59,22 +59,25 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       if (prior && (prior.root !== root || prior.id !== request.remoteSessionId || prior.identity !== projection.identity
         || prior.count > projection.rows.length || prior.prefix !== grokPrefix(projection.rows, prior.count))) throw new GrokSourceError('source_invalid');
       const count = prior?.count ?? projection.rows.length;
-      let position = prior?.position ?? (request.direction === 'older' ? count : 0);
+      const position = prior?.position ?? (request.direction === 'older' ? count : 0);
       const base: Cursor = { v: 1, root, id: request.remoteSessionId, identity: projection.identity, count, position: count, prefix: grokPrefix(projection.rows, count) };
       const diagnostics = projection.diagnostics ? { diagnostics: projection.diagnostics } : {};
-      const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
-      while (items.length < request.maxItems && (request.direction === 'older' ? position > 0 : position < count)) {
-        const index = request.direction === 'older' ? position - 1 : position;
-        const nextItems = request.direction === 'older' ? [projection.rows[index]!.item, ...items] : [...items, projection.rows[index]!.item];
-        const nextPosition = position + (request.direction === 'older' ? -1 : 1);
-        const trial = { ok: true as const, value: { items: nextItems, nextCursor: encode({ ...base, position: nextPosition }), tailCursor: encode(base), hasMore: true, truncated: projection.partial, ...diagnostics } };
-        if (!isAgentExternalSessionsResultWithinByteBudget(trial, request.maxSerializedBytes)) {
-          if (!items.length) throw new GrokSourceError('agent_error'); break;
-        }
-        items.splice(0, items.length, ...nextItems); position = nextPosition;
-      }
-      const hasMore = request.direction === 'older' ? position > 0 : position < count;
-      return { items, nextCursor: hasMore ? encode({ ...base, position }) : null, tailCursor: encode(base), hasMore, truncated: projection.partial, ...diagnostics };
+      const start = request.direction === 'older' ? Math.max(0, position - request.maxItems) : position;
+      const end = request.direction === 'older' ? position : Math.min(count, position + request.maxItems);
+      const page = await fitAgentExternalSessionsTranscriptPage({
+        start, end, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes,
+        build: (from, to): AgentExternalSessionsTranscriptPage => {
+          const next = request.direction === 'older' ? from : to;
+          const hasMore = request.direction === 'older' ? next > 0 : next < count;
+          return {
+            items: projection.rows.slice(from, to).map(row => row.item),
+            nextCursor: hasMore ? encode({ ...base, position: next }) : null,
+            tailCursor: encode(base), hasMore, truncated: projection.partial, ...diagnostics,
+          };
+        },
+      });
+      if (!page) throw new GrokSourceError('agent_error');
+      return page;
     }),
     readAfterTranscript: request => guarded(request, async () => {
       validateMaxItems(request.maxItems);
@@ -91,18 +94,19 @@ export function createGrokExternalSessionsContribution(env: () => NodeJS.Process
       const diagnostics = projection.diagnostics;
       if (diagnostics?.length) return { outcome: 'read_failed' as const, diagnostics };
       if (prior.count === projection.rows.length) return projection.partial ? { outcome: 'read_failed' as const } : { outcome: 'already_current' as const };
-      let count = prior.count; const items: AgentExternalSessionsTranscriptPage['items'][number][] = [];
-      while (count < projection.rows.length && items.length < request.maxItems) {
-        const nextItems = [...items, projection.rows[count]!.item];
-        // SHA-256 base64url witnesses have equal serialized width. Budget the
-        // trial with the retained witness and hash only the final chosen prefix.
-        const cursor = encode({ ...prior, count: count + 1, position: count + 1 });
-        if (!isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: { outcome: 'advanced', items: nextItems, nextCursor: cursor, boundary: projection.identity, hasMore: true } }, request.maxSerializedBytes)) {
-          if (!items.length) throw new GrokSourceError('agent_error'); break;
-        }
-        items.push(projection.rows[count]!.item); count++;
-      }
-      return { outcome: 'advanced' as const, items, nextCursor: encode({ ...prior, count, position: count, prefix: grokPrefix(projection.rows, count) }), boundary: projection.identity, hasMore: count < projection.rows.length };
+      const page = await fitAgentExternalSessionsTranscriptPage({
+        start: prior.count, end: Math.min(projection.rows.length, prior.count + request.maxItems),
+        direction: 'newer', maxSerializedBytes: request.maxSerializedBytes,
+        build: (from, to) => ({
+          outcome: 'advanced' as const,
+          items: projection.rows.slice(from, to).map(row => row.item),
+          nextCursor: encode({ ...prior, count: to, position: to, prefix: grokPrefix(projection.rows, to) }),
+          boundary: projection.identity,
+          hasMore: to < projection.rows.length,
+        }),
+      });
+      if (!page) throw new GrokSourceError('agent_error');
+      return page;
     }),
   };
 }

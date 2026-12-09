@@ -4,7 +4,7 @@ import type {
   AgentExternalSessionsFailureCode, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -154,9 +154,9 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
       const parsed = request.cursor ? parseTranscriptCursor(request.cursor, snapshot, source.root, request.remoteSessionId) : null;
       if (request.cursor && parsed === null) return fail('source_invalid', 'Kiro native transcript changed or its cursor is invalid.');
       const end = parsed ?? (request.direction === 'older' ? snapshot.rows.length : 0);
-      let start = request.direction === 'older' ? Math.max(0, end - request.maxItems) : end;
-      let finish = request.direction === 'older' ? end : Math.min(snapshot.rows.length, end + request.maxItems);
-      const build = (): AgentExternalSessionsTranscriptPage => ({
+      const start = request.direction === 'older' ? Math.max(0, end - request.maxItems) : end;
+      const finish = request.direction === 'older' ? end : Math.min(snapshot.rows.length, end + request.maxItems);
+      const build = (start: number, finish: number): AgentExternalSessionsTranscriptPage => ({
         items: snapshot.rows.slice(start, finish).map(row => row.item),
         nextCursor: request.direction === 'older'
           ? start > 0 ? cursorFor(snapshot, source.root, request.remoteSessionId, start) : null
@@ -166,11 +166,10 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         truncated: snapshot.partial,
         ...(snapshot.diagnostics ? { diagnostics: snapshot.diagnostics } : {}),
       });
-      while (!isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes) && finish > start) {
-        if (request.direction === 'older') start += 1; else finish -= 1;
-      }
-      if (start === finish && snapshot.rows.length) return fail('agent_error', 'One Kiro transcript item exceeds the caller byte allowance.');
-      return ok(build());
+      const page = await fitAgentExternalSessionsTranscriptPage({
+        start, end: finish, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes, build,
+      });
+      return page ? ok(page) : fail('agent_error', 'One Kiro transcript item exceeds the caller byte allowance.');
     }),
     readAfterTranscript: request => guarded<ReadAfterTranscriptValue>(request, async () => {
       if (!positiveInteger(request.maxItems)) return fail('invalid_request', 'Kiro transcript count must be positive.');
@@ -192,12 +191,13 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
       const diagnostics = snapshot.diagnostics;
       if (diagnostics?.length) return ok({ outcome: 'read_failed' as const, diagnostics });
       if (start === snapshot.rows.length) return ok({ outcome: 'already_current' as const });
-      let end = Math.min(start + request.maxItems, snapshot.rows.length);
-      const build = () => ({ outcome: 'advanced' as const, items: snapshot.rows.slice(start, end).map(row => row.item),
+      const end = Math.min(start + request.maxItems, snapshot.rows.length);
+      const build = (_start: number, end: number) => ({ outcome: 'advanced' as const, items: snapshot.rows.slice(start, end).map(row => row.item),
         nextCursor: cursorFor(snapshot, source.root, request.remoteSessionId, end), boundary: digest(source.root), hasMore: end < snapshot.rows.length });
-      while (end > start && !isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes)) end -= 1;
-      if (end === start) return fail('agent_error', 'One Kiro transcript item exceeds the caller byte allowance.');
-      return ok(build());
+      const page = await fitAgentExternalSessionsTranscriptPage({
+        start, end, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes, build,
+      });
+      return page ? ok(page) : fail('agent_error', 'One Kiro transcript item exceeds the caller byte allowance.');
     }),
   };
 }

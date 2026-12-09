@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsContribution, AgentExternalSessionsInvocation,
+import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation,
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
-import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { createAgentExternalSessionsProducerOverflowFailure, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { join } from 'node:path';
 import { decode, encode, listQwenCandidates } from './candidates.js';
@@ -86,17 +86,14 @@ function limitCheck(request: Readonly<{ maxItems: number; maxSerializedBytes: nu
   if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1 || !Number.isSafeInteger(request.maxSerializedBytes) || request.maxSerializedBytes < 1)
     throw new QwenSourceError('invalid_request', 'Qwen page budgets must be positive integers.');
 }
-function ensureFits(value: AgentExternalSessionsResult<unknown>, budget: number): void {
-  if (!isAgentExternalSessionsResultWithinByteBudget(value, budget)) throw new QwenSourceError('agent_error', 'Qwen transcript item exceeds the caller result budget.');
-}
-function page(source: QwenSource, transcript: QwenTranscript, request: AgentExternalSessionsPageTranscriptRequest, preParsedCursor?: Cursor | null): AgentExternalSessionsTranscriptPage {
+async function page(source: QwenSource, transcript: QwenTranscript, request: AgentExternalSessionsPageTranscriptRequest, preParsedCursor?: Cursor | null): Promise<AgentExternalSessionsTranscriptPage> {
   const cursor = preParsedCursor !== undefined ? preParsedCursor : (request.cursor ? parseCursor(request.cursor, source, request.remoteSessionId) : null);
   if (cursor && !samePrefix(cursor, transcript)) throw new QwenSourceError('source_invalid', 'Qwen transcript changed before paging.');
   const older = request.direction === 'older';
   const count = cursor?.count ?? transcript.items.length;
   const position = cursor?.position ?? (older ? count : 0);
-  const items: AgentExternalSessionTranscriptItem[] = [];
-  let next = position;
+  const start = older ? Math.max(0, position - request.maxItems) : position;
+  const end = older ? position : Math.min(transcript.items.length, position + request.maxItems);
 
   const placeholderCursor = makeCursor(source, request.remoteSessionId, transcript, transcript.items.length, transcript.items.length, 'A'.repeat(43));
   const envelopeBytes = Buffer.byteLength(JSON.stringify({
@@ -110,48 +107,26 @@ function page(source: QwenSource, transcript: QwenTranscript, request: AgentExte
       ...(transcript.diagnostics ? { diagnostics: transcript.diagnostics } : {}),
     },
   }));
-  let itemsBytes = 0;
-
-  while (items.length < request.maxItems && (older ? next > 0 : next < transcript.items.length)) {
-    const candidate = transcript.items[older ? next - 1 : next]!;
-    const itemBytes = Buffer.byteLength(JSON.stringify(candidate));
-    const commaBytes = items.length > 0 ? 1 : 0;
-    if (envelopeBytes + itemsBytes + commaBytes + itemBytes > request.maxSerializedBytes) {
-      if (items.length === 0) {
-        items.push(candidate);
-        next += older ? -1 : 1;
-        break;
-      }
-      break;
-    }
-    items.push(candidate);
-    itemsBytes += commaBytes + itemBytes;
-    next += older ? -1 : 1;
-  }
-  if (older) items.reverse();
-
   const olderPrefixDigest = older
     ? ((cursor && cursor.digest !== '') ? cursor.digest : digestItems(transcript.items.slice(0, count)))
     : undefined;
-  const build = (finalNext: number, finalItems: AgentExternalSessionTranscriptItem[]): AgentExternalSessionsTranscriptPage => {
+  const build = (start: number, end: number): AgentExternalSessionsTranscriptPage => {
+    const finalNext = older ? start : end;
     const hasMore = older ? finalNext > 0 : finalNext < transcript.items.length;
     const prefixCount = older ? count : finalNext;
     const prefixDigest = older ? olderPrefixDigest! : digestItems(transcript.items.slice(0, prefixCount));
     const tailCursor = makeCursor(source, request.remoteSessionId, transcript, prefixCount, prefixCount, prefixDigest);
     const nextCursor = hasMore ? makeCursor(source, request.remoteSessionId, transcript, finalNext, prefixCount, prefixDigest) : null;
-    return { items: finalItems, hasMore, nextCursor, tailCursor,
+    return { items: transcript.items.slice(start, end), hasMore, nextCursor, tailCursor,
       ...(transcript.partial ? { truncated: true } : {}),
       ...(transcript.diagnostics ? { diagnostics: transcript.diagnostics } : {}) };
   };
 
-  let startOffset = 0;
-  let endOffset = items.length;
-  let result = build(next, items);
-  while (endOffset - startOffset > 1 && !isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: result }, request.maxSerializedBytes)) {
-    if (older) { startOffset += 1; next += 1; } else { endOffset -= 1; next -= 1; }
-    result = build(next, items.slice(startOffset, endOffset));
-  }
-  ensureFits({ ok: true, value: result }, request.maxSerializedBytes);
+  const result = await fitAgentExternalSessionsTranscriptPage({
+    start, end, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes,
+    sizeHint: { emptyEnvelopeBytes: envelopeBytes, itemAt: index => transcript.items[index] }, build,
+  });
+  if (!result) throw new QwenSourceError('agent_error', 'Qwen transcript item exceeds the caller result budget.');
   return result;
 }
 
@@ -261,7 +236,7 @@ export function createQwenExternalSessionsContribution(params: Readonly<{ env?: 
       const diagnostics = transcript.diagnostics;
       if (diagnostics?.length) return { outcome: 'read_failed' as const, diagnostics };
       if (cursor.position === transcript.items.length) return { outcome: 'already_current' as const };
-      const next = page(source, transcript, { ...request, direction: 'newer' }, cursor);
+      const next = await page(source, transcript, { ...request, direction: 'newer' }, cursor);
       return { outcome: 'advanced' as const, items: next.items, nextCursor: next.tailCursor!, boundary: transcript.identity, hasMore: next.hasMore === true };
     }),
   };
