@@ -1,12 +1,24 @@
 import fastify from 'fastify';
-import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { serializerCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import * as mini from 'zod/mini';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { admitResponse, enableSchemaValidation } from './enableSchemaValidation';
+import { asServerProtocolZod } from './protocolComposableZodAdapter';
 
 describe('API schema admission', () => {
+    it('encodes an adapted Protocol response with its canonical projection and rejects invalid output', () => {
+        const protocol = z.object({ name: z.string().check(z.trim(), z.minLength(1)) });
+        const schema = z.object({ entry: asServerProtocolZod(protocol) });
+        const serialize = serializerCompiler({ schema, method: 'GET', url: '/entry', httpStatus: '200' });
+
+        expect(JSON.parse(serialize({ entry: { name: ' home ', extra: true } }))).toEqual({ entry: { name: 'home' } });
+        expect(() => serialize({ entry: { name: ' ' } })).toThrow(expect.objectContaining({
+            code: 'FST_ERR_RESPONSE_SERIALIZATION',
+        }));
+    });
+
     it('shares one parser handle for a canonical definition across routes and generated HEAD routes', async () => {
         const shared = lazyZodSchema(() => z.strictObject({ value: z.string() }));
         const concrete = z.strictObject({ value: z.string() });

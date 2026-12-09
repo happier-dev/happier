@@ -77,7 +77,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             const metadata = await app.inject({ method: 'POST', url: route, headers: headers(terminalToken),
                 payload: { mutation: { expectedRevision: 'absent', sourceSettingsVersion: 0, referencedSavedSecretRevisions: [],
                     content: { t: 'plain', v: { v: 1, hosts: [host] } } } } });
-            expect(metadata.statusCode).toBe(200);
+            expect(metadata.statusCode, metadata.body).toBe(200);
             expect(metadata.json()).toMatchObject({ status: 'updated', revision: 0 });
             const response = path === 'promotion'
                 ? await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.promote', 'POST'),
