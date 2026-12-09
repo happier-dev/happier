@@ -2225,6 +2225,44 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(rows).toHaveLength(0));
         await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows).toHaveLength(0));
     });
+    it('shows a saved Cloud Data View schedule and removes its whole Automation after confirmation', async () => {
+        const id = 'revenue-cloud-schedule';
+        const schedule = AutomationTriggerDetailSchema.parse(trigger('t1'));
+        rows = [AutomationDefinitionDetailSchema.parse({
+            id, name: 'Revenue by day', description: null, enabled: true, templateVersion: 1,
+            workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+            lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+            observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+            triggers: [schedule],
+        })];
+        installRow(id);
+        const library = await renderHook(() => {
+            const view = useWorkflowLibraryView(true);
+            return { ...view, editor: useAccountWorkflowEditor({ read: view.accountWorkflows }) };
+        });
+        await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([`account-trigger:${id}`]));
+        const row = library.getCurrent().libraryRows[0]!;
+        expect(workflowLibraryRowTitle(row)).toBe('Revenue by day');
+        const target = row.openTarget;
+        if (target.kind !== 'accountTrigger') throw new Error('Expected the schedule settings target');
+        await act(async () => library.getCurrent().editor.open(target, { current: null }));
+        const screen = await renderAccountScreen(library.getCurrent().editor.popover ?? <></>);
+        const popoverText = screen.getTextContent();
+        await act(async () => screen.pressByTestId('workflows-column-trigger-popover-delete'));
+        const confirm = 'actions.confirmation-review.decision-approve';
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(confirm)).not.toBeNull());
+        expect(screen.findAllHostsByTestId('actions.confirmation-review')).toHaveLength(1);
+        const removes = () => home.requests.filter(request => request.method === 'DELETE' && request.path === `/v3/automations/${id}`);
+        expect(removes()).toEqual([]);
+        await screen.pressByTestIdAsync(confirm);
+        await waitForHomeGovernance(() => expect(removes()).toHaveLength(1));
+        expect(mutations).toEqual([]);
+        await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows).toHaveLength(0));
+        const scheduleLabel = formatTriggerSetSummary([schedule]);
+        expect(row.triggerSummary).toContain(scheduleLabel);
+        expect(row.triggerSummary).toContain(t('relayCloudTitle'));
+        expect(popoverText).toContain(scheduleLabel);
+    });
     it('turns a Library Workflow off from its settings through the selected trigger and closes them (Q7: no row switch)', async () => {
         const set = fixture(false, [trigger('t1'), trigger('t2', 19)]); serve(set);
         const library = await renderHook(() => {

@@ -143,17 +143,27 @@ export function projectAlsoRunsHereRows(rows: readonly AccountTriggerRow[]): rea
     });
 }
 
+/** The Home's recipe-free schedule projects through the same marker as plugin Event observations. */
+export function readAccountCloudDataViewSchedule(
+    set: Pick<WorkflowTriggerSetV1, 'observationOnly' | 'triggers'>,
+) {
+    const [trigger] = set.triggers;
+    return set.observationOnly && set.triggers.length === 1 && trigger?.kind === 'schedule' ? trigger : undefined;
+}
+
 /**
- * The `workflow.trigger.remove` request for Delete on an Account trigger row. An inline Workflow exists
- * for its triggers, so deleting its only trigger deletes the Workflow too; no empty Manual Workflow
- * stays in the Library. A saved Workflow keeps its Manual set, and a managed Machine stop/delete rule
- * keeps the retained record that Machine's Keep choice reads. A row without a trigger is the set.
+ * The `workflow.trigger.remove` request for Delete on an Account trigger row. A standalone Cloud
+ * schedule or inline Workflow with just one trigger is removed as a whole. A saved Workflow keeps
+ * its Manual set, and a managed Machine stop/delete rule keeps the record that Machine's Keep choice
+ * reads. A row without a trigger is the set.
  */
 export function accountTriggerRemoval(
-    set: Pick<WorkflowTriggerSetV1, 'automationId' | 'target' | 'triggers'>,
+    set: Pick<WorkflowTriggerSetV1, 'automationId' | 'target' | 'observationOnly' | 'triggers'>,
     triggerId: WorkflowTriggerSetV1['triggers'][number]['id'] | null,
 ): Readonly<{ automationId: WorkflowTriggerSetV1['automationId']; triggerId?: WorkflowTriggerSetV1['triggers'][number]['id'] }> {
     const onlyTrigger = set.target?.kind === 'inline' && readManagedMachineTriggerAction(set.target) === null
         && set.triggers.length === 1 && set.triggers[0]?.id === triggerId;
-    return triggerId === null || onlyTrigger ? { automationId: set.automationId } : { automationId: set.automationId, triggerId };
+    const cloudSchedule = readAccountCloudDataViewSchedule(set);
+    return triggerId === null || onlyTrigger || cloudSchedule?.id === triggerId
+        ? { automationId: set.automationId } : { automationId: set.automationId, triggerId };
 }

@@ -1,8 +1,10 @@
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
 import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import type { WorkflowLibraryDefinition } from './workflowLibraryReads';
@@ -45,17 +47,20 @@ export function describeAccountWorkflowLibraryRecord(set: WorkflowTriggerSetV1) 
     const sourceGone = isWorkflowTriggerSourceGone(set);
     const inline = set.target?.kind === 'inline' ? set.target.definition.blocks : null;
     const standaloneAction = inline?.length === 1 && inline[0]?.kind === 'action' ? inline[0] : undefined;
-    const triggerSummary = formatTriggerSetSummary(set.triggers, {
+    const summary = formatTriggerSetSummary(set.triggers, {
         offSaidElsewhere: isWorkflowLibraryTriggerSetOff(set),
         ...(inline === null ? {} : { form: 'clause' }),
     });
+    const cloudSchedule = readAccountCloudDataViewSchedule(set);
+    const triggerSummary = cloudSchedule ? joinHappierFacts(summary,
+        cloudSchedule.schedule.kind === 'cron' ? cloudSchedule.schedule.timezone : null, t('relayCloudTitle')) : summary;
     // Automatic deployment observers can store their Environment identity as the name.
     const named = set.name === set.automationId || set.name === set.observationOnly?.deploymentEnvironment?.environmentId
         ? undefined : set.name;
     const name = sourceGone ? t('workflows.triggers.row.workflowUnavailable')
         : named ?? describeLegacyTriggerSet(set)?.title
             ?? (standaloneAction ? workflowBlockReferenceLabel(standaloneAction)
-                : set.observationOnly ? triggerSummary : describeTriggerTarget(set.target, () => null));
+                : set.observationOnly ? summary : describeTriggerTarget(set.target, () => null));
     return { name, sourceGone, triggerSummary };
 }
 

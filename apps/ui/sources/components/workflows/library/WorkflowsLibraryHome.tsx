@@ -50,6 +50,7 @@ import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/do
 import { t } from '@/text';
 
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
+import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE } from '../workflowsRoutes';
 import { WorkflowsColumnCreationRefContext, useWorkflowsColumnHeadsPage, useWorkflowsColumnLentLibrary, useWorkflowsColumnOwnsCreation } from '../column/workflowsColumnCreation';
 import {
@@ -634,10 +635,9 @@ function useLibraryRowActions(row: LibraryRow): CollectionRowActions {
     const accountRows = React.useContext(AccountWorkflowRowsContext);
     const definitionActions = useDefinitionRowActions(isAccountRow(row) ? null : row);
     if (definitionActions !== null || !isAccountRow(row)) return definitionActions!;
-    // An Account Workflow's menu turns it on or off; its other settings are its row's own press.
-    const off = isAccountWorkflowOff(row);
+    // The row press opens its settings. Retained unavailable sources and standalone Cloud schedules offer removal.
     const target = row.openTarget;
-    if (isWorkflowTriggerSourceGone(row.accountTrigger)) return {
+    if (isWorkflowTriggerSourceGone(row.accountTrigger) || readAccountCloudDataViewSchedule(row.accountTrigger)) return {
         busy: accountRows?.editor.pending.has(row.accountTrigger.automationId) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
         secondaryActions: [{ id: 'remove', label: t('workflows.triggers.row.removeTrigger'), destructive: true }],
@@ -645,6 +645,7 @@ function useLibraryRowActions(row: LibraryRow): CollectionRowActions {
             if (id === 'remove') void accountRows?.editor.remove(target);
         },
     };
+    const off = isAccountWorkflowOff(row);
     return {
         busy: accountRows?.editor.pending.has(row.accountTrigger.automationId) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),

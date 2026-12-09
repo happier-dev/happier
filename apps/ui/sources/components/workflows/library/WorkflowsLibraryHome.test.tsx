@@ -1243,6 +1243,43 @@ describe('workflow library page anatomy', () => {
         // The rows' own Library section is the only one: no second titled placeholder section above it.
         expect(screen.findHostByTestId('workflows-home:collection:skeleton-row')).toBeNull();
     });
+    it('offers removal for a named Cloud Data View schedule in the Library', async () => {
+        const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema } =
+            await import('@happier-dev/protocol/automations/automationApiV3');
+        const detail = AutomationDefinitionDetailSchema.parse({
+            id: 'revenue-cloud-schedule', name: 'Revenue by day', description: null, enabled: true, templateVersion: 1,
+            workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+            lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+            observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+            triggers: [{ id: 't1', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: null,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } }],
+        });
+        const { triggers, ...listItem } = detail;
+        const list = AutomationDefinitionListResponseSchema.parse({ automations: [{ ...listItem,
+            triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) }], nextCursor: null });
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
+                const query = AutomationDefinitionDetailsRequestSchema.parse(JSON.parse(String(init.body)));
+                return Response.json({ automations: query.scope === 'account_saved' ? [] : [detail], nextCursor: null });
+            }
+            return url.pathname === '/v3/automations' ? Response.json(list) : undefined;
+        };
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        const testID = `workflows-home:row:account-trigger:${detail.id}`;
+        const row = () => screen.findAll(node => node.props.testID === testID && Array.isArray(node.props.secondaryActions))[0];
+        await vi.waitFor(() => expect(row()).toBeDefined());
+        expect(screen.getTextContent()).toContain('Revenue by day');
+        expect(row()?.props.secondaryActions).toMatchObject([{ id: 'remove', destructive: true }]);
+        expect(screen.getTextContent()).toContain('relayCloudTitle');
+        expect(screen.getTextContent()).toContain('UTC');
+    });
     it('keeps the workflow and stays quiet when the executor deletion confirmation is cancelled', async () => {
         const definitionId = '10000000-0000-4000-8000-000000000051';
         execute.mockImplementation(async (actionId: string) => {
