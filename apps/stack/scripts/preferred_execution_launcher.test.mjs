@@ -2479,6 +2479,63 @@ test('AUTO routes away from a CPU-saturated worker even when its broker cache st
   assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1 reason=cpu-saturation/);
 });
 
+test('AUTO typecheck affinity requires the active worker to pass the host memory floor', { skip: process.platform !== 'linux' }, async t => {
+  const nl1 = { cores: 48, load: 75, availableKiB: gibKiB(18), unreservedKiB: gibKiB(18), totalKiB: gibKiB(125) };
+  const nl3 = placementSample({ cores: 128, load: 35, availableKiB: gibKiB(120), unreservedKiB: gibKiB(120), totalKiB: gibKiB(251) });
+  const healthyNl1 = placementSample({ ...nl1, availableKiB: gibKiB(45), unreservedKiB: gibKiB(45) });
+  const fixture = await placementFleet(t, { nl1: placementSample(nl1), nl3 });
+  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(25);
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+
+  const ssh = join(fixture.binDir, 'ssh');
+  const transport = await readFile(ssh, 'utf8');
+  const release = join(fixture.root, 'release-leader');
+  const pausingTransport = transport.replace('>> "$DISPATCHES";', `>> "$DISPATCHES";
+    if [ "\${HOLD_TYPECHECK-0}" = 1 ]; then
+      printf 'remote:%s\\n' "$name"
+      while [ ! -f "$RELEASE_TYPECHECK" ]; do sleep 0.02; done
+      exit 0
+    fi;`);
+  await executable(ssh, pausingTransport);
+  const args = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/cli/tsconfig.source.json'];
+  const leader = spawn('/bin/sh', [launcher, '--target=nl1', '--', ...args], {
+    ...fixture.invocation, env: { ...fixture.invocation.env, HOLD_TYPECHECK: '1', RELEASE_TYPECHECK: release },
+  });
+  const completed = new Promise(resolve => leader.once('close', resolve));
+  let output = '';
+  leader.stdout.on('data', data => { output += data; });
+  let errors = '';
+  leader.stderr.on('data', data => { errors += data; });
+  const follow = () => spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+  try {
+    await waitForRuntime(() => output.includes('remote:nl1'), () => output + errors);
+    const ready = follow();
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.equal(ready.stdout, 'remote:nl3\n', 'a worker with room takes the follower');
+
+    const cacheDir = join(fixture.stackDir, 'dev-target-command-load-native');
+    const refresh = nl3.split(' ');
+    refresh[17] = '1';
+    await executable(ssh, pausingTransport.replace(nl3, refresh.join(' ')));
+    await Promise.all(['nl1', 'nl3'].map(name => unlink(join(cacheDir, name + '.cache'))));
+    const waiting = follow();
+    assert.equal(waiting.status, 0, waiting.stderr);
+    assert.match(waiting.stderr, /nl3 dependency refresh active/);
+    assert.equal(waiting.stdout, 'remote:nl3\n', 'a below-floor leader does not get affinity against a worker with room that is busy preparing');
+
+    await executable(ssh, pausingTransport.replace(placementSample(nl1), healthyNl1));
+    await Promise.all(['nl1', 'nl3'].map(name => unlink(join(cacheDir, name + '.cache'))));
+    const healthy = follow();
+    assert.equal(healthy.status, 0, healthy.stderr);
+    assert.equal(healthy.stdout, 'remote:nl1\n', 'when both hosts pass the floor the follower stays with its leader');
+  } finally {
+    await writeFile(release, '');
+    await completed;
+  }
+});
+
 test('AUTO ranks waiting workers by projected start, not by memory waves', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await placementFleet(t, {
     // Few waves of long jobs versus more waves of short ones.

@@ -2193,7 +2193,11 @@ EOF
     fi
     # A same-project follower performs its own flush on the leader's worker;
     # source/compiler equality is established there before heavy admission.
-    if [ "$candidate_name" = "$typecheck_running_target" ] && [ "$candidate_memory" -ge "$candidate_floor" ] && [ "$candidate_queued_memory" = 0 ] && [ "$candidate_cpu_fits" = 1 ]; then candidate_native_preference=-2; fi
+    if [ "$candidate_available" = 1 ] && [ "$candidate_name" = "$typecheck_running_target" ] \
+      && [ "$candidate_memory" -ge "$candidate_floor" ] && [ "$candidate_queued_memory" = 0 ] \
+      && [ "$candidate_cpu_fits" = 1 ]; then
+      candidate_native_preference=-2
+    fi
     candidate_base_preference=${candidate_native_preference:-0}
     if [ "$heavyweight_placement_required" -eq 1 ] && { [ "$candidate_memory" -lt "$candidate_floor" ] || [ "$candidate_cpu_fits" != 1 ]; }; then
       # Fitting workers precede busy workers using the existing preference
