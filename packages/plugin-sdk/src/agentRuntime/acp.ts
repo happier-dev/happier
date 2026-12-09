@@ -292,12 +292,14 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   }>;
   /** Native JSON hook locations and vendor definitions, applied by the Session hook host. */
   managedHookFiles?: Readonly<{
+    workspaceRoot?: 'git_worktree';
+    booleanState?: Readonly<{ key: string; enabledValue: boolean }>;
     locations(input: Readonly<{ cwd: string; env: Readonly<Record<string, string | undefined>> }>): readonly Readonly<{
       kind: 'file' | 'directory'; path: string; scope: ManagedHookFileScope;
     }>[];
-    readDocument(document: PluginJsonValueV2): readonly Readonly<{
+    readDocument(document: PluginJsonValueV2, path: string): readonly Readonly<{
       key: string; name: string; event: string;
-      /** The host alone writes the native optional `enabled` member. */
+      /** The host writes the optional state member. It defaults to `enabled`. */
       definition: Record<string, PluginJsonValueV2>;
     }>[] | null;
   }>;

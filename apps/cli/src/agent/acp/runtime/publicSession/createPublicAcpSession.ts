@@ -2134,8 +2134,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         baseEnv: sessionProcessEnvironment(), explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
       });
       managedSessionHooks = createManagedSessionHookFileOperations({
-        locations: hookFiles.locations({ cwd: launch.cwd ?? request.cwd, env }),
-        readDocument: hookFiles.readDocument,
+        definition: hookFiles,
+        launchScope: { cwd: launch.cwd ?? request.cwd, env },
       });
     }
   }

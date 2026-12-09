@@ -15,18 +15,21 @@ it('toggles only a reported vendor definition in the selected Session file scope
         await writeFile(path, JSON.stringify(editable));
         await writeFile(join(locked, 'rules.json'), JSON.stringify({ hooks: [{ name: 'managed', event: 'Stop' }] }));
         const operations = createManagedSessionHookFileOperations({
-            locations: [
-                { kind: 'file', path, scope: 'workspace' },
-                { kind: 'directory', path: locked, scope: 'managed' },
-                { kind: 'file', path: join(workspace, 'absent.json'), scope: 'user' },
-            ],
-            readDocument(document) {
-                if (typeof document !== 'object' || document === null || Array.isArray(document) || !Array.isArray(document.hooks)) return null;
-                return document.hooks.flatMap((hook, index) => {
-                    if (typeof hook !== 'object' || hook === null || Array.isArray(hook)
-                        || typeof hook.name !== 'string' || typeof hook.event !== 'string') return [];
-                    return [{ key: index.toString(), name: hook.name, event: hook.event, definition: hook }];
-                });
+            launchScope: { cwd: workspace, env: {} },
+            definition: {
+                locations: () => [
+                    { kind: 'file', path, scope: 'workspace' },
+                    { kind: 'directory', path: locked, scope: 'managed' },
+                    { kind: 'file', path: join(workspace, 'absent.json'), scope: 'user' },
+                ],
+                readDocument(document) {
+                    if (typeof document !== 'object' || document === null || Array.isArray(document) || !Array.isArray(document.hooks)) return null;
+                    return document.hooks.flatMap((hook, index) => {
+                        if (typeof hook !== 'object' || hook === null || Array.isArray(hook)
+                            || typeof hook.name !== 'string' || typeof hook.event !== 'string') return [];
+                        return [{ key: index.toString(), name: hook.name, event: hook.event, definition: hook }];
+                    });
+                },
             },
         });
         const control = createManagedSessionHookControl({ sessionId: 'live', operations });

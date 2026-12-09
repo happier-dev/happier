@@ -20,11 +20,21 @@ function missingFile(error: unknown): boolean {
 
 /** Apply existing vendor JSON hooks within the resolved Session's native config scopes. */
 export function createManagedSessionHookFileOperations(input: Readonly<{
-    locations: ReturnType<HookFiles['locations']>;
-    readDocument: HookFiles['readDocument'];
+    definition: HookFiles;
+    launchScope: Parameters<HookFiles['locations']>[0];
 }>): NonNullable<AgentSessionRuntime['managedSessionHooks']> {
+    const { definition: hookFiles, launchScope } = input;
+    const { key: stateKey, enabledValue } = hookFiles.booleanState ?? { key: 'enabled', enabledValue: true };
+
     async function* readHooks(signal?: AbortSignal) {
-        for (const location of input.locations) {
+        signal?.throwIfAborted();
+        const cwd = hookFiles.workspaceRoot === 'git_worktree'
+            ? await import('@/scm/checkpoints/gitCheckpointAdapter').then(async ({ resolveGitCheckpointBackendContext }) =>
+                (await resolveGitCheckpointBackendContext({ cwd: launchScope.cwd }))?.detection.rootPath)
+            : launchScope.cwd;
+        if (!cwd) return;
+        const locations = hookFiles.locations({ ...launchScope, cwd });
+        for (const location of locations) {
             signal?.throwIfAborted();
             const paths = location.kind === 'file' ? [location.path]
                 : await readdir(location.path, { withFileTypes: true }).then(entries => entries
@@ -42,15 +52,15 @@ export function createManagedSessionHookFileOperations(input: Readonly<{
                 if (read.kind !== 'found' || !isUtf8(read.bytes)) throw new Error('Unreadable native hook config');
                 const { bytes } = read;
                 const document = PluginJsonValueV2Schema.parse(JSON.parse(bytes.toString('utf8')));
-                const entries = input.readDocument(document);
+                const entries = hookFiles.readDocument(document, declaredPath);
                 if (entries === null) throw new Error('Unrecognized native hook config');
                 for (const entry of entries) {
-                    const { enabled, ...identity } = entry.definition;
-                    if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('Invalid hook enabled state');
+                    const { [stateKey]: state, ...identity } = entry.definition;
+                    if (state !== undefined && typeof state !== 'boolean') throw new Error('Invalid hook enabled state');
                     yield { path, bytes, document, definition: entry.definition, row: {
                         id: computeSha256HexDigest(JSON.stringify([path, entry.key, identity])),
                         name: entry.name, event: entry.event, source: path, scope: location.scope,
-                        enabled: enabled !== false, restartRequired: true,
+                        enabled: state === undefined || state === enabledValue, restartRequired: true,
                         policyReadOnly: location.scope === 'managed' || location.scope === 'plugin',
                     } };
                 }
@@ -75,7 +85,7 @@ export function createManagedSessionHookFileOperations(input: Readonly<{
                     if (row.policyReadOnly) return { ok: false, diagnostic: { code: 'permission_denied', retryable: false } };
                     const result = { ok: true, enabled: request.enabled, restartRequired: row.restartRequired } as const;
                     if (row.enabled === request.enabled) return result;
-                    definition.enabled = request.enabled;
+                    definition[stateKey] = request.enabled === enabledValue;
                     const updated = Buffer.from(`${JSON.stringify(document, null, 2)}\n`);
                     if (updated.byteLength > MAX_AGENT_HOOK_CONFIGURATION_BYTES) return failed;
                     const write = await commitGuardedFileReplace({
