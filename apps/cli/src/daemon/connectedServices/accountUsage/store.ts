@@ -74,8 +74,7 @@ export type ProviderAccountUsageStore = Readonly<{
     prepareAdoption(adoption: ProviderAccountUsageAdoptionV1): PreparedProviderAccountUsageAdoption;
 }>;
 
-function sourceKey(source: ConnectedServiceUsageSourceV1): string {
-    const parsed = ConnectedServiceUsageSourceV1Schema.parse(source);
+function sourceKeyOfParsed(parsed: ConnectedServiceUsageSourceV1): string {
     return parsed.bindingKind === 'profile'
         ? JSON.stringify([parsed.serviceId, parsed.profileId, 'profile'])
         : JSON.stringify([
@@ -87,21 +86,27 @@ function sourceKey(source: ConnectedServiceUsageSourceV1): string {
         ]);
 }
 
+function sourceKey(source: ConnectedServiceUsageSourceV1): string {
+    return sourceKeyOfParsed(ConnectedServiceUsageSourceV1Schema.parse(source));
+}
+
 function normalizeObservation(
     rawSnapshot: ProviderAccountUsageSnapshotV1,
     observation?: ProviderAccountUsageObservation,
 ): Readonly<{
     snapshot: ProviderAccountUsageSnapshotV1;
     sources: readonly ConnectedServiceUsageSourceV1[];
+    sourceEntries: ReadonlyMap<string, ConnectedServiceUsageSourceV1>;
 }> {
     const sourceMap = new Map<string, ConnectedServiceUsageSourceV1>();
     for (const source of observation?.sources ?? []) {
         const parsed = ConnectedServiceUsageSourceV1Schema.parse(source);
-        sourceMap.set(sourceKey(parsed), parsed);
+        sourceMap.set(sourceKeyOfParsed(parsed), parsed);
     }
     return {
         snapshot: ProviderAccountUsageSnapshotV1Schema.parse(rawSnapshot),
         sources: [...sourceMap.values()],
+        sourceEntries: sourceMap,
     };
 }
 
@@ -139,18 +144,20 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
     function setRecordSources(recordId: string, sources: readonly ConnectedServiceUsageSourceV1[]): void {
         sourcesByRecordId.set(recordId, sources);
         for (const source of sources) {
-            sourceRecordIdsByKey.set(sourceKey(source), recordId);
+            sourceRecordIdsByKey.set(sourceKeyOfParsed(source), recordId);
         }
     }
 
-    function mergeSources(
+    function mergeParsedSources(
         left: readonly ConnectedServiceUsageSourceV1[],
         right: readonly ConnectedServiceUsageSourceV1[],
     ): readonly ConnectedServiceUsageSourceV1[] {
         const merged = new Map<string, ConnectedServiceUsageSourceV1>();
-        for (const source of [...left, ...right]) {
-            const parsed = ConnectedServiceUsageSourceV1Schema.parse(source);
-            merged.set(sourceKey(parsed), parsed);
+        for (const source of left) {
+            merged.set(sourceKeyOfParsed(source), source);
+        }
+        for (const source of right) {
+            merged.set(sourceKeyOfParsed(source), source);
         }
         return [...merged.values()];
     }
@@ -173,10 +180,16 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         }
 
         const existingSources = sourcesByRecordId.get(targetRecordId) ?? [];
-        const existingSourceKeys = new Set(existingSources.map(sourceKey));
-        const sourceLinked = normalized.sources.some((source) => !existingSourceKeys.has(sourceKey(source)));
+        const existingSourceKeys = new Set(existingSources.map(sourceKeyOfParsed));
+        let sourceLinked = false;
+        for (const key of normalized.sourceEntries.keys()) {
+            if (!existingSourceKeys.has(key)) {
+                sourceLinked = true;
+                break;
+            }
+        }
         const sources = sourceLinked
-            ? mergeSources(existingSources, normalized.sources)
+            ? mergeParsedSources(existingSources, normalized.sources)
             : existingSources;
 
         const recency = existing
@@ -205,19 +218,21 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
             existing?.subscription,
             incomingSubscription,
         );
-        const next = ProviderAccountUsageSnapshotV1Schema.parse({
-            ...usage,
-            ...(subscription ? { subscription } : {}),
-            recordId: targetRecordId,
-            recordKey: targetRecordKey,
-            providerId: targetRecordKey.providerId,
-            accountSubject: targetRecordId === parsed.recordId
-                ? parsed.accountSubject
-                : existing?.accountSubject ?? {
-                    kind: 'providerSubject',
-                    id: targetRecordKey.accountSubjectId,
-                },
-        });
+        const next = targetRecordId === parsed.recordId && subscription === incomingSubscription
+            ? parsed
+            : ProviderAccountUsageSnapshotV1Schema.parse({
+                ...usage,
+                ...(subscription ? { subscription } : {}),
+                recordId: targetRecordId,
+                recordKey: targetRecordKey,
+                providerId: targetRecordKey.providerId,
+                accountSubject: targetRecordId === parsed.recordId
+                    ? parsed.accountSubject
+                    : existing?.accountSubject ?? {
+                        kind: 'providerSubject',
+                        id: targetRecordKey.accountSubjectId,
+                    },
+            });
         const snapshotAdvanced = !existing
             || recency === 'incoming_newer'
             // Facet freshness is latest state, but not a new material history sample.
@@ -313,7 +328,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         const hadToSources = sourcesByRecordId.has(parsed.toRecordId);
         const fromSources = sourcesByRecordId.get(parsed.fromRecordId) ?? [];
         const toSources = sourcesByRecordId.get(parsed.toRecordId) ?? [];
-        const targetSources = mergeSources(
+        const targetSources = mergeParsedSources(
             toSources,
             fromSources,
         );
@@ -342,7 +357,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         const targetStableRecordKey = stableRecordKeysByRecordId.get(parsed.toRecordId);
         const targetSourceRecordIds = new Map(
             targetSources.map((source) => {
-                const key = sourceKey(source);
+                const key = sourceKeyOfParsed(source);
                 return [key, sourceRecordIdsByKey.get(key)] as const;
             }),
         );
@@ -432,7 +447,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
                 : isProviderAccountUsageOrganizationContextMatch(snapshot.recordKey, input.context))) continue;
             const retained = sources.filter((source) => {
                 if (source.serviceId !== serviceId || source.profileId !== input.profileId) return true;
-                const key = sourceKey(source);
+                const key = sourceKeyOfParsed(source);
                 if (sourceRecordIdsByKey.get(key) === recordId) sourceRecordIdsByKey.delete(key);
                 return false;
             });
@@ -446,7 +461,7 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         if (!recordId) return;
         sourceRecordIdsByKey.delete(key);
         const sources = sourcesByRecordId.get(recordId) ?? [];
-        sourcesByRecordId.set(recordId, sources.filter(candidate => sourceKey(candidate) !== key));
+        sourcesByRecordId.set(recordId, sources.filter(candidate => sourceKeyOfParsed(candidate) !== key));
     }
 
     function publishAdvancedSnapshot(previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1): void {

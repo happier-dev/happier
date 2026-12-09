@@ -840,16 +840,16 @@ async function readNativeUsageBatchLinkWitnesses(tx: Tx, accountId: string, even
         pending.push({ key, candidate });
     }
     if (pending.length === 0) return witnesses;
+    const payload = JSON.stringify(pending.map(({ key, candidate: { subject } }) => ({
+        k: key,
+        sid: subject.linkedSessionId!,
+        mid: subject.machineId,
+        pid: subject.agent.pluginId,
+        lid: subject.agent.localId,
+        root: subject.sourceRootKey,
+        nsk: subject.nativeSessionKey,
+    })));
     if (provider === 'postgres' || provider === 'pglite') {
-        const payload = JSON.stringify(pending.map(({ key, candidate: { subject } }) => ({
-            k: key,
-            sid: subject.linkedSessionId!,
-            mid: subject.machineId,
-            pid: subject.agent.pluginId,
-            lid: subject.agent.localId,
-            root: subject.sourceRootKey,
-            nsk: subject.nativeSessionKey,
-        })));
         const matched = await tx.$queryRaw<{ key: string }[]>(prismaRuntime.sql`
             SELECT DISTINCT c.k AS key
             FROM jsonb_to_recordset(${payload}::jsonb)
@@ -866,6 +866,57 @@ async function readNativeUsageBatchLinkWitnesses(tx: Tx, accountId: string, even
                   AND e."metadata" -> 'accountingSubject' -> 'agent' ->> 'localId' = c.lid
                   AND e."metadata" -> 'accountingSubject' ->> 'sourceRootKey' = c.root
                   AND e."metadata" -> 'accountingSubject' ->> 'nativeSessionKey' = c.nsk
+            )
+        `);
+        for (const row of matched) witnesses.set(row.key, true);
+        return witnesses;
+    }
+    if (provider === 'sqlite') {
+        const matched = await tx.$queryRaw<{ key: string }[]>(prismaRuntime.sql`
+            SELECT DISTINCT json_extract(c.value, '$.k') AS "key"
+            FROM json_each(${payload}) AS c
+            WHERE EXISTS (
+                SELECT 1 FROM "UsageEvent" e
+                WHERE e."accountId" = ${accountId}
+                  AND e."sessionId" = json_extract(c.value, '$.sid')
+                  AND e."machineId" = json_extract(c.value, '$.mid')
+                  AND json_valid(e."metadata") = 1
+                  AND json_extract(e."metadata", '$.captureOrigin') = 'runtime'
+                  AND json_extract(e."metadata", '$.accountingSubject.kind') = 'native'
+                  AND json_extract(e."metadata", '$.accountingSubject.machineId') = json_extract(c.value, '$.mid')
+                  AND json_extract(e."metadata", '$.accountingSubject.agent.pluginId') = json_extract(c.value, '$.pid')
+                  AND json_extract(e."metadata", '$.accountingSubject.agent.localId') = json_extract(c.value, '$.lid')
+                  AND json_extract(e."metadata", '$.accountingSubject.sourceRootKey') = json_extract(c.value, '$.root')
+                  AND json_extract(e."metadata", '$.accountingSubject.nativeSessionKey') = json_extract(c.value, '$.nsk')
+            )
+        `);
+        for (const row of matched) witnesses.set(row.key, true);
+        return witnesses;
+    }
+    if (provider === 'mysql') {
+        const matched = await tx.$queryRaw<{ key: string }[]>(prismaRuntime.sql`
+            SELECT DISTINCT c.k AS \`key\`
+            FROM JSON_TABLE(${payload}, '$[*]' COLUMNS (
+                k VARCHAR(1024) PATH '$.k',
+                sid VARCHAR(191) PATH '$.sid',
+                mid VARCHAR(191) PATH '$.mid',
+                pid VARCHAR(191) PATH '$.pid',
+                lid VARCHAR(191) PATH '$.lid',
+                root VARCHAR(512) PATH '$.root',
+                nsk VARCHAR(512) PATH '$.nsk'
+            )) AS c
+            WHERE EXISTS (
+                SELECT 1 FROM \`UsageEvent\` e
+                WHERE e.\`accountId\` = ${accountId}
+                  AND e.\`sessionId\` = c.sid
+                  AND e.\`machineId\` = c.mid
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.captureOrigin')) = 'runtime'
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.accountingSubject.kind')) = 'native'
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.accountingSubject.machineId')) = c.mid
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.accountingSubject.agent.pluginId')) = c.pid
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.accountingSubject.agent.localId')) = c.lid
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.accountingSubject.sourceRootKey')) = c.root
+                  AND JSON_UNQUOTE(JSON_EXTRACT(e.\`metadata\`, '$.accountingSubject.nativeSessionKey')) = c.nsk
             )
         `);
         for (const row of matched) witnesses.set(row.key, true);

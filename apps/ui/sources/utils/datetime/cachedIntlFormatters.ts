@@ -39,18 +39,24 @@ export function formatWithCachedDateTimeFormatter(
     return getCachedDateTimeFormatter(locales, options).format(date);
 }
 
+export function getCachedNumberFormatter(
+    locales?: Intl.LocalesArgument,
+    options?: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+    const key = buildFormatterCacheKey(locales, options);
+    const cached = numberFormatterCache.get(key);
+    if (cached) return cached;
+    const formatter = new Intl.NumberFormat(locales, options);
+    numberFormatterCache.set(key, formatter);
+    return formatter;
+}
+
 export function formatWithCachedNumberFormatter(
     value: number,
-    locales?: string,
+    locales?: Intl.LocalesArgument,
     options?: Intl.NumberFormatOptions,
 ): string {
-    const key = buildFormatterCacheKey(locales, options);
-    let formatter = numberFormatterCache.get(key);
-    if (!formatter) {
-        formatter = new Intl.NumberFormat(locales, options);
-        numberFormatterCache.set(key, formatter);
-    }
-    return formatter.format(value);
+    return getCachedNumberFormatter(locales, options).format(value);
 }
 
 /** A calendar day as "Oct 18"; the year appears only when it is not the current one ("Jan 3, 2027"). */

@@ -1,3 +1,4 @@
+import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
     type UsageSessionEvidenceRequest, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { getUsageSessionFactKinds, getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
@@ -40,18 +41,72 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             const selectWindowSubjects = createSessionEvidenceWindowSelectorInTx(tx, {
                 accountId: request.userId, authentication, nowMs: request.body.nowMs,
             });
+            // Pre-admit the union of named-wake candidate session IDs once for the batch and
+            // memoize candidate window selections across identical (window, candidates) demands.
+            const candidatePool = new Set<string>();
+            for (const demand of request.body.requests) {
+                const explicit = demand.sessionIds ?? (demand.query.session === null ? undefined
+                    : typeof demand.query.session === 'string' ? [demand.query.session] : demand.query.session);
+                if (explicit === undefined && usageQueryNeedsSessionCandidates(demand.query) && demand.candidateSessionIds !== undefined) {
+                    for (const candidateId of demand.candidateSessionIds) candidatePool.add(candidateId);
+                }
+            }
+            const admittedCandidateIds = candidatePool.size > 0
+                ? new Set(await readSessionEvidenceCandidateIdsInTx(tx, {
+                    accountId: request.userId,
+                    authentication,
+                    candidateIds: [...candidatePool],
+                }))
+                : new Set<string>();
+            const candidateWindows = new Map<string, string[]>();
             const result: UsageSessionEvidenceResponse['requests'] = [];
             for (const demand of request.body.requests) {
                 if (reply.raw.destroyed) break;
                 const explicit = demand.sessionIds ?? (demand.query.session === null ? undefined
                     : typeof demand.query.session === 'string' ? [demand.query.session] : demand.query.session);
                 // A named wake asks only whether those Sessions join the window.
-                const sessionIds = explicit !== undefined ? [...new Set(explicit)]
-                    : !usageQueryNeedsSessionCandidates(demand.query) ? []
-                    : demand.candidateSessionIds === undefined ? await selectWindowSubjects(demand.query)
-                    : await selectSessionEvidenceSubjectsInTx(tx, { accountId: request.userId, query: demand.query, nowMs: request.body.nowMs,
-                        candidateIds: await readSessionEvidenceCandidateIdsInTx(tx, { accountId: request.userId, authentication,
-                            candidateIds: demand.candidateSessionIds }) });
+                let sessionIds: string[];
+                if (explicit !== undefined) {
+                    sessionIds = [...new Set(explicit)];
+                } else if (!usageQueryNeedsSessionCandidates(demand.query)) {
+                    sessionIds = [];
+                } else if (demand.candidateSessionIds === undefined) {
+                    sessionIds = await selectWindowSubjects(demand.query);
+                } else {
+                    const admittedForDemand: string[] = [];
+                    const seen = new Set<string>();
+                    for (const id of demand.candidateSessionIds) {
+                        if (admittedCandidateIds.has(id) && !seen.has(id)) {
+                            seen.add(id);
+                            admittedForDemand.push(id);
+                        }
+                    }
+                    if (admittedForDemand.length === 0) {
+                        sessionIds = [];
+                    } else {
+                        const period = resolveUsageQueryPeriod(demand.query, request.body.nowMs);
+                        const sortedCandidates = [...admittedForDemand].sort();
+                        const windowKey = JSON.stringify({
+                            start: period.startMs ?? 0,
+                            end: period.endMs ?? request.body.nowMs,
+                            agents: demand.query.agents,
+                            machines: demand.query.machines,
+                            candidates: sortedCandidates,
+                        });
+                        const cached = candidateWindows.get(windowKey);
+                        if (cached !== undefined) {
+                            sessionIds = cached;
+                        } else {
+                            sessionIds = await selectSessionEvidenceSubjectsInTx(tx, {
+                                accountId: request.userId,
+                                query: demand.query,
+                                nowMs: request.body.nowMs,
+                                candidateIds: admittedForDemand,
+                            });
+                            candidateWindows.set(windowKey, sessionIds);
+                        }
+                    }
+                }
                 result.push({ query: demand.query, sessionIds });
             }
             return result;

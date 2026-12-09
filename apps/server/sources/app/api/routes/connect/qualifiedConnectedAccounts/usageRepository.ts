@@ -1526,24 +1526,9 @@ export async function deleteQualifiedProviderAccountUsageRecord(
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(
             tx,
             params,
+            { includePageProjection: false, requireRevisionedCredentials: true },
         );
         if (admitted.status !== "resolved") return admitted.status;
-        for (const source of admitted.sources) {
-            try {
-                await resolveQualifiedCredential(tx, {
-                    accountId: params.accountId,
-                    ref: source.ref,
-                });
-            } catch (error) {
-                if (
-                    error instanceof ConnectedServiceUsageSourceBindingError
-                    && error.kind === "unavailable"
-                ) {
-                    return "not_found";
-                }
-                throw error;
-            }
-        }
         return await deleteProviderAccountUsageRecord(params, tx);
     }, { /* The keyed delete and its FK cascades are atomic; no prior value is written back. */ isolationLevel: "ReadCommitted" });
 }
@@ -1573,24 +1558,9 @@ export async function requestQualifiedProviderAccountUsageRefresh(
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(
             tx,
             params,
+            { includePageProjection: false, requireRevisionedCredentials: true },
         );
         if (admitted.status !== "resolved") return admitted.status;
-        for (const source of admitted.sources) {
-            try {
-                await resolveQualifiedCredential(tx, {
-                    accountId: params.accountId,
-                    ref: source.ref,
-                });
-            } catch (error) {
-                if (
-                    error instanceof ConnectedServiceUsageSourceBindingError
-                    && error.kind === "unavailable"
-                ) {
-                    return "not_found";
-                }
-                throw error;
-            }
-        }
         return await requestProviderAccountUsageRefreshAndNotify(tx, params);
     }, { /* Refresh changes one scalar atomically and publishes only after a successful update. */ isolationLevel: "ReadCommitted" });
 }
@@ -2094,7 +2064,7 @@ type QualifiedProviderAccountUsageAdmission =
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
     params: Readonly<{ accountId: string; recordId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
-    options?: Readonly<{ includePageProjection: boolean }>,
+    options?: Readonly<{ includePageProjection: boolean; requireRevisionedCredentials?: boolean }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
     const recordCols = buildProviderAccountUsageRecordRawSelectColumns(
         'r',
@@ -2186,12 +2156,13 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
                 s.${sqlName('qualified_identity_digest')} ASC,
                 s.${sqlName('sourceKey')} ASC`);
 
-    return admitQualifiedProviderAccountUsageRows(rows, params);
+    return admitQualifiedProviderAccountUsageRows(rows, params, options);
 }
 
 function admitQualifiedProviderAccountUsageRows(
     rows: readonly RawAdmittedUsageRow[],
     params: Readonly<{ accountId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
+    options?: Readonly<{ requireRevisionedCredentials?: boolean }>,
 ): QualifiedProviderAccountUsageAdmission {
     // 1. Account mode first, as the encryption-mode authority.
     const first = rows[0];
@@ -2208,13 +2179,18 @@ function admitQualifiedProviderAccountUsageRows(
     }
 
     // 2. Source second (addressed snapshot reads already admitted this source).
-    const sources: QualifiedConnectedServiceUsageSourceV4[] = params.source
-        ? [params.source]
+    const admittedSources: Array<Readonly<{
+        source: QualifiedConnectedServiceUsageSourceV4;
+        credential: NonNullable<ReturnType<typeof readRawQualifiedUsageSourceRow>>['credential'] | null;
+    }>> = params.source
+        ? [{ source: params.source, credential: null }]
         : rows.flatMap(row => {
-            const source = readRawQualifiedUsageSourceRow(row);
-            return source ? projectOwnedQualifiedUsageSource(source) : [];
+            const raw = readRawQualifiedUsageSourceRow(row);
+            if (!raw) return [];
+            const owned = projectOwnedQualifiedUsageSource(raw);
+            return owned.map(source => ({ source, credential: raw.credential }));
         });
-    if (sources.length === 0) return { status: "not_found" };
+    if (admittedSources.length === 0) return { status: "not_found" };
 
     // 3. Record third (existence, then payloadMode vs Account encryptionMode).
     if (
@@ -2245,7 +2221,22 @@ function admitQualifiedProviderAccountUsageRows(
     if (record.payloadMode !== expectedPayloadMode) {
         return { status: "storage_mode_mismatch" };
     }
-    return { status: "resolved", record, sources };
+    if (options?.requireRevisionedCredentials) {
+        for (const { source, credential } of admittedSources) {
+            try {
+                resolveQualifiedCredentialRow(credential, { ref: source.ref });
+            } catch (error) {
+                if (
+                    error instanceof ConnectedServiceUsageSourceBindingError
+                    && error.kind === "unavailable"
+                ) {
+                    return { status: "not_found" };
+                }
+                throw error;
+            }
+        }
+    }
+    return { status: "resolved", record, sources: admittedSources.map(entry => entry.source) };
 }
 
 function readRawQualifiedUsageSourceRow(row: RawAdmittedUsageRow) {

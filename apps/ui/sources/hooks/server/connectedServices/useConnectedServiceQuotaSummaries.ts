@@ -265,6 +265,18 @@ function useConnectedServiceQuotaAccountModel() {
     });
 
     const accountRows = React.useMemo(() => {
+        const accountsV4ByKey = new Map<string, (typeof profile.connectedAccountsV4)[number]>();
+        for (const account of profile.connectedAccountsV4) {
+            const key = `${account.ref.service.pluginId}\u0000${account.ref.service.localId}\u0000${account.ref.accountId}`;
+            if (!accountsV4ByKey.has(key)) accountsV4ByKey.set(key, account);
+        }
+        const legacyProfilesByKey = new Map<string, NonNullable<(typeof profile.connectedServicesV2)[number]['profiles']>[number]>();
+        for (const service of profile.connectedServicesV2) {
+            for (const candidate of service.profiles ?? []) {
+                const key = `${service.serviceId}\u0000${candidate.profileId}`;
+                if (!legacyProfilesByKey.has(key)) legacyProfilesByKey.set(key, candidate);
+            }
+        }
         return identityProfiles.flatMap((entry) => {
             const summaryService = entry.kind === 'qualified'
                 ? resolveQualifiedSummaryService({
@@ -281,18 +293,12 @@ function useConnectedServiceQuotaAccountModel() {
                 });
             if (!summaryService) return [];
             const presentation = entry.kind === 'qualified'
-                ? profile.connectedAccountsV4.find((account) => (
-                    account.ref.service.pluginId === entry.ref.service.pluginId
-                    && account.ref.service.localId === entry.ref.service.localId
-                    && account.ref.accountId === entry.ref.accountId
-                ))
+                ? accountsV4ByKey.get(`${entry.ref.service.pluginId}\u0000${entry.ref.service.localId}\u0000${entry.ref.accountId}`)
                 : undefined;
             const isApiKey = resolveConnectedAccountAccessMode(presentation)?.kind === 'apiKey';
             const legacyProfile = entry.kind === 'qualified'
                 ? undefined
-                : profile.connectedServicesV2
-                    .find((service) => service.serviceId === entry.serviceId)
-                    ?.profiles?.find((candidate) => candidate.profileId === entry.profileId);
+                : legacyProfilesByKey.get(`${entry.serviceId}\u0000${entry.profileId}`);
             const identity = resolveAccountIdentity({
                 serviceGroupKey: `${summaryService.service.pluginId}/${summaryService.service.localId}`,
                 profileLabel: summaryService.profileLabel,
@@ -375,8 +381,9 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         const next: ConnectedServiceQuotaSummary[] = [];
         const withoutUsage: ConnectedServiceAccountWithoutUsage[] = [];
         let keysWithoutLimits = 0;
+        const connectedProfileKeys = new Set(connectedProfiles.map(profile => profile.key));
         for (const { entry, summaryService, identity, isApiKey } of accountRows) {
-            if (!quotasEnabled || !connectedProfiles.some(profile => profile.key === entry.key)) continue;
+            if (!quotasEnabled || !connectedProfileKeys.has(entry.key)) continue;
             const snapshot = snapshotsByKey[entry.key];
             if (!snapshot || snapshot.meters.length === 0) {
                 // In flight (or not started yet) reads as loading; a finished read without usage is

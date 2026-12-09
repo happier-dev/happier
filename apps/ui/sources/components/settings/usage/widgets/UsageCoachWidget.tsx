@@ -319,8 +319,11 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const glance = isUsageCoachGlance(presentation);
   const strip = isUsageCoachStrip(presentation);
   const activeScope = useActiveServerAccountScope(props.serverId);
-  const hasPools = useStorage(state => areServerAccountScopesEqual(state.profileScope, activeScope)
-    && state.profile.connectedAccountGroupsV4.length > 0);
+  const hasPools = useStorage(
+    state => areServerAccountScopesEqual(state.profileScope, activeScope)
+      && state.profile.connectedAccountGroupsV4.length > 0,
+    { profileScope: true, profile: ['connectedAccountGroupsV4'] },
+  );
   const pooledValueDetails = hasPools && !glance
     ? <UsagePooledValueDetails value={props.slice.planInsights?.pooledUnusedValue} testID={`${props.testID}.pooledValueDetails`} />
     : null;

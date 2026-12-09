@@ -122,27 +122,40 @@ export function withShowChoice(filter: UsageWidgetPageFilter, environments: read
  */
 export function createUsageAppFilters(environments: readonly UsageAppEnvironment[], selectedIds: readonly string[],
     setScope: UsageWidgetPageContextState['setScope']): readonly UsageWidgetPageFilter[] {
-    const apps = [...new Map(environments.map(environment => [environment.projectSourceId,
-        environment.projectName ?? environment.name])).entries()];
+    const appLabelsById = new Map(environments.map(environment => [environment.projectSourceId,
+        environment.projectName ?? environment.name]));
+    const apps = [...appLabelsById.entries()];
+    const envNamesByAppId = new Map<string, string[]>();
+    for (const environment of environments) {
+        const names = envNamesByAppId.get(environment.projectSourceId);
+        if (names) names.push(environment.name);
+        else envNamesByAppId.set(environment.projectSourceId, [environment.name]);
+    }
     const appIds = apps.map(([id]) => id);
-    const selectedApps = [...new Set(environments.filter(environment => selectedIds.includes(environment.environmentId))
+    const selectedIdSet = new Set(selectedIds);
+    const selectedApps = [...new Set(environments.filter(environment => selectedIdSet.has(environment.environmentId))
         .map(environment => environment.projectSourceId))];
     const shownApps = selectedApps.length === appIds.length ? [] : selectedApps;
-    const inApps = (ids: readonly string[]) => environments.filter(environment => ids.length === 0 || ids.includes(environment.projectSourceId));
+    const inApps = (ids: readonly string[]) => {
+        if (ids.length === 0) return environments;
+        const idSet = new Set(ids);
+        return environments.filter(environment => idSet.has(environment.projectSourceId));
+    };
     const listedEnvironments = inApps(shownApps);
     const listedIds = listedEnvironments.map(environment => environment.environmentId);
-    const selectedEnvironments = selectedIds.filter(id => listedIds.includes(id));
+    const listedIdSet = new Set(listedIds);
+    const selectedEnvironments = selectedIds.filter(id => listedIdSet.has(id));
     const shownEnvironments = selectedEnvironments.length === listedIds.length ? [] : selectedEnvironments;
     const write = (ids: readonly string[], callerContext?: ActionExecutorContext) =>
         setScope({ sources: ids.map(usageAppCallsSourceId) }, callerContext);
-    const appLabel = (id: string) => apps.find(([key]) => key === id)?.[1] ?? id;
+    const appLabel = (id: string) => appLabelsById.get(id) ?? id;
     // The chooser checks every shown app; the chip names them through valueLabel, so "all" needs no All row here.
     const sources: UsageWidgetPageFilter = { field: 'sources', title: t(FIELD_TITLE.sources), shown: 'apps', selected: selectedApps,
         valueLabel: t('usage.board.page.sourcesAppsValue', { name: shownApps.length === 0 && apps.length > 1
             ? t('usage.board.page.filterAll') : shownApps.length === 1 || apps.length === 1 ? appLabel(shownApps[0] ?? appIds[0]!)
             : t('usage.board.page.filterCount', { count: shownApps.length }) }),
         options: [...showOptions(), ...apps.map(([id, label]) => ({ id, label,
-            subtitle: environments.filter(environment => environment.projectSourceId === id).map(environment => environment.name).join(', ') }))],
+            subtitle: (envNamesByAppId.get(id) ?? []).join(', ') }))],
         select: (id, callerContext) => {
             if (id === USAGE_SOURCES_SHOW_AGENTS) return setScope({ sources: [] }, callerContext);
             if (id === USAGE_SOURCES_SHOW_APPS) return true;
@@ -167,9 +180,24 @@ const CAPTURE_KIND_KEY = {
     not_added: 'usage.board.page.sourceKindNotAdded',
 } as const;
 
+type CoverageSourceRecord = NonNullable<NonNullable<UsageQueryResultSlice['accounting']>['coverage']>['sources'][number];
+
+function indexCoverageSources(slices: readonly UsageQueryResultSlice[]): ReadonlyMap<string, readonly CoverageSourceRecord[]> {
+    const bySource = new Map<string, CoverageSourceRecord[]>();
+    for (const slice of slices) {
+        const records = slice.accounting?.coverage?.sources;
+        if (!records) continue;
+        for (const record of records) {
+            const list = bySource.get(record.source);
+            if (list) list.push(record);
+            else bySource.set(record.source, [record]);
+        }
+    }
+    return bySource;
+}
+
 /** One source's second line: the opened machines it was read on and how it is counted; unknown facts are left out. */
-function sourceOptionDetail(slices: readonly UsageQueryResultSlice[], source: string, partial: boolean): { subtitle?: string; partial?: true } {
-    const records = slices.flatMap(slice => (slice.accounting?.coverage?.sources ?? []).filter(record => record.source === source));
+function sourceOptionDetail(records: readonly CoverageSourceRecord[], partial: boolean): { subtitle?: string; partial?: true } {
     const locations = [...new Set(records.flatMap(record => record.displayLocation ? [record.displayLocation] : []))];
     const kinds = [...new Set(records.flatMap(record => record.captureKind ? [t(CAPTURE_KIND_KEY[record.captureKind])] : []))];
     // One machine is named; several are counted, so the line never truncates mid-name.
@@ -237,9 +265,12 @@ export function useUsageWidgetPageFilters(page: UsageWidgetPageContextState, fal
             const labels = readUsageScopeOptions(slices, field, scopeSelected);
             const selected = scopeSelected;
             const listed = [...labels.keys()];
-            const gaps = field === 'sources' ? slices.flatMap(slice => readUsageCoverageGaps(slice, ['accounting'])) : [];
+            const gapSources = field === 'sources'
+                ? new Set(slices.flatMap(slice => readUsageCoverageGaps(slice, ['accounting'])).map(gap => gap.source))
+                : null;
+            const coverageRecordsBySource = field === 'sources' ? indexCoverageSources(slices) : null;
             const rows = [...labels].map(([id, fallback]) => {
-                const sourceGap = gaps.find(gap => gap.source === id);
+                const hasGap = gapSources?.has(id) ?? false;
                 const sourceAgentId = field === 'sources' ? usageSourceAgentId(id) : null;
                 return { id, label: field === 'agents' ? usageAgentTitle(id, fallback)
                     : field === 'machines' ? machineNames[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })
@@ -247,7 +278,7 @@ export function useUsageWidgetPageFilters(page: UsageWidgetPageContextState, fal
                     ...(sourceAgentId ? { agentId: sourceAgentId } : {}),
                     // Where it was read and how it is counted (lab d2filter-SRC); coverage is said once, on
                     // "All sources", so a source with a gap carries the dot and, failing other facts, the short fact.
-                    ...(field === 'sources' ? sourceOptionDetail(slices, id, sourceGap !== undefined) : {}) };
+                    ...(field === 'sources' ? sourceOptionDetail(coverageRecordsBySource?.get(id) ?? [], hasGap) : {}) };
             });
             // "All sources" names the sources that carry the dot, nothing more; a gap no listed source
             // explains keeps the owner's short summary.

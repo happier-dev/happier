@@ -1,5 +1,9 @@
 import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { t } from '@/text';
+import {
+  formatWithCachedNumberFormatter,
+  getCachedNumberFormatter,
+} from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   isProductRateMetric,
@@ -12,7 +16,7 @@ export type ProductFigure = Readonly<{ value: string; unit: string }>;
 const NO_FIGURE: ProductFigure = Object.freeze({ value: '—', unit: '' });
 
 function compactParts(value: number, locale: string): ProductFigure {
-  const parts = new Intl.NumberFormat(locale, {
+  const parts = getCachedNumberFormatter(locale, {
     notation: 'compact',
     maximumFractionDigits: value >= 1_000_000 ? 2 : 1,
   }).formatToParts(value);
@@ -37,18 +41,18 @@ export function formatProductFigure(
   if (value === null || !Number.isFinite(value)) return NO_FIGURE;
   if (isProductRateMetric(id)) {
     return {
-      value: new Intl.NumberFormat(locale, {
+      value: formatWithCachedNumberFormatter(value * 100, locale, {
         maximumFractionDigits: 1,
         minimumFractionDigits: 1,
-      }).format(value * 100),
+      }),
       unit: '%',
     };
   }
   return value < 10_000
     ? {
-        value: new Intl.NumberFormat(locale, {
+        value: formatWithCachedNumberFormatter(value, locale, {
           maximumFractionDigits: 0,
-        }).format(value),
+        }),
         unit: '',
       }
     : compactParts(value, locale);
@@ -65,9 +69,9 @@ export function formatProductValue(
 
 /** Exact counts in tabular columns ("182,410"). */
 export function formatProductCount(value: number, locale: string): string {
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(
-    value,
-  );
+  return formatWithCachedNumberFormatter(value, locale, {
+    maximumFractionDigits: 0,
+  });
 }
 
 /**
@@ -81,10 +85,10 @@ export function formatProductShare(
   precise = false,
 ): string {
   if (share === null || !Number.isFinite(share)) return '—';
-  return new Intl.NumberFormat(locale, {
+  return formatWithCachedNumberFormatter(share, locale, {
     style: 'percent',
     maximumFractionDigits: precise || share < 0.1 ? 1 : 0,
-  }).format(share);
+  });
 }
 
 /**
@@ -97,20 +101,24 @@ export function formatProductChange(
   fractionDigits: 0 | 1 = 0,
 ): string {
   if (change === null || !Number.isFinite(change)) return '';
-  const magnitude = new Intl.NumberFormat(locale, {
+  const magnitude = formatWithCachedNumberFormatter(Math.abs(change), locale, {
     style: 'percent',
     maximumFractionDigits: fractionDigits,
-  }).format(Math.abs(change));
+  });
   if (Math.round(change * 100 * 10 ** fractionDigits) === 0) return magnitude;
   return `${change > 0 ? '+' : '−'}${magnitude}`;
 }
 
 /** A rate's change in points ("−0.9 pts"). */
 export function formatProductPoints(change: number, locale: string): string {
-  const magnitude = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: 1,
-    minimumFractionDigits: 1,
-  }).format(Math.abs(change * 100));
+  const magnitude = formatWithCachedNumberFormatter(
+    Math.abs(change * 100),
+    locale,
+    {
+      maximumFractionDigits: 1,
+      minimumFractionDigits: 1,
+    },
+  );
   return t('deploymentTelemetry.product.points', {
     value: `${change > 0 ? '+' : change < 0 ? '−' : ''}${magnitude}`,
   });
@@ -133,15 +141,15 @@ export function formatProductMedian(
 export function formatProductWindow(ms: number, locale: string): string {
   const minutes = Math.max(1, Math.round(ms / 60_000));
   if (minutes < 120)
-    return new Intl.NumberFormat(locale, {
+    return formatWithCachedNumberFormatter(minutes, locale, {
       style: 'unit',
       unit: 'minute',
       unitDisplay: 'short',
-    }).format(minutes);
-  return new Intl.NumberFormat(locale, {
+    });
+  return formatWithCachedNumberFormatter(minutes / 60, locale, {
     style: 'unit',
     unit: 'hour',
     unitDisplay: 'short',
     maximumFractionDigits: 0,
-  }).format(minutes / 60);
+  });
 }

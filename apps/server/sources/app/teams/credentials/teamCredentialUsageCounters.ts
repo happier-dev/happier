@@ -284,23 +284,48 @@ export async function recordTeamCredentialAdmissionCountersInTx(tx: Tx, input: R
     // count against that Group. Repeated attributions change only request count.
     const groupLimits = limits.filter(limit => limit.subjectKind === 'team_group'
         && limit.metric !== 'inference_requests' && input.groupIds.includes(limit.subjectId));
-    for (const limit of groupLimits) {
-        const bounds = resolveUsageBucketBounds(limit.period, input.observedAt.getTime(), 0);
-        const previous = await tx.usageEventTeamCredentialGroupAttribution.findFirst({
-            where: { teamGroupId: limit.subjectId, usageEvent: {
-                id: { not: input.usageEventId }, sessionId: input.sessionId, turnId: input.turnId,
-                teamCredentialResourceId: input.resourceId, source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
-                credentialDeliveryMode: { in: ['brokered', 'external_api'] },
-                observedAt: { gte: new Date(Math.max(bounds.bucketStartMs, limit.createdAt.getTime())),
-                    lt: new Date(bounds.bucketEndMs) },
-            } }, select: { usageEventId: true },
+    if (groupLimits.length === 0) return;
+    const nowMs = input.observedAt.getTime();
+    const windows = groupLimits.map(limit => {
+        const bounds = resolveUsageBucketBounds(limit.period, nowMs, 0);
+        return {
+            teamGroupId: limit.subjectId,
+            startMs: Math.max(bounds.bucketStartMs, limit.createdAt.getTime()),
+            endMs: bounds.bucketEndMs,
+        };
+    });
+    const minStartMs = Math.min(...windows.map(window => window.startMs));
+    const maxEndMs = Math.max(...windows.map(window => window.endMs));
+    const observedAtByGroupId = new Map<string, number[]>();
+    if (minStartMs < maxEndMs) {
+        const groupIds = [...new Set(windows.map(window => window.teamGroupId))];
+        const existingAttributions = await tx.usageEventTeamCredentialGroupAttribution.findMany({
+            where: {
+                teamGroupId: { in: groupIds },
+                usageEvent: {
+                    id: { not: input.usageEventId }, sessionId: input.sessionId, turnId: input.turnId,
+                    teamCredentialResourceId: input.resourceId, source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
+                    credentialDeliveryMode: { in: ['brokered', 'external_api'] },
+                    observedAt: { gte: new Date(minStartMs), lt: new Date(maxEndMs) },
+                },
+            },
+            select: { teamGroupId: true, usageEvent: { select: { observedAt: true } } },
         });
-        if (!previous) {
-            await refreshTeamCredentialUsageCountersInTx(tx, { resourceIds: [input.resourceId],
-                // Each Group counter requires an admission within its own period.
-                changedObservedAts: [input.observedAt],
-            });
-            break;
+        for (const row of existingAttributions) {
+            const timestamps = observedAtByGroupId.get(row.teamGroupId);
+            const observedAtMs = row.usageEvent.observedAt.getTime();
+            if (timestamps) timestamps.push(observedAtMs);
+            else observedAtByGroupId.set(row.teamGroupId, [observedAtMs]);
         }
+    }
+    const missingPrevious = windows.some(window => {
+        const timestamps = observedAtByGroupId.get(window.teamGroupId);
+        return !timestamps?.some(observedAtMs => observedAtMs >= window.startMs && observedAtMs < window.endMs);
+    });
+    if (missingPrevious) {
+        await refreshTeamCredentialUsageCountersInTx(tx, { resourceIds: [input.resourceId],
+            // Each Group counter requires an admission within its own period.
+            changedObservedAts: [input.observedAt],
+        });
     }
 }

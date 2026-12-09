@@ -7,7 +7,11 @@ import {
 import { QUOTA_REMAINING_WARNING_THRESHOLD_PCT } from '@happier-dev/protocol/connect/accountHealth';
 
 import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import {
+  formatWithCachedDateTimeFormatter,
+  formatWithCachedNumberFormatter,
+  getCachedNumberFormatter,
+} from '@/utils/datetime/cachedIntlFormatters';
 
 import { formatRetentionChange, formatRetentionPeriod, formatStorageBytes } from './planSurfaceCopy';
 
@@ -197,7 +201,7 @@ export function buildMonthRow(
   expiresAtIso: string,
   locale = getPreferredLanguage(),
 ): PlanLimitRowModel {
-  const number = new Intl.NumberFormat(locale);
+  const number = getCachedNumberFormatter(locale);
   const copy = metricCopy(meter.metric);
   const units = (value: number) =>
     number.format(toDisplayUnits(meter.metric, value));
@@ -244,7 +248,7 @@ function countRow(
   limit: number | null | undefined,
   locale: string,
 ): PlanLimitRowModel {
-  const number = new Intl.NumberFormat(locale);
+  const number = getCachedNumberFormatter(locale);
   const state = resolvePlanLimitState(used, limit ?? null, 'full');
   return {
     id,
@@ -328,8 +332,10 @@ export function buildQuotaBalanceRows(
       id: 'sandboxHours',
       label: t('planSurface.quotaLive.sandbox'),
       sub: t('planSurface.quotaLive.sandboxSub'),
-      value: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(
+      value: formatWithCachedNumberFormatter(
         live.sandboxAvailableMillicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
+        locale,
+        { maximumFractionDigits: 1 },
       ),
       tail: ` ${t('planSurface.quotaLive.hoursLeft')}`,
       fillPct: 0,
@@ -440,7 +446,7 @@ export function buildPlanQuotaGroups(
 ): PlanQuotaGroupModel[] {
   const { limits, usage, quota } = data;
   const live = quota?.live;
-  const number = new Intl.NumberFormat(locale);
+  const number = getCachedNumberFormatter(locale);
   const lowering = readPlanLowering(data.upcomingChange, locale);
   /** A count lowered to `to`. */
   const count = (limit: number | null | undefined) => (to: number) => ({
@@ -638,12 +644,10 @@ export function buildPlanQuotaGroups(
       sub:
         limits.includedManagedServers
           ? t('planSurface.quotaLive.extraServersSub', {
-              count: new Intl.NumberFormat(locale).format(
-                limits.includedManagedServers,
-              ),
+              count: number.format(limits.includedManagedServers),
             })
           : t('planSurface.quotaLive.extraServersSubNone'),
-      value: new Intl.NumberFormat(locale).format(live.extraAlwaysOnServers),
+      value: number.format(live.extraAlwaysOnServers),
       tail: '',
       fillPct: 0,
       state: 'ok',
