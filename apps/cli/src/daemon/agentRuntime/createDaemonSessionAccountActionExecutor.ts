@@ -687,7 +687,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         kind: 'machine' as const, machineId: requesterHistoryWorkspace.machineId, project: requesterHistoryWorkspace,
       } } : {}),
       ...(observationSetup ? { requiredContributedActionDangerLevel: 'safe' } : {}),
-      ...(operation.actionId === ACTION_INVOKE_ACTION_ID_V1 && executionPlacement === 'account' ? {
+      // A contributed root's own contributed children re-enter this requester's
+      // Session Account Action executor, wherever the root runs: the installed
+      // runtime's executor cannot act as another Account under its policy.
+      ...(operation.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && (executionPlacement === 'account' || executionPlacement === 'machine') ? {
         executeOrdinaryChildAction: (actionId, input, options) => {
           const parsed = StrictJsonValueSchema.safeParse(input);
           const target = options?.externalActionTarget;

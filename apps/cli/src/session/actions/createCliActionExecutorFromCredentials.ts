@@ -2854,6 +2854,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (!credentials) {
           return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         }
+        // A contributed child of another Account's Session root cannot run as this
+        // executor's Account. Its requester's Session executor re-admits it under
+        // that requester's own runtime and policy.
+        const sessionRoot = rawContext?.externalActionExecutionAuthorization?.binding;
+        const sessionChild = actionId === ACTION_INVOKE_ACTION_ID_V1 ? rawContext?.executeOrdinaryChildAction : undefined;
+        if (sessionChild && sessionRoot && 'sessionActionOrigin' in sessionRoot && sessionRoot.sessionActionOrigin
+          && sessionRoot.accountId !== readAccountIdFromToken(credentials.token)) {
+          return await sessionChild(actionId, input, { actionRequestId: randomUUID(),
+            ...(rawContext?.signal ? { signal: rawContext.signal } : {}),
+            ...(rawContext?.externalActionTarget ? { externalActionTarget: rawContext.externalActionTarget } : {}) });
+        }
         if (params.providerPreparedSavedSecret && shouldUsePatPublicActionTransport(credentials, rawContext)) {
           return actionFailure('private_action_preparation_transport_unsupported');
         }

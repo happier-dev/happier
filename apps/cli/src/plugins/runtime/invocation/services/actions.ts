@@ -912,6 +912,10 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(params.seed.bypassActionInterception === true
                 ? { bypassActionInterception: true }
                 : {}),
+            // The requester's own Session executor admits a contributed child it
+            // cannot run here (the executor selects it by custody).
+            ...(actionId === ACTION_INVOKE_ACTION_ID_V1 && source?.executeOrdinaryChildAction
+                ? { executeOrdinaryChildAction: source.executeOrdinaryChildAction } : {}),
         } satisfies RpcActionExecutorContext & Readonly<{ actionCaller: ActionPluginCaller; signal: AbortSignal }>;
         // A bare press admits the pressed Action's own host effects (owner-approved
         // Save-defaults precedent). Deployment setup owns one exact repository read.
