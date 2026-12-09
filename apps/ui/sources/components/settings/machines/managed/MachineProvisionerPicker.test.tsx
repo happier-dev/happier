@@ -1472,16 +1472,19 @@ describe('provisioner picker demand', () => {
         ).not.toBeNull(),
       );
       if (checkFailure) {
-        // A failed check retains the offer and gives the person a working recovery step.
-        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.unavailable')).not.toBeNull());
+        // ecbff42f759 (UISYS-ONEOFF-E-FIXES-1208): a single failed check says its cause
+        // and offers Retry on its own tile, without a duplicate page-wide failure.
+        await waitForHomeGovernance(() => {
+          const cards = screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards);
+          expect(cards[0]?.action.kind).toBe('retry');
+        });
         const unreadable = screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards);
         expect(unreadable[0].status.label).not.toBe('');
         expect(unreadable[0].action.label).toBe(t('common.retry'));
         expect(unreadable[0].action.disabled).not.toBe(true);
-        const failure = screen.tree.findAll(node => node.props.testID === 'managed-picker.unavailable' && 'diagnosticCode' in node.props)[0];
-        expect(failure?.props.diagnosticCode).toBe('controller_unavailable');
-        expect(failure?.props.diagnosticDetail).toBeTruthy();
-        expect(failure?.props.diagnosticDetail).not.toBe(failure?.props.diagnosticCode);
+        const { describeManagedProvisionerFailure } = await import('./useManagedProvisionerPresentation');
+        expect(unreadable[0].hint).toBe(describeManagedProvisionerFailure('controller_unavailable'));
+        expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
         expect(onSelectProvisioner).not.toHaveBeenCalled();
         await act(async () => screen.pressByTestId(`${row}.action`));
         expect(onSelectProvisioner).not.toHaveBeenCalled();
