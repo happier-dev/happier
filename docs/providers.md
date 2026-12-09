@@ -600,7 +600,9 @@ facts through completion; later edits affect the next acquisition, while Account
 identity and local cancellation still apply. Snapshots use provisional source-local
 identity, not an inferred shared billing Account or a fabricated Connected Account revision.
 
-OpenRouter's ordinary key supplies day/week/month/lifetime spend and its optional
+OpenRouter's hosted connection refreshes its catalog through `/api/v1/models/user`
+using the bound inference key. The returned model list reflects the user's routing
+preferences. OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
 key allowance through `/api/v1/key`, labelled **this key**. Its separately bound
 management key supplies account credits through `/api/v1/credits`. Vercel uses
 its ordinary key for `/v1/credits`, producing remaining USD credits and lifetime

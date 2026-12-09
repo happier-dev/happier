@@ -8,6 +8,7 @@ import vercelCatalog from '../../../../../packages/plugins/vercel-ai-gateway/src
 import { PLUGIN_MANIFEST as ollamaManifest, activate as activateOllama } from '../../../../../packages/plugins/ollama/src/manifest';
 import { PLUGIN_MANIFEST as lmstudioManifest, activate as activateLmstudio } from '../../../../../packages/plugins/lmstudio/src/manifest';
 import { PLUGIN_MANIFEST as kiloManifest } from '../../../../../packages/plugins/kilo/src/manifest';
+import { PLUGIN_MANIFEST as openrouterManifest } from '../../../../../packages/plugins/openrouter/src/manifest';
 import { CLAUDE_PLUGIN, PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 import { parseProviderCatalogResponse } from './parsers';
 import { createProviderLocalCatalogFallbackRunner } from './localCommand';
@@ -79,6 +80,34 @@ const CATALOG_BODY = JSON.stringify({
 });
 
 describe('externally contributed Provider catalog format', () => {
+  it('uses the bound OpenRouter key to read the routing-filtered model catalog', async () => {
+    const provider = ProviderContributionV1Schema.parse(openrouterManifest.contributes.providers?.[0]);
+    if (provider.catalog.source !== 'probe') throw new Error('Expected the OpenRouter catalog probe');
+    const probe = provider.catalog.probes[0]!;
+    const endpoint = provider.endpointTemplates.find(candidate => candidate.id === probe.endpointTemplateId);
+    if (!endpoint?.baseUrl) throw new Error('Expected the hosted OpenRouter endpoint');
+    const token = 'fixture-routing-key';
+    const destinations: Array<{ url: string; authorization: string | undefined }> = [];
+    const client = createProviderProbeHttpClient({
+      resolveAddresses: async () => ['93.184.216.34'],
+      transport: async request => {
+        destinations.push({ url: request.url, authorization: request.headers.authorization });
+        return { status: 200, headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ data: [{ id: 'openrouter/auto' }, { id: 'vendor/approved-model' }] })) };
+      },
+    });
+    const { catalog } = await client.getCatalog({
+      endpointUrl: endpoint.baseUrl, path: probe.path, parser: probe.parser, publicHeaders: {},
+      credentialPolicy: 'required', authorizeDestination: async () => {},
+      resolveCredential: async () => ({
+        credential: { kind: 'httpHeader', name: 'authorization', value: `Bearer ${token}` },
+        containsSensitiveValue: value => value.includes(token), close: () => {},
+      }),
+    });
+    expect(destinations).toEqual([{ url: 'https://openrouter.ai/api/v1/models/user', authorization: `Bearer ${token}` }]);
+    expect(catalog.models.map(model => model.id)).toEqual(['openrouter/auto', 'vendor/approved-model']);
+  });
+
   it('offers Kilo Gateway routing tiers through its public models probe', async () => {
     const provider = ProviderContributionV1Schema.parse(kiloManifest.contributes.providers?.find(row => row.id === 'kilo-gateway'));
     if (provider.catalog.source !== 'probe') throw new Error('Expected the Kilo Gateway catalog probe');

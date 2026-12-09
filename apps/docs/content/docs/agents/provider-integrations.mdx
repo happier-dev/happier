@@ -84,7 +84,7 @@ In unreleased 0.3 development source, you can manage Provider connections, Accou
 - An Agent's Models settings can show compatible static and manual Provider models with no machine selected, though they remain unverified (health unchecked, load state unknown, no live model list fetched). Refreshing rereads the local catalog without contacting a model API.
 - When you add or edit a manual model, you can enter its context window in tokens. Kimi needs this value to use a Provider model when the catalog does not report it. Enter the value published for that model or choose another model.
 - Select the machine that will run the Agent before testing, fetching live models, loading local models, or confirming a runtime pairing. See [Account-only model browsing](/agents/model-and-engine-selection#account-only-browsing-in-03-development).
-- An OpenRouter connection serves Claude Code using Anthropic Messages and Codex using OpenAI Responses. Both use the connection's saved OpenRouter key. Confirm the connection again if Happier asks after the endpoint update. [OpenRouter's Claude Code setup](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration)
+- An OpenRouter connection serves Claude Code using Anthropic Messages and Codex using OpenAI Responses. Both use the connection's saved OpenRouter key. Catalog refresh uses the same key to list models allowed by your OpenRouter routing preferences. Confirm the connection again if Happier asks after the endpoint update. [OpenRouter's Claude Code setup](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration)
 
 ## Credits and account usage in 0.3 development
 

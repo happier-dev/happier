@@ -56,7 +56,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
   catalog: {
     source: 'probe',
     manualModelPolicy: 'allowed',
-    probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models', parser: 'openai-models' }],
+    probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' }],
   },
   usageSources: [
     { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/key', parser: 'openrouter-key-usage' },

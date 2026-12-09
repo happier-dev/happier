@@ -30,7 +30,7 @@ describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
       },
       catalog: {
         source: 'probe',
-        probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models', parser: 'openai-models' }],
+        probes: [{ endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' }],
       },
     });
   });
