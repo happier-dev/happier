@@ -1078,12 +1078,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const name = await Modal.prompt(t('managedMachines.receipt.rename'), undefined, { defaultValue: draft.name });
         if (name?.trim() && activeBinding.isCurrent()) setDraft(current => current ? { ...current, name: name.trim() } : current);
     };
-    const billedAccount = credentialPresentations['credential:0']?.primaryLabel;
+    const billedAccountPresentation = credentialPresentations['credential:0'];
+    const billedAccount = billedAccountPresentation?.serviceFallback ? undefined : billedAccountPresentation?.primaryLabel;
     // A local machine's receipt already says where it runs and that nobody bills it.
     // A flow step's footer note is one quiet line (lab o-2 "Vercel bills fathom directly"); the receipt keeps the sentence.
-    const billingFootnote = billing?.location === 'cloud' && billedAccount
-        ? props.flowHeading ? t('managedOneOff.billsNote', { provider: title, account: billedAccount })
-        : t('managedMachines.receipt.cloudFootnote', { provider: title, account: billedAccount }) : null;
+    const billingFootnote = billing?.location === 'cloud' && billedAccountPresentation
+        ? billedAccount
+            ? props.flowHeading ? t('managedOneOff.billsNote', { provider: title, account: billedAccount })
+                : t('managedMachines.receipt.cloudFootnote', { provider: title, account: billedAccount })
+            : t('managedOneOff.accountBillingNote', { provider: title })
+        : null;
     // A hand-off into the editor goes back the way it came; leaving writes nothing.
     const cancelContinuation = continuation?.onReturn ?? props.onCancel;
     // Happier Cloud's one-off acquire (Always-On M6, `machines.managed.acquire` hosted) is not callable yet: the step

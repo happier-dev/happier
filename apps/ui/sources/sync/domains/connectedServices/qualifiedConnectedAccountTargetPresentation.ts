@@ -48,6 +48,8 @@ export type QualifiedConnectedAccountPresentationGroup = Readonly<{
 export type QualifiedConnectedAccountTargetPresentation = Readonly<{
   /** The human-facing name; never a canonical account or pool id. */
   primaryLabel: string;
+  /** The primary label names the service because no account name is available. */
+  serviceFallback?: true;
   /** Identity fallback provenance for privacy; absent for names and service/state labels. */
   primaryLabelKind?: ConnectedAccountIdentityLabelKind;
   /** Account identity beside its name, without repeating the service or primary label. */
@@ -102,6 +104,7 @@ function sameService(
 function createPresentation(input: Readonly<{
   serviceTitle: string;
   primaryLabel: string;
+  serviceFallback?: boolean;
   primaryLabelKind?: ConnectedAccountIdentityLabelKind;
   identityLabel?: string | null;
   secondaryParts: ReadonlyArray<string | null>;
@@ -117,6 +120,7 @@ function createPresentation(input: Readonly<{
   const secondaryLabel = secondaryParts.join(' · ');
   return {
     primaryLabel: input.primaryLabel,
+    ...(input.serviceFallback ? { serviceFallback: true as const } : {}),
     ...(input.primaryLabelKind ? { primaryLabelKind: input.primaryLabelKind } : {}),
     ...(input.identityLabel ? { identityLabel: input.identityLabel } : {}),
     ...(secondaryLabel ? { secondaryLabel } : {}),
@@ -376,6 +380,7 @@ function presentQualifiedConnectedAccountTargetWithIndex(
     return createPresentation({
       serviceTitle,
       primaryLabel: name.primaryLabel,
+      serviceFallback: name.serviceFallback,
       primaryLabelKind: name.primaryLabelKind,
       identityLabel: name.identityLabel,
       // The second line is what a person recognises (the email); a masked provider id is never shown there. It stays

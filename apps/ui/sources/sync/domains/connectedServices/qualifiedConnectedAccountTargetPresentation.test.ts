@@ -33,6 +33,15 @@ const group = Object.freeze({
 });
 
 describe('presentQualifiedConnectedAccountTarget', () => {
+  it('distinguishes a service fallback from a named account for consumers describing its owner', () => {
+    const present = (displayName?: string) => presentQualifiedConnectedAccountTarget({
+      target: { kind: 'account', account: account.ref },
+      accounts: [{ ref: account.ref, displayName }], groups: [], labelsByKey: {}, serviceTitle: 'External Gateway',
+    });
+    expect(present()).toMatchObject({ serviceFallback: true });
+    expect(present('My cloud')).not.toHaveProperty('serviceFallback');
+  });
+
   it('hides the provider name in an account and its active pool summary while retaining a nickname', () => {
     const input = {
       accounts: [account],
@@ -253,6 +262,7 @@ describe('presentQualifiedConnectedAccountTarget', () => {
 
     expect(accountPresentation).toEqual({
       primaryLabel: 'External Gateway account',
+      serviceFallback: true,
       accessibilityLabel: 'External Gateway · External Gateway account',
     });
     expect(groupPresentation).toEqual({
