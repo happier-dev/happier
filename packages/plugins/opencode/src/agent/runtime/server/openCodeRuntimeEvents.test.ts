@@ -41,6 +41,21 @@ describe('projectOpenCodeTurnCancellationCause', () => {
       source: 'auth_error', failureCause: { failureReason: 'authentication_required', httpStatus: status },
     });
   });
+
+  it('preserves the released V2 authentication refusal without an HTTP status or diagnostic wording', () => {
+    expect(buildOpenCodeProviderErrorIssue({
+      code: 'opencode_provider_session_error',
+      occurredAt: 1,
+      error: { type: 'provider.auth', message: 'Reconnect the selected source' },
+    })).toMatchObject({
+      source: 'auth_error',
+      failureCause: {
+        failureReason: 'authentication_required',
+        providerErrorCode: 'provider.auth',
+      },
+    });
+  });
+
   it.each([
     ['host_shutdown', 'hostShutdown'],
     ['session_dispose', 'sessionDispose'],

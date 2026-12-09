@@ -6206,6 +6206,48 @@ describe('createOpenCodeServerRuntime', () => {
     expect(transcriptAppends).toHaveLength(0);
   });
 
+  it('settles an OpenCode V2 execution failure with the admitted turn’s typed history cause', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let providerUserMessageId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async input => {
+      providerUserMessageId = input.messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+
+    const providerError = { type: 'provider.auth', status: 401, message: 'Provider sign-in expired' };
+    client.setMessages([
+      {
+        info: { id: providerUserMessageId, role: 'user', sessionID: 'ses-1', time: { created: 10 } },
+        parts: [{ id: 'current-user-text', type: 'text', text: 'hello' }],
+      },
+      {
+        info: {
+          id: 'current-assistant-failure', role: 'assistant', sessionID: 'ses-1', parentID: providerUserMessageId,
+          time: { created: 11, completed: 12 }, error: providerError,
+        },
+        parts: [],
+      },
+    ]);
+    const terminalFrame = normalizeOpenCodeV2Event('session.execution.failed', {
+      sessionID: 'ses-1', error: providerError,
+    });
+    await runtime.handleProviderEvent(terminalFrame);
+    await runtime.handleProviderEvent(terminalFrame);
+
+    const terminal = runtimeEvents.filter(event =>
+      event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+    expect(terminal).toEqual([expect.objectContaining({
+      kind: 'turn-failed',
+      issue: expect.objectContaining({
+        source: 'auth_error',
+        failureCause: expect.objectContaining({ failureReason: 'authentication_required', httpStatus: 401 }),
+      }),
+    })]);
+  });
+
   it('does not let an uncorrelated live session.error override a valid current assistant completion', async () => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();

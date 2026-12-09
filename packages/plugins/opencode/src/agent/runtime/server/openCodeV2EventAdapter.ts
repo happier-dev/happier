@@ -121,7 +121,7 @@ export function normalizeOpenCodeV2Event(type: string, rawData: unknown): OpenCo
         ...(data.reason === undefined ? {} : { interruptionReason: data.reason }) } };
     case 'session.execution.failed':
       return {
-        type: 'session.error',
+        type: 'session.idle',
         properties: { sessionID: data.sessionID, executionOutcome: 'failed', error: data.error ?? { message: 'OpenCode V2 execution failed' } },
       };
 

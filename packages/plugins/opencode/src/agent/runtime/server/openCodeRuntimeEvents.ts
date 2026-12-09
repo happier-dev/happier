@@ -79,6 +79,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   providerId?: string | null;
 }>): OpenCodeRuntimeIssue {
   const record = asRecord(params.error);
+  const nativeType = typeof record?.type === 'string' ? record.type : undefined;
   const data = asRecord(record?.data);
   const rawStatus = record?.status ?? data?.status ?? record?.statusCode ?? data?.statusCode;
   const status = typeof rawStatus === 'number' ? rawStatus : Number.parseInt(normalizeString(rawStatus), 10);
@@ -96,10 +97,11 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
       ? normalizeString(record.message) || normalizeString(data?.message) || 'OpenCode provider request failed.'
       : params.error,
   );
-  const nativeAuthEvidence = isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
+  const nativeAuthEvidence = nativeType === 'provider.auth'
+    || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
     ? 'Authentication failed' : '';
   const failureCause = safeOpenCodeFailureCause(projectProviderSessionFailureCause(params.error, params.phase ?? 'turn', {
-    code: vendorFacts.code ?? normalizeString(record?.code ?? data?.code ?? response?.code ?? responseError?.type),
+    code: vendorFacts.code ?? (normalizeString(record?.code ?? data?.code ?? response?.code ?? responseError?.type) || nativeType),
     httpStatus: httpStatus ?? vendorFacts.httpStatus,
     ...(typeof data?.isRetryable === 'boolean' ? { retryable: data.isRetryable } : {}),
     authenticationEvidence: [nativeAuthEvidence, record?.name, data?.name, data?.message, message]
