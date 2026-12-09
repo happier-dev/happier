@@ -1,6 +1,6 @@
 import type { StoredCredentials } from '@/persistence';
 import { ProfileAccountTransportError } from '@/settings/profiles/profileStore';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { LegacyProfileMigrationSourceNotFoundError } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
@@ -29,6 +29,10 @@ export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId
     return createProviderErrorV1('provider_profile_migration_source_not_found', { sourceProfileId });
   }
   if (error instanceof ProviderSettingsMigrationError) {
+    if (error.reason === 'migration_authorization_changed') {
+      return createProviderErrorV1('provider_authorization_changed', { sourceProfileId,
+        failureCause: readActionFailureCauseV1(error.cause) });
+    }
     if (error.reason === 'migration_outcome_unknown') {
       return createProviderErrorV1('provider_rpc_mutation_outcome_unknown', { sourceProfileId }, error.cause);
     }

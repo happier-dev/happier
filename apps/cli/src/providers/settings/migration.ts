@@ -170,6 +170,9 @@ async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
       const outcome = await promoteSavedSecretResourceForOperation({ expectedScopeKey: scopeKey, input: mutation, signal: params.signal, operationContext });
       if (outcome.status === 'outcome_unknown') throw new ProviderSettingsMigrationError('migration_outcome_unknown');
       if (outcome.status === 'conflict') throw new ProviderSettingsMigrationError('legacy_profile_source_changed');
+      if (outcome.status === 'invalid' && outcome.authorizationFailure) {
+        throw new ProviderSettingsMigrationError('migration_authorization_changed', { cause: outcome.authorizationFailure });
+      }
       if (outcome.status !== 'applied') throw new ProviderSettingsMigrationError('profile_catalog_unavailable');
       let nextSource: Awaited<ReturnType<typeof store.readSourceSnapshot>>;
       let nextCatalog: Awaited<ReturnType<typeof store.readProfileCatalog>>;
@@ -309,7 +312,7 @@ export class ProviderSettingsMigrationError extends Error {
     ReturnType<typeof migrateLegacyAiLaunchProfilesV1>,
     { ok: true }
   >['reason'] | 'legacy_profile_source_changed' | 'migration_conflict_changed' | 'migration_conflict_resolution_invalid'
-    | 'profile_catalog_unavailable' | 'provider_catalog_unavailable' | 'migration_outcome_unknown';
+    | 'profile_catalog_unavailable' | 'provider_catalog_unavailable' | 'migration_outcome_unknown' | 'migration_authorization_changed';
 
   constructor(reason: ProviderSettingsMigrationError['reason'], options?: ErrorOptions) {
     super(`Provider settings migration refused: ${reason}`, options);

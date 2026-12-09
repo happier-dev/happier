@@ -426,9 +426,14 @@ describe('Saved Secret catalog hydration', () => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 404, data: { error: 'not_found' } });
     await expect(promote({ expectedScopeKey: scopeKey, input })).resolves.toEqual({ status: 'unavailable' });
     expect(axios.post).toHaveBeenCalledTimes(3);
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 403, data: { error: 'forbidden' } });
+    await expect(promote({ expectedScopeKey: scopeKey, input })).resolves.toMatchObject({
+      status: 'invalid', authorizationFailure: { errorCode: 'forbidden', httpStatus: 403 },
+    });
+    expect(axios.post).toHaveBeenCalledTimes(4);
     resetActiveAccountSettingsSnapshotForTests();
     await expect(promote({ expectedScopeKey: scopeKey, input })).resolves.toEqual({ status: 'unavailable' });
-    expect(axios.post).toHaveBeenCalledTimes(3);
+    expect(axios.post).toHaveBeenCalledTimes(4);
   });
 
   it('dispatches the composite through its admitted invocation Home without reading or replacing the ambient Account', async () => {

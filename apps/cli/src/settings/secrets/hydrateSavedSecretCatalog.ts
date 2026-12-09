@@ -10,6 +10,8 @@ import {
   type SavedSecretCatalogOperationAdmissionV1,
 } from './savedSecretCatalogRead';
 import axios from '@/api/client/credentialAxios';
+import { createAuthenticationHttpStatusError, isAuthenticationStatus, readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeepStrictEqual } from 'node:util';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -239,7 +241,8 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
 
 export type SavedSecretPromotionOperationResultV1 =
   | Readonly<{ status: 'applied' } & ReturnType<typeof SharedSavedSecretPromoteOutputV1Schema.parse>>
-  | Readonly<{ status: 'conflict' | 'unavailable' | 'invalid' }>
+  | Readonly<{ status: 'conflict' | 'unavailable' }>
+  | Readonly<{ status: 'invalid'; authorizationFailure?: ActionFailureCauseV1 }>
   | Readonly<{ status: 'outcome_unknown'; resourceObserved?: true }>;
 
 type SavedSecretCatalogPromotionResultV1 =
@@ -1076,13 +1079,20 @@ export async function promoteSavedSecretResourceForOperation(input: Readonly<{
       headers: { ...authorization, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
       signal: input.signal, validateStatus: () => true,
     });
+    if (isAuthenticationStatus(response.status)) {
+      const refusal = createAuthenticationHttpStatusError(response.status, 'Saved Secret promotion authorization refused', response.data);
+      return { status: 'invalid', authorizationFailure: projectActionFailureCauseV1(refusal, undefined, { allowUnknownErrorCode: true }) };
+    }
     if (response.status === 409) return { status: 'conflict' };
     if (response.status === 404) return { status: 'unavailable' };
     if (response.status >= 200 && response.status < 300) {
       const result = SharedSavedSecretPromoteOutputV1Schema.safeParse(response.data);
       if (result.success && result.data.resourceId === mutation.resourceId) return { status: 'applied', ...result.data };
     } else if (response.status >= 400 && response.status < 500) return { status: 'invalid' };
-  } catch {
+  } catch (error) {
+    if (readAuthenticationStatus(error) !== null) {
+      return { status: 'invalid', authorizationFailure: projectActionFailureCauseV1(error) };
+    }
     // Once issued, a missing response is not permission to replay the source mutation.
   }
   try {

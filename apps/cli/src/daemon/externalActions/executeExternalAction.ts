@@ -1392,7 +1392,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ?? readRequesterHomeActionFailure(error)
         ?? ((resource && isPluginError(error)) || error instanceof AccountSettingsContentInvalidError
           ? { ok: false, errorCode: error.code, error: error.code }
-          : projectUnexpectedActionFailureV1(null, requestId));
+          : { ...projectUnexpectedActionFailureV1(null, requestId),
+            failureCause: typedFailure?.failureCause ?? (isPluginError(error)
+              ? projectActionFailureCauseV1(error, actionId.data) : undefined) });
     }
     return prepare({ v: 1, actionId: actionId.data, requestId, execution });
   }

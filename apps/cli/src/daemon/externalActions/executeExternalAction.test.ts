@@ -3148,6 +3148,11 @@ describe('executeExternalAction', () => {
     } else {
       expect(execution).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
       expect(execution).not.toHaveProperty('effectAttempted');
+      if (kind === 'typed') {
+        expect(execution).toMatchObject({ failureCause: {
+          errorCode: 'controller_unavailable', nativeErrorReason: 'server_error', httpStatus: 503,
+        } });
+      }
     }
     expect(JSON.stringify(execution)).not.toContain('private executor failure');
     expect(diagnostic.mock.calls.filter(([tag]) => tag === '[external-action-phase]')).toEqual([
