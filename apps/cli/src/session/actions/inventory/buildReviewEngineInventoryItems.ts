@@ -91,8 +91,7 @@ function resolveReviewProfileFacts(
   selection?: ReviewEngineProfileSelection,
 ): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody' | 'costConsent'> & {
   reviewScopes: ReviewEngineScope[];
-  sessionTranscript: boolean;
-  savedReviewImport: true | undefined;
+  capabilities: Pick<ReviewEngineListItem['capabilities'], 'sessionTranscript' | 'savedReviewImport'>;
 } {
   const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, ...selection }) : null;
   const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.profileId) : null;
@@ -103,8 +102,10 @@ function resolveReviewProfileFacts(
     : [...ReviewEngineScopeSchema.options];
   return { reviewScopes, retentionPolicy: profile?.defaults.retention ?? 'resumable',
     ...(costConsent ? { costConsent } : {}),
-    sessionTranscript: profile?.metadata?.reviewInstructionsInput !== 'unsupported',
-    savedReviewImport: profile?.metadata?.savedReviewImport === true ? true : undefined,
+    capabilities: {
+      sessionTranscript: profile?.metadata?.reviewInstructionsInput !== 'unsupported',
+      ...(profile?.metadata?.savedReviewImport === true ? { savedReviewImport: true } : {}),
+    },
     ...(selected ? { profileId: selected.profileId,
       ...(selected.profileSourceCustody ? { profileSourceCustody: selected.profileSourceCustody } : {}) } : {}) };
 }
@@ -151,7 +152,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
       const agent = registry.agentDefinitionsById.get(agentId);
       if (!agent) return [];
       const description = readReviewEngineDescription(agent);
-      const { sessionTranscript, savedReviewImport, ...profileFacts } = reviewAgents.get(agent.id)!;
+      const { capabilities, ...profileFacts } = reviewAgents.get(agent.id)!;
       return [{
         engineId: agent.id,
         value: buildBackendTargetKeyV2(agent.identity
@@ -164,7 +165,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
         ...(agent.richDefinition?.definition.runnerAgents ? { runnerAgents: agent.richDefinition.definition.runnerAgents } : {}),
         ...(agent.richDefinition?.definition.runnerSelection ? { runnerSelection: agent.richDefinition.definition.runnerSelection } : {}),
         ...profileFacts,
-        capabilities: { structuredNarration: false, sessionTranscript, savedReviewImport },
+        capabilities: { ...capabilities, structuredNarration: false },
       }];
     });
   const configuredItems = (await buildConfiguredAcpBackendInventoryItems(accountSettings, params.acpCatalogSnapshot, registry))
@@ -245,9 +246,9 @@ export async function buildReviewEngineInventory(
   const selectionItems = params.profileSelections.flatMap(selection => {
     const item = rosterByEngineId.get(selection.engineId);
     if (!item) return [];
-    const { sessionTranscript, savedReviewImport, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
+    const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;
-    return forScope({ ...selectionItem, ...facts, capabilities: { ...item.capabilities, sessionTranscript, savedReviewImport } });
+    return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
   });
   return { items, selectionItems };
 }

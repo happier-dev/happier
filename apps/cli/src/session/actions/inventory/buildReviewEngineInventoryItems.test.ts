@@ -231,7 +231,7 @@ describe('buildReviewEngineInventoryItems', () => {
     registryMocks.isRuntimeRegistryCurrent.mockReturnValue(true);
   });
 
-  it('derives transcript availability from the selected profile instruction support while preserving the default roster', async () => {
+  it('returns the default and selected profile capabilities through Review engine discovery', async () => {
     const agent = projectManifestAgentContribution({
       pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
       definition: PluginAgentContributionV2Schema.parse({ id: 'reviewer', title: 'Reviewer',
@@ -243,18 +243,24 @@ describe('buildReviewEngineInventoryItems', () => {
       pluginId: 'acme.review', sourceCustody: profileSourceCustody,
       definition: { id, intent: 'review' as const, title: id, promptAsset: 'prompt', compatibleAgents: ['reviewer'],
         defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
-        ...(id === 'native-cli' ? { metadata: { reviewInstructionsInput: 'unsupported', reviewScopes: ['worktree'] } } : {}) },
+        ...(id === 'native-cli' ? { metadata: { reviewInstructionsInput: 'unsupported', reviewScopes: ['worktree'], savedReviewImport: true } } : {}) },
     })), { resolveAgentIdentity: id => id === agent.id ? agent.identity ?? null : null });
-    const inventory = await buildReviewEngineInventory({
+    const inventoryInput = {
       acpCatalogSnapshot: emptyCatalog,
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
       profileCatalog,
       profileSelections: [{ engineId: agent.id, profileId: 'acme.review/text-review', profileSourceCustody }],
+    };
+    const executor = createActionExecutor({ reviewEnginesList: async args => buildReviewEngineInventory({ ...inventoryInput, ...args }) });
+    const action = await executor.execute('review.engines.list', { sessionId: 'review-session', profileSelections: inventoryInput.profileSelections }, {
+      surface: 'cli', authority: 'present_user',
     });
-    expect(inventory.items).toEqual([expect.objectContaining({ profileId: 'acme.review/native-cli',
-      capabilities: expect.objectContaining({ sessionTranscript: false }) })]);
-    expect(inventory.selectionItems).toEqual([expect.objectContaining({ profileId: 'acme.review/text-review',
-      capabilities: expect.objectContaining({ sessionTranscript: true }) })]);
+    if (!action.ok) throw new Error(action.errorCode);
+    expect(action).toMatchObject({ ok: true, result: {
+      items: [{ profileId: 'acme.review/native-cli', capabilities: { sessionTranscript: false, savedReviewImport: true } }],
+      selectionItems: [{ profileId: 'acme.review/text-review', capabilities: { sessionTranscript: true } }],
+    } });
+    expect(action.result).not.toHaveProperty('selectionItems.0.capabilities.savedReviewImport');
     const scopedInventory = await buildReviewEngineInventory({
       acpCatalogSnapshot: emptyCatalog, scope: 'paths', profileCatalog,
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
