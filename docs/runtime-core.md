@@ -1342,6 +1342,13 @@ The Session's owner-selected baseline is unchanged. ACP and App Server use their
 existing configuration and approval-policy owners to enforce the admitted mode,
 or refuse before provider effect when enforcement is unavailable.
 
+Managed ACP steering uses the opened runtime's delivery declaration and, when
+the vendor provides one, its initialize capability. An Agent may opt in to an
+extension codec or declare that its native `session/prompt` accepts input into
+an active turn. The ACP composer refuses undeclared or unavailable steering
+before it writes to the vendor. Happier's existing input queue delivers ordinary
+follow-ups at the next turn boundary.
+
 The new conversation operation also enforces each input's resolved public
 `permissionIntent` before native input effects. The host derives it through the
 same Run authority owner from the Run mode, original causal ceiling and current

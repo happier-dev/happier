@@ -854,7 +854,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   let pendingTransportTermination: AcpTransportTermination | null = null;
   let providerSessionId: string | null = null;
-  const providerSteer = options.definition?.delivery?.steer;
+  const steering = options.definition?.delivery;
+  const providerSteer = steering?.steer;
   let inFlightSteerSupported = false;
   const historyFork = options.definition?.history?.fork;
   const forkCommand = options.definition?.history?.forkCommand;
@@ -2486,7 +2487,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           };
         }
         const steerProviderSessionId = providerSessionId;
-        if (providerSteer && !inFlightSteerSupported) {
+        if (!inFlightSteerSupported) {
           return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_unsupported'), retryable: false };
         }
         let promptContent: readonly ContentBlock[];
@@ -3037,8 +3038,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ? compatibleRewind ? createAcpRewindControl(rewind, extensionSession) : undefined
       : history?.createConversationRollback?.(extensionSession);
     conversationRollback = resolveAgentSessionRollbackControl(providerRollback, true);
-    inFlightSteerSupported = providerSteer !== undefined
-      && (providerSteer.isSupported?.(backend.getAgentCapabilities(), backend.getAgentInitializationMetadata()) ?? true);
+    inFlightSteerSupported = providerSteer
+      ? providerSteer.isSupported?.(backend.getAgentCapabilities(), backend.getAgentInitializationMetadata()) ?? true
+      : steering?.steerByPrompt === true;
     await commitPendingExtensionNotifications();
     assertComposerCurrent(dependencies);
     if (request.kind === 'resume' && dependencies.resumeHistorySession && replay) {

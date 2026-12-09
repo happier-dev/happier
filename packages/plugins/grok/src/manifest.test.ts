@@ -34,7 +34,7 @@ describe('Grok plugin manifest', () => {
         },
         sessions: {
           open: ['create', 'resume', 'fork'],
-          delivery: ['newTurn', 'steer', 'followUp'],
+          delivery: ['newTurn', 'followUp'],
           cancel: true,
           configuration: true,
           conversationRollback: true,

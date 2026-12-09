@@ -103,6 +103,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
       // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
       preferSessionResume: true,
       definition: {
+        delivery: { steerByPrompt: true },
         managedHookFiles: createAntigravityManagedHookFiles(geminiDir),
         auth: {
           selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, apiKey }),

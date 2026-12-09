@@ -4,22 +4,31 @@ import { expect, it } from 'vitest';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { KIRO_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/kiro/src/agent/acp/runtimeDefinition';
 import { createOhMyPiAgentRuntime } from '../../../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
 
 import { createPublicAcpSession } from './createPublicAcpSession';
 
+const definitions = {
+  antigravity: resolveAntigravityLaunch({}).options.definition,
+  grok: buildGrokAcpRuntimeDefinition({}),
+  kiro: KIRO_ACP_RUNTIME_DEFINITION,
+};
+
 it.each([
   { engine: 'kiro', advertise: true },
   { engine: 'kiro', advertise: false },
   { engine: 'kiro', advertise: true, disconnect: true },
   { engine: 'grok', advertise: true },
+  { engine: 'antigravity', advertise: false },
   { engine: 'ohmypi', advertise: true },
   { engine: 'ohmypi', advertise: false },
-] as const)('uses the negotiated $engine ACP steer codec ($advertise) and settles on vendor exit', async (scenario) => {
+] as const)('enforces $engine ACP steering support (extension advertised: $advertise)', async (scenario) => {
   const { engine, advertise } = scenario;
   const disconnect = 'disconnect' in scenario;
+  const expectedSupport = engine === 'antigravity' || (advertise && engine !== 'grok');
   await withTempDir('acp-native-steering-', async cwd => {
     const marker = `steer-${engine}-applied-to-incumbent`;
     const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'agent.mjs', source: String.raw`
@@ -48,9 +57,13 @@ it.each([
         } else if (method === 'session/prompt' && original === undefined) {
           original = id;
           chunk('incumbent working');
+        } else if (engine === 'antigravity' && method === 'session/prompt' && params?.sessionId === sessionId) {
+          chunk(params.prompt[0].text);
+          send({ id: original, result: { stopReason: 'end_turn' } });
+          send({ id, result: { stopReason: 'end_turn' } });
         } else if (advertise && original !== undefined && params?.sessionId === sessionId && (
           (engine === 'kiro' && method === '_session/steer' && typeof params.message === 'string') ||
-          (engine === 'grok' && method === 'x.ai/interject' && params.interjectionId === 'input-steer' &&
+          (engine === 'grok' && method === '_x.ai/interject' && params.interjectionId === 'input-steer' &&
             params.content?.[0]?.type === 'text' && params.content[0].text === params.text) ||
           (engine === 'ohmypi' && method === '_session/steering' && params.prompt?.[0]?.type === 'text')
         )) {
@@ -92,18 +105,19 @@ it.each([
         } as unknown as AgentSessionRuntimeContext)
       : await open(request, {
         transport: { kind: 'stdio', executable: { kind: 'systemTool', id: engine } },
-        definition: engine === 'kiro' ? KIRO_ACP_RUNTIME_DEFINITION : buildGrokAcpRuntimeDefinition({}),
+        definition: definitions[engine],
       });
     const events: AgentSessionRuntimeEvent[] = [];
     const subscription = session.watch(event => events.push(event));
     try {
-      expect(session.inFlightSteerSupported).toBe(advertise);
+      expect(session.inFlightSteerSupported).toBe(expectedSupport);
       await session.send({ inputIds: ['original'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'incumbent' } });
       await expect.poll(() => events.some(event => event.kind === 'message-delta')).toBe(true);
       const delivery = { kind: 'steer', turnId: 'incumbent' } as const;
       const result = await session.send({ inputIds: ['input-steer'], input: { text: marker }, delivery });
-      if (!advertise) {
+      if (!expectedSupport) {
         expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_steer_unsupported' } });
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
         return;
       }
       expect(result).toEqual({ status: 'admitted' });

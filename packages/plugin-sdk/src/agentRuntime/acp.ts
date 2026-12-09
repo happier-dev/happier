@@ -396,9 +396,11 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       toolName: string;
     }>): readonly Readonly<{ rootPath: string; path: string }>[] | null;
   }>;
-  delivery?: Readonly<{
-    steer?: AgentAcpInFlightSteerDefinition;
-  }>;
+  delivery?: Readonly<
+    | { steer?: AgentAcpInFlightSteerDefinition; steerByPrompt?: never }
+    /** The vendor consumes a concurrent session/prompt as input to its running turn. */
+    | { steer?: never; steerByPrompt: true }
+  >;
   usage?: AgentAcpPromptUsageDefinition;
   history?: Readonly<{
     projectUserMessageProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;

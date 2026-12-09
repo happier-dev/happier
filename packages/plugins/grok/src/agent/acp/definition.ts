@@ -67,25 +67,6 @@ export function buildGrokAcpRuntimeDefinition(
     generatedMedia: {
       projectTerminalOutput: projectGrokGeneratedMedia,
     },
-    delivery: {
-      steer: {
-        method: 'x.ai/interject',
-        buildParams({ providerSessionId, inputIds, input, content }) {
-          return {
-            sessionId: providerSessionId,
-            text: input.text,
-            interjectionId: inputIds[0],
-            content: [...content],
-          };
-        },
-        isAccepted(response) {
-          return response !== null
-            && typeof response === 'object'
-            && !Array.isArray(response)
-            && Reflect.get(response, 'status') === 'queued';
-        },
-      },
-    },
     usage: GROK_PROMPT_USAGE,
     history: GROK_ACP_HISTORY,
     ...(providerBinding ? {

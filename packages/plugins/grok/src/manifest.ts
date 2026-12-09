@@ -119,7 +119,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           },
           sessions: {
             open: ['create', 'resume'],
-            delivery: ['newTurn', 'steer', 'followUp'],
+            delivery: ['newTurn', 'followUp'],
             cancel: true,
             configuration: true,
             executionRunContext: { versions: [1] },

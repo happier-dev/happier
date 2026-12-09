@@ -53,7 +53,6 @@ import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/c
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
   type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
-import { buildGrokAcpRuntimeDefinition } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { applyAcpBackendUpsertV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
@@ -142,6 +141,29 @@ function createApprovalRequestMock() {
     };
   });
 }
+
+const STEERING_FIXTURE_DEFINITION: AgentAcpRuntimeDefinition = {
+  acceptsVerifiedImageInput: true,
+  mcp: { policy: 'drop' },
+  delivery: {
+    steer: {
+      method: 'acme/steer',
+      buildParams: ({ providerSessionId, inputIds, input, content }) => ({
+        sessionId: providerSessionId,
+        inputId: inputIds[0],
+        text: input.text,
+        content: [...content],
+      }),
+      isAccepted: (response) => response !== null && typeof response === 'object'
+        && Reflect.get(response, 'status') === 'injected',
+    },
+  },
+};
+
+const PROMPT_STEERING_FIXTURE_DEFINITION: AgentAcpRuntimeDefinition = {
+  delivery: { steerByPrompt: true },
+  mcp: { policy: 'drop' },
+};
 
 function writePublicComposerAgent(dir: string): string {
   return writeAcpTestAgentScript({
@@ -268,7 +290,7 @@ function writePublicComposerAgent(dir: string): string {
       let nativeOpenMethod = null;
       let recoveryPromptCount = 0;
       let permissionAfterSteerPromptCount = 0;
-      let grokInterjectPromptCount = 0;
+      let steeringPromptCount = 0;
       let historyForkedOnThisConnection = false;
       let historyLoadedOnThisConnection = false;
       const lifecycleMethods = [];
@@ -463,8 +485,6 @@ function writePublicComposerAgent(dir: string): string {
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }, { id: 'gemini-api-key', name: 'Gemini key' }]
                 : scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')
                 ? [{ id: 'oauth-personal', name: 'Google OAuth' }]
-                : scenario === 'grok-interject'
-                ? [{ id: 'cached_token', name: 'Grok cached token' }]
                 : scenario === 'auth-missing'
                   ? [{ id: 'different_login', name: 'Different login' }]
                 : scenario === 'auth' || scenario === 'auth-missing' || scenario === 'auth-dynamic' || scenario === 'auth-dynamic-large'
@@ -476,7 +496,6 @@ function writePublicComposerAgent(dir: string): string {
             authenticated = (scenario.startsWith('agy-select-') && scenario !== 'agy-select-missing'
               && request.params.methodId === (scenario === 'agy-select-key' ? 'gemini-api-key' : 'oauth-personal'))
               || request.params.methodId === 'cursor_login'
-              || (scenario === 'grok-interject' && request.params.methodId === 'cached_token')
               || ((scenario.startsWith('agy-quota-') || scenario.startsWith('agy-auth-')) && request.params.methodId === 'oauth-personal')
               || (scenario.startsWith('agy-api-key-') && request.params.methodId === 'gemini-api-key');
             if (scenario === 'auth-dynamic') {
@@ -510,7 +529,7 @@ function writePublicComposerAgent(dir: string): string {
 
             lifecycleMethods.push('session/new');
             newSessionMetadata = request.params._meta ?? null;
-            if ((scenario === 'auth' || scenario === 'grok-interject' || scenario.startsWith('agy-quota-') || scenario.startsWith('agy-select-') || scenario.startsWith('agy-api-key-')) && !authenticated) {
+            if ((scenario === 'auth' || scenario.startsWith('agy-quota-') || scenario.startsWith('agy-select-') || scenario.startsWith('agy-api-key-')) && !authenticated) {
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'auth required' } });
               continue;
             }
@@ -1259,9 +1278,9 @@ function writePublicComposerAgent(dir: string): string {
               });
               update(sessionId, 'final answer');
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'grok-interject') {
-              grokInterjectPromptCount += 1;
-              if (grokInterjectPromptCount === 1) {
+            } else if (scenario === 'provider-steer') {
+              steeringPromptCount += 1;
+              if (steeringPromptCount === 1) {
                 delayedPrompt = request.id;
                 update(sessionId, 'primary active');
                 continue;
@@ -1471,13 +1490,13 @@ function writePublicComposerAgent(dir: string): string {
               toolCall: { toolCallId: 'ongoing-turn-tool', kind: 'execute', toolName: 'Bash', rawInput: { command: 'pwd' } },
               options: [{ optionId: 'allow-once', kind: 'allow_once', name: 'Allow once' }],
             } });
-          } else if (request.method === 'x.ai/interject') {
+          } else if (request.method === 'acme/steer') {
             if (request.params.content) update(request.params.sessionId, JSON.stringify(request.params.content));
             update(
               request.params.sessionId,
-              'interjected=' + request.params.text + ';id=' + request.params.interjectionId,
+              'interjected=' + request.params.text + ';id=' + request.params.inputId,
             );
-            ok(request.id, { status: 'queued' });
+            ok(request.id, { status: 'injected' });
             if (delayedPrompt !== null) {
               ok(delayedPrompt, { stopReason: 'end_turn' });
               delayedPrompt = null;
@@ -5471,10 +5490,11 @@ describe('createPublicAcpSession', () => {
       const hangingFixture = createFixture(dir, 'permission-after-steer');
       const hanging = await createPublicAcpSession({
         kind: 'create', sessionId: 'host-steer', cwd: dir,
-      }, hangingFixture.options, hangingFixture.dependencies);
+      }, { ...hangingFixture.options, definition: PROMPT_STEERING_FIXTURE_DEFINITION }, hangingFixture.dependencies);
       const hangingEvents: AgentSessionRuntimeEvent[] = [];
       const hangingSubscription = hanging.watch((event) => { hangingEvents.push(event); });
       try {
+        expect(hanging.inFlightSteerSupported).toBe(true);
         await hanging.send({
           inputIds: ['input-primary'],
           input: { text: 'primary' },
@@ -5542,7 +5562,7 @@ describe('createPublicAcpSession', () => {
       const fixture = createFixture(dir, 'structured-steer');
       const session = await createPublicAcpSession({
         kind: 'create', sessionId: 'host-structured-steer', cwd: dir,
-      }, fixture.options, fixture.dependencies);
+      }, { ...fixture.options, definition: PROMPT_STEERING_FIXTURE_DEFINITION }, fixture.dependencies);
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
@@ -5648,7 +5668,7 @@ describe('createPublicAcpSession', () => {
         return await approve(...args);
       });
       const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-steer-permission', cwd: dir },
-        fixture.options, fixture.dependencies);
+        { ...fixture.options, definition: PROMPT_STEERING_FIXTURE_DEFINITION }, fixture.dependencies);
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
@@ -5692,18 +5712,17 @@ describe('createPublicAcpSession', () => {
 
   it('uses a provider steer extension instead of a concurrent session prompt when configured', async () => {
     await withTempDir('happier-public-acp-provider-steer-', async (dir) => {
-      const fixture = createFixture(dir, 'grok-interject');
-      const definition = buildGrokAcpRuntimeDefinition({});
+      const fixture = createFixture(dir, 'provider-steer');
       const structuredUploadPath = '.happier/uploads/messages/steer/image.png';
       const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       await mkdir(path.dirname(path.join(dir, structuredUploadPath)), { recursive: true });
       await writeFile(path.join(dir, structuredUploadPath), bytes);
       const session = await createPublicAcpSession({
-        kind: 'create', sessionId: 'host-grok-steer', cwd: dir,
+        kind: 'create', sessionId: 'host-steer-fixture', cwd: dir,
       }, {
         ...fixture.options,
-        definition,
-      } as unknown as AgentAcpRuntimeOptions, fixture.dependencies);
+        definition: STEERING_FIXTURE_DEFINITION,
+      }, fixture.dependencies);
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
@@ -5714,7 +5733,7 @@ describe('createPublicAcpSession', () => {
         });
         await waitForCondition(
           () => events.some((event) => event.kind === 'message-delta' && event.text === 'primary active'),
-          { timeoutMs: 5_000, intervalMs: 10, label: 'primary Grok turn active' },
+          { timeoutMs: 5_000, intervalMs: 10, label: 'primary turn active' },
         );
 
         await session.send({
@@ -5757,11 +5776,11 @@ describe('createPublicAcpSession', () => {
 
   it('refuses provider steer dispatch when host currentness retires during prompt projection', async () => {
     await withTempDir('happier-public-acp-retired-extension-steer-', async (dir) => {
-      const fixture = createFixture(dir, 'grok-interject');
+      const fixture = createFixture(dir, 'provider-steer');
       let current = true;
       const session = await createPublicAcpSession({
-        kind: 'create', sessionId: 'host-grok-steer', cwd: dir,
-      }, { ...fixture.options, definition: buildGrokAcpRuntimeDefinition({}) }, {
+        kind: 'create', sessionId: 'host-steer-fixture', cwd: dir,
+      }, { ...fixture.options, definition: STEERING_FIXTURE_DEFINITION }, {
         ...fixture.dependencies, isCurrent: () => current,
       });
       const events: AgentSessionRuntimeEvent[] = [];
@@ -5771,7 +5790,7 @@ describe('createPublicAcpSession', () => {
           delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
         await waitForCondition(
           () => events.some((event) => event.kind === 'message-delta' && event.text === 'primary active'),
-          { timeoutMs: 5_000, intervalMs: 10, label: 'primary Grok turn active' },
+          { timeoutMs: 5_000, intervalMs: 10, label: 'primary turn active' },
         );
         const steer = session.send({ inputIds: ['retired-steer'], input: { text: 'change direction' },
           delivery: { kind: 'steer', turnId: 'turn-primary' } });
@@ -5789,10 +5808,10 @@ describe('createPublicAcpSession', () => {
 
   it('rejects untrusted images before a provider steer extension can accept the input', async () => {
     await withTempDir('happier-public-acp-untrusted-extension-steer-', async (dir) => {
-      const fixture = createFixture(dir, 'grok-interject');
+      const fixture = createFixture(dir, 'provider-steer');
       const session = await createPublicAcpSession({
-        kind: 'create', sessionId: 'host-grok-steer', cwd: dir,
-      }, { ...fixture.options, definition: buildGrokAcpRuntimeDefinition({}) }, fixture.dependencies);
+        kind: 'create', sessionId: 'host-steer-fixture', cwd: dir,
+      }, { ...fixture.options, definition: STEERING_FIXTURE_DEFINITION }, fixture.dependencies);
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
@@ -5800,7 +5819,7 @@ describe('createPublicAcpSession', () => {
           delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
         await waitForCondition(
           () => events.some((event) => event.kind === 'message-delta' && event.text === 'primary active'),
-          { timeoutMs: 5_000, intervalMs: 10, label: 'primary Grok turn active' },
+          { timeoutMs: 5_000, intervalMs: 10, label: 'primary turn active' },
         );
         await expect(session.send({
           inputIds: ['untrusted'],
