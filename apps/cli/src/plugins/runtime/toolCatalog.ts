@@ -4,7 +4,7 @@ import type {
   PluginJsonSchemaV2,
   PluginActionContributionV2,
 } from '@happier-dev/protocol';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 
@@ -52,8 +52,9 @@ function readLocalizedText(
  * The runtime registry remains the sole currentness, policy, and action owner;
  * this is a read-only transport/presentation view.
  */
-export function projectExecutablePluginToolCatalog(
+function projectPluginToolCatalogEntries(
   runtimeRegistry: PluginToolCatalogRuntimeRegistry,
+  bindOccurrence: boolean,
 ): readonly ProjectedPluginToolCatalogEntry[] {
   const projected: ProjectedPluginToolCatalogEntry[] = [];
   for (const action of runtimeRegistry.contributes.actions) {
@@ -70,9 +71,19 @@ export function projectExecutablePluginToolCatalog(
     const name = tool.name.trim();
     const title = readLocalizedText(tool.title) ?? action.definition.title;
     if (!name || !title) continue;
+    const actionId = formatQualifiedPluginActionId(action.identity);
+    let expectedContributorOccurrenceId: string | undefined;
+    if (bindOccurrence) {
+      const actionPluginId = readResolvedActionContribution(runtimeRegistry.contributes, action.identity)?.pluginId?.trim();
+      const occurrenceId = actionPluginId
+        ? runtimeRegistry.readPluginOccurrenceId?.(actionPluginId)?.trim()
+        : undefined;
+      if (!occurrenceId) continue;
+      expectedContributorOccurrenceId = occurrenceId;
+    }
     projected.push(Object.freeze({
       toolId: `${action.pluginId}/${action.definition.id}`,
-      actionId: formatQualifiedPluginActionId(action.identity),
+      actionId,
       name,
       title,
       description: readLocalizedText(tool.description) ?? action.definition.description ?? title,
@@ -91,11 +102,18 @@ export function projectExecutablePluginToolCatalog(
       ...(declaration.availability === undefined ? {} : { availability: declaration.availability }),
       ...(declaration.toolExposure === undefined ? {} : { toolExposure: declaration.toolExposure }),
       surfaces: Object.freeze(surfaces),
+      ...(expectedContributorOccurrenceId === undefined ? {} : { expectedContributorOccurrenceId }),
     }));
   }
   return Object.freeze(projected.sort((left, right) => (
     left.name.localeCompare(right.name) || left.toolId.localeCompare(right.toolId)
   )));
+}
+
+export function projectExecutablePluginToolCatalog(
+  runtimeRegistry: PluginToolCatalogRuntimeRegistry,
+): readonly ProjectedPluginToolCatalogEntry[] {
+  return projectPluginToolCatalogEntries(runtimeRegistry, false);
 }
 
 /**
@@ -107,19 +125,5 @@ export function projectExecutablePluginToolCatalog(
 export function projectOccurrenceBoundExecutablePluginToolCatalog(
   runtimeRegistry: PluginToolCatalogRuntimeRegistry,
 ): readonly ProjectedPluginToolCatalogEntry[] {
-  return Object.freeze(projectExecutablePluginToolCatalog(runtimeRegistry).flatMap((tool) => {
-    const identity = parseQualifiedPluginActionId(tool.actionId);
-    const actionPluginId = identity
-      ? readResolvedActionContribution(runtimeRegistry.contributes, identity)?.pluginId?.trim()
-      : undefined;
-    const occurrenceId = actionPluginId
-      ? runtimeRegistry.readPluginOccurrenceId?.(actionPluginId)?.trim()
-      : undefined;
-    return occurrenceId
-      ? [Object.freeze({
-          ...tool,
-          expectedContributorOccurrenceId: occurrenceId,
-        })]
-      : [];
-  }));
+  return projectPluginToolCatalogEntries(runtimeRegistry, true);
 }

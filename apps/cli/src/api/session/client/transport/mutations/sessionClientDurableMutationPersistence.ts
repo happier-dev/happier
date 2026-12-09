@@ -105,6 +105,41 @@ type SessionClientDurableMutationDeadLetterFileV1 = Readonly<{
     entries: readonly SessionClientDurableMutationDeadLetterEntry[];
 }>;
 
+function createLazySchema<T>(build: () => T): () => T {
+    let cached: T | undefined;
+    return () => (cached ??= build());
+}
+
+const getStoredSessionTurnMutationV1Schema = createLazySchema(() => createStoredReadSchema(SessionTurnMutationV1Schema));
+const getStoredUsageTimingBoundsV1Schema = createLazySchema(() => createStoredReadSchema(UsageTimingBoundsV1Schema));
+const getStoredSessionTranscriptObservationProvenanceV1Schema = createLazySchema(() => createStoredReadSchema(SessionTranscriptObservationProvenanceV1Schema));
+const getStoredSessionTranscriptSurfaceItemReferenceInputV1Schema = createLazySchema(() => createStoredReadSchema(SessionTranscriptSurfaceItemReferenceInputV1Schema));
+const getStoredSessionPromptStackV1Schema = createLazySchema(() => createStoredReadSchema(SessionPromptStackV1Schema));
+const getStoredSessionContextIntentV1Schema = createLazySchema(() => createStoredReadSchema(SessionContextIntentV1Schema));
+const getStoredSessionStateRuntimeDescriptorValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateRuntimeDescriptorValueSchema));
+const getStoredSessionStateModelValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateModelValueSchema));
+const getStoredSessionStatePermissionModeValueSchema = createLazySchema(() => createStoredReadSchema(SessionStatePermissionModeValueSchema));
+const getStoredSessionStateAcpSessionModeValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateAcpSessionModeValueSchema));
+const getStoredSessionStateAcpConfigOptionValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateAcpConfigOptionValueSchema));
+const getStoredSessionStateWorkStateValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateWorkStateValueSchema));
+const getStoredSessionRuntimeActivitySnapshotSchema = createLazySchema(() => createStoredReadSchema(SessionRuntimeActivitySnapshotSchema));
+const getStoredSessionStateUsageLimitRecoveryValueSchema = createLazySchema(() => createStoredReadSchema(SessionStateUsageLimitRecoveryValueSchema));
+const getStoredSessionRunnerRuntimeStateV1Schema = createLazySchema(() => createStoredReadSchema(SessionRunnerRuntimeStateV1Schema));
+const getStoredExactSessionTurnEndMutationV1Schema = createLazySchema(() => createStoredReadSchema(ExactSessionTurnEndMutationV1Schema));
+const getNullableApprovalProfileIdV1Schema = createLazySchema(() => z.nullable(ApprovalProfileIdV1Schema));
+const getNullableStoredSessionVoicePreferenceV1Schema = createLazySchema(() => z.nullable(StoredSessionVoicePreferenceV1Schema));
+const getAgentStateRequestSettlementPayloadSchema = createLazySchema(() => z.strictObject({
+    v: z.literal(1),
+    source: z.literal('agent_state_request_settlement'),
+    sessionId: z.string(),
+    mutationId: z.string().check(z.minLength(1)),
+    content: z.union([
+        z.strictObject({ t: z.literal('device_local_v1'), c: z.string().check(z.minLength(1)) }),
+        z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
+        z.strictObject({ t: z.literal('installation_encrypted_v1'), c: z.string().check(z.minLength(1)) }),
+    ]),
+}));
+
 const DEFAULT_DEAD_LETTER_MAX_ENTRIES = 1_000;
 const MAX_DEAD_LETTER_MAX_ENTRIES = 10_000;
 const DEFAULT_REFERENCED_PREREQUISITE_MAX_ENTRIES = 10_000;
@@ -426,7 +461,7 @@ function parseSessionEndPayload(value: unknown): SessionEndMutationV1 | null {
 }
 
 function parseSessionTurnMutationPayload(value: unknown, stored: boolean): SessionTurnMutationV1 | null {
-    const parsed = (stored ? createStoredReadSchema(SessionTurnMutationV1Schema) : SessionTurnMutationV1Schema).safeParse(value);
+    const parsed = (stored ? getStoredSessionTurnMutationV1Schema() : SessionTurnMutationV1Schema).safeParse(value);
     return parsed.success ? parsed.data : null;
 }
 
@@ -456,15 +491,15 @@ function parseTranscriptMessageAppendPayload(value: unknown, stored: boolean): P
         return null;
     }
     const usageTimingV1 = value.usageTimingV1 === undefined || value.usageTimingV1 === null
-        ? undefined : (stored ? createStoredReadSchema(UsageTimingBoundsV1Schema) : UsageTimingBoundsV1Schema).safeParse(value.usageTimingV1);
+        ? undefined : (stored ? getStoredUsageTimingBoundsV1Schema() : UsageTimingBoundsV1Schema).safeParse(value.usageTimingV1);
     if (usageTimingV1 && !usageTimingV1.success) return null;
     const provenance = value.provenance === undefined ? undefined
-        : (stored ? createStoredReadSchema(SessionTranscriptObservationProvenanceV1Schema) : SessionTranscriptObservationProvenanceV1Schema).safeParse(value.provenance);
+        : (stored ? getStoredSessionTranscriptObservationProvenanceV1Schema() : SessionTranscriptObservationProvenanceV1Schema).safeParse(value.provenance);
     if (provenance && !provenance.success) {
         return null;
     }
     const surfaceItemReference = value.surfaceItemReference === undefined ? undefined
-        : (stored ? createStoredReadSchema(SessionTranscriptSurfaceItemReferenceInputV1Schema) : SessionTranscriptSurfaceItemReferenceInputV1Schema).safeParse(value.surfaceItemReference);
+        : (stored ? getStoredSessionTranscriptSurfaceItemReferenceInputV1Schema() : SessionTranscriptSurfaceItemReferenceInputV1Schema).safeParse(value.surfaceItemReference);
     if (surfaceItemReference && !surfaceItemReference.success) {
         return null;
     }
@@ -648,7 +683,7 @@ function parseRegisteredSessionStateFieldPayload(value: unknown, stored: boolean
     let retainedSessionContextEntry: RegisteredSessionStateFieldMutationV1['retainedSessionContextEntry'];
     if (value.retainedSessionContextEntry !== undefined) {
         if (fieldId.data !== 'intent.sessionRoles' || value.op.kind !== 'set') return null;
-        const parsed = (stored ? createStoredReadSchema(SessionPromptStackV1Schema) : SessionPromptStackV1Schema).safeParse([value.retainedSessionContextEntry]);
+        const parsed = (stored ? getStoredSessionPromptStackV1Schema() : SessionPromptStackV1Schema).safeParse([value.retainedSessionContextEntry]);
         if (!parsed.success) return null;
         const entry = parsed.data[0]!;
         if (entry.id !== 'session.legacy-role-memory' || entry.ref.kind !== 'doc' || entry.placement !== 'system_append') return null;
@@ -714,27 +749,27 @@ function parseRegisteredSessionStateFieldValue(
     stored: boolean,
 ): Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false }> {
     if (fieldId === 'intent.context') {
-        const parsed = (stored ? createStoredReadSchema(SessionContextIntentV1Schema) : SessionContextIntentV1Schema).safeParse(value);
+        const parsed = (stored ? getStoredSessionContextIntentV1Schema() : SessionContextIntentV1Schema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.memoryEnabled') return typeof value === 'boolean' ? { ok: true, value } : { ok: false };
     if (fieldId === 'intent.approvalProfileId') {
-        const parsed = z.nullable(ApprovalProfileIdV1Schema).safeParse(value);
+        const parsed = getNullableApprovalProfileIdV1Schema().safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.voicePreference') {
-        const parsed = z.nullable(StoredSessionVoicePreferenceV1Schema).safeParse(value);
+        const parsed = getNullableStoredSessionVoicePreferenceV1Schema().safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'identity.runtimeDescriptor') {
-        const parsed = (stored ? createStoredReadSchema(SessionStateRuntimeDescriptorValueSchema) : SessionStateRuntimeDescriptorValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStateRuntimeDescriptorValueSchema() : SessionStateRuntimeDescriptorValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'identity.providerSessionId') {
         return parseProviderSessionIdWriteValue(value);
     }
     if (fieldId === 'intent.model') {
-        const parsed = (stored ? createStoredReadSchema(SessionStateModelValueSchema) : SessionStateModelValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStateModelValueSchema() : SessionStateModelValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.role') {
@@ -746,22 +781,22 @@ function parseRegisteredSessionStateFieldValue(
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.permissionMode') {
-        const parsed = (stored ? createStoredReadSchema(SessionStatePermissionModeValueSchema) : SessionStatePermissionModeValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStatePermissionModeValueSchema() : SessionStatePermissionModeValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.acpSessionMode') {
-        const parsed = (stored ? createStoredReadSchema(SessionStateAcpSessionModeValueSchema) : SessionStateAcpSessionModeValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStateAcpSessionModeValueSchema() : SessionStateAcpSessionModeValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'intent.acpConfigOption') {
-        const parsed = (stored ? createStoredReadSchema(SessionStateAcpConfigOptionValueSchema) : SessionStateAcpConfigOptionValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStateAcpConfigOptionValueSchema() : SessionStateAcpConfigOptionValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'display.title') {
         return parseDisplayTitleWriteValue(value);
     }
     if (fieldId === 'runtime.workState') {
-        const parsed = (stored ? createStoredReadSchema(SessionStateWorkStateValueSchema) : SessionStateWorkStateValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStateWorkStateValueSchema() : SessionStateWorkStateValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'runtime.turnProgress') {
@@ -769,15 +804,15 @@ function parseRegisteredSessionStateFieldValue(
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'runtime.activity') {
-        const parsed = (stored ? createStoredReadSchema(SessionRuntimeActivitySnapshotSchema) : SessionRuntimeActivitySnapshotSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionRuntimeActivitySnapshotSchema() : SessionRuntimeActivitySnapshotSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'runtime.usageLimitRecovery') {
-        const parsed = (stored ? createStoredReadSchema(SessionStateUsageLimitRecoveryValueSchema) : SessionStateUsageLimitRecoveryValueSchema).safeParse(value);
+        const parsed = (stored ? getStoredSessionStateUsageLimitRecoveryValueSchema() : SessionStateUsageLimitRecoveryValueSchema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (fieldId === 'runtime.sessionRunner') {
-        const parsed = (stored ? createStoredReadSchema(SessionRunnerRuntimeStateV1Schema) : SessionRunnerRuntimeStateV1Schema).safeParse(value);
+        const parsed = (stored ? getStoredSessionRunnerRuntimeStateV1Schema() : SessionRunnerRuntimeStateV1Schema).safeParse(value);
         return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
     }
     if (hasSessionStateFieldMetadataBinding(fieldId)) {
@@ -980,16 +1015,8 @@ function parseQueuedSessionClientDurableMutation(value: unknown, sessionId: stri
     }
 
     if (value.kind === 'agent_state_request_settlement') {
-        const payload = z.strictObject({
-            v: z.literal(1), source: z.literal('agent_state_request_settlement'),
-            sessionId: z.literal(sessionId), mutationId: z.string().check(z.minLength(1)),
-            content: z.union([
-                z.strictObject({ t: z.literal('device_local_v1'), c: z.string().check(z.minLength(1)) }),
-                z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
-                z.strictObject({ t: z.literal('installation_encrypted_v1'), c: z.string().check(z.minLength(1)) }),
-            ]),
-        }).safeParse(value.payload);
-        if (!payload.success || payload.data.mutationId !== mutationId) return {
+        const payload = getAgentStateRequestSettlementPayloadSchema().safeParse(value.payload);
+        if (!payload.success || payload.data.sessionId !== sessionId || payload.data.mutationId !== mutationId) return {
             mutations: [], deadLetters: [createDeadLetterEntry({ sessionId,
                 kind: 'agent_state_request_settlement', reason: 'invalid_agent_state_request_settlement',
                 mutationId, attempts, createdAt, payload: value.payload })],
@@ -1240,10 +1267,12 @@ export function parseDaemonSessionClientDurableMutation(
     const mutation = parsed.mutations[0];
     if (!mutation) return parsed;
     const rawPayload = isRecord(value) && isRecord(value.payload) ? value.payload : null;
-    const exactTurnEnd = (stored ? createStoredReadSchema(ExactSessionTurnEndMutationV1Schema) : ExactSessionTurnEndMutationV1Schema).safeParse(rawPayload);
+    const exactTurnEnd = mutation.kind === 'session_turn_mutation'
+        ? (stored ? getStoredExactSessionTurnEndMutationV1Schema() : ExactSessionTurnEndMutationV1Schema).safeParse(rawPayload)
+        : null;
     if (
         mutation.kind === 'session_turn_mutation'
-        && exactTurnEnd.success
+        && exactTurnEnd?.success
         && exactTurnEnd.data.sessionId === expectedSessionId
         && mutation.mutationId === exactTurnEnd.data.mutationId
         && exactTurnEnd.data.mutationId === resolveLegacyDaemonObservedExitMutationId(exactTurnEnd.data)
@@ -1261,7 +1290,7 @@ export function parseDaemonSessionClientDurableMutation(
         };
     }
     const admittedExactTurnEnd = mutation.kind === 'session_turn_mutation'
-        && exactTurnEnd.success
+        && exactTurnEnd?.success
         && exactTurnEnd.data.sessionId === expectedSessionId
         && mutation.mutationId === exactTurnEnd.data.mutationId
         && mutation.dependsOn === undefined

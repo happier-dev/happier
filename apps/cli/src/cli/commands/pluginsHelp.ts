@@ -1,7 +1,11 @@
 import { cmd, renderHelpPage } from '@happier-dev/cli-common/output';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { pluginSettingsHelpRows } from './pluginSettingsHelp';
-import { PluginScaffoldTemplateSchema, PluginScaffoldUiModeSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
+// Keep fast `plugins --help` off the eager `@happier-dev/protocol` + Zod graph;
+// exact parity with `PluginScaffoldTemplateSchema.options` and
+// `PluginScaffoldUiModeSchema.options` is enforced by `pluginsHelp.fastPath.cost.test.ts`.
+const PLUGIN_SCAFFOLD_TEMPLATE_OPTIONS = ['session-agent', 'themes'] as const;
+const PLUGIN_SCAFFOLD_UI_MODE_OPTIONS = ['declarative', 'hostedWeb', 'reactNative'] as const;
 
 export function renderPluginHelp(): string {
   const invoker = resolveInvokerName() ?? 'happier';
@@ -18,7 +22,7 @@ export function renderPluginHelp(): string {
       { label: `${pluginCommand} rollback <pluginId> [--json]`, description: 'Restore the retained prior plugin version through the active daemon' },
       { label: `${pluginCommand} enable|disable <pluginId> [--json]`, description: 'Change plugin admission through the active daemon' },
       { label: `${pluginCommand} uninstall <pluginId> [--delete-data --yes] [--json]`, description: 'Remove a local installed plugin; preserve its data unless --delete-data --yes is supplied' },
-      { label: `${pluginCommand} create <name> [--id <plugin.id>] [--name <display name>] [--template ${PluginScaffoldTemplateSchema.options.join('|')}] [--themes-file <export.json>]… [--ui ${PluginScaffoldUiModeSchema.options.join('|')}] [--json]`, description: 'Create a plugin project; themes accepts exported theme files and creates a data-only manifest' },
+      { label: `${pluginCommand} create <name> [--id <plugin.id>] [--name <display name>] [--template ${PLUGIN_SCAFFOLD_TEMPLATE_OPTIONS.join('|')}] [--themes-file <export.json>]… [--ui ${PLUGIN_SCAFFOLD_UI_MODE_OPTIONS.join('|')}] [--json]`, description: 'Create a plugin project; themes accepts exported theme files and creates a data-only manifest' },
       { label: `${pluginCommand} dev [path] [--sdk-registry <origin>] [--json]`, description: 'Register a trusted source with the daemon and show its canonical development status' },
       { label: `${pluginCommand} dev unregister <path> [--json]`, description: 'Stop observing an exact explicit source and forget its remembered registration' },
       { label: `${pluginCommand} status [--json]`, description: 'Show daemon-owned development roots, phases, current occurrences, and diagnostics' },

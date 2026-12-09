@@ -502,8 +502,11 @@ export class RpcHandlerManager {
         if (diagnostic.outcomeCode === 'ok' || !value || typeof value !== 'object') return;
         // The typed cause owner excludes prose/operands. Retain only its phase,
         // never raw error objects, returned content, headers or request payloads.
-        const cause = ActionFailureCauseV1Schema.safeParse(Reflect.get(value, 'failureCause'));
-        if (cause.success) diagnostic.failureCause = { phase: cause.data.phase };
+        const rawFailureCause = Reflect.get(value, 'failureCause');
+        if (rawFailureCause != null && typeof rawFailureCause === 'object') {
+            const cause = ActionFailureCauseV1Schema.safeParse(rawFailureCause);
+            if (cause.success) diagnostic.failureCause = { phase: cause.data.phase };
+        }
         const attempted = Reflect.get(value, 'effectAttempted');
         // The reserved Action pre-open response has no execution body. Its
         // correlated cancellation was settled before the Action was dispatched.
@@ -559,9 +562,13 @@ export class RpcHandlerManager {
             diagnostic.modelProbe = readModelProbeDiagnostic(diagnostic.method, result);
             diagnostic.capabilityFailure = readCapabilityFailureDiagnostic(diagnostic.method, result);
             this.recordFailureDiagnostic(diagnostic, result);
-            const failure = SessionGoalControlFailureV1Schema.safeParse(
-                result && typeof result === 'object' ? Reflect.get(result, 'goalControlFailure') : undefined);
-            if (failure.success) diagnostic.goalControlFailure = failure.data;
+            const rawGoalControlFailure = result && typeof result === 'object'
+                ? Reflect.get(result, 'goalControlFailure')
+                : undefined;
+            if (rawGoalControlFailure != null && typeof rawGoalControlFailure === 'object') {
+                const failure = SessionGoalControlFailureV1Schema.safeParse(rawGoalControlFailure);
+                if (failure.success) diagnostic.goalControlFailure = failure.data;
+            }
             const contentVersion = source === 'authenticated_home_socket' && request.responseContentVersion === 1
                 && supportsSocketRpcResponseContentV1(privateMethod) && diagnostic.outcomeCode === 'ok'
                 ? 1 : undefined;

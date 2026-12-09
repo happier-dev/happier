@@ -21,15 +21,24 @@ function renderPublication(summary, input, result, definitions) {
 
 function shareActionSchemaDefinitions(maps, namespace) {
     const candidates = new Map();
+    const entryByObject = new WeakMap();
     const collect = value => {
         if (!value || typeof value !== 'object') return;
+        const seen = entryByObject.get(value);
+        if (seen) {
+            seen.uses += 1;
+            return;
+        }
         const key = JSON.stringify(value);
         const known = candidates.get(key);
         if (known) {
             known.uses += 1;
+            entryByObject.set(value, known);
             return;
         }
-        candidates.set(key, { uses: 1, packed: undefined });
+        const entry = { uses: 1, packed: undefined, json: key };
+        candidates.set(key, entry);
+        entryByObject.set(value, entry);
         // Count children once per distinct parent. A shared parent will only
         // store its children once, so repeated parents don't create false savings.
         for (const child of Object.values(value)) collect(child);
@@ -39,16 +48,38 @@ function shareActionSchemaDefinitions(maps, namespace) {
     let next = 0;
     const pack = value => {
         if (!value || typeof value !== 'object') return value;
-        const entry = candidates.get(JSON.stringify(value));
+        const entry = entryByObject.get(value) ?? candidates.get(JSON.stringify(value));
         if (entry.packed !== undefined) return entry.packed;
-        const packed = Array.isArray(value) ? value.map(pack)
-            : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, pack(child)]));
+        let changed = false;
+        let packed;
+        if (Array.isArray(value)) {
+            const items = new Array(value.length);
+            for (let i = 0; i < value.length; i += 1) {
+                const child = value[i];
+                const nextChild = pack(child);
+                if (nextChild !== child) changed = true;
+                items[i] = nextChild;
+            }
+            packed = changed ? items : value;
+        } else {
+            const keys = Object.keys(value);
+            const entries = new Array(keys.length);
+            for (let i = 0; i < keys.length; i += 1) {
+                const key = keys[i];
+                const child = value[key];
+                const nextChild = pack(child);
+                if (nextChild !== child) changed = true;
+                entries[i] = [key, nextChild];
+            }
+            packed = changed ? Object.fromEntries(entries) : value;
+        }
         if (entry.uses > 1) {
             const name = namespace + next.toString(36);
             const reference = { $ref: DEFINITION_ROOT + name };
-            const repeatedBytes = (entry.uses - 1) * Buffer.byteLength(JSON.stringify(packed));
-            const referenceBytes = entry.uses * Buffer.byteLength(JSON.stringify(reference));
-            if (repeatedBytes > referenceBytes + Buffer.byteLength(JSON.stringify(name)) + 2) {
+            const packedBytes = Buffer.byteLength(changed ? JSON.stringify(packed) : entry.json);
+            const repeatedBytes = (entry.uses - 1) * packedBytes;
+            const referenceBytes = entry.uses * (19 + name.length);
+            if (repeatedBytes > referenceBytes + name.length + 4) {
                 definitions[name] = packed;
                 next += 1;
                 entry.packed = reference;
