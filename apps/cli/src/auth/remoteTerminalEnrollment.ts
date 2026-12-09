@@ -148,11 +148,12 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
   if (managedEnrollment && params.target.homeServerIdentityId !== managedEnrollment.homeId) {
     throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Managed enrollment does not match the selected Home.');
   }
-  const restricted = params.bootstrapRegistration ? await (async () => {
+  const { bootstrapRegistration } = params;
+  const restricted = bootstrapRegistration ? await (async () => {
     if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
       throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Restricted enrollment requires the admitted managed Home.');
     }
-    return await verifyRestrictedBootstrapEnrollment({ registration: params.bootstrapRegistration, enrollment: managedEnrollment });
+    return await verifyRestrictedBootstrapEnrollment({ registration: bootstrapRegistration, enrollment: managedEnrollment });
   })() : undefined;
   if (!params.target.descriptor) {
     assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', params.target.canonicalAuthUrl);
