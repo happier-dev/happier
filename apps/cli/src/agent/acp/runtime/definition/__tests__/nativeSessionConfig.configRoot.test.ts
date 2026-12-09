@@ -19,6 +19,25 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length > 0) cleanups.pop()!(); });
 
 describe('native session MCP config root', () => {
+  it.each(['linux', 'win32'] as const)('keeps first-time GitHub CLI writes outside the private config root on %s', async (platform) => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'happier-config-root-')));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const sourceRoot = join(home, 'user-config');
+    const envKey = platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME';
+    const ghDirectory = platform === 'win32' ? 'GitHub CLI' : 'gh';
+    const delivery = await prepareNativeSessionConfig({
+      declaration: DECLARATION, cwd: home, env: { HOME: home, [envKey]: sourceRoot }, platform,
+      mcpServers: { happier: { command: '/happier/server' } },
+    });
+    cleanups.push(delivery.cleanup);
+    const effectiveGhRoot = delivery.env.GH_CONFIG_DIR ?? join(delivery.env[envKey]!, ghDirectory);
+    await mkdir(effectiveGhRoot, { recursive: true });
+    await writeFile(join(effectiveGhRoot, 'config.yml'), 'editor: fixture\n');
+
+    delivery.cleanup();
+    expect(readFileSync(join(sourceRoot, ghDirectory, 'config.yml'), 'utf8')).toBe('editor: fixture\n');
+  });
+
   it.each(['linux', 'win32'] as const)('preserves every config-root child beside the privately composed provider directory on %s', async (platform) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'happier-config-root-')));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));

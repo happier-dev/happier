@@ -256,9 +256,23 @@ export async function prepareNativeSessionConfig(params: Readonly<{
       await linkDirectoryChildren({ source: join(source.directoryPath, params.skills.subdirectory), destination });
       await linkDirectoryChildren({ source: params.skills.delivery.skillsRoot, destination });
     }
+    const launchEnv: Record<string, string> = { [source.configRootEnvKey]: sessionRoot.path };
+    const { GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA } = params.env;
+    // gh must keep its original config directory, even if it has no directory to link yet.
+    if (!GH_CONFIG_DIR) {
+      if (source.configRootEnvKey === 'XDG_CONFIG_HOME') {
+        const ghConfigRoot = XDG_CONFIG_HOME || join(resolveHomeDirFromEnvironment(params.env, platform), '.config');
+        launchEnv.GH_CONFIG_DIR = join(ghConfigRoot, 'gh');
+      } else if (platform === 'win32' && source.configRootEnvKey === 'APPDATA' && !XDG_CONFIG_HOME) {
+        launchEnv.GH_CONFIG_DIR = APPDATA
+          ? join(APPDATA, 'GitHub CLI')
+          : join(resolveHomeDirFromEnvironment(params.env, platform), '.config', 'gh');
+      }
+    }
+
     let cleaned = false;
     return Object.freeze({
-      env: Object.freeze({ [source.configRootEnvKey]: sessionRoot.path }),
+      env: Object.freeze(launchEnv),
       cleanup: () => {
         if (cleaned) return;
         cleaned = true;
