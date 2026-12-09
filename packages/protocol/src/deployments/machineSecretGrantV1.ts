@@ -220,7 +220,7 @@ const restrictedDelegationFields = () => ({
     armingGrantId: z.uuid(),
     presetId: id,
     resources: z.array(AutomationArmingResourceV1Schema),
-    expiresAtMs: AutomationEventPositiveSafeIntegerV1Schema,
+    expiresAtMs: z.number().check(z.int(), z.positive()),
     capability: z.literal('restrictedEnrollmentAndFirstRun'),
     delegate: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('home'), keyId: id, mlDsa65Pk: restrictedDelegatePublicKey }),

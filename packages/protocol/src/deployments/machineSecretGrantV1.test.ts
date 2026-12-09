@@ -109,9 +109,10 @@ describe('hosted Restricted Run grant origin', () => {
         const presetId = 'preset';
         const resources = [{ kind: 'savedSecret' as const, ownerAccountId: 'owner', resourceId: 'secret', resourceRevision: 7 }];
         const delegateSeed = new Uint8Array(32).fill(22);
+        const expiresAtMs = Date.UTC(2026, 11, 9, 20);
         const signedScope = {
             v: 1, homeId, accountId, automationId, templateVersion, armingGrantId, presetId, resources,
-            expiresAtMs: 2000, capability: 'restrictedEnrollmentAndFirstRun',
+            expiresAtMs, capability: 'restrictedEnrollmentAndFirstRun',
             delegate: { kind: 'teamController', accountId: 'controller-owner', machineId: 'controller',
                 installationId: 'controller-installation', mlDsa65Pk: key(await deriveAccountMlDsa65PublicKey(delegateSeed)) },
         } as const;
@@ -131,7 +132,7 @@ describe('hosted Restricted Run grant origin', () => {
         const currentArm = { v: 1 as const, homeId, accountId, automationId, templateVersion, armingGrantId, resources,
             recipientBindingDigest: key(new Uint8Array(32)), sealedContent: input.sealedContent, tokenEpoch: 0, armingDelegation: delegation };
         const { mlDsa65Pk: _publicKey, ...delegate } = signedScope.delegate;
-        const delegated = { currentArm, presetId, scope, delegate, nowMs: 1999 };
+        const delegated = { currentArm, presetId, scope, delegate, nowMs: expiresAtMs - 1 };
         const proof = await signForPlacement(signingInput({
             domain: 'happier:hosted-restricted-run-grant-origin:v1', scope,
             sealedContentSha256: computeSha256HexDigest(input.sealedContent),
@@ -148,7 +149,7 @@ describe('hosted Restricted Run grant origin', () => {
         expect(await verifyMachineInstallationBindingV1({ ...bindingInput, delegated: { ...delegated, scope: { ...scope, managedId: 'other' } } })).toBeNull();
         const staleArm = { ...currentArm, resources: [{ ...resources[0]!, resourceRevision: 8 }] };
         expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, delegated: { ...delegated, currentArm: staleArm } })).toBe(false);
-        expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, delegated: { ...delegated, nowMs: 2000 } })).toBe(false);
+        expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, delegated: { ...delegated, nowMs: expiresAtMs } })).toBe(false);
         expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, proof: { ...proof, delegateSignature: binding.delegateSignature } })).toBe(false);
     });
 
