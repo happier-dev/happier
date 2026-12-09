@@ -99,7 +99,6 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
         },
         archiveExtractionLimits: {
           maxFileBytes: 384 * 1024 * 1024,
-          maxExpandedBytes: 512 * 1024 * 1024,
         },
       },
     });
@@ -109,8 +108,8 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
     const archiveExtractionLimits = codexManagedInstall.archiveExtractionLimits;
     expect(archiveExtractionLimits).toBeDefined();
     if (!archiveExtractionLimits) return;
-    expect(archiveExtractionLimits.maxFileBytes).toBeGreaterThan(298_668_336);
-    expect(archiveExtractionLimits.maxExpandedBytes).toBeGreaterThan(370_442_135);
+    expect(archiveExtractionLimits.maxFileBytes).toBeGreaterThan(378_520_880);
+    expect(archiveExtractionLimits).not.toHaveProperty('maxExpandedBytes');
     expect(getAgentCliRuntimeSpec('ohMyPi')).toMatchObject({
       sourcePreferenceDefault: 'system-first',
       managedInstall: {

@@ -1617,7 +1617,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           ]
         },
         "archiveExtractionLimits": {
-          "maxExpandedBytes": 536870912,
           "maxFileBytes": 402653184
         },
         "assetNameByPlatform": {

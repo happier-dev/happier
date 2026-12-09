@@ -776,10 +776,9 @@ describe('installAgentCli vendor_recipe execution gating', () => {
   });
 
   it('preserves Codex archive asset selection through the generic GitHub-release path', async () => {
-    // openai/codex rust-v0.147.0's digest-verified Windows x64 package contains
-    // a 298,668,336-byte executable. Keep the generic archive defaults narrow,
-    // but require the Codex override to admit that observed release artifact.
-    const observedCodexWindowsExecutableBytes = 298_668_336;
+    // The digest-verified rust-v0.175.0 Windows x64 package uses 566,964,961
+    // expanded bytes. It needs a per-file override and the shared total budget.
+    const observedCodexWindowsExecutableBytes = 378_520_880;
     const expectedAssetName = expectedCodexReleaseAssetName();
     if (!expectedAssetName) return;
 
@@ -793,7 +792,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       archiveEntries?: ReadonlyArray<Readonly<{ archivePath: string; destinationPath: string }>>;
       archiveExtractionLimits?: Readonly<{
         maxFileBytes: number;
-        maxExpandedBytes: number;
+        maxExpandedBytes?: number;
       }>;
     }>> = [];
     try {
@@ -859,9 +858,9 @@ describe('installAgentCli vendor_recipe execution gating', () => {
         archiveEntries: expectedCodexArchiveEntries(),
         archiveExtractionLimits: {
           maxFileBytes: 384 * 1024 * 1024,
-          maxExpandedBytes: 512 * 1024 * 1024,
         },
       });
+      expect(extractCall?.archiveExtractionLimits).not.toHaveProperty('maxExpandedBytes');
       expect(extractCall?.outputDir).toContain(join('tools', 'providers', 'codex', '.tmp'));
       expect(extractCall?.outputDir).toMatch(/[/\\]candidate$/);
       expect(extractCall?.outputPath).toBe(join(

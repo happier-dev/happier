@@ -380,8 +380,8 @@ export type InstallAgentCliForTargetResult =
  * GitHub-release installer, asset declaration and digest verification as this
  * Machine's own managed install, under `tools/targets/<platform>-<arch>/`. It is
  * never resolved as this Machine's CLI. Detection is the same managed command
- * path: an existing staged release is reused (a pinned `releaseTag` names one
- * release). Only `github_release_binary` installs can be staged for another
+ * path. A stable-channel acquisition reuses a staged release when it matches
+ * the current target asset. Only `github_release_binary` installs can be staged for another
  * platform (a vendor recipe or managed package runs on the platform itself).
  */
 export async function installAgentCliForTarget(params: Readonly<{

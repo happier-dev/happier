@@ -35,7 +35,7 @@ export type AgentCliManualInstallRecipes =
 
 export type AgentCliArchiveExtractionLimits = Readonly<{
   maxFileBytes: number;
-  maxExpandedBytes: number;
+  maxExpandedBytes?: number;
 }>;
 
 export type AgentCliManagedArchiveEntry = Readonly<{

@@ -605,14 +605,16 @@ the shared Agent resolver; the vendor launcher owns its pinned Pi release and
 JavaScript runtime environment.
 
 
-In current 0.3 development, Codex's plugin manifest already allows 384 MiB per
-archive file and 512 MiB in total. The digest-verified Windows x64 `rust-v0.163.0`
-archive expands to 465,689,987 bytes, within that allowance. Restricted-session
-tool confinement has its own runtime qualification. Shared extraction still accounts
+In current 0.3 development, Codex's plugin manifest allows 384 MiB per archive
+file and inherits the shared 1 GiB expanded archive budget. The digest-verified
+Windows x64 `rust-v0.175.0` archive expands to 566,964,961 bytes and its largest
+file is 378,520,880 bytes. Restricted-session tool confinement has its own
+runtime qualification. Shared extraction accounts
 for all members and retains its path, link, count, digest, and decompression
-protections. A total-size refusal is carried from the extractor through the
+protections. For the Codex tar packages, the extractor writes only the runtime
+files declared in the plugin manifest. A total-size refusal is carried from the extractor through the
 installer and typed daemon job as `archive_expanded_byte_limit`. The existing
-install-job presenter supplies localized upgrade guidance to Agent and Updates
+install-job presenter explains the size refusal in Agent and Updates
 surfaces. A refused archive never replaces the previous managed runtime.
 
 In 0.3 development, Agent install/update jobs wrap the canonical managed installer

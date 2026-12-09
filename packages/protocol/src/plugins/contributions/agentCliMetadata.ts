@@ -49,9 +49,10 @@ const MAX_PLUGIN_ARCHIVE_EXTRACTION_BYTES = 512 * 1024 * 1024;
 
 export const PluginAgentCliArchiveExtractionLimitsSchema = lazyZodSchema(() => z.strictObject({
   maxFileBytes: z.number().check(z.int(), z.positive(), z.maximum(MAX_PLUGIN_ARCHIVE_EXTRACTION_BYTES)),
-  maxExpandedBytes: z.number().check(z.int(), z.positive(), z.maximum(MAX_PLUGIN_ARCHIVE_EXTRACTION_BYTES)),
+  // An omitted override keeps the release extractor's shared expansion budget.
+  maxExpandedBytes: z.optional(z.number().check(z.int(), z.positive(), z.maximum(MAX_PLUGIN_ARCHIVE_EXTRACTION_BYTES))),
 }).check(z.superRefine((value, ctx) => {
-  if (value.maxFileBytes > value.maxExpandedBytes) {
+  if (value.maxExpandedBytes !== undefined && value.maxFileBytes > value.maxExpandedBytes) {
     ctx.addIssue({
       code: "custom",
       path: ['maxFileBytes'],

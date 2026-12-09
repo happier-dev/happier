@@ -108,7 +108,7 @@ export async function extractGitHubReleaseAsset(params: Readonly<{
   archiveEntries?: ReadonlyArray<DeclaredArchiveEntry>;
   archiveExtractionLimits?: Readonly<{
     maxFileBytes: number;
-    maxExpandedBytes: number;
+    maxExpandedBytes?: number;
   }>;
   skipTarLinks?: boolean;
 }>): Promise<void> {

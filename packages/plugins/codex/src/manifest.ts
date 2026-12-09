@@ -233,13 +233,10 @@ export const CODEX_PLUGIN = definePlugin({
                   },
                 ],
               },
-              // The verified rust-v0.161.0 Linux package includes voice resources
-              // beyond the two installed executables and exceeds 384 MiB total.
-              // Reuse the manifest schema's 512 MiB expanded archive ceiling;
-              // retain the 384 MiB file ceiling for the observed native binaries.
+              // The verified Windows x64 package includes a 378,520,880-byte
+              // executable. Use the shared expansion budget for the full archive.
               archiveExtractionLimits: {
                 maxFileBytes: 384 * 1024 * 1024,
-                maxExpandedBytes: 512 * 1024 * 1024,
               },
             },
             manual: { kind: 'command' },

@@ -234,6 +234,14 @@ describe('native Agent CLI/auth metadata', () => {
     });
 
     expect(PluginAgentContributionV2Schema.parse(candidate).cli?.install.managed).toEqual(managed);
+    const inheritsExpandedLimit = {
+      ...managed,
+      archiveExtractionLimits: { maxFileBytes: 384 * 1024 * 1024 },
+    };
+    expect(PluginAgentContributionV2Schema.parse(nativeAgent({
+      ...cli,
+      install: { ...cli.install, managed: inheritsExpandedLimit },
+    })).cli?.install.managed).toEqual(inheritsExpandedLimit);
     expect(PluginAgentContributionV2Schema.safeParse(nativeAgent({
       ...cli,
       install: {
