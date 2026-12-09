@@ -335,6 +335,11 @@ export function getArtifactKindPolicyV1(kind: unknown, audience: 'anonymous' | '
       ? { publicLinkAllowed: true } : {}) };
 }
 
+/** Public-link-eligible kinds open guest comments by default. */
+export function defaultArtifactPublicShareCommentModeV1(kind: unknown): 'open' | 'off' {
+  return getArtifactKindPolicyV1(kind).publicLinkAllowed ? 'open' : 'off';
+}
+
 /** Addressed document readers consume the same rule after the resource owner admits access. */
 export function isAddressedArtifactReadAllowedV1(artifact: Readonly<{
   header: Readonly<{ kind?: unknown }>; body?: unknown; access?: string;

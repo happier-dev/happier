@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
-import { buildStoredContentPublicShareUrlV1, defaultArtifactPublicShareCommentModeV1,
+import { defaultArtifactPublicShareCommentModeV1 } from '../artifacts/artifactSharingV1.js';
+import { buildStoredContentPublicShareUrlV1,
   generateStoredContentPublicShareMaterialV1, readStoredContentPublicShareSecretV1,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareReadResponseV1Schema } from './storedContentPublicShareV1.js';
 

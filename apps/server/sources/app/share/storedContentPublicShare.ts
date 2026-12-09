@@ -1,4 +1,4 @@
-import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { db } from "@/storage/db";
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
