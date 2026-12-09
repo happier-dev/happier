@@ -2695,7 +2695,8 @@ describe('shared Account workflow run owner', () => {
       context: { surface: scenario === 'host' ? 'ui' as const : 'agent' as const,
         authority: scenario === 'host' ? 'present_user' as const : 'account_automation' as const,
         serverId: 'home', callerPermissionMode: 'default',
-        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse(scenario === 'cross_machine' ? { machineReach: { kind: 'own_machine' } } : {}),
+        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+        ...(scenario === 'cross_machine' ? { machineDriveReach: { kind: 'own_machine' as const } } : {}),
         ...(scenario === 'current_only' || scenario === 'read_identity' ? { sessionListAccess: 'current_session' as const } : {}),
         ...(scenario === 'host' ? {} : { actionCaller: { kind: 'session' as const, sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 } }),
         defaultSessionId: 'origin-1', externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } };
