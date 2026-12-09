@@ -41,6 +41,28 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: TurnsInput & Re
         await readTurnRowsInTx(tx, { access: { decisions }, sessionIds: input.sessionIds }));
 }
 
+const SESSION_TURN_READ_SELECT = {
+    sessionId: true,
+    turnId: true,
+    agentId: true,
+    agentTurnId: true,
+    status: true,
+    initiator: true,
+    workDepth: true,
+    workflowInvocationJson: true,
+    automationLifecycleFactsJson: true,
+    startedAt: true,
+    updatedAt: true,
+    terminalAt: true,
+    lastRuntimeIssueJson: true,
+    transcriptAnchorsJson: true,
+    rollbackState: true,
+    rollbackReason: true,
+    agentRollbackOrdinal: true,
+    rollbackUpdatedAt: true,
+    lastMutationId: true,
+} as const;
+
 async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     access: Readonly<{ decisions: ReadonlyMap<string, { status: string }>; rows?: TranscriptRows }>;
     sessionIds: readonly string[];
@@ -53,6 +75,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
             : [{ startedAt: 'desc' }, { createdAt: 'desc' }, { turnId: 'desc' }],
         ...(remaining === undefined ? {} : { take: remaining }),
         ...(cursor ? { cursor: { sessionId_turnId: cursor }, skip: 1 } : {}),
+        select: SESSION_TURN_READ_SELECT,
     });
     const turns: Awaited<ReturnType<typeof readTurns>> = [];
     if (allowedIds.length) {

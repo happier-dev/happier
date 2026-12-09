@@ -537,6 +537,7 @@ async function readCurrentByQualifiedRef(
                 serviceLocalId: ref.service.localId,
                 connectedAccountId: ref.accountId,
             },
+            select: { id: true },
             take: 2,
         });
         if (candidates.length > 1) {
@@ -634,6 +635,21 @@ function connectedAccountSourceLookupKey(
     ]);
 }
 
+const QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT = {
+    id: true,
+    accountId: true,
+    vendor: true,
+    profileId: true,
+    servicePluginId: true,
+    serviceLocalId: true,
+    qualifiedServiceDigest: true,
+    connectedAccountId: true,
+    qualifiedIdentityDigest: true,
+    metadata: true,
+    configurationRevision: true,
+    authenticationModeId: true,
+} as const satisfies Prisma.ServiceAccountTokenSelect;
+
 /**
  * Reads an administration page's qualified Connected Account source facts in
  * one normal persistence query. The exceptional second query preserves the
@@ -664,56 +680,74 @@ export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
         `${input.accountId}\u0000${input.qualifiedIdentityDigest}`,
         input,
     ])).values()];
-    const rows = await tx.serviceAccountToken.findMany({
-        where: {
-            OR: uniqueCanonical.map((input) => ({
-                accountId: input.accountId,
-                qualifiedIdentityDigest: input.qualifiedIdentityDigest,
-            })),
-        },
-    });
-    const rowByCanonicalKey = new Map(rows.map((row) => [
-        `${row.accountId}\u0000${row.qualifiedIdentityDigest}`,
-        row,
-    ]));
+    const digestsByAccount = new Map<string, string[]>();
+    for (const input of uniqueCanonical) {
+        const list = digestsByAccount.get(input.accountId);
+        if (list) list.push(input.qualifiedIdentityDigest);
+        else digestsByAccount.set(input.accountId, [input.qualifiedIdentityDigest]);
+    }
+    const rowByCanonicalKey = new Map<
+        string,
+        Prisma.ServiceAccountTokenGetPayload<{ select: typeof QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT }>
+    >();
+    for (const [accountId, digests] of digestsByAccount) {
+        for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const rows = await tx.serviceAccountToken.findMany({
+                where: {
+                    accountId,
+                    qualifiedIdentityDigest: { in: [...chunk] },
+                },
+                select: QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT,
+            });
+            for (const row of rows) {
+                rowByCanonicalKey.set(`${row.accountId}\u0000${row.qualifiedIdentityDigest}`, row);
+            }
+        }
+    }
     const missing = uniqueCanonical.filter((input) => !rowByCanonicalKey.has(
         `${input.accountId}\u0000${input.qualifiedIdentityDigest}`,
     ));
-    const fallbackRows = missing.length === 0
-        ? []
-        : await tx.serviceAccountToken.findMany({
-            where: {
-                OR: missing.map((input) => ({
-                    accountId: input.accountId,
-                    servicePluginId: input.ref.service.pluginId,
-                    serviceLocalId: input.ref.service.localId,
-                    connectedAccountId: input.ref.accountId,
-                })),
-            },
-        });
-    const fallbackByLookupKey = new Map<string, typeof fallbackRows>();
-    for (const row of fallbackRows) {
-        const key = connectedAccountSourceLookupKey(row.accountId, {
-            service: {
-                pluginId: row.servicePluginId,
-                localId: row.serviceLocalId,
-            },
-            accountId: row.connectedAccountId,
-        });
-        const matches = fallbackByLookupKey.get(key) ?? [];
-        matches.push(row);
-        fallbackByLookupKey.set(key, matches);
+    const fallbackByLookupKey = new Map<string, number>();
+    if (missing.length > 0) {
+        for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const fallbackRows = await tx.serviceAccountToken.findMany({
+                where: {
+                    OR: chunk.map((input) => ({
+                        accountId: input.accountId,
+                        servicePluginId: input.ref.service.pluginId,
+                        serviceLocalId: input.ref.service.localId,
+                        connectedAccountId: input.ref.accountId,
+                    })),
+                },
+                select: {
+                    accountId: true,
+                    servicePluginId: true,
+                    serviceLocalId: true,
+                    connectedAccountId: true,
+                },
+            });
+            for (const row of fallbackRows) {
+                const key = connectedAccountSourceLookupKey(row.accountId, {
+                    service: {
+                        pluginId: row.servicePluginId,
+                        localId: row.serviceLocalId,
+                    },
+                    accountId: row.connectedAccountId,
+                });
+                fallbackByLookupKey.set(key, (fallbackByLookupKey.get(key) ?? 0) + 1);
+            }
+        }
     }
 
     return prepared.map((input) => {
         const canonicalKey = `${input.accountId}\u0000${input.qualifiedIdentityDigest}`;
         const current = rowByCanonicalKey.get(canonicalKey) ?? null;
         if (!current) {
-            const candidates = fallbackByLookupKey.get(input.lookupKey) ?? [];
-            if (candidates.length > 1) {
+            const candidateCount = fallbackByLookupKey.get(input.lookupKey) ?? 0;
+            if (candidateCount > 1) {
                 throw new Error("Ambiguous qualified Connected Account identity");
             }
-            if (candidates.length === 1) {
+            if (candidateCount === 1) {
                 throw new Error("Qualified Connected Account digest mismatch");
             }
             return null;
@@ -741,14 +775,7 @@ export async function readQualifiedConnectedAccountSourceIdentityInTx(
     tx: Tx,
     params: Readonly<{ accountId: string; ref: QualifiedConnectedAccountRef }>,
 ): Promise<QualifiedConnectedAccountSourceIdentity | null> {
-    const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const current = await readCurrentByQualifiedRef(
-        tx,
-        params.accountId,
-        ref,
-    );
-    if (!current) return null;
-    return projectQualifiedConnectedAccountSourceIdentity(current);
+    return (await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [params]))[0] ?? null;
 }
 
 /**

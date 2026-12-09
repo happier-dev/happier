@@ -13,6 +13,8 @@ import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, ChangeKindSchema, CHANGES_AFTER_CURSOR_H
 import { summarizeAccountChangeRowsForLog } from "@/app/changes/accountChangeDiagnostic";
 import { readAccountChangesPage } from "@/app/changes/readAccountChangesPage";
 
+const CHANGE_KINDS_QUERY_SCHEMA = z.array(ChangeKindSchema);
+
 function redactIdForLogs(id: string): string {
     if (id.length <= 8) return `${id.slice(0, 2)}…`;
     return `${id.slice(0, 4)}…${id.slice(-4)}`;
@@ -90,7 +92,7 @@ export function changesRoutes(app: Fastify) {
         const sessionAccessSessionId = request.query?.sessionAccessSessionId;
         const parsedKinds = request.query?.kinds === undefined
             ? undefined
-            : z.array(ChangeKindSchema).safeParse(request.query.kinds.split(','));
+            : CHANGE_KINDS_QUERY_SCHEMA.safeParse(request.query.kinds.split(','));
         if (parsedKinds !== undefined && !parsedKinds.success) {
             return reply.code(400).send({ error: 'invalid_params' });
         }

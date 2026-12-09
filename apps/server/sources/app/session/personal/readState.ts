@@ -309,6 +309,88 @@ export async function beginViewerReadTrackingOnFollowEntryInTx(params: Readonly<
     });
 }
 
+/** Batched tracking-entry seam for multi-session Follow transitions. */
+export async function beginViewerReadTrackingOnFollowEntriesInTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    entries: readonly Readonly<{
+        sessionId: string;
+        wasTracked: boolean;
+        visibleSessionSeq?: number;
+    }>[];
+}>): Promise<void> {
+    const seqBySessionId = new Map<string, number | undefined>();
+    for (const entry of params.entries) {
+        if (entry.wasTracked) continue;
+        if (!seqBySessionId.has(entry.sessionId)) {
+            seqBySessionId.set(entry.sessionId, entry.visibleSessionSeq);
+        }
+    }
+    if (seqBySessionId.size === 0) return;
+
+    const missingSessionIds = [...seqBySessionId.entries()]
+        .filter(([, seq]) => seq === undefined)
+        .map(([sessionId]) => sessionId);
+    if (missingSessionIds.length > 0) {
+        const select = withSessionContentSelect({ id: true, ...SESSION_READ_CEILING_SELECT });
+        for (const chunk of portableQueryChunks({ values: missingSessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const loaded = await params.tx.session.findMany({
+                where: { id: { in: [...chunk] } },
+                select,
+            }).then(decodeSessionStoredContent);
+            for (const row of loaded) {
+                seqBySessionId.set(row.id, resolveVisibleSessionSeq(row));
+            }
+        }
+    }
+
+    const targets = [...seqBySessionId.entries()].filter(
+        (entry): entry is [string, number] => entry[1] !== undefined,
+    );
+    if (targets.length === 0) return;
+
+    const existingSessionIds = new Set<string>();
+    for (const chunk of portableQueryChunks({
+        values: targets.map(([sessionId]) => sessionId),
+        bindingsPerValue: 1,
+        fixedBindings: 2,
+    })) {
+        const existingRows = await params.tx.accountSessionReadState.findMany({
+            where: { accountId: params.accountId, sessionId: { in: [...chunk] } },
+            select: { sessionId: true },
+        });
+        for (const row of existingRows) existingSessionIds.add(row.sessionId);
+    }
+
+    const toCreate: Array<{ accountId: string; sessionId: string; lastViewedSessionSeq: number; unreadSince: null }> = [];
+    const toUpdate: Array<[string, number]> = [];
+    for (const [sessionId, lastViewedSessionSeq] of targets) {
+        if (existingSessionIds.has(sessionId)) {
+            toUpdate.push([sessionId, lastViewedSessionSeq]);
+        } else {
+            toCreate.push({
+                accountId: params.accountId,
+                sessionId,
+                lastViewedSessionSeq,
+                unreadSince: null,
+            });
+        }
+    }
+
+    if (toCreate.length > 0) {
+        for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 6, fixedBindings: 0 })) {
+            await params.tx.accountSessionReadState.createMany({ data: [...chunk] });
+        }
+    }
+    for (const [sessionId, lastViewedSessionSeq] of toUpdate) {
+        await params.tx.accountSessionReadState.update({
+            where: { accountId_sessionId: { accountId: params.accountId, sessionId } },
+            data: { lastViewedSessionSeq, unreadSince: null },
+            select: { sessionId: true },
+        });
+    }
+}
+
 
 function getPostgresExecuteRawTx(tx: unknown): Pick<Tx, "$executeRawUnsafe"> | null {
     return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"

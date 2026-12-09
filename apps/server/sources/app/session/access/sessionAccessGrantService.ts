@@ -1,4 +1,4 @@
-import type { SessionGrant } from '@prisma/client';
+import type { Prisma, SessionGrant } from '@prisma/client';
 import { resolveStructuralSessionAccessForAccountsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
@@ -23,6 +23,8 @@ import {
 import { qualifySessionTeamAuthenticationInTx, type SessionAccessAuthentication } from "./sessionAccessAuthentication";
 import {
     resolveSubjectMemberAccountIdsInTx,
+    resolveSubjectsMemberAccountIdsInTx,
+    type SessionCollectiveGrantSubject,
 } from "./sessionGrantSubjects";
 import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionEffectsInTx } from "./sessionAccessTransitionEffects";
 import type { SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -434,8 +436,11 @@ export async function applyInitialSessionAccessInTx(
     const validatedAudience = params.newborn?.validatedAudience;
     const affected = new Set(validatedAudience);
     if (!validatedAudience) {
-        for (const { subject } of resolved) {
-            for (const accountId of await resolveAffectedAccountIdsInTx(tx, subject)) affected.add(accountId);
+        for (const accountId of await resolveAffectedAccountIdsForSubjectsInTx(
+            tx,
+            resolved.map(item => item.subject),
+        )) {
+            affected.add(accountId);
         }
     }
     affected.delete(session.accountId);
@@ -445,6 +450,7 @@ export async function applyInitialSessionAccessInTx(
     const effectiveAt = resolved.some(item => item.subject.kind !== "account")
         ? await readTransactionDatabaseTime(tx) : undefined;
     const directShares: SessionAccessDirectShareRow[] = [];
+    const collectiveGrantRows: Prisma.SessionGrantCreateManyInput[] = [];
     for (const item of resolved) {
         if (item.subject.kind === "account") {
             directShares.push(projectDirectSessionGrant(await tx.sessionGrant.create({
@@ -467,26 +473,31 @@ export async function applyInitialSessionAccessInTx(
                 if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
             }
         } else if (item.subject.kind === "team") {
-            await tx.sessionGrant.create({
-                data: { principalKind: 'team', createdByAccountId: params.creatorAccountId,
-                    sessionId: params.sessionId,
-                    teamId: item.subject.teamId,
-                    accessLevel: item.grant.accessLevel as ShareAccessLevel,
-                    canApprovePermissions: item.grant.canApprovePermissions,
-                    requiredByTeamPolicy: primaryTeam?.sessionCreationPolicy === TeamSessionCreationPolicy.team_required && item.subject.teamId === session.primaryTeamId,
-                    effectiveAt,
-                },
+            collectiveGrantRows.push({
+                principalKind: 'team',
+                createdByAccountId: params.creatorAccountId,
+                sessionId: params.sessionId,
+                teamId: item.subject.teamId,
+                accessLevel: item.grant.accessLevel as ShareAccessLevel,
+                canApprovePermissions: item.grant.canApprovePermissions,
+                requiredByTeamPolicy: primaryTeam?.sessionCreationPolicy === TeamSessionCreationPolicy.team_required && item.subject.teamId === session.primaryTeamId,
+                effectiveAt,
             });
         } else {
-            await tx.sessionGrant.create({
-                data: { principalKind: 'group', createdByAccountId: params.creatorAccountId,
-                    sessionId: params.sessionId,
-                    teamGroupId: item.subject.groupId,
-                    accessLevel: item.grant.accessLevel as ShareAccessLevel,
-                    canApprovePermissions: item.grant.canApprovePermissions,
-                    effectiveAt,
-                },
+            collectiveGrantRows.push({
+                principalKind: 'group',
+                createdByAccountId: params.creatorAccountId,
+                sessionId: params.sessionId,
+                teamGroupId: item.subject.groupId,
+                accessLevel: item.grant.accessLevel as ShareAccessLevel,
+                canApprovePermissions: item.grant.canApprovePermissions,
+                effectiveAt,
             });
+        }
+    }
+    if (collectiveGrantRows.length > 0) {
+        for (const chunk of portableQueryChunks({ values: collectiveGrantRows, bindingsPerValue: 10, fixedBindings: 0 })) {
+            await tx.sessionGrant.createMany({ data: [...chunk] });
         }
     }
     if (validatedAudience) {
@@ -621,6 +632,30 @@ export async function teamsPolicyStillRequireGrants(tx: Tx, teamIds: readonly st
     return new Set(teams.filter(teamPolicyRequiresGrant).map((team) => team.id));
 }
 
+async function resolveAffectedAccountIdsForSubjectsInTx(
+    tx: Tx,
+    subjects: readonly ShareSubject[],
+    options?: Readonly<{ includeInactiveAccounts?: boolean }>,
+): Promise<string[]> {
+    const accounts = new Set<string>();
+    const collective: SessionCollectiveGrantSubject[] = [];
+    for (const subject of subjects) {
+        if (subject.kind === "account") {
+            accounts.add(subject.accountId);
+        } else if (subject.kind === "team") {
+            collective.push({ kind: "team", teamId: subject.teamId });
+        } else {
+            collective.push({ kind: "group", teamId: subject.teamId, groupId: subject.groupId });
+        }
+    }
+    if (collective.length > 0) {
+        for (const accountId of await resolveSubjectsMemberAccountIdsInTx(tx, collective, options)) {
+            accounts.add(accountId);
+        }
+    }
+    return [...accounts];
+}
+
 async function resolveAffectedAccountIdsInTx(
     tx: Tx,
     subject: ShareSubject,
@@ -646,11 +681,7 @@ export async function readInitialSessionAccessFenceAccountIdsInTx(tx: Tx, input:
     const hasExplicitPrimaryTeam = subjects.some(subject => subject.kind === "team" && subject.teamId === primaryTeamId);
     const addRequiredPrimaryTeam = !!primaryTeamId && !hasExplicitPrimaryTeam && await teamPolicyStillRequiresGrant(tx, primaryTeamId);
     if (addRequiredPrimaryTeam) subjects.push({ kind: "team", teamId: primaryTeamId });
-    const accounts = new Set<string>();
-    for (const subject of subjects) {
-        for (const accountId of await resolveAffectedAccountIdsInTx(tx, subject, { includeInactiveAccounts: true })) accounts.add(accountId);
-    }
-    return [...accounts].sort();
+    return (await resolveAffectedAccountIdsForSubjectsInTx(tx, subjects, { includeInactiveAccounts: true })).sort();
 }
 
 /** Grant changes also invalidate the explicit roster for its current managers. */

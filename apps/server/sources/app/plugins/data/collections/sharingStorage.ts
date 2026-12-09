@@ -65,13 +65,32 @@ export async function readCollectionSharingAudiencesInTx(tx: Tx, where: Prisma.P
     return new Map([...audiences].map(([pluginId, audience]) => [pluginId, [...audience]]));
 }
 
-/** Grant, body and recipient changes publish the same content-free row identity. */
-export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: string, additionalAccountIds: readonly string[] = [],
-    options?: Readonly<{ ownerAlreadyPublished: boolean }>) {
-    const row = await tx.pluginCollectionRow.findUnique({ where: { id: rowDbId }, select: {
-        ...collectionAccessFactsSelect(), pluginId: true, collectionId: true, rowId: true, contractDigest: true, revision: true,
-    } });
-    if (!row) return;
+function collectionSharingPublishSelect() {
+    return {
+        ...collectionAccessFactsSelect(),
+        pluginId: true,
+        collectionId: true,
+        rowId: true,
+        contractDigest: true,
+        revision: true,
+    } as const;
+}
+
+type CollectionSharingPublishRow = Awaited<ReturnType<typeof readCollectionSharingPublishRowInTx>>;
+
+async function readCollectionSharingPublishRowInTx(tx: Tx, rowDbId: string) {
+    return tx.pluginCollectionRow.findUnique({
+        where: { id: rowDbId },
+        select: collectionSharingPublishSelect(),
+    });
+}
+
+async function publishLoadedCollectionSharingRowChangedInTx(
+    tx: Tx,
+    row: NonNullable<CollectionSharingPublishRow>,
+    additionalAccountIds: readonly string[] = [],
+    options?: Readonly<{ ownerAlreadyPublished: boolean }>,
+) {
     const audience = resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row));
     const hint = { pluginDomain: 'dataCollection' as const, pluginId: row.pluginId, collectionId: row.collectionId,
         contractDigest: row.contractDigest, revision: row.revision, rowIds: [row.rowId] };
@@ -81,29 +100,91 @@ export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: strin
         entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
 }
 
+/** Grant, body and recipient changes publish the same content-free row identity. */
+export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: string, additionalAccountIds: readonly string[] = [],
+    options?: Readonly<{ ownerAlreadyPublished: boolean }>) {
+    const row = await readCollectionSharingPublishRowInTx(tx, rowDbId);
+    if (!row) return;
+    await publishLoadedCollectionSharingRowChangedInTx(tx, row, additionalAccountIds, options);
+}
+
 /** One metadata read per changed batch; private, unshared rows produce no audience work. */
 export async function publishCollectionSharingRowsChangedInTx(tx: Tx, input: Readonly<{
     accountId: string; pluginId: string; collectionId: string; rowIds?: readonly string[];
 }>) {
     if (input.rowIds?.length === 0) return;
-    const rows = await tx.pluginCollectionRow.findMany({ where: { accountId: input.accountId, pluginId: input.pluginId,
-        collectionId: input.collectionId, ...(input.rowIds ? { rowId: { in: [...input.rowIds] } } : {}),
-        grants: { some: {} } }, select: { id: true } });
-    for (const row of rows) await publishCollectionSharingChangedInTx(tx, row.id, [], { ownerAlreadyPublished: true });
+    const select = collectionSharingPublishSelect();
+    const rows: NonNullable<CollectionSharingPublishRow>[] = [];
+    if (input.rowIds) {
+        for (const chunk of portableQueryChunks({
+            values: [...new Set(input.rowIds)],
+            bindingsPerValue: 1,
+            fixedBindings: 6,
+        })) {
+            const loaded = await tx.pluginCollectionRow.findMany({
+                where: {
+                    accountId: input.accountId,
+                    pluginId: input.pluginId,
+                    collectionId: input.collectionId,
+                    rowId: { in: [...chunk] },
+                    grants: { some: {} },
+                },
+                select,
+            });
+            rows.push(...loaded);
+        }
+    } else {
+        const loaded = await tx.pluginCollectionRow.findMany({
+            where: {
+                accountId: input.accountId,
+                pluginId: input.pluginId,
+                collectionId: input.collectionId,
+                grants: { some: {} },
+            },
+            select,
+        });
+        rows.push(...loaded);
+    }
+    for (const row of rows) {
+        await publishLoadedCollectionSharingRowChangedInTx(tx, row, [], { ownerAlreadyPublished: true });
+    }
 }
 
 /** A logical deletion ends the audience and its keys in the same transaction. */
 export async function endCollectionSharingInTx(tx: Tx, rowDbIds: readonly string[]) {
     if (!rowDbIds.length) return;
-    const rows = await tx.pluginCollectionRow.findMany({ where: { id: { in: [...rowDbIds] }, OR: [
-        { grants: { some: {} } },
-        { keyEnvelopes: { some: {} } },
-    ] }, select: { id: true } });
+    const select = collectionSharingPublishSelect();
+    const rows: NonNullable<CollectionSharingPublishRow>[] = [];
+    for (const chunk of portableQueryChunks({
+        values: [...new Set(rowDbIds)],
+        bindingsPerValue: 1,
+        fixedBindings: 4,
+    })) {
+        const loaded = await tx.pluginCollectionRow.findMany({
+            where: {
+                id: { in: [...chunk] },
+                OR: [
+                    { grants: { some: {} } },
+                    { keyEnvelopes: { some: {} } },
+                ],
+            },
+            select,
+        });
+        rows.push(...loaded);
+    }
     if (!rows.length) return;
-    for (const row of rows) await publishCollectionSharingChangedInTx(tx, row.id, [], { ownerAlreadyPublished: true });
-    const where = { rowDbId: { in: rows.map(row => row.id) } };
-    await tx.pluginCollectionGrant.deleteMany({ where });
-    await tx.pluginCollectionKeyEnvelope.deleteMany({ where });
+    for (const row of rows) {
+        await publishLoadedCollectionSharingRowChangedInTx(tx, row, [], { ownerAlreadyPublished: true });
+    }
+    for (const chunk of portableQueryChunks({
+        values: rows.map(row => row.id),
+        bindingsPerValue: 1,
+        fixedBindings: 1,
+    })) {
+        const where = { rowDbId: { in: [...chunk] } };
+        await tx.pluginCollectionGrant.deleteMany({ where });
+        await tx.pluginCollectionKeyEnvelope.deleteMany({ where });
+    }
 }
 export const collectionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelopeStorageAdapter<ResourceRecipientKeyEnvelopeInputV1> = {
     ...collectionGrantStorageAdapter,

@@ -116,11 +116,13 @@ async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
     sessionIds: readonly string[];
     accessProjectionVersion?: number;
     usageProjection?: boolean;
+    finishedTurn?: boolean;
 }> & SessionAccessProjectionContext) {
     const current = createV2SessionListRowSelect(params);
     const legacy = createV2SessionListLegacyRowSelect(params);
+    const finishedTurnSelect = params.finishedTurn ? SESSION_FINISHED_TURN_SELECT : {};
     const readCurrentRows = async () => {
-        const select = { ...current, account: { select: { ...current.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } } };
+        const select = { ...current, ...finishedTurnSelect, account: { select: { ...current.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } } };
         if (params.usageProjection) {
             const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect({ ...select, ownerMetadata: false, metadata: false, agentState: false }) }).then(decodeSessionStoredContent);
             return rows.map(row => ({ ...row, ownerMetadata: null, metadata: '', agentState: null }));
@@ -128,7 +130,7 @@ async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
         return tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect(select) }).then(decodeSessionStoredContent);
     };
     const readLegacyRows = async () => {
-        const select = { ...legacy, account: { select: { ...legacy.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } } };
+        const select = { ...legacy, ...finishedTurnSelect, account: { select: { ...legacy.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } } };
         if (params.usageProjection) {
             const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect({ ...select, ownerMetadata: false, metadata: false, agentState: false }) }).then(decodeSessionStoredContent);
             return rows.map(row => ({ ...row, ownerMetadata: null, metadata: '', agentState: null }));
@@ -1244,9 +1246,17 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     runs.push(target.runId);
                     pendingRuns.set(target.sessionId, runs);
                 }
+                const finishedTurnRows = input.finishedTurn && ownerIds.length
+                    ? ownerIds.flatMap(id => {
+                        const candidate = candidatesById.get(id);
+                        return candidate && 'deliveryMutes' in candidate ? [candidate as Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>] : [];
+                    })
+                    : undefined;
                 const finishedTurnIds = input.finishedTurn && ownerIds.length
                     ? await readSessionFinishedTurnsInTx(tx,
-                        await tx.session.findMany({ where: { id: { in: ownerIds } }, select: SESSION_FINISHED_TURN_SELECT }),
+                        finishedTurnRows && finishedTurnRows.length === ownerIds.length
+                            ? finishedTurnRows
+                            : await tx.session.findMany({ where: { id: { in: ownerIds } }, select: SESSION_FINISHED_TURN_SELECT }),
                         Date.now(), { recoverFromSnapshot: true })
                     : undefined;
                 const launchFactIds = input.runtimeSnapshot ? [] : ownerIds;

@@ -14,6 +14,7 @@ import { readTeamCredentialPoolMemberService, readTeamCredentialSourceBinding } 
 import {
     isPrismaErrorCode,
 } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
 import {
     createQualifiedConnectedAccountGroupDigest,
@@ -307,6 +308,17 @@ export async function listQualifiedConnectedAccountGroups(
     return await listQualifiedConnectedAccountGroupsByFilter(db, params);
 }
 
+const QUALIFIED_GROUP_MEMBER_CREDENTIAL_SELECT = {
+    id: true,
+    profileId: true,
+    servicePluginId: true,
+    serviceLocalId: true,
+    qualifiedServiceDigest: true,
+    connectedAccountId: true,
+    qualifiedIdentityDigest: true,
+    metadata: true,
+} as const satisfies Prisma.ServiceAccountTokenSelect;
+
 const qualifiedGroupInclude = {
     members: {
         orderBy: [
@@ -478,19 +490,27 @@ export async function readQualifiedConnectedAccountGroupSourceSnapshotsInTx(
         `${input.accountId}\u0000${input.qualifiedGroupDigest}`,
         input,
     ])).values()];
-    const rows = await tx.connectedServiceAuthGroup.findMany({
-        where: {
-            OR: unique.map((input) => ({
-                accountId: input.accountId,
-                qualifiedGroupDigest: input.qualifiedGroupDigest,
-            })),
-        },
-        include: qualifiedGroupInclude,
-    });
-    const rowByKey = new Map(rows.map((row) => [
-        `${row.accountId}\u0000${row.qualifiedGroupDigest}`,
-        row,
-    ]));
+    const digestsByAccount = new Map<string, string[]>();
+    for (const input of unique) {
+        const list = digestsByAccount.get(input.accountId);
+        if (list) list.push(input.qualifiedGroupDigest);
+        else digestsByAccount.set(input.accountId, [input.qualifiedGroupDigest]);
+    }
+    const rowByKey = new Map<string, QualifiedGroupStoredRow>();
+    for (const [accountId, digests] of digestsByAccount) {
+        for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const rows = await tx.connectedServiceAuthGroup.findMany({
+                where: {
+                    accountId,
+                    qualifiedGroupDigest: { in: [...chunk] },
+                },
+                include: qualifiedGroupInclude,
+            });
+            for (const row of rows) {
+                rowByKey.set(`${row.accountId}\u0000${row.qualifiedGroupDigest}`, row);
+            }
+        }
+    }
     return prepared.map((input) => {
         const current = rowByKey.get(
             `${input.accountId}\u0000${input.qualifiedGroupDigest}`,
@@ -784,9 +804,10 @@ export async function createQualifiedConnectedAccountGroup(
         if (new Set(memberIds).size !== memberIds.length) {
             return { status: "already_exists" };
         }
-        const credentials = new Map<string, Awaited<ReturnType<
-            typeof tx.serviceAccountToken.findUnique
-        >>>();
+        type QualifiedGroupMemberCredentialRow = Prisma.ServiceAccountTokenGetPayload<{
+            select: typeof QUALIFIED_GROUP_MEMBER_CREDENTIAL_SELECT;
+        }>;
+        const credentials = new Map<string, QualifiedGroupMemberCredentialRow>();
         const digestsByMemberId = new Map(initialMembers.map((member) => [
             member.connectedAccountId,
             createQualifiedConnectedAccountIdentityDigest({
@@ -794,15 +815,25 @@ export async function createQualifiedConnectedAccountGroup(
                 accountId: member.connectedAccountId,
             }),
         ]));
-        const fetchedCredentials = initialMembers.length === 0
-            ? []
-            : await tx.serviceAccountToken.findMany({
-                where: {
-                    accountId: params.accountId,
-                    qualifiedIdentityDigest: { in: [...new Set(digestsByMemberId.values())] },
-                },
-            });
-        const credentialByDigest = new Map(fetchedCredentials.map((row) => [row.qualifiedIdentityDigest, row]));
+        const credentialByDigest = new Map<string, QualifiedGroupMemberCredentialRow>();
+        if (initialMembers.length > 0) {
+            for (const chunk of portableQueryChunks({
+                values: [...new Set(digestsByMemberId.values())],
+                bindingsPerValue: 1,
+                fixedBindings: 2,
+            })) {
+                const fetchedCredentials = await tx.serviceAccountToken.findMany({
+                    where: {
+                        accountId: params.accountId,
+                        qualifiedIdentityDigest: { in: [...chunk] },
+                    },
+                    select: QUALIFIED_GROUP_MEMBER_CREDENTIAL_SELECT,
+                });
+                for (const row of fetchedCredentials) {
+                    credentialByDigest.set(row.qualifiedIdentityDigest, row);
+                }
+            }
+        }
         for (const member of initialMembers) {
             const qualifiedIdentityDigest = digestsByMemberId.get(member.connectedAccountId)!;
             const credential = credentialByDigest.get(qualifiedIdentityDigest) ?? null;
@@ -1233,13 +1264,23 @@ export async function patchQualifiedConnectedAccountGroupRuntimeState(
                 previous: active,
                 next: active,
             });
+        const changedMembers: Array<Readonly<{ id: string; stateJson: string }>> = [];
+        for (const member of patch.runtimeState.memberStates) {
+            const stored = membersBySelection.get(qualifiedConnectedAccountGroupMemberSelectorKeyV4(member))!;
+            if (!isDeepStrictEqual(
+                member.state,
+                parseStoredJson(ConnectedServiceAuthGroupMemberStateV1Schema, stored.stateJson),
+            )) {
+                changedMembers.push({
+                    id: stored.id,
+                    stateJson: encodeStoredState(ConnectedServiceAuthGroupMemberStateV1Schema, member.state),
+                });
+            }
+        }
         if (isDeepStrictEqual(
             parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, nextStateJson),
             parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, current.stateJson),
-        ) && patch.runtimeState.memberStates.every(member => isDeepStrictEqual(
-            member.state,
-            parseStoredJson(ConnectedServiceAuthGroupMemberStateV1Schema, membersBySelection.get(qualifiedConnectedAccountGroupMemberSelectorKeyV4(member))!.stateJson),
-        ))) {
+        ) && changedMembers.length === 0) {
             return { status: "written", group: toQualifiedConnectedAccountGroup(current) };
         }
         const write = await tx.connectedServiceAuthGroup.updateMany({
@@ -1288,18 +1329,10 @@ export async function patchQualifiedConnectedAccountGroupRuntimeState(
                     ?? current.runtimeStateRevision,
             };
         }
-        for (const member of patch.runtimeState.memberStates) {
-            const stored =
-                membersBySelection.get(qualifiedConnectedAccountGroupMemberSelectorKeyV4(member));
-            if (!stored) return { status: "member_not_found" };
+        for (const member of changedMembers) {
             await tx.connectedServiceAuthGroupMember.update({
-                where: { id: stored.id },
-                data: {
-                    stateJson: encodeStoredState(
-                        ConnectedServiceAuthGroupMemberStateV1Schema,
-                        member.state,
-                    ),
-                },
+                where: { id: member.id },
+                data: { stateJson: member.stateJson },
             });
         }
         return await finishQualifiedGroupMutation(tx, {
@@ -1410,6 +1443,7 @@ async function mutateQualifiedGroupMember(
                     });
                     const credential = await tx.serviceAccountToken.findUnique({
                         where: { accountId_qualifiedIdentityDigest: { accountId: params.accountId, qualifiedIdentityDigest } },
+                        select: QUALIFIED_GROUP_MEMBER_CREDENTIAL_SELECT,
                     });
                     if (!credential || credential.qualifiedServiceDigest !== current.qualifiedServiceDigest) {
                         return { status: "member_not_found" };
