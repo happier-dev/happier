@@ -35,6 +35,7 @@ type PluginSurfaceMachineDemandInput = Readonly<{
         binding?: Readonly<{ targetKind: string }>;
         runtime?: unknown;
         headerActions?: unknown;
+        requiresDaemonDocumentSource?: true;
         /** A widget's declared Resources. */
         resources?: unknown;
     }>;
@@ -67,6 +68,7 @@ export function isPluginSurfaceMachineBound(params: PluginSurfaceMachineDemandIn
 export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDemandInput): PluginSurfaceMachineDemand {
     if (params.contextualTarget?.installationId === undefined
         && isBundledEnvironmentDatabasePlacement(params.pluginId, params.surface)) return 'none';
+    if (params.surface.requiresDaemonDocumentSource) return 'data';
     const { renderer } = params.surface;
     const family = renderer.kind === 'reactNative' ? 'reactNativeBundle'
         : renderer.kind === 'hostedWeb' ? 'hostedWeb' : null;

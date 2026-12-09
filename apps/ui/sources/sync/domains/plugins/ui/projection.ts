@@ -244,6 +244,8 @@ type PluginUiSurfacePlacementProjectionFields = UnknownRecord & Readonly<{
      * capability normalizer.
      */
     runtime?: UnknownRecord;
+    /** The Account declaration needs a Machine supplier for its document Resource. */
+    requiresDaemonDocumentSource?: true;
     availability: PluginUiSurfaceAvailabilityProjection;
     headerActions: readonly PluginUiPageHeaderActionProjection[];
     rightSidebar?: UnknownRecord;
@@ -323,6 +325,7 @@ export type PluginUiSettingsPageProjection = UnknownRecord & Readonly<{
     page: UnknownRecord;
     binding: PluginUiDestinationBindingV1;
     renderer: UnknownRecord;
+    requiresDaemonDocumentSource?: true;
     availability: PluginUiSurfaceAvailabilityProjection;
 }>;
 

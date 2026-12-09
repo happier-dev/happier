@@ -955,6 +955,7 @@ export function projectPluginUiDeclarationEntriesV1(params: Readonly<{
 export function projectPluginPortableUiDeclarationsV1(
     manifest: PluginPortableReleaseManifestV1,
     hostBundledArtifacts?: readonly PluginUiArtifactsManifestEntryV2[],
+    documentOccurrenceId?: string,
 ): PluginDeclaredUiEntriesV1 {
     const pluginId = manifest.id;
     const ui = manifest.contributes.ui;
@@ -981,6 +982,7 @@ export function projectPluginPortableUiDeclarationsV1(
         try {
             modelsByRendererKey[`${pluginId}\0${renderer.definition.id}`] = createStablePluginDeclarativeModel({
                 pluginId, renderer: renderer.definition,
+                ...(renderer.definition.documentSource && documentOccurrenceId ? { occurrenceId: documentOccurrenceId } : {}),
                 settings: [...createStablePluginSettingsModels({ pluginId, contributions: manifest.contributes.settings ?? [] }).values()],
                 actions: actions.map(entry => entry.identity),
                 dragSources: contributions(manifest.contributes.dragSources ?? []).map(entry => ({

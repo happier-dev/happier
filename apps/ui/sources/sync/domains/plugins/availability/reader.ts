@@ -2212,13 +2212,22 @@ function deriveAccountUiProjection(input: Readonly<{
     }
     const entries = Object.assign({}, ...bundles.map(bundle => bundle.entriesById),
         ...selections.map(selected => {
-            const declarations = selected.release ? projectPluginPortableUiDeclarationsV1(
-                selected.manifest, accountActionArtifactGraphs(selected, candidates),
-            ) : bundles.find(bundle => bundle.pluginId === selected.manifest.id)?.entriesById ?? {};
+            const bundle = bundles.find(bundle => bundle.pluginId === selected.manifest.id);
+            // The declaration's static model has no occurrence. A Resource document
+            // uses the current Account presentation occurrence for its entire inventory.
+            const bindsDocument = selected.manifest.contributes.ui.renderers.some(renderer =>
+                renderer.kind === 'declarative' && renderer.documentSource !== undefined);
+            const declarations = selected.release || (bundle && bindsDocument) ? projectPluginPortableUiDeclarationsV1(
+                selected.manifest, selected.release ? accountActionArtifactGraphs(selected, candidates) : bundle?.artifactGraphs,
+                selected.custodyId,
+            ) : bundle?.entriesById ?? {};
             return selected.release
                 ? declarations
-                : Object.fromEntries(Object.entries(declarations).filter(([, entry]) => entry.contributionKind === 'uiRenderer'
-                    || entry.contributionKind === 'translations'));
+                : Object.fromEntries(Object.entries(declarations).filter(([id, entry]) => entry.contributionKind === 'uiRenderer'
+                    || entry.contributionKind === 'translations'
+                    || (bindsDocument && bundle?.entriesById[id] !== undefined
+                        && (entry.contributionKind === 'surfacePlacement' || entry.contributionKind === 'settingsPage')
+                        && entry.renderer?.kind === 'declarative' && entry.renderer.documentSource !== undefined)));
         }));
     const accountUiOrigins = new Map(selections.map(({ manifest, custodyId, sourceCustody }) => [manifest.id,
         Object.freeze({ ...input.scope, custodyId, sourceCustody }),
@@ -2228,6 +2237,7 @@ function deriveAccountUiProjection(input: Readonly<{
     const machineSetupPresets: Record<string, PluginUiProjectionModel['machineSetupPresetsById'][string]> = {};
     const actions: Record<string, PluginUiActionProjection> = {};
     const resources: Record<string, PluginUiProjectionModel['resourcesById'][string]> = {};
+    const daemonDocumentSources = new Map<string, Set<string>>();
     const workItems: Record<string, PluginUiProjectionModel['workItemsById'][string]> = {};
     const dragSources: Record<string, PluginUiProjectionModel['dragSourcesById'][string]> = {};
     const dropTargets: Record<string, PluginUiProjectionModel['dropTargetsById'][string]> = {};
@@ -2298,7 +2308,12 @@ function deriveAccountUiProjection(input: Readonly<{
                 });
                 continue;
             }
-            if (resource.execution?.target !== 'account') continue;
+            if (resource.execution?.target !== 'account') {
+                let resourceIds = daemonDocumentSources.get(manifest.id);
+                if (!resourceIds) daemonDocumentSources.set(manifest.id, resourceIds = new Set());
+                resourceIds.add(resource.id);
+                continue;
+            }
             projectAccountArtifact(`resources/${resource.id}`, resource.execution.account);
             resources[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: resource.id })] = Object.freeze({
                 id: resource.id, pluginId: manifest.id, occurrenceId: custodyId, resourceKind: resource.kind,
@@ -2355,6 +2370,16 @@ function deriveAccountUiProjection(input: Readonly<{
         }
     }
     const projection = normalizePluginInstalledUiDeclarations(entries);
+    const withAccountSurfaceOrigin = <T extends Readonly<{ pluginId: string; renderer: Readonly<Record<string, unknown>> }>>(entry: T) => {
+        const hostAccountOrigin = accountUiOrigins.get(entry.pluginId);
+        const source = entry.renderer.documentSource;
+        const requiresDaemonDocumentSource = source && typeof source === 'object'
+            && 'resourceId' in source && typeof source.resourceId === 'string'
+            && daemonDocumentSources.get(entry.pluginId)?.has(source.resourceId);
+        return Object.freeze({ ...entry, hostSupplies: Object.freeze([]),
+            ...(hostAccountOrigin ? { occurrenceId: hostAccountOrigin.custodyId, hostAccountOrigin } : {}),
+            ...(requiresDaemonDocumentSource ? { requiresDaemonDocumentSource: true as const } : {}) });
+    };
     // An empty current declaration census still withdraws retained Machine
     // renderers. Keep its package rows when an update removes the last view.
     const model = bundles.length > 0 || Object.keys(entries).length > 0 || Object.keys(actions).length > 0 || Object.keys(resources).length > 0
@@ -2385,17 +2410,9 @@ function deriveAccountUiProjection(input: Readonly<{
                 : source];
         }))),
         surfacePlacementsById: Object.freeze(Object.fromEntries(Object.entries(projection.surfacePlacementsById)
-            .map(([key, entry]) => {
-                const hostAccountOrigin = accountUiOrigins.get(entry.pluginId);
-                return [key, Object.freeze({ ...entry, hostSupplies: Object.freeze([]),
-                    ...(hostAccountOrigin ? { occurrenceId: hostAccountOrigin.custodyId, hostAccountOrigin } : {}) })];
-            }))),
+            .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
         settingsPagesById: Object.freeze(Object.fromEntries(Object.entries(projection.settingsPagesById)
-            .map(([key, entry]) => {
-                const hostAccountOrigin = accountUiOrigins.get(entry.pluginId);
-                return [key, Object.freeze({ ...entry, hostSupplies: Object.freeze([]),
-                    ...(hostAccountOrigin ? { occurrenceId: hostAccountOrigin.custodyId, hostAccountOrigin } : {}) })];
-            }))),
+            .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
         installedPackagesById: Object.freeze({ ...Object.fromEntries(bundles.map(bundle => [bundle.pluginId, {
             id: bundle.pluginId, displayName: bundle.displayName,
             version: bundle.pluginVersion, enabled: true, source: { kind: 'bundled' as const, locator: bundle.packageName },

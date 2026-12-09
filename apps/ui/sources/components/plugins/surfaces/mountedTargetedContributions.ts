@@ -600,11 +600,12 @@ export function useMountedTargetedContributions(params: Readonly<{
                 }
             }
             let incomingResources = result.resourceDeclarationsByPluginId ?? null;
-            if (emptyTargetedContributions && !Object.hasOwn(incomingResources ?? {}, pluginId)) {
+            const resourceOccurrenceId = accountOrigin ? machineTarget?.occurrenceId : currentOccurrenceId;
+            if (emptyTargetedContributions && resourceOccurrenceId && !Object.hasOwn(incomingResources ?? {}, pluginId)) {
                 // The points-free path already owns this supplying occurrence's
                 // full Resource declaration set. A selected Action reply is not
                 // a withdrawal of it and never invents complete-set coverage.
-                const supplied = readCompletePluginUiResourceDeclarations(targetPublication.sourcePresentation, pluginId, currentOccurrenceId);
+                const supplied = readCompletePluginUiResourceDeclarations(targetPublication.sourcePresentation, pluginId, resourceOccurrenceId);
                 if (supplied !== undefined) incomingResources = { ...incomingResources, [pluginId]: supplied };
             }
             targetPublication.resourceDeclarationsByPluginId = sameStrictJsonValue(targetPublication.resourceDeclarationsByPluginId, incomingResources)
