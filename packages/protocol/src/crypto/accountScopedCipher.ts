@@ -63,6 +63,29 @@ export function resolveAccountScopedWriteRule(policy: AccountScopedWritePolicy):
   return usesAccountScopedV2Writes(policy) ? 'current' : 'predecessor';
 }
 
+/**
+ * The write rule of one Account as its policy owner admitted it. Only admitAccountWritePolicy produces it, so a
+ * writer cannot state a frame its Account no longer allows. The brand is a string key so every package's emitted
+ * declarations can name it; a `unique symbol` brand is unnameable across the declaration projects.
+ */
+export type AdmittedAccountWritePolicy = Readonly<{
+  writeRule: AccountScopedWriteRule;
+  readonly __admittedAccountWritePolicy: true;
+}>;
+
+/**
+ * Admits the write rule from the Account's currentness: the parsed Home read on clients, the fenced Account row on
+ * the Home. A plain Account seals nothing, so it admits only the predecessor rule.
+ */
+export function admitAccountWritePolicy(currentness: Readonly<{
+  mode: 'plain' | 'e2ee';
+  accountScopedWriteV2At?: number | null;
+}>): AdmittedAccountWritePolicy {
+  const writeRule = currentness.mode === 'e2ee' ? resolveAccountScopedWriteRule(currentness) : 'predecessor';
+  // The brand exists only in the type; this is its one producer.
+  return Object.freeze({ writeRule }) as AdmittedAccountWritePolicy;
+}
+
 export class AccountScopedContentRootRequiredError extends Error {
   readonly code = 're_link_required';
 

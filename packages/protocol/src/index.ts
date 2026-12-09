@@ -2317,6 +2317,7 @@ export {
   openAccountScopedBlobCiphertext,
   readAccountScopedCiphertextKindByte,
   resolveAccountScopedWriteRule,
+  admitAccountWritePolicy,
   sealAccountScopedBlobCiphertext,
   type AccountScopedBlobKind,
   type AccountScopedCiphertextFormat,
@@ -2325,6 +2326,7 @@ export {
   type AccountScopedKindTag,
   type AccountScopedOpenResult,
   type AccountScopedWriteRule,
+  type AdmittedAccountWritePolicy,
 } from './crypto/accountScopedCipher.js';
 
 export {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  admitAccountWritePolicy,
   deriveAutomationTriggerEvidenceEqualityKeyV1,
   deriveDeploymentEnvironmentCreateCommitmentV1,
   derivePluginCollectionIdentityTagV1,
@@ -144,6 +145,17 @@ describe('Account-scoped ciphertext dispatch', () => {
     const input = { kind: 'account_settings' as const, material, payload, randomBytes };
     expect(() => sealAccountScopedBlobCiphertext(input as Parameters<typeof sealAccountScopedBlobCiphertext>[0]))
       .toThrow(TypeError);
+  });
+
+  it('admits a canonical Account ciphertext only for switched E2EE currentness', () => {
+    const input = { kind: 'account_settings' as const, material, payload, randomBytes };
+    const switched = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const unswitched = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const plain = admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: 1 });
+
+    expect(sealAccountScopedBlobCiphertext({ ...input, ...switched })).toBe(settingsV2);
+    expect(sealAccountScopedBlobCiphertext({ ...input, ...unswitched })).not.toMatch(/^pqc2:/);
+    expect(plain.writeRule).toBe('predecessor');
   });
 
   it('keeps the predecessor writer until the Account policy switches', () => {
