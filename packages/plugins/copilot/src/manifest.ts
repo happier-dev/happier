@@ -8,7 +8,7 @@ import { COPILOT_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from './agent/acp/preflight.js';
 import { copilotExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { COPILOT_PROVIDER_BINDING_ADAPTER_V1, COPILOT_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
-import { COPILOT_CONNECTED_ACCOUNT_PURPOSES } from './agent/auth/services/accountPurposes.js';
+import { COPILOT_CONNECTED_ACCOUNT_PURPOSES, COPILOT_GITHUB_PURPOSE_ID } from './agent/auth/services/accountPurposes.js';
 import { COPILOT_CONNECTED_ACCOUNT_LAUNCH } from './agent/auth/services/continuity.js';
 import { COPILOT_AUTH_ENV_VARS, COPILOT_NATIVE_HOME } from './agent/auth/services/copilotAuth.js';
 
@@ -56,7 +56,9 @@ export const COPILOT_PLUGIN = definePlugin({
             ],
           },
           authIsolation: {
-            suppressConnectedServiceIds: COPILOT_CONNECTED_ACCOUNT_PURPOSES.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+            suppressConnectedServiceIds: COPILOT_CONNECTED_ACCOUNT_PURPOSES
+              .filter(({ purpose }) => purpose !== COPILOT_GITHUB_PURPOSE_ID)
+              .map(({ service }) => buildQualifiedPluginContributionKey(service)),
             ownedEnvKeys: [...COPILOT_PROVIDER_OWNED_ENV_KEYS],
           },
           materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,

@@ -6,7 +6,9 @@ import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { COPILOT_AUTH_ENV_VARS } from '../auth/services/copilotAuth.js';
+import { COPILOT_CONNECTED_ACCOUNT_LAUNCH } from '../auth/services/continuity.js';
 import { COPILOT_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding.js';
+import { COPILOT_PLUGIN } from '../../manifest.js';
 import { prepareCopilotConnectedAccount } from './connectedAccount.js';
 import { createCopilotAgentRuntime } from './factory.js';
 import { materializeGithubCredential } from '../../../../scm-github/src/auth/credentialMaterialization.js';
@@ -56,17 +58,40 @@ describe('Copilot selected native GitHub account', () => {
     expect(prepared.models).toBeUndefined();
   });
 
-  it('rejects incompatible explicit purposes before acquiring either credential', async () => {
-    const { context, materialize } = fixture(['github-copilot', 'openai-codex']);
+  it('rejects competing model sources before acquiring either credential', async () => {
+    const { context, materialize } = fixture(['openai-api-key', 'openai-codex']);
     await expect(prepareCopilotConnectedAccount(request, context)).rejects.toMatchObject({ code: 'copilot_account_provider_conflict' });
     expect(materialize).not.toHaveBeenCalled();
   });
 
-  it('rejects an explicit Provider route before acquiring GitHub credentials', async () => {
+  it('keeps the selected GitHub tool credential and Provider model route through native Session open', async () => {
     const { context, materialize } = fixture();
-    await expect(prepareCopilotConnectedAccount({ ...request, providerBinding: {} as never }, context))
-      .rejects.toMatchObject({ code: 'copilot_account_provider_conflict' });
-    expect(materialize).not.toHaveBeenCalled();
+    const open = vi.fn(async (_launch: typeof request) => ({ dispose: async () => {} }));
+    const launchContext = { ...context, protocols: { acp: { open } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = await createCopilotAgentRuntime({} as never);
+    const modelRoute = { COPILOT_PROVIDER_BASE_URL: 'https://provider.example/v1', COPILOT_PROVIDER_TYPE: 'openai',
+      COPILOT_MODEL: 'selected-model', COPILOT_PROVIDER_BEARER_TOKEN: 'synthetic-provider-only' };
+    const session = await runtime.sessions.open({ ...request, providerBinding: {} as never,
+      launchEnvironment: { values: { ...modelRoute, GH_TOKEN: 'ambient-github-token' }, unset: ['COPILOT_PROVIDER_API_KEY'] },
+    }, launchContext);
+    try {
+      const { values, unset } = open.mock.calls[0]![0].launchEnvironment;
+      expect(values).toMatchObject({ ...modelRoute, COPILOT_GITHUB_TOKEN: 'gho_selected-fake-token' });
+      expect(values.GH_TOKEN).toBeUndefined();
+      expect(unset).toEqual(expect.arrayContaining(['GH_TOKEN', 'COPILOT_PROVIDER_API_KEY']));
+      expect(JSON.parse(await readFile(values.COPILOT_PROVIDERS_CONFIG!, 'utf8'))).toEqual({ providers: [], models: [] });
+      expect(materialize.mock.calls).toEqual([['github-copilot', { kind: 'environment', keys: ['COPILOT_GITHUB_TOKEN'] },
+        { signal, expectedAccount: account }]]);
+    } finally { await session.dispose(); }
+  });
+
+  it('preserves the GitHub purpose in the published Provider auth isolation setup', () => {
+    const agent = COPILOT_PLUGIN.manifest.contributes.agents.find(agent => agent.id === 'copilot');
+    const isolation = agent?.providerRequirements?.authIsolation;
+    expect(isolation?.suppressConnectedServiceIds).toContain('happier.agent.codex/openai-codex');
+    expect(isolation?.suppressConnectedServiceIds).not.toContain('happier.scm.forge.github/github-account');
+    expect(COPILOT_CONNECTED_ACCOUNT_LAUNCH.environmentUnsetUses.map(({ environmentKey }) => environmentKey))
+      .not.toContain('COPILOT_PROVIDER_BEARER_TOKEN');
   });
 
   it('propagates native materialization refusal without falling back to inherited credentials', async () => {

@@ -682,8 +682,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         standfirst:
             'The Copilot command-line agent, running on your own computer or your own build box, with the session in your pocket.',
         lead: [
-            'Copilot is the agent where the identity question is worth asking before you start, and it is a question about the computer rather than about Happier. The CLI resolves whichever GitHub identity that box already has — a `gh auth login` someone did months ago, or a token exported for CI — and that is the identity the agent acts as when it touches a repository. Happier does not hold a GitHub identity of its own for it and does not substitute one.',
-            'That is not a guess, it is how the check is implemented. Happier reads `COPILOT_GITHUB_TOKEN`, then `GH_TOKEN`, then `GITHUB_TOKEN`, and if none of them is set it asks the GitHub CLI for a token — so the answer on the provider page is the answer Copilot will get. It is deliberately per-computer, and GitHub’s own documentation is the reason: signing in on your laptop does not sign you in on the build box, and the page says which one it is talking about. GitHub also puts an active Copilot subscription in the prerequisites for the CLI, so if the agent stops with a subscription error, that is the vendor’s gate and not ours.',
+            'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. In 0.3 development, you can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
+            'Machine-local sign-in follows the CLI on the computer running the Session. The CLI checks `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` before falling back to a stored login or the GitHub CLI. Check the chosen machine when you use its local login.',
             'The thing that is easy to miss, and the thing worth having on a phone: your skills come with it. SKILL.md bundles under `.github/skills` in the repository and `~/.copilot/skills` on that computer are discovered as prompt assets, so the instructions you wrote for Copilot at your desk are in force in a session you started from a train. Tools go the other way — Copilot does not take MCP servers directly, so the ones you defined in Happier reach it through the `happier tools` shell bridge, as commands rather than as inventory, and the app shows you which surface a session got before it starts.',
         ],
         whatItDoes: [
@@ -697,7 +697,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Which GitHub identity does it act as?',
-                a: 'Whichever one the CLI resolves on that computer. On a server that already ran `gh auth login`, or that exports a GitHub token for CI, that is the identity the agent acts as — worth checking before you point it at a production repository.',
+                a: 'In a Happier Session you can select a GitHub Connected Account. With machine-local sign-in, Copilot uses the GitHub identity its CLI resolves on the machine running the Session.',
             },
             {
                 q: 'Can I run it on a server and use it from my laptop?',

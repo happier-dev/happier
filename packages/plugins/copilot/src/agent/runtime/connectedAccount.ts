@@ -20,7 +20,9 @@ type CopilotAccountRequest = Pick<AgentSessionOpenRequest, 'providerBinding' | '
 function withAccountEnvironment<T extends CopilotAccountRequest>(
   request: T, environment: Readonly<Record<string, string>>,
 ): T {
-  const removed = new Set<string>([...COPILOT_AUTH_ENV_VARS, ...COPILOT_PROVIDER_OWNED_ENV_KEYS]);
+  const removed = new Set<string>(COPILOT_AUTH_ENV_VARS);
+  // A prepared Provider route already owns its exact model environment.
+  if (!request.providerBinding) for (const key of COPILOT_PROVIDER_OWNED_ENV_KEYS) removed.add(key);
   const values = {
     ...Object.fromEntries(Object.entries(request.launchEnvironment?.values ?? {}).filter(([key]) => !removed.has(key))),
     ...environment,
@@ -68,38 +70,48 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     return binding ? { declaration, account: binding.account, admitted: admitted !== undefined } : null;
   }));
   const selected = selections.filter(selection => selection !== null);
-  if (selected.length === 0) {
-    if (!request.providerBinding) return { request, dispose() {} };
-    const providers = await writePrivateEmptyProvidersFile();
-    return { request: withProvidersFile(request, providers.path),
-      // Native BYOK choices also lack an exact-account catalog observation.
-      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' as const },
-      dispose: providers.dispose };
-  }
-  if (selected.length > 1 || request.providerBinding) throw new PluginError({
+  const github = selected.find(({ declaration }) => declaration.purpose === COPILOT_GITHUB_PURPOSE_ID);
+  const modelSources = selected.filter(({ declaration }) => declaration.purpose !== COPILOT_GITHUB_PURPOSE_ID);
+  const modelSource = modelSources[0];
+  if (modelSources.length > 1 || (modelSource && request.providerBinding)) throw new PluginError({
     code: 'copilot_account_provider_conflict',
-    message: 'Choose one Connected Account or Provider connection for Copilot.',
+    message: 'Choose one model source for Copilot.',
   });
-  const { declaration, account, admitted } = selected[0]!;
-  if (declaration.purpose === COPILOT_GITHUB_PURPOSE_ID) {
-    const materialized = admitted
-      ? { kind: 'environment' as const, env: request.launchEnvironment?.values ?? {} }
-      : await accounts.materialize(declaration.purpose, {
-        kind: 'environment', keys: [COPILOT_GITHUB_TOKEN_ENV_VAR],
-      }, { signal: context.signal, expectedAccount: account });
-    const token = materialized.kind === 'environment' ? materialized.env[COPILOT_GITHUB_TOKEN_ENV_VAR] : undefined;
-    if (typeof token !== 'string' || !token.trim()) throw new PluginError({
-      code: 'copilot_account_materialization_unavailable',
-      message: 'The Copilot GitHub account did not provide a native access token.',
-    });
-    return { request: withAccountEnvironment(request, { [COPILOT_GITHUB_TOKEN_ENV_VAR]: token }), dispose() {} };
-  }
-  if (!modelId?.trim() || modelId.trim() === 'default') throw new PluginError({
+  if (modelSource && (!modelId?.trim() || modelId.trim() === 'default')) throw new PluginError({
     code: 'agent_startup_model_reconciliation_failed', retryable: false,
     message: 'Choose a model for the Copilot Connected Account.',
     details: { failureCause: { code: 'agent_startup_model_reconciliation_failed',
       phase: 'client_start', failureReason: 'model_selection_required', retryable: false } },
   });
+
+  const githubEnvironment: Record<string, string> = {};
+  if (github) {
+    const materialized = github.admitted
+      ? { kind: 'environment' as const, env: request.launchEnvironment?.values ?? {} }
+      : await accounts.materialize(COPILOT_GITHUB_PURPOSE_ID, {
+        kind: 'environment', keys: [COPILOT_GITHUB_TOKEN_ENV_VAR],
+      }, { signal: context.signal, expectedAccount: github.account });
+    const token = materialized.kind === 'environment' ? materialized.env[COPILOT_GITHUB_TOKEN_ENV_VAR] : undefined;
+    if (typeof token !== 'string' || !token.trim()) throw new PluginError({
+      code: 'copilot_account_materialization_unavailable',
+      message: 'The Copilot GitHub account did not provide a native access token.',
+    });
+    githubEnvironment[COPILOT_GITHUB_TOKEN_ENV_VAR] = token;
+  }
+
+  if (request.providerBinding) {
+    const providers = await writePrivateEmptyProvidersFile();
+    return { request: withProvidersFile(github ? withAccountEnvironment(request, githubEnvironment) : request, providers.path),
+      // Native BYOK choices also lack an exact-account catalog observation.
+      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' as const },
+      dispose: providers.dispose };
+  }
+  if (!modelSource) {
+    return { request: github ? withAccountEnvironment(request, githubEnvironment) : request, dispose() {} };
+  }
+  const { declaration, account } = modelSource;
+  // Validated before acquiring either account's credential.
+  const selectedModelId = modelId!;
   const nativeKey = COPILOT_NATIVE_KEY_PURPOSES.find(row => row.purpose === declaration.purpose);
   if (nativeKey) {
     const baseKey = 'baseUrlEnvironmentKey' in nativeKey ? nativeKey.baseUrlEnvironmentKey : undefined;
@@ -110,8 +122,8 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     const baseUrl = baseKey && material.kind === 'environment' ? material.env[baseKey] : 'baseUrl' in nativeKey ? nativeKey.baseUrl : undefined;
     if (!secret?.trim() || !baseUrl) throw new PluginError({ code: 'copilot_account_materialization_unavailable', message: 'The selected Copilot account did not provide its native key and endpoint.' });
     const providers = await writePrivateEmptyProvidersFile();
-    return { request: withAccountEnvironment(request, { ...buildCopilotProviderEnvironment({ protocol: nativeKey.protocol,
-      baseUrl, modelId, credential: { kind: nativeKey.protocol === 'anthropic' ? 'api-key' : 'bearer', value: secret } }),
+    return { request: withAccountEnvironment(request, { ...githubEnvironment, ...buildCopilotProviderEnvironment({ protocol: nativeKey.protocol,
+      baseUrl, modelId: selectedModelId, credential: { kind: nativeKey.protocol === 'anthropic' ? 'api-key' : 'bearer', value: secret } }),
       COPILOT_PROVIDERS_CONFIG: providers.path }),
       models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' }, dispose: providers.dispose };
   }
@@ -129,7 +141,7 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     code: 'copilot_account_materialization_unavailable',
     message: 'The Copilot ChatGPT account did not provide bearer access and account identity headers.',
   });
-  const nativeModelId = `${PROVIDER_NAME}/${modelId}`;
+  const nativeModelId = `${PROVIDER_NAME}/${selectedModelId}`;
   const directory = createSecureTempDirectorySync({ prefix: 'copilot-chatgpt' });
   const configPath = join(directory.path, 'providers.json');
   try {
@@ -140,14 +152,14 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
       // Copilot 1.0.107 documents nonnegative counts. Zero omits the Responses
       // max_output_tokens field, which the subscription endpoint rejects.
       // https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference
-      models: [{ id: modelId, provider: PROVIDER_NAME, maxOutputTokens: 0 }],
+      models: [{ id: selectedModelId, provider: PROVIDER_NAME, maxOutputTokens: 0 }],
     }) });
   } catch (error) { directory.cleanup(); throw error; }
   const unavailable = () => new PluginError({
     code: 'copilot_account_model_unavailable', message: 'Copilot did not advertise the selected ChatGPT model.',
   });
   return {
-    request: withAccountEnvironment(request, { COPILOT_PROVIDERS_CONFIG: configPath, COPILOT_MODEL: nativeModelId }),
+    request: withAccountEnvironment(request, { ...githubEnvironment, COPILOT_PROVIDERS_CONFIG: configPath, COPILOT_MODEL: nativeModelId }),
     models: {
       ...COPILOT_ACP_MODEL_CONTROLS,
       // The generated model row is configuration, not an account catalog observation.
@@ -155,12 +167,12 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
       projectModelState({ normalizedModelState }) {
         const model = normalizedModelState.availableModels.find(entry => entry.id === nativeModelId);
         if (!model) throw unavailable();
-        return { currentModelId: normalizedModelState.currentModelId === nativeModelId ? modelId : normalizedModelState.currentModelId,
-          availableModels: [{ ...model, id: modelId }] };
+        return { currentModelId: normalizedModelState.currentModelId === nativeModelId ? selectedModelId : normalizedModelState.currentModelId,
+          availableModels: [{ ...model, id: selectedModelId }] };
       },
-      projectModelId: ({ modelId: selected }) => selected === nativeModelId ? modelId : selected,
+      projectModelId: ({ modelId: selected }) => selected === nativeModelId ? selectedModelId : selected,
       resolveModelUpdate({ modelId: selected }) {
-        if (selected !== modelId && selected !== nativeModelId) throw new PluginError({
+        if (selected !== selectedModelId && selected !== nativeModelId) throw new PluginError({
           code: 'copilot_account_model_unavailable', message: 'Restart Copilot to apply a different ChatGPT model.',
           details: { status: 'requires_restart' } });
         return { modelId: nativeModelId };
