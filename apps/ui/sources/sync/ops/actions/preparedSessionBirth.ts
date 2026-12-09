@@ -300,8 +300,20 @@ export async function createUiPreparedSessionBirthV1(
                 const response = await account.request(`/v2/sessions/${encodeURIComponent(birth.sessionId)}/pending/template-onboarding`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: args.signal,
                 });
-                if (!response.ok) throw new Error(`Session input admission failed (${response.status})`);
-                return SessionPendingEnqueueByMachineResponseV1Schema.parse(await response.json()).result;
+                const rawJson = await response.json().catch(() => null);
+                const parsedResponse = SessionPendingEnqueueByMachineResponseV1Schema.safeParse(rawJson);
+                if (parsedResponse.success) return parsedResponse.data.result;
+                if (!response.ok) {
+                    const obj = rawJson && typeof rawJson === 'object' ? rawJson as Record<string, unknown> : null;
+                    const typedCode = typeof obj?.errorCode === 'string' && obj.errorCode.trim()
+                        ? obj.errorCode.trim()
+                        : typeof obj?.error === 'string' && obj.error.trim()
+                            ? obj.error.trim()
+                            : null;
+                    if (typedCode) return { status: 'outcomeUnknown', localId, code: typedCode };
+                    throw new Error(`Session input admission failed (${response.status})`);
+                }
+                return SessionPendingEnqueueByMachineResponseV1Schema.parse(rawJson).result;
             } catch {
                 // A lost input response cannot undo the ordinary committed Session birth.
                 return { status: 'outcomeUnknown', localId, code: 'session_input_action_execution_failed' };

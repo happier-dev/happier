@@ -66,7 +66,7 @@ export function mapUnknownErrorToControlError(
     const statusCode = Number(('statusCode' in errorRecord ? errorRecord.statusCode : undefined)
       ?? ('status' in errorRecord ? errorRecord.status : undefined));
     return {
-      code: statusCode === 401 || statusCode === 403 ? 'not_authenticated' : 'server_unreachable',
+      code: rawCode || (statusCode === 401 || statusCode === 403 ? 'not_authenticated' : 'server_unreachable'),
       unexpected: false,
       ...(error instanceof Error && error.message ? { message: error.message } : {}),
     };
@@ -81,7 +81,9 @@ export function mapUnknownErrorToControlError(
   const lower = message.toLowerCase();
 
   const unexpected = { code: 'unknown_error', unexpected: true, ...(message ? { message } : {}) };
-  if (messageFallback === 'none' || readActionErrorCodeV1(error) !== null) return unexpected;
+  const actionCode = readActionErrorCodeV1(error);
+  if (actionCode !== null) return { code: actionCode, unexpected: false, ...(message ? { message } : {}) };
+  if (messageFallback === 'none') return unexpected;
 
   // Action execution can surface codeless provider prose. Only CLI syntax
   // emitted by legacy argument parsers is meaningful at that boundary.

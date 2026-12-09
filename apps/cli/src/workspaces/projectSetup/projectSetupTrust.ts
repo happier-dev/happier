@@ -157,9 +157,20 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 ...(requesterHeaders ? { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...requesterHeaders } } : {}),
                 ...(input.signal ? { signal: input.signal } : {}),
             });
-        } catch { return fail(operation === 'mutate' ? 'outcome_unknown' : 'project_trust_storage_unavailable'); }
+        } catch (error) {
+            if (input.signal?.aborted) throw error;
+            return fail(operation === 'mutate' ? 'outcome_unknown' : 'project_trust_storage_unavailable');
+        }
         // A returned refusal is definitive; a transport failure after issuing a mutation is not.
-        if (response.status < 200 || response.status >= 300) return fail('project_trust_storage_unavailable');
+        if (response.status < 200 || response.status >= 300) {
+            const body = response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : null;
+            const typedCode = typeof body?.errorCode === 'string' && body.errorCode.trim()
+                ? body.errorCode.trim()
+                : typeof body?.error === 'string' && body.error.trim()
+                    ? body.error.trim()
+                    : null;
+            return fail(typedCode ?? 'project_trust_storage_unavailable');
+        }
         await assertCurrent();
         return response.data;
     }

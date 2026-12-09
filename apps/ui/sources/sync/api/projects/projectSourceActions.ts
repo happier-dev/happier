@@ -75,7 +75,9 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                 const refusal = projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
                     { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }, response.status, payload,
                 );
-                if (method === 'GET' && refusal.errorCode === 'outcome_unknown') throw error;
+                if (method === 'GET' && refusal.errorCode === 'outcome_unknown') {
+                    return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+                }
                 return refusal;
             }
             if (method === 'GET') {
@@ -86,6 +88,12 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
         } catch (error) {
             const failure = scopeFailure(error);
             if (failure) return failure;
+            const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+                ? error.code.trim()
+                : null;
+            if (rawCode && rawCode !== 'ECONNREFUSED' && rawCode !== 'ECONNRESET' && rawCode !== 'ETIMEDOUT' && rawCode !== 'ENOTFOUND' && rawCode !== 'ERR_NETWORK') {
+                return { ok: false, errorCode: rawCode, error: rawCode };
+            }
             const outcome = classifyHttpMutationRequestFailure({ error, issued, signal: context?.signal });
             const errorCode = outcome === 'cancelled' || (method === 'GET' && context?.signal?.aborted) ? 'cancelled'
                 : method !== 'GET' && outcome === 'outcome_unknown' ? 'outcome_unknown' : 'home_unreachable';

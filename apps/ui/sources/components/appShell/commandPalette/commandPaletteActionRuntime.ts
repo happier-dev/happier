@@ -58,13 +58,22 @@ export async function executeCommandPaletteAction(request: CommandPaletteActionR
         : null;
     if (commandId === null || commandId.startsWith(SETTING_OPERATION_COMMAND_PREFIX)) {
         try { await catalog.prepareSettingsCommands?.(); }
-        catch { return { ok: false, errorCode: 'unsupported_action', error: 'settings_presentation_unavailable' }; }
+        catch (error) {
+            if (request.context.signal?.aborted) {
+                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            }
+            const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+                ? error.code.trim()
+                : null;
+            const code = rawCode ?? 'settings_presentation_unavailable';
+            return { ok: false, errorCode: code, error: code };
+        }
     }
     if (catalog !== mountedCatalog || request.context.signal?.aborted) {
         return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_not_mounted' };
     }
     const commands = catalog.read().filter((command) => command.actionSpecId === undefined
-        || (command.invokeAction !== undefined && request.context.executeOrdinaryChildAction !== undefined));
+        || (request.context.executeOrdinaryChildAction !== undefined && command.invokeAction !== undefined));
     if (request.actionId === 'ui.command_palette.list') {
         return {
             ok: true,

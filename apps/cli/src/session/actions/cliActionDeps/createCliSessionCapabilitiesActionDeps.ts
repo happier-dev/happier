@@ -46,7 +46,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       resolveAuthorizationHeaders: request => params.resolveAuthorizationHeaders(actionId, context, request), signal: context.signal }));
     if (!transport.ok) {
       if (transport.code === 'session_not_found') return null;
-      throw Object.assign(new Error(transport.code), { code: 'session_unavailable' });
+      throw Object.assign(new Error(transport.code), { code: transport.code });
     }
     if (transport.sessionId !== sessionId || transport.rawSession.id !== sessionId) return null;
     const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
@@ -62,8 +62,8 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
         // Account/native inventory preparation belongs to the containing Action's lifetime.
         effectActionId: 'sessions.spawn.capabilities.preview', exactMachine: true, timeoutMs: null, signal: context.signal });
       const wire = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {};
-      // A machine reply proves reachability; producer/preparation failures are not transport failures.
-      if (wire.ok !== true) return { ok: false, reason: 'invalid_input' } as const;
+      // A machine reply proves reachability; preserve machine_unreachable when reported.
+      if (wire.ok !== true) return { ok: false, reason: wire.reason === 'machine_unreachable' ? 'machine_unreachable' : 'invalid_input' } as const;
       const output = SpawnCapabilitiesPreviewSuccessV1Schema.safeParse({ ok: true, machinePlatform: wire.machinePlatform,
         mcp: wire.mcp, skills: wire.skills, applyTiming: wire.applyTiming });
       return output.success ? output.data : { ok: false, reason: 'invalid_input' } as const;

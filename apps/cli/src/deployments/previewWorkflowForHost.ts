@@ -207,7 +207,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
                 operands[name] = literal(value);
             }
         } catch (error) {
-            if (error instanceof WorkflowInputResolutionError) return { kind: 'refused', reason: 'unsupported_action' };
+            if (error instanceof WorkflowInputResolutionError) return { kind: 'refused', reason: error.code };
             throw error;
         }
         const branchId = `preview-data-${index}`;

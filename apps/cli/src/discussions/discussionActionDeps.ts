@@ -523,15 +523,22 @@ export function createDiscussionActionDeps(options: Readonly<{
               ...(args.attachmentSources ? { attachmentSources: args.attachmentSources } : {}),
               ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}), ...(toolCallId ? { toolCallId } : {}),
             }), publicationOptions));
-          } catch { return failure('outcome_unknown'); }
+          } catch (error) {
+            if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
+            return failure('outcome_unknown');
+          }
           if (!response.ok) return failure(response.error);
           value = response.value;
         } else value = DiscussionCreateResponseV1Schema.parse(await writeMutation(bound, 'create', body, firstMessage.content, key, undefined, args.attachmentSources));
         // The create transaction already includes every chosen grant. Key
         // delivery then uses the admitted resource census, never a fake one.
-        if (!taskKey && key.mode === 'e2ee' && participants?.some(participant => participant.kind === 'account')) {
+        if (!taskKey && key.mode === 'e2ee' && (firstMessage.replyTarget?.kind === 'canvas_node'
+          || participants?.some(participant => participant.kind === 'account'))) {
           try { await prepareRecipients(value.discussion, key); }
-          catch { return failure('outcome_unknown'); }
+          catch (error) {
+            if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
+            return failure('outcome_unknown');
+          }
         }
         return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await projectSummary(value.discussion, key),
           firstMessage: projectMessage(key, value.discussion.id, value.firstMessage) });
@@ -612,7 +619,10 @@ export function createDiscussionActionDeps(options: Readonly<{
             if (refusal.success) return failure(refusal.data.errorCode);
             response = DiscussionAgentPostResponseV1Schema.parse(raw);
           }
-          catch { return failure('outcome_unknown'); }
+          catch (error) {
+            if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
+            return failure('outcome_unknown');
+          }
           if (!response.ok) return failure(response.error);
           value = response.value;
         } else if (agentOrigin) {
@@ -628,7 +638,10 @@ export function createDiscussionActionDeps(options: Readonly<{
               ...(context.discussionReplyReturn ? { replyReturn: context.discussionReplyReturn } : {}),
               ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}), ...(toolCallId ? { toolCallId } : {}),
             }), { ...publicationOptions, ...(taskThread ? { taskThread: { id: taskThread.id, anchor: taskThread.anchor } } : {}) }));
-          } catch { return failure('outcome_unknown'); }
+          } catch (error) {
+            if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
+            return failure('outcome_unknown');
+          }
           if (!response.ok) return failure(response.error);
           value = response.value;
         } else value = DiscussionPostResponseV1Schema.parse(await writeMutation(bound,

@@ -1326,8 +1326,11 @@ export function createDaemonControlApp({
             defaultSessionMachineId: origin.machineId, signal: lifetime.signal,
           });
         });
-      } catch {
-        return failure(lifetime.signal.aborted ? 'cancelled' : 'approval_execution_outcome_unknown');
+      } catch (error) {
+        const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+          ? error.code.trim()
+          : null;
+        return failure(lifetime.signal.aborted ? 'cancelled' : rawCode ?? 'approval_execution_outcome_unknown');
       } finally {
         for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
       }

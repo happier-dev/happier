@@ -103,6 +103,15 @@ export async function executePluginSessionMessageAction(params: Readonly<{
     );
   } catch (error) {
     if (isPluginError(error) && !isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+      ? error.code.trim()
+      : null;
+    if (rawCode && !isActionOutcomeUnknownErrorCodeV1(rawCode)) {
+      throw new PluginError({
+        code: rawCode,
+        message: error instanceof Error ? error.message : rawCode,
+      });
+    }
     return {
       status: 'outcomeUnknown',
       localId,

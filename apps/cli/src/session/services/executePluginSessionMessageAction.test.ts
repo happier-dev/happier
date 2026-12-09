@@ -633,4 +633,25 @@ describe('executePluginSessionMessageAction', () => {
       }),
     );
   });
+
+  it('rethrows typed non-outcome-unknown action refusal errors instead of collapsing them to outcomeUnknown', async () => {
+    const execute = vi.fn(async () => {
+      throw Object.assign(new Error('forbidden'), { code: 'action_forbidden' });
+    });
+
+    await expect(executePluginSessionMessageAction({
+      execute,
+      pluginId: 'acme.channels',
+      contributionLocalId: 'inbound',
+      occurrenceId: 'occurrence-current',
+      sourceCustody: DEVELOPMENT_SOURCE_CUSTODY,
+      sessionId: 'session-1',
+      request: {
+        kind: 'userText',
+        text: 'Forward this',
+        idempotencyKey: 'message-43',
+      },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'action_forbidden' });
+  });
 });

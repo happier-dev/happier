@@ -177,20 +177,7 @@ async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
         nextSource = await store.readSourceSnapshot();
         nextCatalog = await store.readProfileCatalog();
       } catch { throw new ProviderSettingsMigrationError('migration_outcome_unknown'); }
-      const expectedRows = expected.profileRows ?? catalog.records;
       if (nextCatalog.status !== 'ready') throw new ProviderSettingsMigrationError('migration_outcome_unknown');
-      const acknowledgedCatalog = nextCatalog;
-      if (nextSource.version !== outcome.settingsVersion || nextSource.mode !== source.mode || !isDeepStrictEqual(nextSource.raw, expected.settings)
-        || acknowledgedCatalog.source !== 'legacy' || acknowledgedCatalog.controlRevision !== capturedCatalog.controlRevision
-        || (mutation.profileMutations.length === 0
-          ? acknowledgedCatalog.referenceGuardRevision !== capturedCatalog.referenceGuardRevision
-          : acknowledgedCatalog.referenceGuardRevision === capturedCatalog.referenceGuardRevision)
-        || !isDeepStrictEqual(acknowledgedCatalog.tombstones ?? [], capturedCatalog.tombstones ?? [])
-        || acknowledgedCatalog.records.length !== expectedRows.length || expectedRows.some((row, index) => {
-          const actual = acknowledgedCatalog.records.find(value => value.record.id === row.record.id);
-          return !actual || !isDeepStrictEqual(actual.record, row.record)
-            || actual.revision !== row.revision + (row.record === capturedCatalog.records[index]?.record ? 0 : 1);
-        })) throw new ProviderSettingsMigrationError('migration_outcome_unknown');
       const capturedResources = operationContext.readSnapshot();
       if (!capturedResources || !await operationContext.replaceAccountSettings({ ...capturedResources,
         settings: accountSettingsParse(nextSource.raw), rawSettings: nextSource.raw, settingsVersion: nextSource.version })) {

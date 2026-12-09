@@ -3275,10 +3275,10 @@ function deferActionPort<T>(create: () => T): () => T {
             ...(signal ? { signal } : {}) });
           if (execution) return execution.ok ? execution.result : execution;
         }
-        if (!machineTarget) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
+        if (!machineTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' };
         const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget,
           actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context });
-        if (!resumed) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
+        if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' };
         if (resumed.type === 'error') return { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
           ...(resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}),
           ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
@@ -3561,7 +3561,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return { type: 'retry_scheduled' };
     }) : undefined,
     sessionPendingRequeue: async ({ sessionId, localId, targetExecutionRunId, context }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       context.signal?.throwIfAborted();
       await sync.restoreDiscardedPendingMessage(sessionId, localId, {
@@ -3571,7 +3571,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ok: true };
     },
     sessionPendingActionSet: async ({ sessionId, localId, requestedAction, resumeWhenAvailable, serverId, context }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       if (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
@@ -3594,7 +3594,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }) };
     },
     sessionPendingMarkHandled: async ({ sessionId, localId, serverId }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       if (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
@@ -3605,7 +3605,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ok: true };
     },
     sessionPendingDismiss: async ({ sessionId, localId, serverId, targetExecutionRunId }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       if (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
@@ -3617,7 +3617,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ok: true };
     },
     sessionPendingSendAsNew: async ({ sessionId, localId, serverId, targetExecutionRunId }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       if (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
@@ -3629,7 +3629,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return { newLocalId };
     },
     sessionPendingResetStartSet: async ({ sessionId, localId, serverId, reset, initialInput, context }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       if (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
@@ -3655,7 +3655,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     sessionPendingResetStartCancel: async ({ sessionId, localId, serverId }) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       if (serverId !== undefined && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
         throw new Error('action_account_scope_changed');
@@ -4434,15 +4434,16 @@ function deferActionPort<T>(create: () => T): () => T {
     machineSetupUpdatesApply: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.updates.apply', ...args }),
     machineSetupUpdatesRollout: async (args) => await deps.managedMachineAction!({ actionId: 'machines.setup.updates.rollout', ...args }),
     machinePresetArchive: async (args) => {
-      if (!accountContext?.serverIdentityId) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      if (!accountContext.serverIdentityId) return { ok: false, errorCode: 'server_identity_unavailable', error: 'server_identity_unavailable' };
       accountContext.assertCurrent();
       return await executeUiMachinePresetArchive(args, accountContext);
     },
     machinePresetAction: async (args) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       // The local profile routes requests; only its stable Home identity qualifies recipes.
-      if (!accountContext.serverIdentityId) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${args.actionId}` };
+      if (!accountContext.serverIdentityId) return { ok: false, errorCode: 'server_identity_unavailable', error: `server_identity_unavailable:${args.actionId}` };
       if (args.input.homeId !== accountContext.serverIdentityId) {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       }
@@ -4460,7 +4461,7 @@ function deferActionPort<T>(create: () => T): () => T {
     // Personal Machine Pools use the same captured Account/Home transport, feature decision,
     // enablement and approval lifetime as every other immediate scoped Action.
     machinePoolAction: async (args) => {
-      if (!accountContext) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();
       const snapshot = await getServerFeaturesSnapshot({ serverId: accountContext.serverId });
       const settings = accountContext.readLiveSettings() ?? accountContext.settings;

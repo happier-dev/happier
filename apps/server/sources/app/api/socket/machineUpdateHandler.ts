@@ -581,7 +581,9 @@ export function machineUpdateHandler(
             if (!result.ok) {
                 callback?.({ v: 1, ok: false, reason: result.error === 'action-conflict' ? 'action_conflict'
                     : result.error === 'not-found' ? 'pending_not_found'
-                    : result.error === 'internal' ? 'internal_error' : 'authority_unavailable' });
+                    : result.error === 'invalid-params' ? 'invalid_request'
+                    : result.error === 'internal' || result.error === 'transaction-unavailable' ? 'internal_error'
+                    : 'authority_unavailable' });
                 return;
             }
             if (result.didUpdate) await emitPendingChanged({ sessionId: parsed.data.sessionId,

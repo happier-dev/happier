@@ -21,7 +21,16 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
     return async args => {
         let request: Awaited<ReturnType<DecisionDeps['read']>>;
         try { request = await params.read(args.artifactId, args.initialRead); }
-        catch { return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' }; }
+        catch (error) {
+            if (args.context?.signal?.aborted) {
+                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            }
+            const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+                ? error.code.trim()
+                : null;
+            const code = rawCode ?? 'approval_context_unavailable';
+            return { ok: false, errorCode: code, error: code };
+        }
         if (!request) return null;
         const executor = resolveApprovalExecutor(request);
         if (executor.kind === 'live_invocation'

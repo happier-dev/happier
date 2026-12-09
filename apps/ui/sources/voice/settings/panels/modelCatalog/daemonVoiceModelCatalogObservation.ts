@@ -16,9 +16,7 @@ import { readDaemonVoiceInferenceClientErrorCode, type DaemonVoiceInferenceClien
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
-export type DaemonVoiceModelCatalogErrorCode = Extract<DaemonVoiceInferenceClientErrorCode,
-    'feature_disabled' | 'machine_unreachable' | 'runtime_unavailable' | 'unsupported_runtime_family'
-    | 'request_timeout' | 'internal_error'> | null;
+export type DaemonVoiceModelCatalogErrorCode = DaemonVoiceInferenceClientErrorCode | null;
 
 export type DaemonVoiceModelCatalogObservationState = Readonly<{
     statuses: readonly DaemonVoiceInferenceModelStatus[];
@@ -37,12 +35,7 @@ type CatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>;
 type InstallProgressDemand = Readonly<{ client: CatalogClient }>;
 
 export function readDaemonVoiceModelCatalogErrorCode(error: unknown): Exclude<DaemonVoiceModelCatalogErrorCode, null> {
-    const code = readDaemonVoiceInferenceClientErrorCode(error);
-    switch (code) {
-        case 'feature_disabled': case 'machine_unreachable': case 'runtime_unavailable':
-        case 'unsupported_runtime_family': case 'request_timeout': case 'internal_error': return code;
-        default: return 'internal_error';
-    }
+    return readDaemonVoiceInferenceClientErrorCode(error) ?? 'internal_error';
 }
 
 /** Keep the daemon client's existing message and content-free diagnostic together. */

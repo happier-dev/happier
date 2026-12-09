@@ -727,10 +727,11 @@ function mapMutationError(value: unknown, httpStatus: number): ActivePluginColle
     }
     switch (parsed.data.error) {
         case 'collection_unavailable':
+            return unavailable('collection-unavailable');
         case 'collection_index_not_ready':
         case 'collection_relation_unavailable':
         case 'collection_contract_inconsistent':
-            return unavailable('collection-unavailable');
+            return rejected(parsed.data.error);
         case 'collection_writer_contract_unavailable':
             return unavailable('writer-contract-unavailable');
         case 'collection_content_mode_mismatch':

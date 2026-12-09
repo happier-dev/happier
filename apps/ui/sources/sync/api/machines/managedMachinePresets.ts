@@ -9,12 +9,15 @@ import {
 import type { ServerFetch } from '@/sync/http/client';
 
 export class MachinePresetActionError extends Error {
-    get errorCode(): 'unsupported_action' | 'machine_preset_request_failed' {
+    get errorCode(): string {
+        if (this.serverErrorCode) return this.serverErrorCode;
+        if (this.status === 401) return 'not_authenticated';
+        if (this.status === 403) return 'forbidden';
         return [404, 405, 501].includes(this.status) ? 'unsupported_action' : 'machine_preset_request_failed';
     }
 
-    constructor(public readonly status: number) {
-        super(`machine_preset_request_failed_${status}`);
+    constructor(public readonly status: number, public readonly serverErrorCode?: string) {
+        super(serverErrorCode ?? `machine_preset_request_failed_${status}`);
         this.name = 'MachinePresetActionError';
         Object.setPrototypeOf(this, MachinePresetActionError.prototype);
     }
@@ -44,7 +47,15 @@ export function createMachinePresetActionClient(params: Readonly<{ request: Serv
             const payload: unknown = await response.json();
             const output = MachinePresetActionOutputSchemasV1[actionId].safeParse(payload);
             if (!output.success) {
-                if (!response.ok) throw new MachinePresetActionError(response.status);
+                if (!response.ok) {
+                    const obj = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
+                    const serverCode = typeof obj?.errorCode === 'string' && obj.errorCode.trim()
+                        ? obj.errorCode.trim()
+                        : typeof obj?.error === 'string' && obj.error.trim()
+                            ? obj.error.trim()
+                            : undefined;
+                    throw new MachinePresetActionError(response.status, serverCode);
+                }
                 throw output.error;
             }
             if (!response.ok && output.data.kind !== 'conflict' && output.data.kind !== 'refused') {

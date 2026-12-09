@@ -237,8 +237,8 @@ describe('approving-Account Project setup trust', () => {
             : { status: 403, data: { error: 'present_user_required' } });
         const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: baseUrl });
         await expect(client.revoke({ project, expectedRevision: 4, expectedEffectDigest: grant.reviewedEffectDigest }))
-            .rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
-        await expect(client.approveReviewedEffect(decision)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
+            .rejects.toMatchObject({ code: 'present_user_required' });
+        await expect(client.approveReviewedEffect(decision)).rejects.toMatchObject({ code: 'present_user_required' });
         post.mockRejectedValue(Object.assign(new Error('Read transport lost'), { config: { headers: { Authorization: 'Bearer private-transport-token' } } }));
         await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
     });
@@ -286,5 +286,22 @@ describe('approving-Account Project setup trust', () => {
         get.mockRejectedValue(Object.assign(new Error('Mode transport failed'), { config: { headers: { Authorization: 'Bearer requester' } } }));
         await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
         await expect(client.read(project)).rejects.not.toHaveProperty('config');
+    });
+
+    it('preserves typed HTTP refusal codes and propagates caller abort instead of collapsing to storage unavailable', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'project_trust_forbidden' } });
+        const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: baseUrl });
+        await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_forbidden' });
+
+        const controller = new AbortController();
+        post.mockImplementationOnce(async () => {
+            controller.abort();
+            throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        });
+        const abortedClient = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: baseUrl, signal: controller.signal });
+        const caught = await abortedClient.read(project).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as { code?: string }).code).not.toBe('project_trust_storage_unavailable');
     });
 });
