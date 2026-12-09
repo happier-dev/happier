@@ -40,6 +40,7 @@ const nativeModule = Platform.OS === 'ios'
     ? requireOptionalNativeModule<{ isSupported?: boolean }>('HappierSystemTabBar') : null;
 export const systemTabBarAvailable = nativeModule?.isSupported === true;
 const NativeBar = systemTabBarAvailable ? requireNativeViewManager<NativeProps>('HappierSystemTabBar') : null;
+const ZERO_SIZE_STYLE = Object.freeze({ width: 0, height: 0 });
 
 export function SystemTabBar({ onPress, sessionNavigation, ...props }: Omit<NativeProps, 'onTabPress' | 'sessionSwipeEnabled' | 'sessionNavigationLabels' | 'onSessionNavigate'> & Readonly<{
     onPress: (id: string) => void;
@@ -52,5 +53,5 @@ export function SystemTabBar({ onPress, sessionNavigation, ...props }: Omit<Nati
     return NativeBar ? <NativeBar {...props} onTabPress={onTabPress}
         sessionSwipeEnabled={sessionNavigation?.swipeEnabled ?? false}
         sessionNavigationLabels={sessionNavigation?.labels ?? null} onSessionNavigate={onSessionNavigate}
-        style={{ width: 0, height: 0 }} accessible={false} /> : null;
+        style={ZERO_SIZE_STYLE} accessible={false} /> : null;
 }

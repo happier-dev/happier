@@ -17,13 +17,14 @@ public final class HappierSystemTabBarModule: Module {
     Constants(["isSupported": Self.isSupported])
     View(HappierSystemTabBarView.self) {
       Events("onTabPress", "onSessionNavigate")
-      Prop("items") { (view: HappierSystemTabBarView, items: [SystemTabItem]) in view.items = items; view.reconcile() }
-      Prop("selectedId") { (view: HappierSystemTabBarView, id: String) in view.selectedId = id; view.reconcile() }
-      Prop("hidden") { (view: HappierSystemTabBarView, hidden: Bool) in view.barHidden = hidden; view.reconcile() }
-      Prop("showLabels") { (view: HappierSystemTabBarView, show: Bool) in view.showLabels = show; view.reconcile() }
-      Prop("tintColor") { (view: HappierSystemTabBarView, color: UIColor) in view.accent = color; view.reconcile() }
-      Prop("sessionSwipeEnabled") { (view: HappierSystemTabBarView, enabled: Bool) in view.sessionSwipeEnabled = enabled; view.reconcile() }
-      Prop("sessionNavigationLabels") { (view: HappierSystemTabBarView, labels: [String: String]?) in view.sessionNavigationLabels = labels; view.reconcile() }
+      Prop("items") { (view: HappierSystemTabBarView, items: [SystemTabItem]) in view.items = items }
+      Prop("selectedId") { (view: HappierSystemTabBarView, id: String) in view.selectedId = id }
+      Prop("hidden") { (view: HappierSystemTabBarView, hidden: Bool) in view.barHidden = hidden }
+      Prop("showLabels") { (view: HappierSystemTabBarView, show: Bool) in view.showLabels = show }
+      Prop("tintColor") { (view: HappierSystemTabBarView, color: UIColor) in view.accent = color }
+      Prop("sessionSwipeEnabled") { (view: HappierSystemTabBarView, enabled: Bool) in view.sessionSwipeEnabled = enabled }
+      Prop("sessionNavigationLabels") { (view: HappierSystemTabBarView, labels: [String: String]?) in view.sessionNavigationLabels = labels }
+      OnViewDidUpdateProps { (view: HappierSystemTabBarView) in view.reconcile() }
     }
   }
 
@@ -215,6 +216,7 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
   private let actionViews = NSHashTable<UIView>.weakObjects()
   private var direction = "next"
   private var maxAbsTranslationX: CGFloat = 0
+  private var lastLabels: [String: String]?
   private var accessibilityActions: [UIAccessibilityCustomAction]?
   private lazy var pan: UIPanGestureRecognizer = {
     let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -232,7 +234,10 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
   }
 
   func update(bar: UITabBar, container: UIView, content: UIView?, swipeEnabled: Bool, labels: [String: String]?) {
-    if self.container !== container {
+    let containerChanged = self.container !== container
+    let barChanged = self.bar !== bar
+    let contentChanged = self.content !== content
+    if containerChanged {
       detach()
       self.container = container
       // On iOS 27.1 the visible rail buttons are siblings of UITabBar, not its children.
@@ -241,17 +246,21 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
     self.bar = bar
     self.content = content
     pan.isEnabled = swipeEnabled
-    accessibilityActions = labels.map { labels in
-      ["previous", "next"].compactMap { direction in
-        guard let label = labels[direction] else { return nil }
-        return UIAccessibilityCustomAction(name: label) { [weak self] _ in
-          guard let self else { return false }
-          self.emit(["direction": direction, "source": "accessibility"])
-          return true
+    let labelsChanged = lastLabels != labels
+    if containerChanged || barChanged || contentChanged || labelsChanged {
+      lastLabels = labels
+      accessibilityActions = labels.map { labels in
+        ["previous", "next"].compactMap { direction in
+          guard let label = labels[direction] else { return nil }
+          return UIAccessibilityCustomAction(name: label) { [weak self] _ in
+            guard let self else { return false }
+            self.emit(["direction": direction, "source": "accessibility"])
+            return true
+          }
         }
       }
+      refreshAccessibilityActions()
     }
-    refreshAccessibilityActions()
   }
 
   func refreshAccessibilityActions() {
@@ -276,6 +285,7 @@ private final class SystemTabBarSessionNavigation: NSObject, UIGestureRecognizer
     for view in actionViews.allObjects { view.accessibilityCustomActions = nil }
     actionViews.removeAllObjects()
     container?.removeGestureRecognizer(pan)
+    lastLabels = nil
     accessibilityActions = nil
     bar = nil
     container = nil

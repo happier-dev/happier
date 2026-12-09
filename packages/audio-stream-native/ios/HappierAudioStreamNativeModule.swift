@@ -54,6 +54,7 @@ private final class AudioStreamSession {
   let frameBytes: Int
 
   private var engine: AVAudioEngine?
+  private let playbackLock = NSLock()
   private var player: AVAudioPlayerNode?
   /// The input node's hardware format at the moment the tap and the player
   /// connection were built. It is the only thing that makes a later restart of
@@ -222,7 +223,9 @@ private final class AudioStreamSession {
       engine.connect(player, to: engine.mainMixerNode, format: nil)
       try engine.start()
       self.engine = engine
-      self.player = player
+      withPlaybackLock {
+        self.player = player
+      }
       self.builtInputFormat = hardwareInputFormat
       self.captureConversionFailed = false
     } catch {
@@ -238,19 +241,23 @@ private final class AudioStreamSession {
 
   func stop() {
     guard let engine else { return }
-    playbackEpoch += 1
-    playbackActive = false
-    playbackGeneration = nil
-    playbackChannels = 0
-    queuedPlaybackFrames = 0
-    playbackFormat = nil
-    playbackCursorBaseMs = 0
-    playbackTimelineCursorMs = 0
-    player?.stop()
-    if let player {
-      engine.detach(player)
+    let detachedPlayer: AVAudioPlayerNode? = withPlaybackLock {
+      playbackEpoch += 1
+      playbackActive = false
+      playbackGeneration = nil
+      playbackChannels = 0
+      queuedPlaybackFrames = 0
+      playbackFormat = nil
+      playbackCursorBaseMs = 0
+      playbackTimelineCursorMs = 0
+      let currentPlayer = player
+      player = nil
+      currentPlayer?.stop()
+      return currentPlayer
     }
-    player = nil
+    if let detachedPlayer {
+      engine.detach(detachedPlayer)
+    }
     engine.inputNode.removeTap(onBus: 0)
     engine.stop()
     self.engine = nil
@@ -278,14 +285,20 @@ private final class AudioStreamSession {
     return engine.isRunning ? .intact : .unrecoverable
   }
 
-  private func matchesPlayback(streamId: String, generation: Int) -> Bool {
+  private func withPlaybackLock<T>(_ body: () throws -> T) rethrows -> T {
+    playbackLock.lock()
+    defer { playbackLock.unlock() }
+    return try body()
+  }
+
+  private func matchesPlaybackLocked(streamId: String, generation: Int) -> Bool {
     return self.streamId == streamId
       && self.generation == generation
       && playbackActive
       && playbackGeneration == generation
   }
 
-  private func refreshPlaybackTimelineCursor() {
+  private func refreshPlaybackTimelineCursorLocked() {
     guard
       let player,
       let renderTime = player.lastRenderTime,
@@ -297,16 +310,18 @@ private final class AudioStreamSession {
     playbackTimelineCursorMs = max(playbackTimelineCursorMs, max(0, milliseconds))
   }
 
-  private func freezePlaybackTimelineCursor() {
-    refreshPlaybackTimelineCursor()
+  private func freezePlaybackTimelineCursorLocked() {
+    refreshPlaybackTimelineCursorLocked()
     playbackCursorBaseMs += playbackTimelineCursorMs
     playbackTimelineCursorMs = 0
   }
 
   func playbackCursorMs(streamId: String, generation: Int) -> Double {
-    guard matchesPlayback(streamId: streamId, generation: generation) else { return 0 }
-    refreshPlaybackTimelineCursor()
-    return max(0, playbackCursorBaseMs + playbackTimelineCursorMs)
+    withPlaybackLock {
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return 0 }
+      refreshPlaybackTimelineCursorLocked()
+      return max(0, playbackCursorBaseMs + playbackTimelineCursorMs)
+    }
   }
 
   private func emitPlaybackDrained(generation: Int) {
@@ -325,14 +340,18 @@ private final class AudioStreamSession {
   }
 
   private func terminatePlayback(reason: String, generation: Int) {
-    guard matchesPlayback(streamId: streamId, generation: generation) else { return }
-    freezePlaybackTimelineCursor()
-    playbackEpoch += 1
-    playbackActive = false
-    playbackGeneration = nil
-    playbackChannels = 0
-    queuedPlaybackFrames = 0
-    player?.stop()
+    let terminated = withPlaybackLock { () -> Bool in
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return false }
+      freezePlaybackTimelineCursorLocked()
+      playbackEpoch += 1
+      playbackActive = false
+      playbackGeneration = nil
+      playbackChannels = 0
+      queuedPlaybackFrames = 0
+      player?.stop()
+      return true
+    }
+    guard terminated else { return }
     emitPlaybackEvent("playbackTerminal", [
       "streamId": streamId,
       "generation": generation,
@@ -349,13 +368,14 @@ private final class AudioStreamSession {
     guard self.streamId == streamId, self.generation == generation else {
       throw NSError(domain: "HappierAudioStreamNative", code: 301, userInfo: [NSLocalizedDescriptionKey: "playback_capture_mismatch"])
     }
-    guard !playbackActive else {
+    let (alreadyActive, activePlayer) = withPlaybackLock { (playbackActive, player) }
+    guard !alreadyActive else {
       throw NSError(domain: "HappierAudioStreamNative", code: 302, userInfo: [NSLocalizedDescriptionKey: "playback_already_active"])
     }
     guard sampleRate > 0, (channels == 1 || channels == 2) else {
       throw NSError(domain: "HappierAudioStreamNative", code: 303, userInfo: [NSLocalizedDescriptionKey: "invalid_playback_format"])
     }
-    guard let player, engine != nil else {
+    guard let player = activePlayer, engine != nil else {
       throw NSError(domain: "HappierAudioStreamNative", code: 304, userInfo: [NSLocalizedDescriptionKey: "playback_engine_unavailable"])
     }
     guard let format = AVAudioFormat(
@@ -366,7 +386,6 @@ private final class AudioStreamSession {
     ) else {
       throw NSError(domain: "HappierAudioStreamNative", code: 305, userInfo: [NSLocalizedDescriptionKey: "invalid_playback_format"])
     }
-    playbackFormat = format
     // Give the player the provider's canonical PCM format explicitly. The
     // engine's main mixer owns conversion from that format to the current
     // output route; provider PCM is never scheduled against an implicit stale
@@ -375,32 +394,41 @@ private final class AudioStreamSession {
     if let engine {
       engine.connect(player, to: engine.mainMixerNode, format: format)
     }
-    playbackGeneration = generation
-    playbackChannels = channels
-    queuedPlaybackFrames = 0
-    playbackActive = true
-    playbackEpoch += 1
-    player.volume = 1
+    withPlaybackLock {
+      playbackFormat = format
+      playbackGeneration = generation
+      playbackChannels = channels
+      queuedPlaybackFrames = 0
+      playbackActive = true
+      playbackEpoch += 1
+      player.volume = 1
+    }
   }
 
   func enqueuePlayback(streamId: String, generation: Int, pcm16leBase64: String) -> [String: Any] {
-    guard matchesPlayback(streamId: streamId, generation: generation), let format = playbackFormat else {
+    let admitted: (format: AVAudioFormat, bytesPerFrame: Int, epoch: Int)? = withPlaybackLock {
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation), let format = playbackFormat else {
+        return nil
+      }
+      let bytesPerFrame = playbackChannels * 2
+      return (format, bytesPerFrame, playbackEpoch)
+    }
+    guard let admitted else {
       return ["accepted": false, "level": 0]
     }
     guard let data = Data(base64Encoded: pcm16leBase64), !data.isEmpty else {
       terminatePlayback(reason: "write_error", generation: generation)
       return ["accepted": false, "level": 0]
     }
-    let bytesPerFrame = playbackChannels * 2
-    guard data.count % bytesPerFrame == 0 else {
+    guard admitted.bytesPerFrame > 0, data.count % admitted.bytesPerFrame == 0 else {
       terminatePlayback(reason: "write_error", generation: generation)
       return ["accepted": false, "level": 0]
     }
-    let frameCount = data.count / bytesPerFrame
+    let frameCount = data.count / admitted.bytesPerFrame
     guard frameCount > 0 else {
       return ["accepted": false, "level": 0]
     }
-    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)) else {
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: admitted.format, frameCapacity: AVAudioFrameCount(frameCount)) else {
       terminatePlayback(reason: "player_error", generation: generation)
       return ["accepted": false, "level": 0]
     }
@@ -424,52 +452,76 @@ private final class AudioStreamSession {
       sampleOffset += 2
     }
     let level = min(1, sqrt(energy / Double(max(1, data.count / 2))))
-    let epoch = playbackEpoch
-    queuedPlaybackFrames += frameCount
-    player?.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-      guard let self else { return }
-      self.queue.async {
-        guard self.playbackEpoch == epoch, self.matchesPlayback(streamId: streamId, generation: generation) else { return }
-        self.refreshPlaybackTimelineCursor()
-        self.queuedPlaybackFrames = max(0, self.queuedPlaybackFrames - frameCount)
-        if self.queuedPlaybackFrames == 0 {
-          self.player?.pause()
+    let epoch = admitted.epoch
+    let scheduled = withPlaybackLock { () -> Bool in
+      guard playbackEpoch == epoch, matchesPlaybackLocked(streamId: streamId, generation: generation), let player else {
+        return false
+      }
+      queuedPlaybackFrames += frameCount
+      player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        guard let self else { return }
+        let drained = self.withPlaybackLock { () -> Bool in
+          guard self.playbackEpoch == epoch, self.matchesPlaybackLocked(streamId: streamId, generation: generation) else {
+            return false
+          }
+          self.refreshPlaybackTimelineCursorLocked()
+          self.queuedPlaybackFrames = max(0, self.queuedPlaybackFrames - frameCount)
+          if self.queuedPlaybackFrames == 0 {
+            self.player?.pause()
+            return true
+          }
+          return false
+        }
+        if drained {
           self.emitPlaybackLevel(0, generation: generation)
           self.emitPlaybackDrained(generation: generation)
         }
       }
+      if !player.isPlaying {
+        player.play()
+      }
+      return true
     }
-    if player?.isPlaying != true {
-      player?.play()
+    guard scheduled else {
+      return ["accepted": false, "level": 0]
     }
     return ["accepted": true, "level": level]
   }
 
   func clearPlayback(streamId: String, generation: Int) {
-    guard matchesPlayback(streamId: streamId, generation: generation) else { return }
-    freezePlaybackTimelineCursor()
-    playbackEpoch += 1
-    queuedPlaybackFrames = 0
-    player?.stop()
+    let cleared = withPlaybackLock { () -> Bool in
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return false }
+      freezePlaybackTimelineCursorLocked()
+      playbackEpoch += 1
+      queuedPlaybackFrames = 0
+      player?.stop()
+      return true
+    }
+    guard cleared else { return }
     emitPlaybackLevel(0, generation: generation)
     emitPlaybackDrained(generation: generation)
   }
 
   func setPlaybackGain(streamId: String, generation: Int, gain: Double) {
-    guard matchesPlayback(streamId: streamId, generation: generation), gain.isFinite, gain >= 0, gain <= 1 else { return }
-    player?.volume = Float(gain)
+    guard gain.isFinite, gain >= 0, gain <= 1 else { return }
+    withPlaybackLock {
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return }
+      player?.volume = Float(gain)
+    }
   }
 
   func stopPlayback(streamId: String, generation: Int) {
-    guard matchesPlayback(streamId: streamId, generation: generation) else { return }
-    freezePlaybackTimelineCursor()
-    playbackEpoch += 1
-    playbackActive = false
-    playbackGeneration = nil
-    playbackChannels = 0
-    queuedPlaybackFrames = 0
-    playbackFormat = nil
-    player?.stop()
+    withPlaybackLock {
+      guard matchesPlaybackLocked(streamId: streamId, generation: generation) else { return }
+      freezePlaybackTimelineCursorLocked()
+      playbackEpoch += 1
+      playbackActive = false
+      playbackGeneration = nil
+      playbackChannels = 0
+      queuedPlaybackFrames = 0
+      playbackFormat = nil
+      player?.stop()
+    }
   }
 }
 
@@ -560,7 +612,21 @@ private final class EncodedAudioPlaybackSession: NSObject, AVAudioPlayerDelegate
 
 public final class HappierAudioStreamNativeModule: Module {
   private let queue = DispatchQueue(label: "dev.happier.audioStream", qos: .userInitiated)
+  private let playbackStateLock = NSLock()
+  private var playbackSession: AudioStreamSession? = nil
   private var active: AudioStreamSession? = nil
+
+  private func currentPlaybackSession() -> AudioStreamSession? {
+    playbackStateLock.lock()
+    defer { playbackStateLock.unlock() }
+    return playbackSession
+  }
+
+  private func setPlaybackSession(_ session: AudioStreamSession?) {
+    playbackStateLock.lock()
+    playbackSession = session
+    playbackStateLock.unlock()
+  }
   private var fileRecorder: AVAudioRecorder? = nil
   private var fileRecordingId: String? = nil
   private var fileRecordingMuted = false
@@ -605,6 +671,7 @@ public final class HappierAudioStreamNativeModule: Module {
       !audioGraphTerminalReported
     else { return }
     audioGraphTerminalReported = true
+    setPlaybackSession(nil)
     active?.stop()
     active = nil
     fileRecorder?.stop()
@@ -839,6 +906,7 @@ public final class HappierAudioStreamNativeModule: Module {
   private func restoreAudioSession(_ generation: Int) throws {
     guard generation >= audioSessionGeneration else { return }
     let wasConfigured = audioSessionConfigured
+    setPlaybackSession(nil)
     active?.stop()
     active = nil
     fileRecorder?.stop()
@@ -879,6 +947,7 @@ public final class HappierAudioStreamNativeModule: Module {
 
     OnDestroy {
       self.queue.sync {
+        self.setPlaybackSession(nil)
         self.active?.stop()
         self.active = nil
         self.fileRecorder?.stop()
@@ -1037,6 +1106,7 @@ public final class HappierAudioStreamNativeModule: Module {
             userInfo: [NSLocalizedDescriptionKey: "audio_session_not_configured"]
           )
         }
+        self.setPlaybackSession(nil)
         self.active?.stop()
         self.active = nil
         let aecAvailable: Bool
@@ -1071,6 +1141,7 @@ public final class HappierAudioStreamNativeModule: Module {
             aecRequest: self.captureAecRequest
           )
           self.active = session
+          self.setPlaybackSession(session)
           self.emitAudioSessionEvent([
             "kind": "capabilities_changed",
             "aecAvailable": aecAvailable,
@@ -1083,6 +1154,7 @@ public final class HappierAudioStreamNativeModule: Module {
             "aecAvailable": aecAvailable,
             "aecActive": false,
           ])
+          self.setPlaybackSession(nil)
           self.active?.stop()
           self.active = nil
           throw error
@@ -1096,6 +1168,7 @@ public final class HappierAudioStreamNativeModule: Module {
 
       self.queue.sync {
         guard let current = self.active, current.streamId == streamId else { return }
+        self.setPlaybackSession(nil)
         current.stop()
         self.active = nil
       }
@@ -1127,39 +1200,31 @@ public final class HappierAudioStreamNativeModule: Module {
       let streamId = (params["streamId"] as? String) ?? ""
       let generation = (params["generation"] as? Int) ?? 0
       let pcm16leBase64 = (params["pcm16leBase64"] as? String) ?? ""
-      return self.queue.sync {
-        guard let current = self.active else { return ["accepted": false, "level": 0] }
-        return current.enqueuePlayback(
-          streamId: streamId,
-          generation: generation,
-          pcm16leBase64: pcm16leBase64
-        )
-      }
+      guard let current = self.currentPlaybackSession() else { return ["accepted": false, "level": 0] }
+      return current.enqueuePlayback(
+        streamId: streamId,
+        generation: generation,
+        pcm16leBase64: pcm16leBase64
+      )
     }
 
     Function("clearPlayback") { (params: [String: Any]) -> Void in
       let streamId = (params["streamId"] as? String) ?? ""
       let generation = (params["generation"] as? Int) ?? 0
-      self.queue.sync {
-        self.active?.clearPlayback(streamId: streamId, generation: generation)
-      }
+      self.currentPlaybackSession()?.clearPlayback(streamId: streamId, generation: generation)
     }
 
     Function("setPlaybackGain") { (params: [String: Any]) -> Void in
       let streamId = (params["streamId"] as? String) ?? ""
       let generation = (params["generation"] as? Int) ?? 0
       let gain = (params["gain"] as? Double) ?? -1
-      self.queue.sync {
-        self.active?.setPlaybackGain(streamId: streamId, generation: generation, gain: gain)
-      }
+      self.currentPlaybackSession()?.setPlaybackGain(streamId: streamId, generation: generation, gain: gain)
     }
 
     Function("getPlaybackCursorMs") { (params: [String: Any]) -> Double in
       let streamId = (params["streamId"] as? String) ?? ""
       let generation = (params["generation"] as? Int) ?? 0
-      return self.queue.sync {
-        self.active?.playbackCursorMs(streamId: streamId, generation: generation) ?? 0
-      }
+      return self.currentPlaybackSession()?.playbackCursorMs(streamId: streamId, generation: generation) ?? 0
     }
 
     AsyncFunction("stopPlayback") { (params: [String: Any]) -> Void in

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.ViewGroup
@@ -24,13 +25,17 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 private const val HOSTED_WEB_DOMAIN = "plugins.happier.dev"
 private const val BRIDGE_INTERFACE_NAME = "HappierHostedWebFrameBridge"
 private const val HOSTED_WEB_PROFILE_PREFIX = "happier_hosted_v1_"
+private const val HOSTED_WEB_PROFILE_MARKER_FILE = "happier_hosted_web_profiles.marker"
 private const val MAX_ORPHANED_HOSTED_WEB_PROFILES_PER_START = 32
 private const val MAX_PENDING_HOSTED_WEB_PROFILE_CLEANUPS = 32
 private const val HOSTED_WEB_LOG_TAG = "HappierHostedWebFrame"
@@ -266,6 +271,7 @@ internal class HostedWebArtifactView(
       }
     val key = "${if (inlineDocument) "inline" else "artifact"}\u001F$token\u001F$pathAndQuery"
     if (loadedKey == key) return
+    cleanupOrphanedProfilesIfNeeded(context)
 
     val pathHandler = TokenPathHandler(context, token, inlineDocument)
     val loader = WebViewAssetLoader.Builder()
@@ -279,7 +285,7 @@ internal class HostedWebArtifactView(
       // AndroidX requires the profile assignment before any settings, bridge,
       // client, or navigation operation on this WebView.
       WebViewCompat.setProfile(nextWebView, profileName)
-      markProfileActive(profileName)
+      markProfileActive(profileName, context)
       configureWebView(nextWebView, origin)
       WebViewCompat.addDocumentStartJavaScript(
         nextWebView,
@@ -359,7 +365,9 @@ internal class HostedWebArtifactView(
     // the name pending, logs the failure, and the next natural frame/module
     // lifecycle retries it. Do not report this through the current frame's
     // load-error channel: the frame itself may already be healthy.
-    deleteProfile(profileName)
+    if (deleteProfile(profileName) && activeProfileNames.isEmpty() && pendingProfileNames.isEmpty()) {
+      clearProfileMarkerAsync(context)
+    }
   }
 
   private fun isActiveHostedPage(candidate: WebView? = webView): Boolean {
@@ -578,6 +586,13 @@ internal class HostedWebArtifactView(
   companion object {
     private val activeProfileNames = mutableSetOf<String>()
     private val pendingProfileNames = LinkedHashSet<String>()
+    private var orphanedProfilesSwept = false
+    private val markerGeneration = AtomicLong(0L)
+    private val markerExecutor by lazy {
+      Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "HappierHostedWebMarker").apply { isDaemon = true }
+      }
+    }
 
     private val DOCUMENT_START_BRIDGE = """
       (function () {
@@ -609,13 +624,32 @@ internal class HostedWebArtifactView(
      */
     internal fun isProfileIsolationSupported(): Boolean = profileIsolationUnavailableCapability() == null
 
-    internal fun cleanupOrphanedProfiles() {
+    internal fun scheduleOrphanedProfileCleanupIfMarkerPresent(context: Context) {
+      val appContext = context.applicationContext ?: context
+      val markerFile = profileMarkerFile(appContext) ?: return
+      markerExecutor.execute {
+        if (!runCatching { markerFile.exists() }.getOrDefault(false)) return@execute
+        Handler(Looper.getMainLooper()).post {
+          cleanupOrphanedProfiles(appContext)
+        }
+      }
+    }
+
+    private fun cleanupOrphanedProfilesIfNeeded(context: Context) {
       assertProfileStoreThread()
+      if (orphanedProfilesSwept) return
+      cleanupOrphanedProfiles(context)
+    }
+
+    internal fun cleanupOrphanedProfiles(context: Context? = null) {
+      assertProfileStoreThread()
+      orphanedProfilesSwept = true
       val pendingBeforeSweep = pendingProfileNames.toSet()
       retryPendingProfileCleanup()
       if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
       val profileStore = runCatching { ProfileStore.getInstance() }.getOrNull() ?: return
       val names = runCatching { profileStore.getAllProfileNames() }.getOrDefault(emptyList())
+      var sweptCount = 0
       names.asSequence()
         .filter { it.startsWith(HOSTED_WEB_PROFILE_PREFIX) && !activeProfileNames.contains(it) }
         // A pending name was retried above. Do not retry it again in the same
@@ -624,7 +658,18 @@ internal class HostedWebArtifactView(
         // Bound startup work; subsequent module starts continue draining only
         // our opaque prefix and never touch another WebView consumer's profile.
         .take(MAX_ORPHANED_HOSTED_WEB_PROFILES_PER_START)
-        .forEach(::deleteProfile)
+        .forEach { profileName ->
+          sweptCount += 1
+          deleteProfile(profileName)
+        }
+      if (
+        context != null &&
+        sweptCount < MAX_ORPHANED_HOSTED_WEB_PROFILES_PER_START &&
+        activeProfileNames.isEmpty() &&
+        pendingProfileNames.isEmpty()
+      ) {
+        clearProfileMarkerAsync(context)
+      }
     }
 
     internal fun profileIsolationUnavailableCapability(): String? = when {
@@ -636,9 +681,33 @@ internal class HostedWebArtifactView(
 
     private fun newProfileName(): String = "$HOSTED_WEB_PROFILE_PREFIX${UUID.randomUUID()}"
 
-    private fun markProfileActive(profileName: String) {
+    private fun profileMarkerFile(context: Context): File? {
+      val dir = runCatching { (context.applicationContext ?: context).noBackupFilesDir }.getOrNull() ?: return null
+      return File(dir, HOSTED_WEB_PROFILE_MARKER_FILE)
+    }
+
+    private fun writeProfileMarkerAsync(context: Context) {
+      val markerFile = profileMarkerFile(context) ?: return
+      markerGeneration.incrementAndGet()
+      markerExecutor.execute {
+        runCatching { markerFile.createNewFile() }
+      }
+    }
+
+    private fun clearProfileMarkerAsync(context: Context) {
+      val markerFile = profileMarkerFile(context) ?: return
+      val expectedGeneration = markerGeneration.incrementAndGet()
+      markerExecutor.execute {
+        if (markerGeneration.get() == expectedGeneration) {
+          runCatching { markerFile.delete() }
+        }
+      }
+    }
+
+    private fun markProfileActive(profileName: String, context: Context) {
       assertProfileStoreThread()
       activeProfileNames.add(profileName)
+      writeProfileMarkerAsync(context)
     }
 
     private fun markProfileRetired(profileName: String) {

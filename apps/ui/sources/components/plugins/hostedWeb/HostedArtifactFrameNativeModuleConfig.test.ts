@@ -126,8 +126,11 @@ describe('hosted Artifact native-frame Expo module config', () => {
         expect(viewSource).toContain('.take(MAX_ORPHANED_HOSTED_WEB_PROFILES_PER_START)');
         expect(viewSource).toContain('it.startsWith(HOSTED_WEB_PROFILE_PREFIX)');
         expect(moduleSource).toContain('OnCreate {');
-        expect(moduleSource).toContain('HostedWebArtifactView.cleanupOrphanedProfiles()');
-        expect(moduleSource).toContain('Handler(Looper.getMainLooper()).post(cleanup)');
+        expect(moduleSource).toContain('HostedWebArtifactView.scheduleOrphanedProfileCleanupIfMarkerPresent(context)');
+        expect(moduleSource).not.toContain('HostedWebArtifactView.cleanupOrphanedProfiles()');
+        expect(viewSource).toContain('internal fun scheduleOrphanedProfileCleanupIfMarkerPresent(context: Context)');
+        expect(viewSource).toContain('Handler(Looper.getMainLooper()).post');
+        expect(viewSource).toContain('cleanupOrphanedProfilesIfNeeded(context)');
         expect(viewSource).not.toContain('WebStorage.getInstance().deleteOrigin');
         expect(moduleSource).not.toContain('WebStorage.getInstance().deleteOrigin');
         expect(viewSource).toContain('fun goBack(): Boolean');

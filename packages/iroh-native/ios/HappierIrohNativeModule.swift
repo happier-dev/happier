@@ -16,50 +16,58 @@ import Security
 
 /// Lifecycle/status only; tunnel bytes never cross this boundary.
 public final class HappierIrohNativeModule: Module {
+  private static let isNativeSymbolAvailable: Bool = {
+    guard let handle = dlopen(nil, RTLD_LAZY) else { return false }
+    defer { dlclose(handle) }
+    return dlsym(handle, "happier_iroh_native_create_endpoint_json") != nil
+  }()
+
   public func definition() -> ModuleDefinition {
     Name("HappierIrohNative")
     Function("getAvailability") { () -> [String: Any] in
-      let available = dlsym(dlopen(nil, RTLD_LAZY), "happier_iroh_native_create_endpoint_json") != nil
+      let available = Self.isNativeSymbolAvailable
       return ["available": available, "platform": "ios", "engine": "iroh", "supportsHomeTunnel": available]
     }
     AsyncFunction("getTunnelStatus") { (_ tunnelId: String) async throws -> [String: Any]? in
-      try callTunnelStatus(tunnelId)
+      try await runBlockingIroh { try callTunnelStatus(tunnelId) }
     }
     AsyncFunction("createEndpoint") { (_ request: [String: Any]) async throws -> [String: Any] in
-      try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global(qos: .userInitiated).async {
-          do { continuation.resume(returning: try callWithEndpointIdentity(request, irohCreateEndpoint)) }
-          catch { continuation.resume(throwing: error) }
-        }
-      }
+      try await runBlockingIroh { try callWithEndpointIdentity(request, irohCreateEndpoint) }
     }
     AsyncFunction("ensureHomeTunnel") { (_ request: [String: Any]) async throws -> [String: Any] in
-      try call(request, irohEnsureHomeTunnel)
+      try await runBlockingIroh { try call(request, irohEnsureHomeTunnel) }
     }
     AsyncFunction("releaseHomeTunnel") { (_ tunnelId: String) async throws -> Void in
-      try callVoidJson(["tunnelId": tunnelId], irohReleaseHomeTunnel)
+      try await runBlockingIroh { try callVoidJson(["tunnelId": tunnelId], irohReleaseHomeTunnel) }
     }
     AsyncFunction("shutdownEndpoint") { (_ request: [String: Any]) async throws -> Void in
-      _ = try call(request, irohShutdownEndpoint)
+      try await runBlockingIroh { _ = try call(request, irohShutdownEndpoint) }
     }
     AsyncFunction("startMachineTunnel") { (_ request: [String: Any]) async throws -> [String: Any] in
-      try call(request, irohStartMachineTunnel)
+      try await runBlockingIroh { try call(request, irohStartMachineTunnel) }
     }
     AsyncFunction("startMachineHttpTunnel") { (_ request: [String: Any]) async throws -> [String: Any] in
-      try call(request, irohStartMachineHttpTunnel)
+      try await runBlockingIroh { try call(request, irohStartMachineHttpTunnel) }
     }
     AsyncFunction("stopMachineTunnel") { (_ machineTunnelId: String) async throws -> Void in
-      try callVoidJson(["machineTunnelId": machineTunnelId], irohStopMachineTunnel)
+      try await runBlockingIroh { try callVoidJson(["machineTunnelId": machineTunnelId], irohStopMachineTunnel) }
     }
     AsyncFunction("waitMachineTunnelClosed") { (_ machineTunnelId: String) async throws -> Void in
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        DispatchQueue.global(qos: .utility).async {
-          do {
-            try callVoidJson(["machineTunnelId": machineTunnelId], irohWaitMachineTunnelClosed)
-            continuation.resume(returning: ())
-          } catch { continuation.resume(throwing: error) }
-        }
+      try await runBlockingIroh(qos: .utility) {
+        try callVoidJson(["machineTunnelId": machineTunnelId], irohWaitMachineTunnelClosed)
       }
+    }
+  }
+}
+
+private func runBlockingIroh<T>(
+  qos: DispatchQoS.QoSClass = .userInitiated,
+  _ work: @escaping () throws -> T
+) async throws -> T {
+  try await withCheckedThrowingContinuation { continuation in
+    DispatchQueue.global(qos: qos).async {
+      do { continuation.resume(returning: try work()) }
+      catch { continuation.resume(throwing: error) }
     }
   }
 }

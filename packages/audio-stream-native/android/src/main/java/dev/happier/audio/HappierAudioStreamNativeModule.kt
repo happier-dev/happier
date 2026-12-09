@@ -16,7 +16,6 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
-import java.io.ByteArrayOutputStream
 import java.util.UUID
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
@@ -1061,7 +1060,8 @@ class HappierAudioStreamNativeModule : Module() {
           )
         )
         val readBuffer = ByteArray(bufferSize)
-        val accumulator = ByteArrayOutputStream()
+        var frameBuffer = ByteArray(maxOf(bufferSize + maxOf(frameBytes, 1), maxOf(frameBytes, 1) * 2))
+        var bufferedBytes = 0
 
         val t = Thread {
           fun reportTerminal(reason: String) {
@@ -1091,25 +1091,34 @@ class HappierAudioStreamNativeModule : Module() {
                 break
               }
               if (read == 0) continue
-              accumulator.write(readBuffer, 0, read)
+              if (bufferedBytes + read > frameBuffer.size) {
+                frameBuffer = frameBuffer.copyOf(maxOf(frameBuffer.size * 2, bufferedBytes + read))
+              }
+              System.arraycopy(readBuffer, 0, frameBuffer, bufferedBytes, read)
+              bufferedBytes += read
 
-              while (accumulator.size() >= frameBytes && frameBytes > 0) {
-                val all = accumulator.toByteArray()
-                val chunk = all.copyOfRange(0, frameBytes)
-                val rest = if (all.size > frameBytes) all.copyOfRange(frameBytes, all.size) else ByteArray(0)
-                accumulator.reset()
-                if (rest.isNotEmpty()) accumulator.write(rest)
-
-                val base64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
-                sendEvent(
-                  "audioFrame",
-                  mapOf(
-                    "streamId" to streamId,
-                    "pcm16leBase64" to base64,
-                    "sampleRate" to sampleRate,
-                    "channels" to channels
+              if (frameBytes > 0) {
+                var consumed = 0
+                while (bufferedBytes - consumed >= frameBytes) {
+                  val base64 = Base64.encodeToString(frameBuffer, consumed, frameBytes, Base64.NO_WRAP)
+                  consumed += frameBytes
+                  sendEvent(
+                    "audioFrame",
+                    mapOf(
+                      "streamId" to streamId,
+                      "pcm16leBase64" to base64,
+                      "sampleRate" to sampleRate,
+                      "channels" to channels
+                    )
                   )
-                )
+                }
+                if (consumed > 0) {
+                  val remaining = bufferedBytes - consumed
+                  if (remaining > 0) {
+                    System.arraycopy(frameBuffer, consumed, frameBuffer, 0, remaining)
+                  }
+                  bufferedBytes = remaining
+                }
               }
             }
           } catch (_: Throwable) {

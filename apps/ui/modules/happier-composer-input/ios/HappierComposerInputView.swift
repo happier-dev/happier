@@ -67,10 +67,12 @@ final class HappierComposerInputView: ExpoView {
     pendingValue = nil; pendingReferences = nil; pendingDecorations = nil
     guard mostRecentEventCount >= input.eventCount else { return }
     applyingControlledProps = true
-    input.setControlledDocument(value: value, references: references, eventCount: mostRecentEventCount)
+    let documentMutated = (value != nil || references != nil)
+      ? input.setControlledDocument(value: value, references: references, eventCount: mostRecentEventCount)
+      : false
     if let decorations { input.setDecorations(decorations) }
     applyingControlledProps = false
-    if value != nil || references != nil { onComposerSelection(withCaret(["selection": input.sourceSelection])) }
+    if documentMutated { onComposerSelection(withCaret(["selection": input.sourceSelection])) }
   }
 
   private func withCaret(_ payload: [String: Any]) -> [String: Any] {

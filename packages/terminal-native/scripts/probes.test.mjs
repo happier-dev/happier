@@ -834,7 +834,6 @@ test('Android Termux serializes every terminal session operation on the Android 
   assert.match(moduleSource, /import expo\.modules\.kotlin\.functions\.Queues/);
   for (const functionName of [
     'createSurface',
-    'writeBytes',
     'sendInputBytes',
     'resizeSurface',
     'focusSurface',
@@ -844,6 +843,23 @@ test('Android Termux serializes every terminal session operation on the Android 
   ]) {
     assert.match(asyncFunctionDefinition(moduleSource, functionName), /\.runOnQueue\(Queues\.MAIN\)/);
   }
+  const androidWriteBytes = asyncFunctionDefinition(moduleSource, 'writeBytes');
+  assert.match(androidWriteBytes, /\.runOnQueue\(Queues\.DEFAULT\)/);
+  assert.match(androidWriteBytes, /TermuxBridge\.decodeBase64Payload\(base64Bytes\)/);
+  assert.match(androidWriteBytes, /TermuxBridge\.writeDecodedBytes\(surfaceId, decodedBytes, byteOffset\.toLong\(\)\)/);
+
+  const iosModuleSource = await readFile(join(packageRoot, 'ios/HappierTerminalNativeModule.swift'), 'utf-8');
+  const iosWriteBytesStart = iosModuleSource.indexOf('AsyncFunction("writeBytes")');
+  const iosWriteBytesEnd = iosModuleSource.indexOf('AsyncFunction("resizeSurface")', iosWriteBytesStart);
+  const iosWriteBytes = iosModuleSource.slice(iosWriteBytesStart, iosWriteBytesEnd);
+  assert.match(iosModuleSource, /private let writeDecodeQueue = DispatchQueue\(/);
+  assert.match(iosWriteBytes, /self\.writeDecodeQueue\.async/);
+  assert.match(iosWriteBytes, /let decoded = Data\(base64Encoded: base64Bytes\)/);
+  assert.match(iosWriteBytes, /DispatchQueue\.main\.async/);
+  assert.ok(
+    iosWriteBytes.indexOf('Data(base64Encoded: base64Bytes)') < iosWriteBytes.indexOf('DispatchQueue.main.async'),
+    'iOS writeBytes must decode Base64 on the serial background queue before dispatching onto the main queue',
+  );
 
   assert.match(
     bridgeSource,
@@ -852,6 +868,7 @@ test('Android Termux serializes every terminal session operation on the Android 
   for (const functionName of [
     'createSurface',
     'writeBytes',
+    'writeDecodedBytes',
     'sendInputBytes',
     'sendTextInput',
     'sendKeyEvent',

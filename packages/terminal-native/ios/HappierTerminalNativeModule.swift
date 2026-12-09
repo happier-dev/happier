@@ -2,6 +2,8 @@ import ExpoModulesCore
 import Foundation
 
 public final class HappierTerminalNativeModule: Module {
+  private let writeDecodeQueue = DispatchQueue(label: "dev.happier.terminal.writeDecode", qos: .userInitiated)
+
   public func definition() -> ModuleDefinition {
     Name("HappierTerminalNative")
 
@@ -59,22 +61,31 @@ public final class HappierTerminalNativeModule: Module {
     }
 
     AsyncFunction("writeBytes") { (surfaceId: String, base64Bytes: String, byteOffset: Int64) async -> [String: Any] in
-      await MainActor.run {
-        guard let view = GhosttySurfaceRegistry.shared.surface(id: surfaceId) else {
-          return [
-            "accepted": false,
-            "reason": "surface-not-ready",
-            "detail": "Native terminal surface is not mounted.",
-          ]
+      await withCheckedContinuation { continuation in
+        self.writeDecodeQueue.async {
+          let decoded = Data(base64Encoded: base64Bytes)
+          DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+              guard let view = GhosttySurfaceRegistry.shared.surface(id: surfaceId) else {
+                continuation.resume(returning: [
+                  "accepted": false,
+                  "reason": "surface-not-ready",
+                  "detail": "Native terminal surface is not mounted.",
+                ])
+                return
+              }
+              guard let bytes = decoded else {
+                continuation.resume(returning: [
+                  "accepted": false,
+                  "reason": "invalid-ack",
+                  "detail": "Native terminal write payload was not valid base64.",
+                ])
+                return
+              }
+              continuation.resume(returning: view.writeBytes(bytes, byteOffset: byteOffset))
+            }
+          }
         }
-        guard let bytes = Data(base64Encoded: base64Bytes) else {
-          return [
-            "accepted": false,
-            "reason": "invalid-ack",
-            "detail": "Native terminal write payload was not valid base64.",
-          ]
-        }
-        return view.writeBytes(bytes, byteOffset: byteOffset)
       }
     }
 

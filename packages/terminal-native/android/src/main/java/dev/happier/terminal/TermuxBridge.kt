@@ -129,7 +129,21 @@ object TermuxBridge {
     return surfaceAvailability(surface.diagnostic)
   }
 
+  fun decodeBase64Payload(base64Bytes: String): ByteArray? {
+    return try {
+      Base64.decode(base64Bytes, Base64.NO_WRAP)
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   fun writeBytes(surfaceId: String, base64Bytes: String, byteOffset: Long): Map<String, Any?> {
+    requireTermuxMainThread()
+    unavailableDiagnostic()?.let { return rejectUnavailable(it).toMap() }
+    return writeDecodedBytes(surfaceId, decodeBase64Payload(base64Bytes), byteOffset)
+  }
+
+  fun writeDecodedBytes(surfaceId: String, bytes: ByteArray?, byteOffset: Long): Map<String, Any?> {
     requireTermuxMainThread()
     unavailableDiagnostic()?.let { return rejectUnavailable(it).toMap() }
     if (surfaceId.isBlank()) {
@@ -146,9 +160,7 @@ object TermuxBridge {
         detail = "byteOffset must be non-negative.",
       ).toMap()
     }
-    val bytes = try {
-      Base64.decode(base64Bytes, Base64.NO_WRAP)
-    } catch (_: Throwable) {
+    if (bytes == null) {
       return TermuxWriteResult(
         accepted = false,
         reason = "invalid-ack",

@@ -1,7 +1,5 @@
 package dev.happier.hostedwebframe
 
-import android.os.Handler
-import android.os.Looper
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -17,13 +15,13 @@ class HappierHostedWebFrameModule : Module() {
     Name("HappierHostedWebFrame")
 
     OnCreate {
-      // ProfileStore is UI-thread-only. A bounded prefix sweep repairs only
-      // frames orphaned by a prior process death before this module can mount.
-      val cleanup = Runnable { HostedWebArtifactView.cleanupOrphanedProfiles() }
-      if (Looper.myLooper() == Looper.getMainLooper()) {
-        cleanup.run()
-      } else {
-        Handler(Looper.getMainLooper()).post(cleanup)
+      // ProfileStore is UI-thread-only and triggers cold Chromium/WebView
+      // initialization (`libmonochrome.so`). Check off the UI thread for an
+      // on-disk hosted-web profile marker and only schedule a main-thread
+      // sweep when a prior process left profiles behind; otherwise the first
+      // HostedWebArtifactView load performs the bounded sweep lazily.
+      appContext.reactContext?.applicationContext?.let { context ->
+        HostedWebArtifactView.scheduleOrphanedProfileCleanupIfMarkerPresent(context)
       }
     }
 

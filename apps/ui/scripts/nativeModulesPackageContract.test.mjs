@@ -1605,3 +1605,88 @@ test('sherpa-native iOS module tears down frame-fed VAD detectors without owning
     assert.match(moduleSource, /AsyncFunction\("cancelVadDetector"\)/);
     assert.doesNotMatch(moduleSource, /IosVadSessionRunner|startVadSession|stopVadSession|vadSpeechEnd/);
 });
+
+test('happier-composer-input iOS suppresses redundant selection echoes and guards unchanged presentation/layout work', async () => {
+    const viewSource = await readText(join(appRoot, 'modules', 'happier-composer-input', 'ios', 'HappierComposerInputView.swift'));
+    const textViewSource = await readText(join(appRoot, 'modules', 'happier-composer-input', 'ios', 'HappierComposerInputTextView.swift'));
+
+    const applyControlledProps = viewSource.slice(
+        viewSource.indexOf('func applyControlledProps()'),
+        viewSource.indexOf('private func withCaret('),
+    );
+    assert.match(applyControlledProps, /let documentMutated\s*=/);
+    assert.match(applyControlledProps, /if documentMutated\s*\{[\s\S]*onComposerSelection\(withCaret\(/);
+    assert.doesNotMatch(applyControlledProps, /if value != nil \|\| references != nil \{ onComposerSelection/);
+
+    assert.match(textViewSource, /func setTheme\(_ value: \[String: String\]\)\s*\{\s*guard theme != value else \{ return \}/);
+    assert.match(textViewSource, /func setTypography\(_ value: \[String: Any\]\)\s*\{\s*guard !NSDictionary\(dictionary: typography\)\.isEqual\(to: value\) else \{ return \}/);
+    assert.match(textViewSource, /func setDecorations\(_ value: \[\[String: Any\]\]\)\s*\{\s*guard !NSArray\(array: decorations\)\.isEqual\(to: value\) else \{ return \}/);
+    assert.match(textViewSource, /private var placeholderAttributesDirty = true/);
+    assert.match(textViewSource, /private var contentMetricsDirty = true/);
+    assert.match(textViewSource, /private var accessibilityDirty = true/);
+});
+
+test('audio-stream-native avoids iOS JS-thread queue.sync blocking on playback and Android per-frame capture ByteArray churn', async () => {
+    const iosSource = await readText(join(repoRoot, 'packages', 'audio-stream-native', 'ios', 'HappierAudioStreamNativeModule.swift'));
+    const androidSource = await readText(join(
+        repoRoot,
+        'packages',
+        'audio-stream-native',
+        'android',
+        'src',
+        'main',
+        'java',
+        'dev',
+        'happier',
+        'audio',
+        'HappierAudioStreamNativeModule.kt',
+    ));
+
+    assert.match(iosSource, /private let playbackLock = NSLock\(\)/);
+    assert.match(iosSource, /private let playbackStateLock = NSLock\(\)/);
+    for (const fnName of ['enqueuePlayback', 'clearPlayback', 'setPlaybackGain', 'getPlaybackCursorMs']) {
+        const start = iosSource.indexOf(`Function("${fnName}")`);
+        assert.notEqual(start, -1, `Expected iOS sync Function ${fnName}`);
+        const nextAsync = iosSource.indexOf('AsyncFunction(', start + 1);
+        const nextSync = iosSource.indexOf('Function(', start + 1);
+        const endCandidates = [nextAsync, nextSync].filter((idx) => idx > start);
+        const end = endCandidates.length > 0 ? Math.min(...endCandidates) : iosSource.length;
+        const body = iosSource.slice(start, end);
+        assert.doesNotMatch(body, /self\.queue\.sync/, `${fnName} must not block the JS thread on self.queue.sync`);
+    }
+
+    assert.doesNotMatch(androidSource, /ByteArrayOutputStream/);
+    assert.match(androidSource, /Base64\.encodeToString\(frameBuffer,\s*consumed,\s*frameBytes,\s*Base64\.NO_WRAP\)/);
+});
+
+test('iroh-native iOS caches dlsym availability once and offloads blocking Rust FFI off Swift cooperative pool', async () => {
+    const iosSource = await readText(join(repoRoot, 'packages', 'iroh-native', 'ios', 'HappierIrohNativeModule.swift'));
+
+    assert.match(iosSource, /private static let isNativeSymbolAvailable: Bool = \{/);
+    assert.match(iosSource, /defer \{ dlclose\(handle\) \}/);
+    const getAvailabilityStart = iosSource.indexOf('Function("getAvailability")');
+    const getAvailabilityEnd = iosSource.indexOf('AsyncFunction("getTunnelStatus")', getAvailabilityStart);
+    const getAvailabilityBody = iosSource.slice(getAvailabilityStart, getAvailabilityEnd);
+    assert.doesNotMatch(getAvailabilityBody, /dlopen\(/);
+    assert.match(getAvailabilityBody, /Self\.isNativeSymbolAvailable/);
+
+    assert.match(iosSource, /private func runBlockingIroh<T>/);
+    assert.match(iosSource, /DispatchQueue\.global\(qos: qos\)\.async/);
+    for (const op of [
+        'getTunnelStatus',
+        'createEndpoint',
+        'ensureHomeTunnel',
+        'releaseHomeTunnel',
+        'shutdownEndpoint',
+        'startMachineTunnel',
+        'startMachineHttpTunnel',
+        'stopMachineTunnel',
+        'waitMachineTunnelClosed',
+    ]) {
+        const start = iosSource.indexOf(`AsyncFunction("${op}")`);
+        assert.notEqual(start, -1, `Expected AsyncFunction ${op}`);
+        const next = iosSource.indexOf('AsyncFunction(', start + 1);
+        const body = iosSource.slice(start, next === -1 ? iosSource.indexOf('private enum IrohEndpointIdentityStore') : next);
+        assert.match(body, /runBlockingIroh[\s(]/, `${op} must offload blocking Rust FFI via runBlockingIroh`);
+    }
+});

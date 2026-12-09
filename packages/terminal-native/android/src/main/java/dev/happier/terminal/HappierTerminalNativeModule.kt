@@ -1,10 +1,15 @@
 package dev.happier.terminal
 
+import android.os.Handler
+import android.os.Looper
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.functions.Queues
 
 class HappierTerminalNativeModule : Module() {
+  private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
   override fun definition() = ModuleDefinition {
     Name("HappierTerminalNative")
 
@@ -46,9 +51,16 @@ class HappierTerminalNativeModule : Module() {
       return@AsyncFunction TermuxBridge.qaInjectRendererCrash(surfaceId)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("writeBytes") { surfaceId: String, base64Bytes: String, byteOffset: Double ->
-      return@AsyncFunction TermuxBridge.writeBytes(surfaceId, base64Bytes, byteOffset.toLong())
-    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("writeBytes") { surfaceId: String, base64Bytes: String, byteOffset: Double, promise: Promise ->
+      val decodedBytes = TermuxBridge.decodeBase64Payload(base64Bytes)
+      mainHandler.post {
+        try {
+          promise.resolve(TermuxBridge.writeDecodedBytes(surfaceId, decodedBytes, byteOffset.toLong()))
+        } catch (error: Throwable) {
+          promise.reject("terminal_write_failed", error.message, error)
+        }
+      }
+    }.runOnQueue(Queues.DEFAULT)
 
     AsyncFunction("sendInputBytes") { surfaceId: String, base64Bytes: String ->
       return@AsyncFunction TermuxBridge.sendInputBytes(surfaceId, base64Bytes)

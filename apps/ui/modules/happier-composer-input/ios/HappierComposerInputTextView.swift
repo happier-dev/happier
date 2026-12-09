@@ -92,11 +92,23 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   var readClipboardText: () -> String? = { UIPasteboard.general.string }
   var writeClipboardText: (String) -> Void = { UIPasteboard.general.string = $0 }
   var clipboardHasText: () -> Bool = { UIPasteboard.general.hasStrings }
-  var maximumHeight: CGFloat? { didSet { setNeedsLayout() } }
-  var minimumHeight: CGFloat = 0 { didSet { setNeedsLayout() } }
+  var maximumHeight: CGFloat? { didSet { if oldValue != maximumHeight { contentMetricsDirty = true; setNeedsLayout() } } }
+  var minimumHeight: CGFloat = 0 { didSet { if oldValue != minimumHeight { contentMetricsDirty = true; setNeedsLayout() } } }
   var submitBehavior = "newline"
-  var placeholder = "" { didSet { updatePlaceholder() } }
-  var composerAccessibilityHint: String? { didSet { updateAccessibility() } }
+  var placeholder = "" {
+    didSet {
+      guard oldValue != placeholder else { return }
+      placeholderAttributesDirty = true
+      updatePlaceholder()
+    }
+  }
+  var composerAccessibilityHint: String? {
+    didSet {
+      guard oldValue != composerAccessibilityHint else { return }
+      accessibilityDirty = true
+      updateAccessibility()
+    }
+  }
   private(set) var accessibleReferenceElements: [UIAccessibilityElement] = []
   private(set) var eventCount = 0
 
@@ -126,6 +138,15 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   private var hardwareModifiers: UIKeyModifierFlags = []
   private var handlingHardwareKey = false
   private var measuredChipContainerWidth: CGFloat = -1
+  private var placeholderAttributesDirty = true
+  private var lastPlaceholderLayoutWidth: CGFloat = -1
+  private var lastPlaceholderInsets: UIEdgeInsets = .zero
+  private var contentMetricsDirty = true
+  private var lastMeasuredBoundsWidth: CGFloat = -1
+  private var lastMeasuredMinimumHeight: CGFloat = -1
+  private var lastMeasuredMaximumHeight: CGFloat? = nil
+  private var accessibilityDirty = true
+  private var lastAccessibilityBounds: CGRect = .null
 
   override init(frame: CGRect, textContainer: NSTextContainer? = nil) {
     let storage = NSTextStorage()
@@ -180,18 +201,24 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     return result as String
   }
   var sourceSelection: [String: Int] {
-    ["start": sourceOffset(forDisplay: selectedRange.location), "end": sourceOffset(forDisplay: NSMaxRange(selectedRange))]
+    let runs = referenceRuns()
+    let start = sourceOffset(forDisplay: selectedRange.location, runs: runs)
+    if selectedRange.length == 0 {
+      return ["start": start, "end": start]
+    }
+    return ["start": start, "end": sourceOffset(forDisplay: NSMaxRange(selectedRange), runs: runs)]
   }
   func referenceSnapshots() -> [[String: Any]] {
-    referenceRuns().compactMap { run in
+    let runs = referenceRuns()
+    return runs.compactMap { run in
       guard let ref = run.attachment.reference["ref"] as? String else { return nil }
       return ["ref": ref, "token": run.attachment.token,
-              "start": sourceOffset(forDisplay: run.range.location), "end": sourceOffset(forDisplay: NSMaxRange(run.range))]
+              "start": sourceOffset(forDisplay: run.range.location, runs: runs), "end": sourceOffset(forDisplay: NSMaxRange(run.range), runs: runs)]
     }
   }
-  private func sourceOffset(forDisplay offset: Int) -> Int {
+  private func sourceOffset(forDisplay offset: Int, runs: [(range: NSRange, attachment: ComposerReferenceAttachment)]? = nil) -> Int {
     let bounded = min(max(0, offset), textStorage.length)
-    return referenceRuns().reduce(bounded) { result, run in
+    return (runs ?? referenceRuns()).reduce(bounded) { result, run in
       result + (NSMaxRange(run.range) <= bounded ? (run.attachment.token as NSString).length - run.range.length : 0)
     }
   }
@@ -214,31 +241,43 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     admitDocument(DocumentUpdate(text: value, references: references, selection: selection, isCommand: true,
                                  historyId: historyId ?? selection["historyId"]))
   }
-  func setControlledDocument(value: String? = nil, references: [[String: Any]]? = nil, eventCount acknowledgedEventCount: Int? = nil) {
-    if let acknowledgedEventCount, acknowledgedEventCount < eventCount { return }
-    guard pendingDocument?.isCommand != true else { return }
+  @discardableResult
+  func setControlledDocument(value: String? = nil, references: [[String: Any]]? = nil, eventCount acknowledgedEventCount: Int? = nil) -> Bool {
+    if let acknowledgedEventCount, acknowledgedEventCount < eventCount { return false }
+    guard pendingDocument?.isCommand != true else { return false }
     let pending = pendingDocument?.acknowledgedEventCount == acknowledgedEventCount ? pendingDocument : nil
-    admitDocument(DocumentUpdate(text: value ?? pending?.text,
-                                 references: references ?? pending?.references,
-                                 selection: pendingDocument?.selection,
-                                 acknowledgedEventCount: acknowledgedEventCount, isCommand: false))
+    return admitDocument(DocumentUpdate(text: value ?? pending?.text,
+                                        references: references ?? pending?.references,
+                                        selection: pendingDocument?.selection,
+                                        acknowledgedEventCount: acknowledgedEventCount, isCommand: false))
   }
-  private func admitDocument(_ update: DocumentUpdate) {
-    if markedTextRange != nil { pendingDocument = update; return }
-    applyDocument(update)
+  @discardableResult
+  private func admitDocument(_ update: DocumentUpdate) -> Bool {
+    if markedTextRange != nil { pendingDocument = update; return false }
+    return applyDocument(update)
   }
-  private func applyDocument(_ update: DocumentUpdate) {
+  @discardableResult
+  private func applyDocument(_ update: DocumentUpdate) -> Bool {
     let currentValue = sourceText
     let value = update.text ?? currentValue
-    let selection = update.selection ?? sourceSelection
     let referencesChanged = update.references.map { !NSArray(array: references).isEqual(to: $0) } ?? false
     if let updatedReferences = update.references { references = updatedReferences }
+    var mutated = false
     if value != currentValue || update.historyId != nil {
+      let selection = update.selection ?? sourceSelection
       if !update.isCommand { undoManager?.removeAllActions(withTarget: self) }
       render(value, selection: selection, recordUndo: update.isCommand, historyId: update.historyId)
-    } else if referencesChanged { updateReferencePresentation(selection: selection) }
-    else if update.selection != nil { setSourceSelection(selection) }
+      mutated = true
+    } else if referencesChanged {
+      let selection = update.selection ?? sourceSelection
+      updateReferencePresentation(selection: selection)
+      mutated = true
+    } else if let selection = update.selection {
+      setSourceSelection(selection)
+      mutated = true
+    }
     if update.text != nil { lastEmittedText = value }
+    return mutated
   }
   private func updateReferencePresentation(selection: [String: Int]) {
     let runs = referenceRuns()
@@ -255,6 +294,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
         layoutManager.invalidateDisplay(forCharacterRange: run.range)
       }
       setSourceSelection(selection)
+      accessibilityDirty = true
       updateAccessibility()
       return
     }
@@ -310,6 +350,8 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     applyDecorations()
     setContentOffset(scroll, animated: false)
     updatePlaceholder()
+    contentMetricsDirty = true
+    accessibilityDirty = true
     setNeedsLayout()
   }
   private func registerCommandUndo(effect: ComposerHistoryEffect?, direction: String = "undo") {
@@ -384,6 +426,8 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     }
     updatePlaceholder()
     if markedTextRange == nil { flushDeferredUpdates(); applyDecorations() }
+    contentMetricsDirty = true
+    accessibilityDirty = true
     updateSelectionPresentation()
     setNeedsLayout()
   }
@@ -394,7 +438,14 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   }
   func textViewDidBeginEditing(_ textView: UITextView) { onFocus?() }
   func textViewDidEndEditing(_ textView: UITextView) { flushDeferredUpdates(); onBlur?() }
-  func scrollViewDidScroll(_ scrollView: UIScrollView) { onScroll?(contentOffset.y); updateDropCaret(); updateAccessibility() }
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    onScroll?(contentOffset.y)
+    updateDropCaret()
+    if !references.isEmpty {
+      accessibilityDirty = true
+      updateAccessibility()
+    }
+  }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     guard markedTextRange == nil else { super.pressesBegan(presses, with: event); return }
@@ -517,9 +568,9 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     }
     load(0, sources: [])
   }
-  private func readableText(in range: NSRange) -> String {
+  private func readableText(in range: NSRange, runs: [(range: NSRange, attachment: ComposerReferenceAttachment)]? = nil) -> String {
     let result = NSMutableString(string: (textStorage.string as NSString).substring(with: range))
-    for run in referenceRuns().reversed() where NSIntersectionRange(run.range, range).length > 0 {
+    for run in (runs ?? referenceRuns()).reversed() where NSIntersectionRange(run.range, range).length > 0 {
       let marker = run.attachment.reference["marker"] as? String ?? run.attachment.reference["label"] as? String ?? ""
       result.replaceCharacters(in: NSRange(location: run.range.location - range.location, length: run.range.length), with: marker)
     }
@@ -543,7 +594,10 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   }
   func setDropCaret(_ offset: Int?) { dropOffset = offset; updateDropCaret() }
   private func updateDropCaret() {
-    guard let dropOffset, let position = position(from: beginningOfDocument, offset: displayOffset(forSource: dropOffset)) else { dropCaret.isHidden = true; return }
+    guard let dropOffset, let position = position(from: beginningOfDocument, offset: displayOffset(forSource: dropOffset)) else {
+      if !dropCaret.isHidden { dropCaret.isHidden = true }
+      return
+    }
     dropCaret.frame = caretRect(for: position)
     dropCaret.isHidden = false
     bringSubviewToFront(dropCaret)
@@ -560,31 +614,49 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       remeasureChips()
     }
     updatePlaceholder()
-    let measured = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
-    let height = max(minimumHeight, measured)
-    isScrollEnabled = maximumHeight.map { height > $0 } ?? false
-    if lastHeight != height { lastHeight = height; onContentHeightChange?(height) }
+    let widthChanged = lastMeasuredBoundsWidth != bounds.width
+    if contentMetricsDirty || widthChanged || lastMeasuredMinimumHeight != minimumHeight || lastMeasuredMaximumHeight != maximumHeight {
+      let measured = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+      let height = max(minimumHeight, measured)
+      isScrollEnabled = maximumHeight.map { height > $0 } ?? false
+      if lastHeight != height { lastHeight = height; onContentHeightChange?(height) }
+      lastMeasuredBoundsWidth = bounds.width
+      lastMeasuredMinimumHeight = minimumHeight
+      lastMeasuredMaximumHeight = maximumHeight
+      contentMetricsDirty = false
+    }
     if pendingScrollRestore && bounds.width > 0 {
       pendingScrollRestore = false
       setContentOffset(CGPoint(x: 0, y: min(initialScrollY, max(0, contentSize.height - bounds.height))), animated: false)
     }
-    updateDropCaret(); updateAccessibility()
+    updateDropCaret()
+    if accessibilityDirty || bounds != lastAccessibilityBounds {
+      updateAccessibility()
+    }
   }
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
     if #available(iOS 17.0, *) { return }
     if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { updatePresentation() }
   }
-  func setTheme(_ value: [String: String]) { theme = value; updatePresentation() }
-  func setTypography(_ value: [String: Any]) { typography = value; updatePresentation() }
+  func setTheme(_ value: [String: String]) { guard theme != value else { return }; theme = value; updatePresentation() }
+  func setTypography(_ value: [String: Any]) { guard !NSDictionary(dictionary: typography).isEqual(to: value) else { return }; typography = value; updatePresentation() }
   func setPadding(_ value: [String: Double]) {
-    textContainerInset = UIEdgeInsets(top: value["top"] ?? 0, left: value["left"] ?? 0, bottom: value["bottom"] ?? 0, right: value["right"] ?? 0)
+    let nextInset = UIEdgeInsets(top: value["top"] ?? 0, left: value["left"] ?? 0, bottom: value["bottom"] ?? 0, right: value["right"] ?? 0)
+    guard textContainerInset != nextInset else { return }
+    textContainerInset = nextInset
+    contentMetricsDirty = true
+    accessibilityDirty = true
     setNeedsLayout()
   }
   func setDecorations(_ value: [[String: Any]]) {
+    guard !NSArray(array: decorations).isEqual(to: value) else { return }
     decorations = value
     if markedTextRange != nil { pendingPresentation = true; return }
-    applyDecorations(); updateAccessibility()
+    applyDecorations()
+    contentMetricsDirty = true
+    accessibilityDirty = true
+    updateAccessibility()
   }
   private func ink(_ key: String, fallback: UIColor = .label) -> UIColor {
     guard var hex = theme[key]?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
@@ -622,17 +694,30 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     textStorage.addAttributes(baseAttributes(), range: fullRange)
     typingAttributes = baseAttributes()
     remeasureChips()
+    placeholderAttributesDirty = true
+    contentMetricsDirty = true
+    accessibilityDirty = true
     applyDecorations(); updatePlaceholder(); setNeedsLayout()
   }
   private func updatePlaceholder() {
-    // The typed line's own attributes (its line height included), so the first typed glyph lands where the
-    // placeholder's did and nothing shifts when typing replaces it.
-    var attributes = baseAttributes(); attributes[.foregroundColor] = ink("placeholder", fallback: .placeholderText)
-    placeholderLabel.attributedText = NSAttributedString(string: placeholder, attributes: attributes)
-    placeholderLabel.isHidden = textStorage.length > 0
+    let hidden = textStorage.length > 0
+    if placeholderLabel.isHidden != hidden { placeholderLabel.isHidden = hidden }
+    guard !hidden else { return }
     let available = max(0, bounds.width - textContainerInset.left - textContainerInset.right)
-    let size = placeholderLabel.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
-    placeholderLabel.frame = CGRect(x: textContainerInset.left, y: textContainerInset.top, width: available, height: size.height)
+    if placeholderAttributesDirty {
+      // The typed line's own attributes (its line height included), so the first typed glyph lands where the
+      // placeholder's did and nothing shifts when typing replaces it.
+      var attributes = baseAttributes(); attributes[.foregroundColor] = ink("placeholder", fallback: .placeholderText)
+      placeholderLabel.attributedText = NSAttributedString(string: placeholder, attributes: attributes)
+      placeholderAttributesDirty = false
+      lastPlaceholderLayoutWidth = -1
+    }
+    if lastPlaceholderLayoutWidth != available || lastPlaceholderInsets != textContainerInset {
+      let size = placeholderLabel.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
+      placeholderLabel.frame = CGRect(x: textContainerInset.left, y: textContainerInset.top, width: available, height: size.height)
+      lastPlaceholderLayoutWidth = available
+      lastPlaceholderInsets = textContainerInset
+    }
   }
   private func applyDecorations() {
     guard markedTextRange == nil else { return }
@@ -669,11 +754,15 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   }
   private func remeasureChips() {
     guard markedTextRange == nil else { pendingPresentation = true; return }
-    for run in referenceRuns() {
+    let runs = referenceRuns()
+    guard !runs.isEmpty else { return }
+    for run in runs {
       drawChip(run.attachment)
       layoutManager.invalidateLayout(forCharacterRange: run.range, actualCharacterRange: nil)
       layoutManager.invalidateDisplay(forCharacterRange: run.range)
     }
+    contentMetricsDirty = true
+    accessibilityDirty = true
   }
   private func drawChip(_ attachment: ComposerReferenceAttachment) {
     let font = self.font ?? UIFont.preferredFont(forTextStyle: .body)
@@ -720,7 +809,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
         layoutManager.invalidateDisplay(forCharacterRange: run.range)
       }
     }
-    updateAccessibility()
+    if accessibilityDirty { updateAccessibility() }
   }
   private func referenceRect(_ range: NSRange) -> CGRect {
     layoutManager.ensureLayout(for: textContainer)
@@ -728,7 +817,8 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     return layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer).offsetBy(dx: textContainerInset.left, dy: textContainerInset.top)
   }
   private func updateAccessibility() {
-    accessibleReferenceElements = referenceRuns().map { run in
+    let runs = referenceRuns()
+    accessibleReferenceElements = runs.map { run in
       let element = ComposerReferenceAccessibilityElement(accessibilityContainer: self)
       element.accessibilityLabel = run.attachment.reference["accessibilityLabel"] as? String ?? run.attachment.reference["label"] as? String
       element.accessibilityTraits = .button
@@ -736,15 +826,17 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       element.activate = { [weak self] in if let ref = run.attachment.reference["ref"] as? String { self?.onReferencePress?(ref) } }
       return element
     }
-    accessibilityCustomActions = referenceRuns().map { run in
+    accessibilityCustomActions = runs.map { run in
       let name = run.attachment.reference["accessibilityLabel"] as? String ?? run.attachment.reference["label"] as? String ?? ""
       return UIAccessibilityCustomAction(name: name) { [weak self] _ in
         guard let ref = run.attachment.reference["ref"] as? String else { return false }
         self?.onReferencePress?(ref); return true
       }
     }
-    accessibilityValue = readableText(in: fullRange)
+    accessibilityValue = readableText(in: fullRange, runs: runs)
     accessibilityHint = ([composerAccessibilityHint].compactMap { $0 } + decorations.compactMap { $0["label"] as? String }).joined(separator: ". ")
+    accessibilityDirty = false
+    lastAccessibilityBounds = bounds
     onReferenceAccessibilityChange?()
   }
   @objc private func referenceTapped(_ recognizer: UITapGestureRecognizer) {
