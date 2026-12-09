@@ -491,10 +491,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                     precedesSelected={projectRowSelected(group.rows[index + 1], selectedDefinitionId)}>
                     <ColumnRowWindow id={row.key} index={index} pinned={projectRowSelected(row, selectedDefinitionId)}>
                         {row.group === 'fromPlugins' ? (
-                            <WorkflowColumnRow row={row} title={row.plugin.title} fallbackLine={row.plugin.description ?? null}
-                                href={`/workflows/${encodeURIComponent(row.key)}`} testID={`workflows-column:plugin:${row.key}`}
-                                selected={selectedDefinitionId === row.key}
-                                onPress={() => router.push(`/workflows/${encodeURIComponent(row.key)}` as never)} />
+                            <ColumnPluginRow row={row} selected={selectedDefinitionId === row.key} onOpen={openHref} />
                         ) : 'definition' in row ? (
                             <ColumnDefinitionRow row={row} selected={selectedDefinitionId === row.definition.definitionId}
                                 href={row.openTarget.href} onOpen={openHref} />
@@ -564,10 +561,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                 precedesSelected={split.fromPlugins[index + 1]?.key === selectedDefinitionId}>
             <ColumnRowWindow id={row.key}
                 index={visibleLibraryRows.length + split.sharedWithYou.length + index} pinned={selectedDefinitionId === row.key}>
-                <WorkflowColumnRow row={row} title={row.plugin.title} fallbackLine={row.plugin.description ?? null}
-                    href={`/workflows/${encodeURIComponent(row.key)}`} testID={`workflows-column:plugin:${row.key}`}
-                    selected={selectedDefinitionId === row.key}
-                    onPress={() => router.push(`/workflows/${encodeURIComponent(row.key)}` as never)} />
+                <ColumnPluginRow row={row} selected={selectedDefinitionId === row.key} onOpen={openHref} />
             </ColumnRowWindow></CollectionRowOrder>)}
         </> : null}
         </>}
@@ -599,12 +593,29 @@ const ColumnDefinitionRow = React.memo(function ColumnDefinitionRow(props: Reado
     const onPress = React.useCallback(() => onOpen(href), [onOpen, href]);
     const { definition } = row;
     const selection = React.useContext(DefinitionSelectionContext);
+    const multiSelection = React.useMemo(
+        () => (selection && definition.access === 'owner' ? { store: selection, key: row.key } : undefined),
+        [definition.access, row.key, selection],
+    );
     return <WorkflowColumnRow row={row} title={formatWorkflowDefinitionLibraryTitle(definition)}
         fallbackLine={definition.contentStatus === 'unavailable'
             ? formatWorkflowDefinitionContentUnavailableReason(definition.contentUnavailableReason) : null}
         href={`/workflows/${encodeURIComponent(definition.definitionId)}`}
         testID={`${props.testIDPrefix ?? 'workflows-column:library'}:${definition.definitionId}`}
-        multiSelection={selection && definition.access === 'owner' ? { store: selection, key: row.key } : undefined}
+        multiSelection={multiSelection}
+        selected={props.selected} onPress={onPress} />;
+});
+
+const ColumnPluginRow = React.memo(function ColumnPluginRow(props: Readonly<{
+    row: PluginLibraryRow;
+    selected: boolean;
+    onOpen: (href: string) => void;
+}>) {
+    const { row, onOpen } = props;
+    const href = `/workflows/${encodeURIComponent(row.key)}`;
+    const onPress = React.useCallback(() => onOpen(href), [href, onOpen]);
+    return <WorkflowColumnRow row={row} title={row.plugin.title} fallbackLine={row.plugin.description ?? null}
+        href={href} testID={`workflows-column:plugin:${row.key}`}
         selected={props.selected} onPress={onPress} />;
 });
 

@@ -19,6 +19,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { VirtualizedList, type VirtualizedListRef } from '@/components/ui/lists/virtualized';
 
 import { WORKFLOW_ORDINAL_GAP_PX } from '@/components/workflows/editor/workflowEditorStyles';
@@ -171,14 +172,16 @@ const styles = StyleSheet.create((theme) => ({
     },
 }));
 
-function sameDay(a: number, b: number): boolean {
-    return new Date(a).toDateString() === new Date(b).toDateString();
+function localDayKey(ms: number): number {
+    if (!Number.isFinite(ms)) return Number.NaN;
+    const d = new Date(ms);
+    return d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate();
 }
 
 /** The label over the first row of each day, so each row can say just its time. */
-function formatDayLabel(at: number): string {
-    if (sameDay(at, Date.now())) return t('sessionHistory.today');
-    return new Date(at).toLocaleDateString(getPreferredLanguage(), { month: 'short', day: 'numeric' });
+function formatDayLabel(at: number, todayKey: number, language: string): string {
+    if (localDayKey(at) === todayKey) return t('sessionHistory.today');
+    return formatCachedDateTime(at, language, { month: 'short', day: 'numeric' });
 }
 
 type InvocationRowInset = Readonly<{
@@ -386,12 +389,17 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         const prevById = previousEntriesByIdRef.current;
         let sameArray = prevArray.length === props.invocations.length;
         const nextById = new Map<string, InvocationRowEntry>();
+        const todayKey = localDayKey(Date.now());
+        const language = getPreferredLanguage();
+        const timestamps = props.invocations.map((invocation) => Date.parse(invocation.createdAt));
+        const dayKeys = timestamps.map(localDayKey);
         const nextEntries = props.invocations.map((invocation, index) => {
-            const recordedAt = Date.parse(invocation.createdAt);
-            const previous = index > 0 ? props.invocations[index - 1] : undefined;
-            const next = props.invocations[index + 1];
-            const day = previous !== undefined && sameDay(Date.parse(previous.createdAt), recordedAt) ? null : formatDayLabel(recordedAt);
-            const nextSameDay = next !== undefined && sameDay(Date.parse(next.createdAt), recordedAt);
+            const recordedAt = timestamps[index]!;
+            const dayKey = dayKeys[index]!;
+            const prevDayKey = index > 0 ? dayKeys[index - 1]! : Number.NaN;
+            const nextDayKey = index + 1 < dayKeys.length ? dayKeys[index + 1]! : Number.NaN;
+            const day = index > 0 && prevDayKey === dayKey ? null : formatDayLabel(recordedAt, todayKey, language);
+            const nextSameDay = index + 1 < dayKeys.length && nextDayKey === dayKey;
             const existing = prevById.get(invocation.id);
             const entry = existing !== undefined
                 && existing.invocation === invocation
@@ -429,7 +437,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         />
     ), [onSelectInvocation, props.compact, props.invocationStatusContext, props.presentation, props.rowInsetStyle, selectedStore, testIDPrefix, theme]);
 
-    const pagingFooter = props.onLoadMore === undefined ? null : (
+    const pagingFooter = React.useMemo(() => (props.onLoadMore === undefined ? null : (
         <View style={styles.footer}>
             {props.loadMoreFailed === true ? (
                 // The rows above are unaffected; only this page is missing. The one shared inline notice
@@ -462,7 +470,7 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                 </HappierPressable>
             )}
         </View>
-    );
+    )), [props.loadMoreFailed, props.loadingMore, props.onLoadMore, styles.footer, styles.footerAction, styles.footerNote, styles.footerTarget, testIDPrefix, theme.colors.border.focus]);
 
     const contentContainerStyle = React.useMemo(
         () => [props.contentContainerStyle, styles.list],

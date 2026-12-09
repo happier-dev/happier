@@ -28,6 +28,7 @@ import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatus
 import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkflowRunRowDetails, type WorkflowRunRowDetails } from '../library/workflowLibraryCells';
 import { readWorkflowRunTook } from '../library/WorkflowRunsHome';
+import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import type {
@@ -59,8 +60,8 @@ export const WorkflowRunsColumnRows = React.memo(
     const rowDisplay = React.useMemo((): RunRowDisplay => ({ lines: model.display.lines,
         details: resolveWorkflowRunRowDetails(model.display.details), readPluginDetail: model.readPluginDetail }),
     [model.display.details, model.display.lines, model.readPluginDetail]);
-    const time = React.useMemo(
-      () => new Intl.DateTimeFormat(language, { timeStyle: 'short' }),
+    const formatTime = React.useCallback(
+      (at: number) => formatCachedDateTime(at, language, { timeStyle: 'short' }),
       [language],
     );
     const sections = React.useMemo(() => {
@@ -141,7 +142,7 @@ export const WorkflowRunsColumnRows = React.memo(
                       row={row}
                       selection={selection}
                       selected={selected}
-                      time={time}
+                      formatTime={formatTime}
                       display={rowDisplay}
                       testID={`${props.testIDPrefix}:row:${row.key}`}
                       router={router}
@@ -162,7 +163,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
     row: WorkflowRunCollectionRow;
     selection: ListMultiSelectionStore;
     selected: boolean;
-    time: Intl.DateTimeFormat;
+    formatTime: (at: number) => string;
     display: RunRowDisplay;
     testID: string;
     router: ReturnType<typeof useRouter>;
@@ -181,7 +182,8 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   const when =
     (queued === null && status?.bucket === 'working') || row.createdAt === undefined
       ? null
-      : props.time.format(row.createdAt);
+      : props.formatTime(row.createdAt);
+  const multiSelection = React.useMemo(() => ({ store: props.selection, key: row.key }), [props.selection, row.key]);
   // Lines 1 is the name alone; Lines 2 adds the run's subject (and a plugin's context detail); Lines 3 adds who started
   // it and how long it took when those details are on. The sidebar row has one line under its name, so they share it.
   const { lines, details, readPluginDetail } = props.display;
@@ -195,7 +197,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   const stateWord = status?.word ?? row.result;
   return (
     <CollectionNavigationRow
-      multiSelection={{ store: props.selection, key: row.key }}
+      multiSelection={multiSelection}
       href={row.route}
       testID={props.testID}
       title={row.title}

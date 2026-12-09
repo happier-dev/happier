@@ -16,6 +16,10 @@ import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/wo
 import type { RepositoryWorkflowRow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+
+const selectMachineDisplayName = (machine: Machine | null): string | null => (machine ? getMachineDisplayName(machine) : null);
+const selectMachineHomeDir = (machine: Machine | null): string | undefined => machine?.metadata?.homeDir ?? undefined;
 import { useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -55,18 +59,19 @@ export function WorkflowRepositoryTarget(props: Readonly<{
     testID: string;
 }>) {
     const serverId = props.lifetime?.scope.serverId;
-    const machine = useServerScopedMachine(serverId, props.target?.machineId);
+    const machineName = useServerScopedMachine(serverId, props.target?.machineId, selectMachineDisplayName);
+    const machineHomeDir = useServerScopedMachine(serverId, props.target?.machineId, selectMachineHomeDir);
     const project = props.target && isWorkflowProjectTarget(props.target) ? props.target : null;
     const scope = React.useMemo(() => project && serverId && project.directory
         ? { serverId, machineId: project.machineId, rootPath: project.directory } : null, [project, serverId]);
     const scm = useWorkspaceScmSummarySnapshot(scope);
     const repoRoot = scm?.repo.rootPath;
-    const subtitle = [repoRoot && repoRoot !== scope?.rootPath ? formatPathRelativeToHome(repoRoot, machine?.metadata?.homeDir) : null,
+    const subtitle = [repoRoot && repoRoot !== scope?.rootPath ? formatPathRelativeToHome(repoRoot, machineHomeDir) : null,
         scm?.branch.head].filter(Boolean).join(' · ');
     return <View testID={props.testID}>
         <WorkflowProjectTargetControl testIDPrefix={props.testID} presentation="field"
             title={t('workflows.destination.repository.checkout')} subtitle={subtitle || undefined} target={props.target}
-            machineName={machine ? getMachineDisplayName(machine) : null} machineHomeDir={machine?.metadata?.homeDir}
+            machineName={machineName} machineHomeDir={machineHomeDir}
             machineEditable={props.lifetime !== null} onChange={props.onChange} accountLifetime={props.lifetime} />
     </View>;
 }

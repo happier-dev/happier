@@ -11,7 +11,7 @@ import {
 import { HappierText } from '@happier-dev/plugin-ui/presentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { openSessionGoalControl } from '@/components/sessions/workState/openSessionGoalControl';
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -36,6 +36,7 @@ const BUILTIN_MIN_WIDTH_PX = 320;
 const COMPLETE = { kind: 'complete' as const };
 const passThroughPageScroller = (children: React.ReactNode) => children;
 const builtinTitle = (row: BuiltinRow) => tLoose(row.entry.titleKey);
+const EMPTY_BUILTIN_MENU_ITEMS: readonly DropdownMenuItem[] = Object.freeze([]);
 const BUILTIN_CARD = {
     description: (row: BuiltinRow) => (
         <HappierText variant="body" tone="secondary" numberOfLines={1}>{tLoose(row.entry.descriptionKey)}</HappierText>
@@ -119,11 +120,18 @@ export function WorkflowBuiltinSessionButton(props: Readonly<{ entry: BuiltinWor
     const [open, setOpen] = React.useState(false);
     const { existingSessions, sessionOptionsStatus, retrySessionOptions } = useWorkflowExistingSessionOptions({
         serverId: scope?.serverId ?? null, machineId: null, enabled: open });
-    const sessions = scope === null ? [] : existingSessions;
-    const menu = workflowSessionMenuState(resolveWorkflowSessionChoice(sessionOptionsStatus, sessions.length > 0),
-        t('workflows.conversation.noSessionsYet'));
+    const menu = React.useMemo(() => {
+        if (!open) return { items: EMPTY_BUILTIN_MENU_ITEMS, emptyLabel: undefined as string | undefined };
+        const sessions = scope === null ? [] : existingSessions;
+        const state = workflowSessionMenuState(resolveWorkflowSessionChoice(sessionOptionsStatus, sessions.length > 0),
+            t('workflows.conversation.noSessionsYet'));
+        return {
+            items: [...state.leadingItems, ...sessions.map((session) => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) }))],
+            emptyLabel: state.emptyLabel,
+        };
+    }, [existingSessions, open, scope, sessionOptionsStatus]);
     return <DropdownMenu open={open} onOpenChange={setOpen} search searchPlaceholder={t('sessionsList.searchSessionsPlaceholder')}
-        items={[...menu.leadingItems, ...sessions.map((session) => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) }))]}
+        items={menu.items}
         {...(menu.emptyLabel === undefined ? {} : { emptyLabel: menu.emptyLabel })}
         // Session names are long; the chooser takes the width they need, not the button's.
         matchTriggerWidth={false} popoverAccessibilityLabel={t('workflows.conversation.chooseExistingSession')}

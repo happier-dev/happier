@@ -45,6 +45,7 @@ import { TriggerFromActivityEvent } from '@/components/workflows/triggers/Trigge
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
 import { HostedDataViewRunResult } from './HostedDataViewRunResult';
+import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 
 const stylesheet = StyleSheet.create((theme) => ({
     loading: {
@@ -59,7 +60,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 function formatDate(ms: number, unknownLabel: string): string {
     try {
-        return new Date(ms).toLocaleString();
+        return formatCachedDateTime(ms);
     } catch {
         return unknownLabel;
     }

@@ -14,6 +14,9 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage, useActiveServerAccountScope, useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+
+const selectCatalogMachineName = (machine: Machine | null): string | null => (machine ? getMachineDisplayName(machine) : null);
 import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -131,7 +134,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // Run now anchors its composer under itself, as in the editor (convo-N7).
     const runAnchorRef = React.useRef<View | null>(null);
     const runNow = useWorkflowRunNowController(accountLifetime, `catalog:${plugin.workflow}:${plugin.version}`);
-    const machine = useServerScopedMachine(serverIdForMachines, target?.machineId ?? null);
+    const machineName = useServerScopedMachine(serverIdForMachines, target?.machineId ?? null, selectCatalogMachineName);
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `catalog:${plugin.workflow}:${plugin.version}`, name: plugin.title, definition: plugin.definition,
     }), [plugin.definition, plugin.title, plugin.version, plugin.workflow]);
@@ -172,7 +175,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // While a start is unsettled, the review shows the Where it already sent, without a setter.
     const retained = runNow.retainedRequest;
     const shownTarget = retained?.project ?? runTarget;
-    const shownMachine = useServerScopedMachine(serverIdForMachines, shownTarget?.machineId ?? null);
+    const shownMachineName = useServerScopedMachine(serverIdForMachines, shownTarget?.machineId ?? null, selectCatalogMachineName);
     const runComposer = useWorkflowRunComposerModal({ open, anchorRef: runAnchorRef, props: {
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },
@@ -182,7 +185,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
             ? { ...current, directory } : current) }),
         retainedRequest: retained,
         extraActionChips: chooseSession ? [] : createWorkflowStartPlacementChips({ target: shownTarget, machines,
-            machineName: shownMachine ? getMachineDisplayName(shownMachine) : null,
+            machineName: shownMachineName,
             ...(retained?.project ? {} : { onChange: setTarget }),
             testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` }),
         onRun: (inputs, overrides, _visibleTeamId, directory) => { void admit(inputs, overrides, directory); }, onCancel: () => { runNow.clearRefusal(); setOpen(false); },
@@ -205,7 +208,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         <WorkflowEditorBody
             draftStore={draftStore} onChange={() => {}} documentPresentation={{ editable: false,
                 note: builtin === null ? t('workflows.plugins.readOnly') : t('workflows.examples.builtInDescription') }}
-            machineName={machine ? getMachineDisplayName(machine) : null}
+            machineName={machineName}
             projectTarget={target} projectMachines={machines}
             selectedBlockId={selectedBlockId} onSelectBlock={setSelectedBlockId} onCustomizeBlock={() => {}}
             view={view} onChangeView={setView}

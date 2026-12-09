@@ -21,6 +21,10 @@ import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workf
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+
+const selectRepositoryMachineName = (machine: Machine | null): string | null => (machine ? getMachineDisplayName(machine) : null);
+const selectRepositoryMachineHomeDir = (machine: Machine | null): string | undefined => machine?.metadata?.homeDir ?? undefined;
 import { useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -72,7 +76,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const source = React.useMemo(() => ({ kind: 'repo' as const, workflow: seed.workflow }), [seed.workflow]);
     const scope = React.useMemo(() => ({ serverId: lifetime.scope.serverId, machineId: seed.project.machineId,
         rootPath: seed.project.directory }), [lifetime.scope.serverId, seed.project]);
-    const machine = useServerScopedMachine(scope.serverId, scope.machineId);
+    const machineName = useServerScopedMachine(scope.serverId, scope.machineId, selectRepositoryMachineName);
+    const machineHomeDir = useServerScopedMachine(scope.serverId, scope.machineId, selectRepositoryMachineHomeDir);
     const scm = useWorkspaceScmSummarySnapshot(scope);
     const reference = parseWorkflowDefinitionRefV1(seed.workflow);
     const path = reference?.kind === 'repo' ? reference.path : '';
@@ -173,8 +178,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const authorized = lifetime.isCurrent();
     if (!authorized && !baseline) return <SurfaceStateCard kind="empty" title={t('common.unavailable')} />;
     const disabled = pending || !authorized;
-    const location = [machine ? getMachineDisplayName(machine) : null,
-        formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machine?.metadata?.homeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
+    const location = [machineName,
+        formatPathRelativeToHome(scm?.repo.rootPath ?? scope.rootPath, machineHomeDir), scm?.branch.head, path].filter(Boolean).join(' · ');
     const switchMode = () => {
         if (!isCurrent() || dirty || saving.current) return;
         setMode(mode === 'visual' ? 'yaml' : 'visual');
@@ -191,7 +196,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
     if (baseline && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={`${attempt}:${baseline.digest}`}
         seed={seed} baseline={baseline} lifetime={lifetime} title={title} location={location}
-        notice={notice} machineName={machine ? getMachineDisplayName(machine) : null}
+        notice={notice} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} setDirty={setVisualDirty} readFile={readFile}
         onSave={save} onRun={() => { if (isCurrent()) setRun(true); }}
         menuActions={[

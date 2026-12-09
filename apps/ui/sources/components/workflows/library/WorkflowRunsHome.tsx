@@ -30,6 +30,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { WorkflowListExtensionDemand, WORKFLOW_RUNS_COLLECTION_ID } from './WorkflowListExtensionDemand';
 import { WorkflowRunsViewGroupBy } from './WorkflowsViewMenu';
 import { resolveWorkflowRunRowDetails } from './workflowLibraryCells';
+import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 
 import {
@@ -160,7 +161,7 @@ export function WorkflowRunsPage(props: Readonly<{
   });
   const anatomy =
     React.useMemo((): CollectionAnatomy<WorkflowRunCollectionRow> => {
-      const time = new Intl.DateTimeFormat(language, { timeStyle: 'short' });
+      const formatTime = (at: number) => formatCachedDateTime(at, language, { timeStyle: 'short' });
       const fields: CollectionField<WorkflowRunCollectionRow>[] = [
         {
           key: 'startedBy',
@@ -176,7 +177,7 @@ export function WorkflowRunsPage(props: Readonly<{
           minWidth: 72,
           priority: 4,
           render: (row) =>
-            row.createdAt === undefined ? null : time.format(row.createdAt),
+            row.createdAt === undefined ? null : formatTime(row.createdAt),
         },
         {
           key: 'took',
@@ -220,7 +221,7 @@ export function WorkflowRunsPage(props: Readonly<{
             ? null : <WorkflowRunResult row={row} />;
         },
         listFact: (row) =>
-          row.createdAt === undefined ? null : time.format(row.createdAt),
+          row.createdAt === undefined ? null : formatTime(row.createdAt),
         fields,
         accessibilityLabel: (row) => {
           const label = row.status?.word ?? row.result;

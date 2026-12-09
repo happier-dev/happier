@@ -28,6 +28,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
+import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { useWorkflowReferenceTitles } from '../presentation/workflowReferenceOptions';
 import { useWorkflowInlineLabelsById } from '../triggers/useWorkflowTriggerSets';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
@@ -186,7 +187,6 @@ export function useWorkflowRunCollection(focused: boolean) {
     const previousRowsRef = React.useRef<readonly WorkflowRunCollectionRow[] | null>(null);
     const rows = React.useMemo(() => {
         if (!focused) return previousRowsRef.current ?? EMPTY_COLLECTION_ROWS;
-        const dateFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
         const dates = new Map<string, GroupLabel>();
         const todayStart = new Date().setHours(0, 0, 0, 0);
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
@@ -221,7 +221,7 @@ export function useWorkflowRunCollection(focused: boolean) {
                 const dayStart = day ? day.getTime() : null;
                 const title = dayStart === null ? t('workflows.destination.display.unknownDate')
                     : dayStart === todayStart ? t('sessionHistory.today')
-                        : dayStart === todayStart - DAY_MS ? t('sessionHistory.yesterday') : dateFormat.format(day!);
+                        : dayStart === todayStart - DAY_MS ? t('sessionHistory.yesterday') : formatCachedDateTime(day!, language, { dateStyle: 'medium' });
                 date = { key: dateKey, title };
                 dates.set(dateKey, date);
             }
@@ -258,28 +258,52 @@ export function useWorkflowRunCollection(focused: boolean) {
         runs.serverId, savedWorkflowTitle, subjects, viewerAccountId, viewerName]);
     const match = React.useMemo(() => compileWorkflowRunListFilterV1(binding.filters), [binding.filters]);
     const needle = binding.searchQuery.trim().toLocaleLowerCase();
+    const previousVisibleRef = React.useRef<Set<string> | null>(null);
+    const previousFilterResultRef = React.useRef<EntityListFilterResultV1 | null>(null);
     const { visible, filterResult } = React.useMemo(() => {
-        const visible = new Set<string>();
+        const nextVisible = new Set<string>();
         let unavailable = false;
         if (binding.bound) {
             for (const row of rows) {
                 if (needle && !row.title.toLocaleLowerCase().includes(needle)) continue;
                 const matches = match(row.facts);
-                if (matches === 'match') visible.add(row.key);
+                if (matches === 'match') nextVisible.add(row.key);
                 else if (matches === 'unavailable') unavailable = true;
             }
         }
+        const prevVisible = previousVisibleRef.current;
+        let sameVisible = prevVisible !== null && prevVisible.size === nextVisible.size;
+        if (sameVisible && prevVisible !== null) {
+            for (const key of nextVisible) {
+                if (!prevVisible.has(key)) { sameVisible = false; break; }
+            }
+        }
+        const visible = sameVisible && prevVisible !== null ? prevVisible : nextVisible;
+        previousVisibleRef.current = visible;
         const coverage: EntityListFilterResultV1['coverage'] = !binding.bound || (rows.length === 0 && runs.status !== 'loaded') ? 'unavailable'
             : runs.hasMore || runs.status !== 'loaded' || unavailable ? 'partial' : 'complete';
-        return { visible, filterResult: { matchedCount: visible.size, coverage } };
+        const prevResult = previousFilterResultRef.current;
+        const filterResult = prevResult !== null && prevResult.matchedCount === visible.size && prevResult.coverage === coverage
+            ? prevResult : { matchedCount: visible.size, coverage };
+        previousFilterResultRef.current = filterResult;
+        return { visible, filterResult };
     }, [binding.bound, match, needle, rows, runs.hasMore, runs.status]);
     const filter = React.useCallback((row: WorkflowRunCollectionRow) => visible.has(row.key), [visible]);
+    const previousGroupsRef = React.useRef<Readonly<{ groupBy: typeof display.groupBy; value: HappierCollectionGrouping<WorkflowRunCollectionRow> }> | null>(null);
     const groups = React.useMemo((): HappierCollectionGrouping<WorkflowRunCollectionRow> => {
         const groupBy = display.groupBy;
         const axis = [...new Map(rows.map(row => [row[groupBy].key, row[groupBy]])).values()];
         if (groupBy === 'date') axis.sort((a, b) => (Number(b.key) || 0) - (Number(a.key) || 0));
         else axis.sort((a, b) => a.title.localeCompare(b.title));
-        return { axis, groupOf: row => row[groupBy].key };
+        const previous = previousGroupsRef.current;
+        if (previous !== null && previous.groupBy === groupBy
+            && previous.value.axis.length === axis.length
+            && previous.value.axis.every((entry, index) => entry.key === axis[index]!.key && entry.title === axis[index]!.title)) {
+            return previous.value;
+        }
+        const next: HappierCollectionGrouping<WorkflowRunCollectionRow> = { axis, groupOf: row => row[groupBy].key };
+        previousGroupsRef.current = { groupBy, value: next };
+        return next;
     }, [display.groupBy, rows]);
     const window = React.useMemo((): HappierCollectionWindow => runs.hasMore
         ? { kind: 'partial', continuations: [{ key: 'more', label: runs.loadMoreFailed ? t('workflows.retry') : t('automations.detail.loadMoreRuns'),
