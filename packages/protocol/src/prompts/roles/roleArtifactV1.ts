@@ -9,7 +9,7 @@ import type { WorkflowStepExecutionSelection } from '../../workflows/workflowV1.
 import { projectSessionModelSelectionV2ToV1, readSessionModelSelectionProviderConnectionId } from '../../providers/selection/projection.js';
 import type { SessionModelRefV2, SessionModelSelection } from '../../providers/selection/schemas.js';
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
 
 /** Role V1 is an executable declaration: every object boundary is closed. */
 export const RoleEngineV1Schema = lazyZodSchema(() => z.strictObject({
@@ -69,8 +69,7 @@ export function roleEffortToSessionConfigOptionOverridesV1(effort: string | unde
   return effort ? { v: 1, updatedAt: 0, overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAt: 0 } } } : null;
 }
 export function readRoleEffortFromSessionConfigOptionOverridesV1(overrides: AcpConfigOptionOverridesV1 | null | undefined): string | undefined {
-  const effort = overrides?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
-  return typeof effort === 'string' && effort ? effort : undefined;
+  return readProviderReasoningEffortSelection(overrides?.overrides);
 }
 
 /**

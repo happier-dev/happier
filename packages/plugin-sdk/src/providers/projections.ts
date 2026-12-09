@@ -59,6 +59,7 @@ export {
     PROVIDER_REASONING_EFFORT_OPTION_ID,
     buildProviderReasoningModelOptions,
     readProviderReasoningEffortOption,
+    readProviderReasoningEffortSelection,
 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 export type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 export { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';

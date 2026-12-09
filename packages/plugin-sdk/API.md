@@ -3254,6 +3254,7 @@
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
 | `./providers` | `providerCatalogFields` | value | any |
 | `./providers` | `readProviderReasoningEffortOption` | value | any |
+| `./providers` | `readProviderReasoningEffortSelection` | value | any |
 | `./providers` | `resolveProviderBindingCompatibilityWithFingerprintV1` | value | any |
 | `./providers` | `resolveProviderCatalogFormatParser` | value | any |
 | `./providers` | `resolveSessionModelSelectionIntentV1` | value | any |

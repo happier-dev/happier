@@ -4,6 +4,8 @@ import axios from 'axios';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ExecutionRunStartRequestBaseSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
@@ -158,7 +160,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     const selection = ReviewStartInputSchema.parse(applyExecutionRunChildSelection({ instructions: 'Review using Machine login',
       scope: engineId === 'roborev' ? 'changes' : 'repository', changeType: 'uncommitted', base: { kind: 'none' },
       reviewers: [{ kind: 'engine', engineId, runnerAgentTarget }],
-      engines: { [engineId]: engineId === 'roborev' ? { panel: 'none' } : {} },
+      engines: { [engineId]: engineId === 'roborev' ? { panel: 'none', reasoning: 'low' } : {} },
     }, { agentTargetKey: `agent:happier.agent.${runner}/${runner}`, providerConnectionId: null, modelId: 'machine-login-model' }));
     const reviewer = selection.reviewers[0];
     if (reviewer?.kind !== 'engine') throw new Error('Native reviewer selection missing');
@@ -169,6 +171,8 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
     const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget,
       runnerAgentTarget: reviewer.runnerAgentTarget, modelSelection: reviewer.modelSelection,
+      sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1({ updatedAt: 1,
+        overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'high', updatedAt: 1 } } }),
       connectedServices: ExecutionRunStartRequestBaseSchema.shape.connectedServices.parse(reviewer.connectedServices),
       instructions: selection.instructions,
       profileId: `${identity.pluginId}/review`, profileSourceCustody: sourceCustody,
@@ -185,6 +189,8 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       codexLogin: 'machine-codex', claudeLogin: 'machine-claude', hasAmbientCredential: false });
     expect(review?.args).toEqual(expect.arrayContaining([engineId === 'roborev' ? '--agent' : '--provider',
       engineId === 'roborev' && runner === 'claude' ? 'claude-code' : runner, '--model', 'machine-login-model']));
+    const effortFlag = engineId === 'roborev' ? '--reasoning' : '--reasoning-effort';
+    expect(review?.args.slice(review.args.indexOf(effortFlag), review.args.indexOf(effortFlag) + 2)).toEqual([effortFlag, 'high']);
     expect(transport.materialize).not.toHaveBeenCalled();
     expect(vi.mocked(axios.get).mock.calls.map(([url]) => new URL(String(url)).pathname)
       .filter(path => path.includes('/connect/') || path.endsWith('/account/settings'))).toEqual([]);

@@ -3,7 +3,7 @@ import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeFacto
 import type { ReviewFindingsV2, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
 import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/plugin-sdk/providers';
+import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
 import { runClawpatchReview, type RunClawpatchReviewInput } from './run.js';
 
 export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds'>;
@@ -55,13 +55,12 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
           const codexConfig = materialization?.kind === 'engineConfig'
             ? flattenCodexConfig({ model_provider: materialization.engineConfig.modelProvider!,
               ...materialization.engineConfig.config as Readonly<Record<string, JsonValue>> }) : undefined;
-          const effort = request.configuration?.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
           const result = await runClawpatchReview({ exec: context.services.exec, fs: context.services.fs,
             cwd: scope.worktreeRoot,
             // This plugin owns the native state identity; the SDK owns its storage root.
             stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [scope.worktreeRoot])}`,
             ...options, provider, model: request.providerBinding?.model.id ?? request.modelSelection?.modelId ?? options.model,
-            reasoningEffort: typeof effort === 'string' ? effort : undefined,
+            reasoningEffort: readProviderReasoningEffortSelection(request.configuration?.options),
             codexConfig,
             instructions: review.instructions, signal,
             onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',

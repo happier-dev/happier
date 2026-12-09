@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '../../providers/selection/v2.js';
+import { readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/providerModelCatalogV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 
@@ -64,7 +65,7 @@ export function projectExecutionRunRequestedConfiguration(params: Readonly<{
 }>): ExecutionRunRequestedConfiguration | undefined {
   const modelId = readBoundedNonEmptyString(params.modelId);
   const reasoningEffort = readBoundedNonEmptyString(
-    params.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value,
+    readProviderReasoningEffortSelection(params.sessionConfigOptionOverrides?.overrides),
   );
   if (modelId === undefined && reasoningEffort === undefined) return undefined;
   return {

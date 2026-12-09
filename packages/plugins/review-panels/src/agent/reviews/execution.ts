@@ -6,6 +6,7 @@ import { runRoborevReview } from './run.js';
 import type { RoborevReviewOptions } from './profile.js';
 import { roborevRunnerAccess } from './access.js';
 import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
+import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
 
 function reviewFindings(result: RoborevReviewResult): ReviewFindingsV2['findings'] {
   return result.findings.map((finding, index) => {
@@ -80,12 +81,13 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           } };
           const access = roborevRunnerAccess(request, agent ?? 'codex', options?.panel ?? 'none');
           if (access.status === 'unsupported') return { status: 'failed', diagnostic: { code: access.code, severity: 'error', message: access.message } };
+          const effort = readProviderReasoningEffortSelection(request.configuration?.options) ?? options?.reasoning;
           const result = await runRoborevReview(context.services, {
             runId: request.runId, cwd: request.cwd, executable: { kind: 'managedDependency', id: 'review-executable' }, signal,
             instructions: input.instructions,
             env: access.env, configuration: access.config,
             reviewArgs: [...scopeArgs, '--panel', options?.panel ?? 'none', '--type', options?.reviewType ?? 'exhaustive',
-              ...(agent ? ['--agent', agent] : []), ...(options?.reasoning ? ['--reasoning', options.reasoning] : []),
+              ...(agent ? ['--agent', agent] : []), ...(effort ? ['--reasoning', effort] : []),
               ...(access.model ? ['--model', access.model] : [])],
             onProgress: () => emit({ kind: 'run-progress' }),
             onCleanupFailure: phase => emit({ kind: 'output-delta', channel: 'reasoning',

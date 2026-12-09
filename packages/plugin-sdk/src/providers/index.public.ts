@@ -6,6 +6,7 @@ export {
     PROVIDER_REASONING_EFFORT_OPTION_ID,
     buildProviderReasoningModelOptions,
     readProviderReasoningEffortOption,
+    readProviderReasoningEffortSelection,
 } from './projections.js';
 export type { ManagedProviderEndpoint } from './projections.js';
 export type { ManagedProviderRuntime } from './projections.js';

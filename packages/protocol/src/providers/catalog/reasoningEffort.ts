@@ -21,6 +21,14 @@ export function presentTeamReasoningEffortRefusal(refusal: TeamReasoningEffortRe
 
 export const PROVIDER_REASONING_EFFORT_OPTION_ID = 'reasoning_effort' as const;
 
+/** Read the selected effort from the host's resolved configuration options. */
+export function readProviderReasoningEffortSelection(
+  options: Readonly<Record<string, Readonly<{ value: unknown }>>> | undefined,
+): string | undefined {
+  const effort = options?.[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+  return typeof effort === 'string' && effort.length > 0 ? effort : undefined;
+}
+
 /** Exact admitted model facts. A capability bit alone does not declare any effort values. */
 export function readProviderReasoningEffortOption(
   model: Pick<ProviderModelDescriptorV1, 'capabilities' | 'modelOptions'>,
