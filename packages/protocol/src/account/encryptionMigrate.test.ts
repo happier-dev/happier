@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
+import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH } from '../auth/keyChallenge.js';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import { sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
@@ -316,18 +317,39 @@ describe('account/encryptionMigrate', () => {
     expect(AccountEncryptionMigrateRequestSchema.safeParse({ ...request, promptLibrary: { items: [promptLibrary.items[0], promptLibrary.items[0]] } }).success).toBe(false);
     expect(AccountEncryptionMigrateRequestSchema.safeParse({ ...request, promptLibrary: { items: [{ ...promptLibrary.items[0], content: { t: 'encrypted', c: 'cipher' } }] } }).success).toBe(false);
   });
-  it('retains classic proof projection and key-binding refinement identity', () => {
+  it('projects both key proof formats and enforces the content key binding in each', () => {
+    const signatureLength = KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH;
+    const contentPublicKey = { type: 'string', minLength: 1, maxLength: 4096 };
     for (const target of ['draft-7', 'draft-2020-12'] as const) {
       expect(zodSchemaToJsonSchemaObject(AccountEncryptionMigrateKeyProofSchema, { target })).toMatchObject({
-        type: 'object', additionalProperties: false, required: ['v', 'publicKey', 'signature'],
-        properties: { contentPublicKey: { type: 'string', minLength: 1, maxLength: 4096 } },
+        anyOf: expect.arrayContaining([
+          expect.objectContaining({
+            type: 'object', additionalProperties: false, required: ['v', 'publicKey', 'signature'],
+            properties: expect.objectContaining({ contentPublicKey }),
+          }),
+          expect.objectContaining({
+            type: 'object', additionalProperties: false,
+            required: ['v', 'publicKey', 'proofSuite', 'challengeId', 'signature'],
+            properties: expect.objectContaining({
+              contentPublicKey,
+              proofSuite: { type: 'string', const: 'ml-dsa-65' },
+              signature: { type: 'string', minLength: signatureLength, maxLength: signatureLength },
+            }),
+          }),
+        ]),
       });
     }
-    const invalid = AccountEncryptionMigrateKeyProofSchema.safeParse({ v: 1, publicKey: 'public', signature: 'sig', contentPublicKey: 'content' });
-    expect(invalid.success).toBe(false);
-    if (!invalid.success) {
-      expect(invalid.error).toBeInstanceOf(z.core.$ZodError);
-      expect(invalid.error.issues).toContainEqual(expect.objectContaining({ code: 'custom' }));
+
+    const classicProof = { v: 1, publicKey: 'public', signature: 'sig' };
+    const pqProof = { ...classicProof, proofSuite: 'ml-dsa-65', challengeId: 'challenge', signature: 'a'.repeat(signatureLength) };
+    for (const proof of [classicProof, pqProof]) {
+      const withContentKey = { ...proof, contentPublicKey: 'content' };
+      expect(AccountEncryptionMigrateKeyProofSchema.safeParse({ ...withContentKey, contentPublicKeySig: 'key-sig' }).success).toBe(true);
+      const invalid = AccountEncryptionMigrateKeyProofSchema.safeParse(withContentKey);
+      expect(invalid.success).toBe(false);
+      if (!invalid.success) {
+        expect(invalid.error).toBeInstanceOf(z.core.$ZodError);
+      }
     }
   });
   it('binds the exact binary inventory and refuses target-mode mismatches or duplicate blob identities', () => {
