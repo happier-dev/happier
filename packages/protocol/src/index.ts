@@ -3772,9 +3772,13 @@ export {
 } from './strings/opaqueIdentifier.js';
 export {
   SessionRollbackTargetSchema,
+  SessionRollbackModeSchema,
+  SessionRollbackEffectsSchema,
   SessionRollbackRpcParamsSchema,
   SessionRollbackRpcResultSchema,
   type SessionRollbackTarget,
+  type SessionRollbackMode,
+  type SessionRollbackEffects,
   type SessionRollbackRpcParams,
   type SessionRollbackRpcResult,
 } from './sessions/rollback.js';

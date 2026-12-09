@@ -17379,3 +17379,15 @@ Current readers accept omission of `inheritedAudienceAccess`. Older strict 0.3
 readers reject the new field and access value, so upgrade the Home and Protocol
 readers together. The inspected 0.2 frontier has no Artifact V1 grant-list
 contract.
+## Native Agent rollback scope (unreleased 0.3)
+
+The existing `session.rollback` Action and v1 Session RPC accept an optional
+`mode`. Omit it for the existing conversation rewind. An Agent may also
+declare `conversation_and_workspace` or `workspace_only` on its live control.
+For a scoped request, use an Action host and Session runtime that both
+understand the mode. Older strict v1 RPC receivers reject that field.
+
+The result can report `effects.restoredScopes` and `effects.failedScopes`.
+A conversation rewind can finish before the Agent encounters a file restore
+failure. Consumers must read the reported scopes before presenting the result.
+Files-only restores retain the transcript and its eligible rewind points.

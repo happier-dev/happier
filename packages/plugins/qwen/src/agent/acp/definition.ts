@@ -3,6 +3,7 @@ import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runt
 import { isRecord } from '@happier-dev/plugin-sdk';
 
 import { QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT } from './approvalMode.js';
+import { QWEN_ACP_HISTORY } from './history.js';
 
 // Qwen Code 0.29.7 SubAgentTracker and ToolCallEmitter publish this linkage in ACP _meta.
 function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null {
@@ -10,6 +11,7 @@ function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null
 }
 
 export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
+  history: QWEN_ACP_HISTORY,
   modelConfigOptionId: 'model',
   permissionModeMapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
   permissionModeArgv: {

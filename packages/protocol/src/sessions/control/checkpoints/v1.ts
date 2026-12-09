@@ -69,7 +69,7 @@ export const SanitizedCheckpointProviderTargetRefV1Schema = lazyZodSchema(() => 
 ]));
 export type SanitizedCheckpointProviderTargetRefV1 = z.infer<typeof SanitizedCheckpointProviderTargetRefV1Schema>;
 
-const CheckpointScopesSchema = lazyZodSchema(() => z.array(CheckpointRestoreScopeV1Schema).check(z.minLength(1), z.superRefine((scopes, ctx) => {
+export const CheckpointScopesSchema = lazyZodSchema(() => z.array(CheckpointRestoreScopeV1Schema).check(z.minLength(1), z.superRefine((scopes, ctx) => {
   const seen = new Set<CheckpointRestoreScopeV1>();
   scopes.forEach((scope, index) => {
     if (seen.has(scope)) {

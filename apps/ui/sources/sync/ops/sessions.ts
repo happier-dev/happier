@@ -59,6 +59,7 @@ import type {
     SessionForkRpcResult,
     SessionForkStrategy} from '@happier-dev/protocol/sessions/fork';
 import type {
+    SessionRollbackMode,
     SessionRollbackRpcResult,
     SessionRollbackTarget} from '@happier-dev/protocol/sessions/rollback';
 import type {
@@ -842,9 +843,11 @@ export async function rollbackSessionConversation(options: Readonly<{
     signal?: AbortSignal;
     serverId?: string | null;
     target?: SessionRollbackTarget;
+    mode?: SessionRollbackMode;
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }>): Promise<SessionRollbackRpcResult> {
     const target = options.target ?? { type: 'latest_turn' };
+    const request = { v: 1 as const, target, ...(options.mode ? { mode: options.mode } : {}) };
     const session = storage.getState().sessions[options.sessionId];
     if (session?.active === false && target.type === 'before_user_message') {
         const state = storage.getState();
@@ -909,7 +912,7 @@ export async function rollbackSessionConversation(options: Readonly<{
                     sessionId: options.sessionId,
                     serverId,
                     method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
-                    payload: { v: 1, target },
+                    payload: request,
                     ...(options.signal ? { signal: options.signal } : {}),
                 });
                 const parsed = SessionRollbackRpcResultSchema.safeParse(raw);
@@ -962,10 +965,7 @@ export async function rollbackSessionConversation(options: Readonly<{
             serverId: options.serverId,
             method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
             ...(options.signal ? { signal: options.signal } : {}),
-            payload: {
-                v: 1,
-                target,
-            },
+            payload: request,
         });
         const parsed = SessionRollbackRpcResultSchema.safeParse(raw);
         if (!parsed.success) {

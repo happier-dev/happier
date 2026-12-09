@@ -751,6 +751,24 @@ describe('session resume and fork routing through the Home and Account boundary'
             method: 'session.checkpointCodeRollback', payload: request })]);
     });
 
+    it('sends the chosen native rollback scope and returns its partial receipt', async () => {
+        setSession('sess-parent', { active: true });
+        const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
+        const mode = 'conversation_and_workspace';
+        const result = {
+            ok: true, target, effects: {
+                restoredScopes: ['conversation'],
+                failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
+            },
+        };
+        boundary.respond('session.rollback', result);
+        await expect(ops.rollbackSessionConversation({ sessionId: 'sess-parent', serverId: home.id, target, mode }))
+            .resolves.toEqual(result);
+        expect(boundary.requests).toEqual([expect.objectContaining({
+            targetId: 'sess-parent', serverUrl: home.serverUrl, method: 'session.rollback', payload: { v: 1, target, mode },
+        })]);
+    });
+
     function setInactiveRollbackSession() {
         setSession('sess-inactive-grok', { active: false, seq: 9, metadata: metadata.MetadataSchema.parse({ path: '/tmp/project', host: 'host.local',
             machineId: 'machine-1', flavor: 'grok', grokSessionId: 'grok-session-1' }) });

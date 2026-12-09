@@ -5727,6 +5727,9 @@ describe('native Agent session host adapter', () => {
         let capturedRollbackRequest: Parameters<AgentSessionConversationRollbackControl['rollback']>[0] | null = null;
         let lastObservedMessageSeq = 11;
         const rollback = vi.fn<AgentSessionConversationRollbackControl['rollback']>(async (request) => {
+            if (request.mode === 'workspace_only') {
+                return { status: 'applied', effects: { restoredScopes: ['workspace'] } };
+            }
             capturedRollbackRequest = request;
             lastObservedMessageSeq = 99;
             return {
@@ -5779,7 +5782,7 @@ describe('native Agent session host adapter', () => {
                 open: vi.fn(async () => ({
                     goals: { get: getGoal, set: setGoal, clear: clearGoal },
                     usageLimitRecovery: { execute: executeUsage },
-                    conversationRollback: { rollback, reconcile },
+                    conversationRollback: { supportedModes: ['workspace_only', 'conversation_only'] as const, rollback, reconcile },
                     send: vi.fn(async () => ({ status: 'admitted' as const })),
                     watch: (handler: (event: AgentSessionRuntimeEvent) => void) => {
                         emitter.current = handler;
@@ -5873,7 +5876,7 @@ describe('native Agent session host adapter', () => {
         } as never);
         expect(nativeGoalRetirements).toBe(0);
         const controls = created.nativeRuntime as typeof created.nativeRuntime & Readonly<{
-            rollbackConversation(request: Readonly<{ v: 1; target: Readonly<{ type: 'latest_turn' }> }>): Promise<unknown>;
+            rollbackConversation(request: Readonly<{ v: 1; target: Readonly<{ type: 'latest_turn' }>; mode?: 'workspace_only' }>): Promise<unknown>;
             refreshGoal(): Promise<unknown>;
             setGoal(objective?: string, options?: Readonly<{ status?: string; tokenBudget?: number | null }>): Promise<unknown>;
             clearGoal(): Promise<unknown>;
@@ -5948,6 +5951,11 @@ describe('native Agent session host adapter', () => {
             sessionId: 'untrusted-session',
             issueFingerprint: 'quota-1',
         })).resolves.toEqual({ status: 'noRecoveryNeeded' });
+
+        await expect(controls.rollbackConversation({
+            v: 1, target: { type: 'latest_turn' }, mode: 'workspace_only',
+        })).resolves.toMatchObject({ ok: true, effects: { restoredScopes: ['workspace'] } });
+        expect(hostSession.getMetadataSnapshot().sessionRollbackRangesV1).toBeUndefined();
 
         await expect(controls.rollbackConversation({ v: 1, target: { type: 'latest_turn' } })).resolves.toEqual({
             ok: true,

@@ -765,6 +765,24 @@ function writePublicComposerAgent(dir: string): string {
                   },
                 }
               : { newSessionId: 'provider-history-forked' });
+          } else if (scenario === 'qwen-rewind' && request.method === 'qwen/status/session/message_groups') {
+            ok(request.id, { snapshot: 'qwen-groups', groups: [
+              { id: 'user-1', recordIds: ['user-1', 'reply-1'] },
+              { id: 'user-2', recordIds: ['user-2', 'reply-2'] },
+            ] });
+          } else if (scenario === 'qwen-rewind' && request.method === 'qwen/status/session/turn_index') {
+            ok(request.id, { v: 1, sessionId: 'provider-created', snapshot: 'qwen-turns', totalTurns: 2, start: 0, turns: [
+              { ordinal: 0, turnId: 'user-1', kind: 'prompt', historyPromptId: 'provider-created########7' },
+              { ordinal: 1, turnId: 'user-2', kind: 'prompt', historyPromptId: 'provider-created########42' },
+            ] });
+          } else if (scenario === 'qwen-rewind' && request.method === 'qwen/control/session/rewind') {
+            const { sessionId, promptId, rewindFiles } = request.params;
+            if (sessionId !== 'provider-created' || promptId !== 'provider-created########42' || rewindFiles !== true) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'invalid rewind target' } });
+              continue;
+            }
+            retainedPreviousInput = 'first user input';
+            ok(request.id, { success: true, filesChanged: ['restored.txt'], filesFailed: ['unrestored.txt'] });
           } else if (request.method === 'x.ai/rewind/execute') {
             const expected = {
               sessionId: 'provider-created',
@@ -905,6 +923,14 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'completed') {
               update(sessionId, 'hello from ACP');
               setTimeout(() => ok(request.id, { stopReason: 'end_turn' }), 100);
+            } else if (scenario === 'qwen-rewind') {
+              historyPromptCount += 1;
+              if (historyPromptCount === 3) update(sessionId, retainedPreviousInput);
+              retainedPreviousInput = 'turn ' + historyPromptCount;
+              ok(request.id, { stopReason: 'end_turn', _meta: { 'qwen.branchPoint': {
+                assistantRecordUuid: 'reply-' + historyPromptCount,
+                checkpointUuid: 'checkpoint-' + historyPromptCount,
+              } } });
             } else if (scenario === 'history-prompts') {
               historyPromptCount += 1;
               userUpdate(
@@ -6018,7 +6044,7 @@ describe('createPublicAcpSession', () => {
           expect(completeIndex).toBeGreaterThan(boundaryIndex);
         }
 
-        await expect(session.conversationRollback?.rollback({
+        const rollback = {
           operationId: 'rollback-host-turn-42',
           providerSessionId: 'provider-created',
           target: { kind: 'beforeTurn', turnId: 'host-turn-42' },
@@ -6027,7 +6053,61 @@ describe('createPublicAcpSession', () => {
             providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 42 },
           }],
           runtimeIncarnationId: 'runtime-host-history',
-        })).resolves.toEqual({ status: 'applied' });
+        } as const;
+        await expect(session.conversationRollback?.rollback({
+          ...rollback,
+          mode: 'conversation_and_workspace',
+        })).resolves.toMatchObject({
+          status: 'rejected',
+          diagnostic: { code: 'acp_rollback_mode_unsupported' },
+        });
+        await expect(session.conversationRollback?.rollback(rollback)).resolves.toEqual({ status: 'applied' });
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it('rewinds Qwen to the exact recorded turn, reports partial file restoration, and continues', async () => {
+    await withTempDir('happier-public-acp-qwen-rewind-', async (dir) => {
+      const fixture = createFixture(dir, 'qwen-rewind');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-qwen', cwd: dir }, {
+        ...fixture.options,
+        definition: QWEN_ACP_RUNTIME_DEFINITION,
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      const send = async (turnId: string) => {
+        await session.send({ inputIds: [turnId], input: { text: turnId }, delivery: { kind: 'newTurn', turnId } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-complete' && event.turnId === turnId), {
+          timeoutMs: 5_000, intervalMs: 10, label: `Qwen turn ${turnId}`,
+        });
+      };
+      try {
+        await send('host-first');
+        await send('host-second');
+        const second = events.find(event => event.kind === 'turn-rollback-boundary' && event.turnId === 'host-second');
+        expect(second?.kind).toBe('turn-rollback-boundary');
+        if (second?.kind !== 'turn-rollback-boundary') throw new Error('Missing native Qwen rollback boundary');
+        await expect(session.conversationRollback?.rollback({
+          operationId: 'qwen-rollback',
+          target: { kind: 'beforeTurn', turnId: 'host-second' },
+          affectedTurns: [{ turnId: 'host-second', providerCheckpoint: second.providerCheckpoint }],
+          providerSessionId: 'provider-created',
+          runtimeIncarnationId: 'host-qwen-runtime',
+          mode: 'conversation_and_workspace',
+        })).resolves.toEqual({
+          status: 'applied',
+          effects: {
+            restoredScopes: ['conversation'],
+            failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
+          },
+        });
+        await send('host-after-rewind');
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'message-delta', turnId: 'host-after-rewind', text: 'first user input',
+        }));
       } finally {
         subscription.dispose();
         await session.dispose();

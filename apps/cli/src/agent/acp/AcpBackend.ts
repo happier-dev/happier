@@ -414,6 +414,7 @@ export interface AcpBackendOptions {
 
   /** Plugin-owned interpretation of nonstandard prompt stop reasons. */
   projectPromptStopReason?: AcpPromptStopReasonProjector;
+  emitPromptResponseHistory?: boolean;
 
   /** Agent projection of native terminal evidence (request error data, prompt response `_meta`). */
   projectTerminalEvidence?: import('./connection/types').AcpTerminalEvidenceProjector;
@@ -2772,6 +2773,9 @@ export class AcpBackend implements CatalogAcpBackend {
     }
 
     const outcome = mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
+    if (outcome.kind === 'completed' && this.options.emitPromptResponseHistory) {
+      this.emit({ type: 'event', name: 'prompt_response_history', payload: asRecord(promptResponse)?._meta });
+    }
     if (outcome.kind === 'refused') {
       const detail = readNativeStartupFailureDetail(asRecord(promptResponse)?.error);
       if (detail.providerErrorMessage || detail.providerErrorCode !== undefined) {

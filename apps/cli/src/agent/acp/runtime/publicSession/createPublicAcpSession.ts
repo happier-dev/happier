@@ -95,6 +95,7 @@ import { authorizeResolvedAgentNativeExecLaunchForHost, readAgentNativeHolderLau
 import { buildAcpToolNameResolverInput, createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { importAcpReplayHistoryV1 } from '@/agent/acp/history/importAcpReplayHistory';
+import { createAcpRewindControl } from '@/agent/acp/history/createAcpRewindControl';
 import {
   isNamespacedAcpExtensionMethod,
   requestAcpHistoryExtension,
@@ -1203,20 +1204,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           if (text) publish({ kind: 'message-delta', turnId, channel: 'reasoning', text }, message);
           return;
         }
-        if (
-          message.name !== 'user_message_chunk'
-          || !options.definition?.history
-          || turn.providerCheckpointAmbiguous
-        ) {
-          return;
-        }
+        if (turn.providerCheckpointAmbiguous) return;
+        const history = options.definition?.history;
+        const projectCheckpoint = message.name === 'user_message_chunk'
+          ? awaitableAdapter.projectUserMessageProviderCheckpoint ?? history?.projectUserMessageProviderCheckpoint
+          : message.name === 'prompt_response_history'
+            ? history?.projectPromptResponseProviderCheckpoint
+            : undefined;
+        if (!projectCheckpoint) return;
         const payload = AgentRuntimeJsonValueV1Schema.safeParse(message.payload);
         if (!payload.success) return;
         let checkpoint: JsonValue | null;
         try {
-          checkpoint = awaitableAdapter.projectUserMessageProviderCheckpoint
-            ? await awaitableAdapter.projectUserMessageProviderCheckpoint(payload.data)
-            : options.definition.history.projectUserMessageProviderCheckpoint(payload.data);
+          checkpoint = await projectCheckpoint(payload.data);
         } catch (error) {
           logger.debug(`[${dependencies.agentId}] Provider checkpoint projection failed closed`, error);
           return;
@@ -1831,6 +1831,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ...(options.definition?.sessionUpdates?.projectStopReason
       ? { projectPromptStopReason: options.definition.sessionUpdates.projectStopReason }
       : {}),
+    ...(options.definition?.history?.projectPromptResponseProviderCheckpoint
+      ? { emitPromptResponseHistory: true }
+      : {}),
     ...(options.definition?.sessionUpdates?.projectTerminalEvidence
       ? { projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>) =>
         projectAcpTerminalEvidence(options.definition?.sessionUpdates, evidence, turn) }
@@ -2077,23 +2080,39 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // and propagates incomplete cleanup.
     void Promise.resolve(session.dispose()).catch(() => undefined);
   };
-  const conversationRollback = options.definition?.history?.createConversationRollback?.(
-    Object.freeze({
-      getProviderSessionId: () => providerSessionId,
-      requestExtension: async (methods, params, requestOptions) => (
-        AgentRuntimeJsonValueV1Schema.parse(
-          await requestAcpHistoryExtension({
-            methods,
-            params,
-            ...(requestOptions ? { options: requestOptions } : {}),
-            requestExtension: (method, extensionParams, extensionOptions) => (
-              backend.requestExtension(method, extensionParams, extensionOptions)
-            ),
-          }),
-        )
+  const historySession: Parameters<typeof createAcpRewindControl>[1] = {
+    getProviderSessionId: () => providerSessionId,
+    requestExtension: async (methods, params, requestOptions) => (
+      AgentRuntimeJsonValueV1Schema.parse(
+        await requestAcpHistoryExtension({
+          methods,
+          params,
+          ...(requestOptions ? { options: requestOptions } : {}),
+          requestExtension: (method, extensionParams, extensionOptions) => (
+            backend.requestExtension(method, extensionParams, extensionOptions)
+          ),
+        }),
       ),
-    }),
-  );
+    ),
+  };
+  const history = options.definition?.history;
+  const providerRollback = history?.rewind
+    ? createAcpRewindControl(history.rewind, historySession)
+    : history?.createConversationRollback?.(historySession);
+  const conversationRollback = providerRollback ? (() => {
+    const supportedModes = providerRollback.supportedModes ?? ['conversation_only'] as const;
+    const rollback: typeof providerRollback.rollback = async (request, requestOptions) => {
+      if (!supportedModes.includes(request.mode ?? 'conversation_only')) {
+        return {
+          status: 'rejected',
+          retryable: false,
+          diagnostic: diagnostic('acp_rollback_mode_unsupported', 'This ACP Agent does not support the requested rewind mode.'),
+        };
+      }
+      return await providerRollback.rollback(request, requestOptions);
+    };
+    return Object.freeze({ supportedModes, rollback, reconcile: providerRollback.reconcile.bind(providerRollback) });
+  })() : undefined;
   const synchronizeDelegatedMode = async (
     sessionId: string,
     configuration: AgentSessionConfigurationSnapshot,

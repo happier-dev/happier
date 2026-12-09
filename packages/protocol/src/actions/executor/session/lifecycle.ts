@@ -7,7 +7,6 @@ import type { SessionResumeRequestV1 } from '../../../sessions/control/sessionRe
 import { SessionForkRpcParamsSchema } from '../../../sessions/fork.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../../../inputs/inputRecords.js';
 import type { SessionContinueWithReplayRpcParams } from '../../../sessions/continueWithReplay.js';
-import type { SessionRollbackTarget } from '../../../sessions/rollback.js';
 import type { CheckpointCodeRollbackActionRequest } from '../../../sessions/control/rollback/checkpointCodeRollback.js';
 import type { SessionCheckpointRequestV1, SessionRestoreRequestV1 } from '../../../sessions/control/checkpoints/v1.js';
 import { normalizeId } from '../inputReading.js';
@@ -140,12 +139,12 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const rawTarget = data?.target;
-          const target = rawTarget && typeof rawTarget === 'object' ? (rawTarget as SessionRollbackTarget) : undefined;
+          const { target, mode } = parsed.data as AdmittedActionInputById['session.rollback'];
           const res = await deps.sessionRollback({
             sessionId,
             ...(serverId ? { serverId } : {}),
             ...(target ? { target } : {}),
+            ...(mode ? { mode } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           return completeActionResult(res);

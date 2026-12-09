@@ -1,6 +1,7 @@
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { SessionGoalControlFailureV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type { SkillCatalogItemV1 } from '@happier-dev/protocol/runtime/catalog/skills';
+import type { SessionRollbackEffects, SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 import type {
   AgentSessionExecutionRunRuntimeFactoryV1,
 } from './executionRun.js';
@@ -45,6 +46,7 @@ export type AgentSessionControlContext = Omit<AgentSessionRuntimeContext, 'sessi
 export type AgentSessionConversationRollbackRequest = Readonly<{
   operationId: string;
   target: Readonly<{ kind: 'beforeTurn'; turnId: string }>;
+  mode?: SessionRollbackMode;
   affectedTurns: readonly [
     Readonly<{
       turnId: string;
@@ -61,7 +63,7 @@ export type AgentSessionConversationRollbackRequest = Readonly<{
 }>;
 
 export type AgentSessionConversationRollbackResult =
-  | Readonly<{ status: 'applied' }>
+  | Readonly<{ status: 'applied'; effects?: SessionRollbackEffects }>
   | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>
   | AgentSessionControlFailure;
 
@@ -69,7 +71,8 @@ export type AgentSessionConversationRollbackReconciliationRequest =
   AgentSessionConversationRollbackRequest;
 
 export type AgentSessionConversationRollbackReconciliationResult =
-  | Readonly<{ status: 'applied' | 'notApplied' }>
+  | Readonly<{ status: 'applied'; effects?: SessionRollbackEffects }>
+  | Readonly<{ status: 'notApplied' }>
   | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>
   | Readonly<{
     status: 'unavailable';
@@ -78,6 +81,8 @@ export type AgentSessionConversationRollbackReconciliationResult =
   }>;
 
 export interface AgentSessionConversationRollbackControl {
+  /** Omission denotes the legacy conversation-only control. */
+  readonly supportedModes?: readonly SessionRollbackMode[];
   rollback(
     request: AgentSessionConversationRollbackRequest,
     options?: Readonly<{ signal?: AbortSignal }>,

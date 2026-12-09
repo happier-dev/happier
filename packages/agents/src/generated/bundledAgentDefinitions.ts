@@ -4487,7 +4487,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       },
       "sessionListing": "supported",
       "sessionRollback": {
-        "conversation": "unsupported"
+        "conversation": "supported"
       }
     },
     "sessionStorage": {

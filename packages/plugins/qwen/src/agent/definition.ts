@@ -17,7 +17,7 @@ export const AGENT_DEFINITION = Object.freeze({
     sessionCapabilities: {
       sessionListing: 'supported',
       sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
-      sessionRollback: { conversation: 'unsupported' },
+      sessionRollback: { conversation: 'supported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
     tools: { delivery: 'native_mcp', support: 'experimental' },

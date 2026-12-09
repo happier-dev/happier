@@ -95,6 +95,28 @@ describe('createActionExecutor (session.rollback)', () => {
       error: 'session_not_selected',
     });
   });
+
+  it('carries the exact requested workspace mode and a partial provider restore result', async () => {
+    const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
+    const result = {
+      ok: true,
+      target,
+      effects: {
+        restoredScopes: ['conversation'],
+        failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
+      },
+    } as const;
+    const sessionRollback = vi.fn(async () => result);
+    const executor = createActionExecutor(createDeps({ sessionRollback }));
+
+    await expect(executor.execute('session.rollback', {
+      target,
+      mode: 'conversation_and_workspace',
+    }, { surface: 'cli', defaultSessionId: 'sess_1' })).resolves.toMatchObject({ ok: true, result });
+    expect(sessionRollback).toHaveBeenCalledWith({
+      sessionId: 'sess_1', target, mode: 'conversation_and_workspace',
+    });
+  });
 });
 
 describe('createActionExecutor (session.checkpoint_code_rollback)', () => {

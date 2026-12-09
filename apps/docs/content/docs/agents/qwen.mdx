@@ -70,6 +70,15 @@ continues to hold its history and sign-in state.
 - Model, mode, and permission behavior can still vary by installed Qwen runtime.
 - Tool calls are normalized to canonical Happier tool renderers.
 
+## Rewind a session
+
+In 0.3 development builds, the `session.rollback` Action can rewind a Qwen
+conversation to a recorded user turn. Pass `conversation_and_workspace` to
+also restore files from the Qwen checkpoint. The result reports which scopes
+were restored, including when the conversation rewound and some files could
+not be restored. Qwen publishes the exact rewind point through its ACP
+extension. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)
+
 ## Troubleshooting
 
 If Qwen is not detected:

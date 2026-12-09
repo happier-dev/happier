@@ -22,6 +22,7 @@ import type {
   AgentSessionRuntimeEvent,
 } from './session.js';
 import type { AgentSessionConversationRollbackControl } from './controls.js';
+import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 import type {
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
@@ -35,6 +36,19 @@ export type AgentAcpHistorySession = Readonly<{
     params: JsonValue,
     options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
   ): Promise<JsonValue>;
+}>;
+
+export type AgentAcpRewindDefinition = Readonly<{
+  modes: readonly SessionRollbackMode[];
+  prepare(input: Readonly<{
+    sessionId: string;
+    mode: SessionRollbackMode;
+    checkpoint: JsonValue;
+    affectedCheckpoints: readonly (JsonValue | undefined)[];
+    requestExtension: AgentAcpHistorySession['requestExtension'];
+  }>): Promise<Readonly<{ methods: readonly [string, ...string[]]; params: JsonValue }> | 'unsupported' | null>;
+  readReceipt(response: JsonValue): Readonly<{ applied: true; workspaceRestored?: boolean }> | Readonly<{ applied: false }> | null;
+  readRejection?(error: Readonly<{ code: number; data: unknown }>): 'busy' | 'target_unavailable' | null;
 }>;
 
 export type AgentAcpCompletionEvidenceOutcome =
@@ -349,7 +363,9 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   }>;
   usage?: AgentAcpPromptUsageDefinition;
   history?: Readonly<{
-    projectUserMessageProviderCheckpoint(input: JsonValue): AgentSessionProviderCheckpoint | null;
+    projectUserMessageProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
+    projectPromptResponseProviderCheckpoint?(input: JsonValue): AgentSessionProviderCheckpoint | null;
+    rewind?: AgentAcpRewindDefinition;
     fork?: Readonly<{
       methods: readonly [string, ...string[]];
       buildParams(input: Readonly<{

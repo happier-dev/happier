@@ -213,7 +213,7 @@ import type { SessionBoardActionPortResultV1 } from '../../sessions/board/action
 import type { SessionReadStateActionIdV1 } from '../../sessions/readState/actionIds.js';
 import type { CurrentSessionPresentationActionInputV1 } from '../../sessions/presentation/currentSessionPresentationV1.js';
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
-import type { SessionRollbackTarget } from '../../sessions/rollback.js';
+import type { SessionRollbackMode, SessionRollbackTarget } from '../../sessions/rollback.js';
 import type { SessionListQueryV1 } from '../../sessions/listing/query.js';
 import type { SessionManagerSetActionInputV1, SessionManagerSetResultV1 } from '../../sessions/follow/sessionManagerV1.js';
 import type { SessionListViewV1 } from '../../sessions/awareness/action.js';
@@ -2235,7 +2235,7 @@ export type ActionExecutorDeps = Readonly<{
     }
   >, context?: ActionExecutorContext) => Promise<unknown>;
   sessionContinueWithReplay?: (args: SessionContinueWithReplayRpcParams & Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
-  sessionRollback?: (args: Readonly<{ sessionId: string; serverId?: string | null; target?: SessionRollbackTarget; signal?: AbortSignal }>) => Promise<unknown>;
+  sessionRollback?: (args: Readonly<{ sessionId: string; serverId?: string | null; target?: SessionRollbackTarget; mode?: SessionRollbackMode; signal?: AbortSignal }>) => Promise<unknown>;
   checkpointCodeRollback?: (args: Readonly<{
     request: CheckpointCodeRollbackRequest;
     serverId?: string | null;

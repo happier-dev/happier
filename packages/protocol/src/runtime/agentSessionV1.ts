@@ -19,6 +19,7 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AgentSessionRuntimeRetryV1Schema } from './agentSessionRuntimeRetryV1.js';
+import { SessionRollbackEffectsSchema, SessionRollbackModeSchema } from '../sessions/rollback.js';
 
 export { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from './eventKindsV1.js';
 export { AgentRuntimeDiagnosticDataV1Schema, type AgentRuntimeDiagnosticDataV1 } from './agentRuntimeDiagnosticV1.js';
@@ -454,6 +455,7 @@ const AgentSessionConversationRollbackAffectedTurnV1Schema = lazyZodSchema(() =>
 export const AgentSessionConversationRollbackRequestV1Schema = lazyZodSchema(() => z.strictObject({
   operationId: HostIdSchema,
   target: z.strictObject({ kind: z.literal('beforeTurn'), turnId: HostIdSchema }),
+  mode: z.optional(SessionRollbackModeSchema),
   affectedTurns: z.tuple(
     [AgentSessionConversationRollbackAffectedTurnV1Schema],
     AgentSessionConversationRollbackAffectedTurnV1Schema,
@@ -473,13 +475,14 @@ const AgentSessionControlFailureV1Schema = lazyZodSchema(() => z.union([
 ]));
 
 export const AgentSessionConversationRollbackResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ status: z.literal('applied') }),
+  z.strictObject({ status: z.literal('applied'), effects: z.optional(SessionRollbackEffectsSchema) }),
   z.strictObject({ status: z.literal('outcomeUnknown'), diagnostic: AgentRuntimeDiagnosticDataV1Schema }),
   AgentSessionControlFailureV1Schema,
 ]));
 
 export const AgentSessionConversationRollbackReconciliationResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ status: z.enum(['applied', 'notApplied']) }),
+  z.strictObject({ status: z.literal('applied'), effects: z.optional(SessionRollbackEffectsSchema) }),
+  z.strictObject({ status: z.literal('notApplied') }),
   z.strictObject({ status: z.literal('outcomeUnknown'), diagnostic: AgentRuntimeDiagnosticDataV1Schema }),
   z.strictObject({
     status: z.literal('unavailable'),

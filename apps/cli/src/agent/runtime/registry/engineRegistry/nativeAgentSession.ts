@@ -3259,6 +3259,15 @@ export function createNativeAgentSessionOperations(
                                 errorMessage: 'Native Agent conversation rollback requires a provider session identity.',
                             };
                         }
+                        const control = session.conversationRollback!;
+                        const mode = request.mode ?? 'conversation_only';
+                        if (!(control.supportedModes ?? ['conversation_only']).includes(mode)) {
+                            return {
+                                ok: false,
+                                errorCode: 'native_conversation_rollback_mode_unsupported',
+                                errorMessage: 'This Agent does not support the requested rewind mode.',
+                            };
+                        }
                         const targetUserMessageSeq = request.target.type === 'before_user_message'
                             ? request.target.userMessageSeq
                             : null;
@@ -3316,24 +3325,25 @@ export function createNativeAgentSessionOperations(
                         const nativeRequest = Object.freeze({
                             operationId: randomUUID(),
                             target: Object.freeze({ kind: 'beforeTurn' as const, turnId: targetTurn.turnId }),
+                            ...(request.mode ? { mode: request.mode } : {}),
                             affectedTurns: affectedTurnTuple,
                             providerSessionId,
                             runtimeIncarnationId,
                         });
                         const context = createControlContext('active');
                         const options = Object.freeze({ signal: context.signal });
-                        const result = await session.conversationRollback!.rollback(
+                        const result = await control.rollback(
                             nativeRequest,
                             options,
                         );
-                        let applied = result.status === 'applied';
+                        let effects = result.status === 'applied' ? result.effects : undefined;
                         if (result.status === 'outcomeUnknown') {
-                            const reconciled = await session.conversationRollback!.reconcile(
+                            const reconciled = await control.reconcile(
                                 nativeRequest,
                                 options,
                             );
                             if (reconciled.status === 'applied') {
-                                applied = true;
+                                effects = reconciled.effects;
                             } else {
                                 if (reconciled.status === 'notApplied') {
                                     return {
@@ -3363,6 +3373,14 @@ export function createNativeAgentSessionOperations(
                                 errorMessage: result.diagnostic.message ?? result.diagnostic.code,
                             };
                         }
+                        const receipt = {
+                            ok: true as const,
+                            target: request.target,
+                            threadId: providerSessionId,
+                            ...(effects ? { effects } : {}),
+                        };
+                        const restoredConversation = effects?.restoredScopes.includes('conversation') ?? mode !== 'workspace_only';
+                        if (!restoredConversation) return receipt;
                         if (rollbackRange && interactionLifecycle?.updateMetadata) {
                             const rolledBackAt = Date.now();
                             await Promise.resolve(interactionLifecycle.updateMetadata((current) => {
@@ -3414,11 +3432,7 @@ export function createNativeAgentSessionOperations(
                                 pendingRollbackJoinByLocalId.delete(removedTurn.localId);
                             }
                         }
-                        return {
-                            ok: true,
-                            target: request.target,
-                            threadId: providerSessionId,
-                        };
+                        return receipt;
                     },
                 }
                 : {}),

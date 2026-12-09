@@ -20,7 +20,7 @@ import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2Schema, Sessi
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
 import { AGENT_PERMISSION_INTENTS_V1 } from '../../../runtime/permissionIntentV1.js';
 import { SessionCreationKeyV1Schema } from '../../../sessions/creation/sessionCreationIdentityV1.js';
-import { SessionRollbackTargetSchema } from '../../../sessions/rollback.js';
+import { SessionRollbackModeSchema, SessionRollbackTargetSchema } from '../../../sessions/rollback.js';
 import { CheckpointCodeRollbackActionRequestSchema, CheckpointCodeRollbackResultSchema } from '../../../sessions/control/rollback/checkpointCodeRollback.js';
 import { SessionCheckpointRequestV1Schema, SessionCheckpointResultV1Schema, SessionRestoreRequestV1Schema, SessionRestoreResultV1Schema } from '../../../sessions/control/checkpoints/v1.js';
 import { SessionHandoffAbortRequestSchema, SessionHandoffCommitRequestSchema, SessionHandoffPrepareTargetResultGetRequestSchema, SessionHandoffPrepareTargetResultGetResponseSchema, SessionHandoffPrepareTargetRequestSchema, SessionHandoffPrepareTargetResumeRequestSchema, SessionHandoffPrepareTargetResumeResponseSchema, SessionHandoffStatusGetRequestSchema, SessionHandoffActionResultV1Schema, refineSessionHandoffStateTransferV3 } from '../../../sessions/control/handoff/handoffSchemas.js';
@@ -85,6 +85,7 @@ export const SessionForkInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniO
 export const SessionRollbackInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
   target: z.optional(SessionRollbackTargetSchema),
+  mode: z.optional(SessionRollbackModeSchema),
 }));
 
 /**

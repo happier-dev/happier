@@ -3686,7 +3686,7 @@ function deferActionPort<T>(create: () => T): () => T {
         },
       }),
 
-    sessionRollback: async ({ sessionId, serverId, target, signal }) => {
+    sessionRollback: async ({ sessionId, serverId, target, mode, signal }) => {
       const sid = String(sessionId ?? '').trim();
       if (!sid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
       const resolvedTarget = target ?? { type: 'latest_turn' };
@@ -3702,6 +3702,7 @@ function deferActionPort<T>(create: () => T): () => T {
         sessionId: sid,
         serverId,
         target: resolvedTarget,
+        mode,
         currentAgentCapabilities: opts?.currentAgentCapabilities,
         signal: ownedSignal,
       }));

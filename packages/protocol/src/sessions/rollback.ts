@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { CheckpointFailedScopeV1Schema, CheckpointScopesSchema } from './control/checkpoints/v1.js';
 
 export const SessionRollbackTargetSchema = lazyZodSchema(() => z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('latest_turn') }),
@@ -10,9 +11,23 @@ export const SessionRollbackTargetSchema = lazyZodSchema(() => z.discriminatedUn
 ]));
 export type SessionRollbackTarget = z.infer<typeof SessionRollbackTargetSchema>;
 
+export const SessionRollbackModeSchema = lazyZodSchema(() => z.enum([
+  'conversation_only',
+  'conversation_and_workspace',
+  'workspace_only',
+]));
+export type SessionRollbackMode = z.infer<typeof SessionRollbackModeSchema>;
+
+export const SessionRollbackEffectsSchema = lazyZodSchema(() => z.strictObject({
+  restoredScopes: CheckpointScopesSchema,
+  failedScopes: z.optional(z.array(CheckpointFailedScopeV1Schema)),
+}));
+export type SessionRollbackEffects = z.infer<typeof SessionRollbackEffectsSchema>;
+
 export const SessionRollbackRpcParamsSchema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     target: z._default(SessionRollbackTargetSchema, { type: 'latest_turn' }),
+    mode: z.optional(SessionRollbackModeSchema),
   }));
 export type SessionRollbackRpcParams = z.infer<typeof SessionRollbackRpcParamsSchema>;
 
@@ -21,6 +36,7 @@ export const SessionRollbackRpcResultSchema = lazyZodSchema(() => z.union([
       ok: z.literal(true),
       target: SessionRollbackTargetSchema,
       threadId: z.optional(z.string().check(z.minLength(1))),
+      effects: z.optional(SessionRollbackEffectsSchema),
     }),
   z.looseObject({
       ok: z.literal(false),

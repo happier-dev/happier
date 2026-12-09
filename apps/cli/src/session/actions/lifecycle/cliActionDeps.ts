@@ -219,10 +219,10 @@ export function createCliSessionLifecycleActionDeps(
         ...(signal ? { signal } : {}),
       }));
     },
-    sessionRollback: async ({ sessionId, target, signal }) => await callResolvedSessionRpc(
+    sessionRollback: async ({ sessionId, target, mode, signal }) => await callResolvedSessionRpc(
       sessionId,
       SESSION_RPC_METHODS.SESSION_ROLLBACK,
-      { v: 1, target: target ?? { type: 'latest_turn' } } satisfies SessionRollbackRpcParams,
+      { v: 1, target: target ?? { type: 'latest_turn' }, ...(mode ? { mode } : {}) } satisfies SessionRollbackRpcParams,
       signal,
     ),
     checkpointCodeRollback: async ({ request, signal }) => await callResolvedSessionRpc(
