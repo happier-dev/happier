@@ -320,6 +320,43 @@ test('foreign declaration roots retain their transitive implementation membershi
   assert.ok(!config.files.includes(join(server, 'sources/unrelated.ts')), 'unreached implementations stay outside the producer slice');
 });
 
+test('UI test imports retain the Server private namespace through a declaration reference', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-ui-test-private-namespace-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ui = join(root, 'apps/ui');
+  const server = join(root, 'apps/server');
+  const files = {
+    'apps/ui/src/consumer.test.ts': 'export { value } from "../../server/sources/entry";',
+    'apps/ui/src/value.ts': 'export const value = "UI";',
+    'apps/server/sources/entry.ts': 'export { value } from "@/value";',
+    'apps/server/sources/value.ts': 'export const value = "Server";',
+    'apps/ui/tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true,
+      module: 'esnext', moduleResolution: 'bundler', types: [], paths: { '@/*': ['./src/*'] } }, include: ['src/**/*.ts'] }),
+    'apps/server/tsconfig.json': JSON.stringify({ compilerOptions: {
+      module: 'esnext', moduleResolution: 'bundler', types: [], paths: { '@/*': ['./sources/*'] } }, include: ['sources/**/*.ts'] }),
+  };
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  for (const name of ['foundation', 'core', 'source', 'test', 'test-components', 'test-other']) {
+    await writeFile(join(ui, `tsconfig.${name}.json`), JSON.stringify({ extends: './tsconfig.json', files: [], include: [] }));
+  }
+  const inventory = await deriveUiTypecheckProjects(ui);
+  const projects = inventory.map(item => ({ project: item.configPath,
+    authoredProject: join(ui, `tsconfig.${item.project}.json`), args: [] }));
+  const consumer = projects.find(item => item.authoredProject === join(ui, 'tsconfig.test-other.json'));
+  const producers = await prepareReferencedTypecheckDeclarations(projects, ui, inventory);
+  const producer = producers.find(item => item.authoredProject === join(server, 'tsconfig.json'));
+  assert.ok(producer, 'the Server import has its own declaration producer');
+  const { config } = readTypecheckProject(consumer.project);
+  assert.ok(config.references?.some(reference => resolve(dirname(consumer.project), reference.path) === producer.project),
+    'the UI test must consume the Server declaration reference rather than Server implementation under UI aliases');
+  const { parsed } = readTypecheckProject(producer.project);
+  const resolved = ts.resolveModuleName('@/value', join(server, 'sources/entry.ts'), parsed.options, ts.sys).resolvedModule;
+  assert.equal(resolved?.resolvedFileName, join(server, 'sources/value.ts'));
+});
+
 test('foreign declarations preserve consumer primary modules and genuine augmentations', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-compiler-primary-modules-'));
   t.after(() => rm(root, { recursive: true, force: true }));

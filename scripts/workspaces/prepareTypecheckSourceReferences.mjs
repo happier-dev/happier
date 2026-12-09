@@ -51,7 +51,7 @@ function absoluteTypecheckPaths(project, configPath) {
 export async function prepareReferencedTypecheckDeclarations(projects, cwd, inventory) {
   const consumers = projects.filter(project => {
     const authored = project.authoredProject ?? project.project;
-    return authored && basename(authored).startsWith('tsconfig.test') && basename(dirname(resolve(cwd, authored))) === 'cli';
+    return authored && basename(authored).startsWith('tsconfig.test');
   });
   if (!consumers.length && !inventory?.foreignProjects?.length) return [];
   const workspaceRoot = coerceHappyMonorepoRootFromPath(cwd);
