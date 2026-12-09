@@ -74,6 +74,11 @@ export type PluginWebhooksActionInputById = {
         expectedRevision: number;
         expectedPreviousCredentialVersionId: string;
     };
+    readonly "plugin.webhook.status.read": {
+        endpointCursor?: string | undefined;
+        pageSize?: number | undefined;
+        deadLetterPageSize?: number | undefined;
+    };
 };
 export type PluginWebhooksActionResultById = {
     readonly "plugin.webhook.endpoint.ensure": {
@@ -180,5 +185,62 @@ export type PluginWebhooksActionResultById = {
     } | {
         kind: 'credentialChanged' | 'revisionConflict' | 'unavailable';
         currentRevision?: number | undefined;
+    };
+    readonly "plugin.webhook.status.read": {
+        endpoints: {
+            webhookEndpointId: string;
+            revision: number;
+            contribution: ActionDtoShape_ced0351403049665;
+            targetMaterialization: ActionDtoShape_0de21da4479caadb;
+            sourceInstanceId: string;
+            routing: 'accountEndpoint' | 'providerInstallation';
+            readiness: 'credentialDisclosureLost' | 'providerConfirmationRequired' | 'ready' | 'routeUnavailable' | 'targetUnavailable';
+            targetStatus: 'current' | 'unavailable';
+            createdAt: number;
+            queue: {
+                queued: number;
+                retrying: number;
+                claimed: number;
+                deadLetter: number;
+                oldestPendingAtMs: null | number;
+            };
+            revokedAt?: number | undefined;
+            pendingTargetTransfer?: undefined | {
+                eligibleDeliveryCount: number;
+            };
+            credentialRotation?: undefined | {
+                previousCredentialVersionId: string;
+                previousAcceptUntilMs: number;
+            };
+        }[];
+        nextEndpointCursor: null | string;
+        deadLetters: {
+            deliveryId: string;
+            webhookEndpointId: string;
+            revision: number;
+            deliveryIdentityDigestPrefix: string;
+            errorCode: null | string;
+            attemptCount: number;
+            replayCount: number;
+            receivedAtMs: number;
+            deadLetteredAtMs: number;
+            targetMaterialization: ActionDtoShape_0de21da4479caadb;
+            automationAdmissionUnresolved: null | {
+                v: 1;
+                kind: 'automationAdmissionUnresolved';
+                totalCount: number;
+                entries: {
+                    automationId: string;
+                    status: {
+                        kind: 'blocked';
+                        reason: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'automation_rearm_required' | 'capacity' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'hosted_launch_requires_plain_preset' | 'intent_changed' | 'invalid_request' | 'managed_not_found' | 'managed_power_required' | 'noEnabledAssignment' | 'no_trusted_machine_online' | 'occurrenceConflict' | 'permission_denied' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'team_seat_required' | 'temporarilyUnavailable';
+                    } | {
+                        kind: 'refreshDefinition';
+                        reason: 'definitionStale' | 'observationTargetChanged';
+                    };
+                }[];
+                omittedCount: number;
+            };
+        }[];
     };
 };
