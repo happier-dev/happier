@@ -3,7 +3,7 @@ import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@ha
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedAccountFailure } from '@happier-dev/cli-common/connectedAccounts';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
+import { BROWSER_SIGN_IN_MACHINE_UNAVAILABLE, readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { readUiAccountConnectedServiceDeclarations, type AccountConnectedServiceDeclaration } from '@/sync/domains/connectedServices/accountDeclarations';
 import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -22,7 +22,6 @@ import { runConnectedAccountAuthenticationCommand, runConnectedAccountControlCom
     type ConnectedAccountDaemonControlCommand, type ConnectedAccountDaemonControlResponse } from './connectedAccountDaemon';
 
 type Service = AccountConnectedServiceDeclaration['service'];
-const BROWSER_SIGN_IN_MACHINE_UNAVAILABLE = 'connected_account_browser_sign_in_machine_unavailable';
 export type UiConnectedAccountAuthenticationModes =
     | Readonly<{ status: 'available'; modeIds: readonly string[];
         machineRequiredModeIds?: readonly string[]; browserRequiredModeIds?: readonly string[]; machineUnavailableCode?: string }>

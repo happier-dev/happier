@@ -63,7 +63,7 @@ describe('Grok xAI question codec', () => {
   });
 
   it('presents a batch of long provider questions that fits the host Interaction contract', () => {
-    const questions = Array.from({ length: 16 }, (_, index) => ({
+    const questions = Array.from({ length: 17 }, (_, index) => ({
       id: `q${index}`, question: `${index.toString().padStart(2, '0')}${'x'.repeat(4_094)}`, options: [],
     }));
     const input = {

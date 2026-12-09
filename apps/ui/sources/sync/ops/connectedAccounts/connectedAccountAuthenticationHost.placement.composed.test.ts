@@ -322,6 +322,21 @@ it.each(['beginConnect', 'beginReconnect'] as const)('refuses Claude %s without 
     expect(fixture.outgoing.length).toBe(0);
 });
 
+it('keeps an absent explicitly selected Machine distinct from a CLI version refusal', async () => {
+    const fixture = await restorePlacementAccount();
+    const captured = await captureLazyActionAccountContext(fixture.serverId);
+    try {
+        const host = createUiConnectedAccountAuthenticationHost(captured);
+        const machineId = 'removed-machine';
+        const refusal = { status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' };
+
+        expect(await host.authenticationCommand(machineId, { operation: 'beginConnect', service, modeId: 'oauth' }))
+            .toMatchObject(refusal);
+        expect(fixture.outgoing).toEqual([]);
+        expect(fixture.transactions.size).toBe(0);
+    } finally { captured.dispose(); }
+});
+
 it('presents missing packaged authentication artifact bytes as app/plugin repair rather than a Machine outage', async () => {
     // Native asset IO is the failing boundary; the compiled Claude artifact,
     // Account admission, registration and Action executor remain real.

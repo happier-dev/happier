@@ -41,6 +41,7 @@ import {
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 export { providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import type { CustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/customTemplateV1';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { safeParse, type z } from 'zod/mini';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -76,6 +77,7 @@ async function requestProviderRpcResponse<TSchema extends z.core.$ZodType>(
         const mapped = providerErrorFromRpcFailure(caught, context);
         if (
             operation === 'mutation'
+            && readRpcRequestDisposition(caught) !== 'notSent'
             && (
                 mapped.code === 'agent_error'
                 || mapped.code === 'agent_timeout'

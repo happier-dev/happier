@@ -10,8 +10,6 @@ export const GROK_ASK_USER_QUESTION_METHODS = Object.freeze([
 ] as const);
 export const GROK_FREEFORM_OPTION_LABEL = 'Other' as const;
 
-const MAX_STRING_LENGTH = 16_384;
-
 type ProviderOption = Readonly<{
   id?: string;
   label: string;
@@ -59,15 +57,15 @@ function assertOnlyKeys(record: Readonly<Record<string, unknown>>, allowed: read
 }
 
 function readIdentifier(value: unknown, label: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 512 || value !== value.trim()) {
+  if (typeof value !== 'string' || value.length === 0 || value !== value.trim()) {
     throw new Error(`${label} must be a non-empty exact identifier`);
   }
   return value;
 }
 
 function readText(value: unknown, label: string, allowEmpty = false): string {
-  if (typeof value !== 'string' || value.length > MAX_STRING_LENGTH || (!allowEmpty && value.trim().length === 0)) {
-    throw new Error(`${label} must be a bounded non-empty string`);
+  if (typeof value !== 'string' || (!allowEmpty && value.trim().length === 0)) {
+    throw new Error(allowEmpty ? `${label} must be a string` : `${label} must be a non-empty string`);
   }
   return value;
 }
@@ -86,8 +84,8 @@ function parseOption(value: unknown): ProviderOption {
 function parseQuestion(value: unknown): ProviderQuestion {
   const record = asRecord(value, 'Grok question');
   assertOnlyKeys(record, ['id', 'question', 'options', 'multiSelect'], 'Grok question');
-  if (!Array.isArray(record.options) || record.options.length > 64) {
-    throw new Error('Grok question options must be an array with at most 64 entries');
+  if (!Array.isArray(record.options)) {
+    throw new Error('Grok question options must be an array');
   }
   if (record.multiSelect !== undefined && record.multiSelect !== null && typeof record.multiSelect !== 'boolean') {
     throw new Error('Grok question multiSelect must be boolean or null');
@@ -151,8 +149,8 @@ export function parseGrokQuestionRequest(
   assertOnlyKeys(payload, ['sessionId', 'toolCallId', 'questions', 'mode'], 'Grok question payload');
   const sessionId = readIdentifier(payload.sessionId, 'Grok question sessionId');
   const toolCallId = readIdentifier(payload.toolCallId, 'Grok question toolCallId');
-  if (!Array.isArray(payload.questions) || payload.questions.length === 0 || payload.questions.length > 16) {
-    throw new Error('Grok questions must contain between 1 and 16 entries');
+  if (!Array.isArray(payload.questions) || payload.questions.length === 0) {
+    throw new Error('Grok questions must contain at least one entry');
   }
   if (payload.mode !== 'default' && payload.mode !== 'plan') {
     throw new Error('Grok question mode must be default or plan');

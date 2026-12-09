@@ -569,7 +569,8 @@ const ConnectedAccountServiceController = React.memo(
         };
         if (!isMachineAdministrationCandidateSelectable(candidate)) return undefined;
         return support === 'supported' ? undefined : {
-            detail: t('sessionInfo.cliVersionOutdated'),
+            detail: support === 'cli_update_required'
+                ? t('sessionInfo.cliVersionOutdated') : resolveConnectedServiceSettingsErrorMessage({ code: support }),
             selectable: false,
         };
     }, [browserRequiresMachine, targetSelection.pickerRows]);

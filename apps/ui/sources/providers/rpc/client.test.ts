@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 
 const machineRpcWithServerScope = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope }));
@@ -261,6 +262,19 @@ describe('provider settings RPC client', () => {
             connectionId: 'pc_a',
             machineId: 'machine-a',
         });
+    });
+
+    it.each([
+        ['notSent', 'provider_machine_unavailable', 'retry'],
+        ['outcomeUnknown', 'provider_rpc_mutation_outcome_unknown', 'review_current_state'],
+    ] as const)('uses the transport disposition for an unreachable mutation (%s)', async (disposition, code, action) => {
+        const failure = Object.assign(new Error('Machine RPC unreachable'), { rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE });
+        machineRpcWithServerScope.mockRejectedValueOnce(markRpcRequestDisposition(failure, disposition));
+
+        await expect(mutateProviderConnection({
+            serverId: 'server-a',
+            request: { action: 'delete', machineId: 'machine-a', connectionId: 'pc_a' },
+        })).rejects.toMatchObject({ code, action, machineId: 'machine-a', connectionId: 'pc_a' });
     });
 
     it.each([
