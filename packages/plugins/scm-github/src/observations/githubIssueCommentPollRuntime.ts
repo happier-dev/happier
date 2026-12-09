@@ -30,7 +30,7 @@ import { parseGithubChannelEndpoint } from './githubChannelEndpoint.js';
 import type { GithubCheckObservationV1 } from '../triage/checks.js';
 import { readGithubChecksConditionBatch } from '../triage/checksCondition.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions';
-import { collectGithubPullRequestUpdates, compareGithubPullRequestEvents, enrichGithubPullRequestCheckFailure,
+import { bucketGithubPullRequestInlineComments, collectGithubPullRequestUpdates, compareGithubPullRequestEvents, enrichGithubPullRequestCheckFailure,
   parseGithubPullRequestUpdateCheckpoints } from './githubPullRequestUpdates.js';
 import { readGithubPullRequestInlineComments, GithubPullRequestUpdateHistoryGapError } from './githubPullRequestUpdates.js';
 import { readGithubUpdatedCommentWindow } from './githubUpdatedCommentWindow.js';
@@ -576,9 +576,6 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
   const failureChecks = new Map<string, GithubCheckObservationV1>();
   const inlineBoundaries = [...feedbackEndpointIds].map<string | null>(id => updates[id]?.inlineAt ?? null);
   const inlineSince = inlineBoundaries.includes(null) ? null : inlineBoundaries.reduce<string | null>((oldest, value) => value !== null && (oldest === null || value < oldest) ? value : oldest, null);
-  let inlineRows: Awaited<ReturnType<typeof readGithubPullRequestInlineComments>> | undefined;
-  try { inlineRows = feedbackEndpointIds.size === 0 ? undefined : await readGithubPullRequestInlineComments(input.client, input.config, inlineSince, signal); }
-  catch (error) { if (error instanceof GithubPullRequestUpdateHistoryGapError) return providerHistoryGapResult(); throw error; }
   const endpoints = new Map<string, Extract<ConversationResolvedEndpointV1, { kind: 'githubPullRequest' }>>();
   for (const endpoint of [...(input.pullRequestEndpoints ?? []), ...(input.ciEndpoints ?? [])]) {
     if (endpoint.kind !== 'githubPullRequest') throw new RangeError('GitHub CI polling requires a pull-request endpoint');
@@ -587,8 +584,17 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       endpoints.set(endpoint.id, endpoint);
     }
   }
-  const pullRequestEndpoints: ConversationResolvedEndpointV1[] = [];
-  const pullRequests = await mapWithConcurrency(
+  // Overlap the repository-wide inline-comment read with per-PR fetches instead of running them serially.
+  const inlinePromise = feedbackEndpointIds.size === 0
+    ? Promise.resolve<Readonly<{ kind: 'ok'; rows: undefined }>>({ kind: 'ok', rows: undefined })
+    : readGithubPullRequestInlineComments(input.client, input.config, inlineSince, signal).then(
+        (rows) => ({ kind: 'ok' as const, rows }),
+        (error: unknown) => {
+          if (error instanceof GithubPullRequestUpdateHistoryGapError) return { kind: 'historyGap' as const };
+          throw error;
+        },
+      );
+  const pullRequestsPromise = mapWithConcurrency(
     [...endpoints.values()],
     MAX_POLL_CONCURRENCY,
     async (endpoint) => {
@@ -617,6 +623,16 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
     },
     signal,
   );
+  const [inlineOutcome, pullRequests] = await Promise.all([inlinePromise, pullRequestsPromise]);
+  if (inlineOutcome.kind === 'historyGap') return providerHistoryGapResult();
+  const bucketedInline = inlineOutcome.rows === undefined
+    ? undefined
+    : bucketGithubPullRequestInlineComments({
+        inlineRows: inlineOutcome.rows,
+        owner: input.config.repository.owner,
+        name: input.config.repository.name,
+      });
+  const pullRequestEndpoints: ConversationResolvedEndpointV1[] = [];
   const ciPullRequests = pullRequests.filter(({ endpoint }) => ciEndpointIds.has(endpoint.id));
   const checks = await readGithubChecksConditionBatch(ciPullRequests.map(({ number, headSha, pullRequestUrl }) => ({
     route: input.config.repository, repositoryId: input.config.repository.repositoryId, pullRequestUrl,
@@ -634,7 +650,11 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       const surface = surfaces.get(endpoint.id);
       const native = await collectGithubPullRequestUpdates({ client: input.client, config: input.config, endpoint, pr, number, state,
         previous: updates[endpoint.id], baseline: result.kind === 'checkpointOnly', feedback: feedbackEndpointIds.has(endpoint.id), commentBaseline,
-        inlineRows, checks: surface?.observation?.state === 'superseded' ? [] : surface?.observations, signal });
+        ...(bucketedInline === undefined ? {} : {
+          prebucketedInlineRows: bucketedInline.byPullRequestNumber.get(number) ?? [],
+          repositoryInlineAt: bucketedInline.repositoryInlineAt,
+        }),
+        checks: surface?.observation?.state === 'superseded' ? [] : surface?.observations, signal });
       return { state, native };
     },
     signal,
@@ -679,10 +699,56 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
     if (!native.head || !native.checkpoint) throw new RangeError('GitHub PR evidence requires its exact head SHA and ref');
     snapshots.set(endpoint.id, { head: native.head, endpoint: refreshedEndpoint });
     updates[endpoint.id] = native.checkpoint;
-    for (const candidate of [...native.candidates].sort((left, right) => compareGithubPullRequestEvents(left.event, right.event))) {
-      if (result.kind === 'checkpointOnly' || observations.length >= input.limit) break;
-      const event = candidate.event.kind === 'review' && candidate.readInlineCommentIds
-        ? { ...candidate.event, inlineCommentIds: await candidate.readInlineCommentIds() }
+    const sortedCandidates = [...native.candidates].sort((left, right) => compareGithubPullRequestEvents(left.event, right.event));
+    const remainingBudget = result.kind === 'checkpointOnly' ? 0 : Math.max(0, input.limit - observations.length);
+    const activeCandidates = sortedCandidates.slice(0, remainingBudget);
+    // Pre-fetch review inline comment IDs and unique actor repository write access concurrently.
+    const reviewCandidates = activeCandidates.filter(
+      (candidate) => candidate.event.kind === 'review' && candidate.readInlineCommentIds !== undefined,
+    );
+    const missingWriteAccessActors = new Map<string, Readonly<{ id: string | null; label?: string }>>();
+    for (const candidate of activeCandidates) {
+      const event = candidate.event;
+      const feedback = event.kind === 'inlineComment' || event.kind === 'review';
+      const needsWriteEvidence = feedback || event.kind === 'check' && event.state === 'failed';
+      if (!needsWriteEvidence) continue;
+      const principalId = feedback ? event.author.principalId : input.config.integrationPrincipal.id;
+      const label = feedback ? event.author.label : input.config.integrationPrincipal.label;
+      const accessActor = feedback ? { id: principalId, ...(label ? { label } : {}) } : input.config.integrationPrincipal;
+      const actorKey = `${accessActor.id}:${accessActor.label}`;
+      if (!writeAccessByActor.has(actorKey) && !missingWriteAccessActors.has(actorKey)) {
+        missingWriteAccessActors.set(actorKey, accessActor);
+      }
+    }
+    const [reviewInlineIdsList, fetchedWriteAccess] = await Promise.all([
+      reviewCandidates.length === 0
+        ? Promise.resolve<readonly (readonly string[])[]>([])
+        : mapWithConcurrency(
+            reviewCandidates,
+            MAX_POLL_CONCURRENCY,
+            async (candidate) => await candidate.readInlineCommentIds!(),
+            signal,
+          ),
+      missingWriteAccessActors.size === 0
+        ? Promise.resolve<readonly (readonly [string, boolean | null])[]>([])
+        : mapWithConcurrency(
+            [...missingWriteAccessActors.entries()],
+            MAX_POLL_CONCURRENCY,
+            async ([actorKey, accessActor]) => [actorKey, await readCommenterRepositoryWriteAccess(input.client, input.config.repository, accessActor)] as const,
+            signal,
+          ),
+    ]);
+    const reviewInlineIdsByCandidate = new Map<(typeof activeCandidates)[number], readonly string[]>();
+    for (let i = 0; i < reviewCandidates.length; i += 1) {
+      reviewInlineIdsByCandidate.set(reviewCandidates[i]!, reviewInlineIdsList[i]!);
+    }
+    for (const [actorKey, access] of fetchedWriteAccess) {
+      writeAccessByActor.set(actorKey, access);
+    }
+    for (const candidate of activeCandidates) {
+      const inlineCommentIds = reviewInlineIdsByCandidate.get(candidate);
+      const event = candidate.event.kind === 'review' && inlineCommentIds !== undefined
+        ? { ...candidate.event, inlineCommentIds }
         : candidate.event;
       const feedback = event.kind === 'inlineComment' || event.kind === 'review';
       const principalId = feedback ? event.author.principalId : input.config.integrationPrincipal.id;
@@ -690,7 +756,6 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       const accessActor = feedback ? { id: principalId, ...(label ? { label } : {}) } : input.config.integrationPrincipal;
       const actorKey = `${accessActor.id}:${accessActor.label}`;
       const needsWriteEvidence = feedback || event.kind === 'check' && event.state === 'failed';
-      if (needsWriteEvidence && !writeAccessByActor.has(actorKey)) writeAccessByActor.set(actorKey, await readCommenterRepositoryWriteAccess(input.client, input.config.repository, accessActor));
       const repositoryWriteAccess = needsWriteEvidence ? writeAccessByActor.get(actorKey) ?? null : null;
       const occurrenceId = `github:pr-update:${createHash('sha256').update(JSON.stringify([input.config.repository.repositoryId, number, event.kind, event.id, event.revision])).digest('base64url')}`;
       const observation: ConversationObservationV1 = {

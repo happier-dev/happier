@@ -14,6 +14,8 @@ import {
     TRIAGE_LIST_ORDERS_V1 as ORDERS,
     TRIAGE_STATE_FILTER_VALUES_V1 as STATES,
     TRIAGE_ATTENTION_FILTER_VALUES_V1 as ATTENTION,
+  triageScopeFilterKeyV1,
+  triageSourceFilterKeyV1,
   type CorpusAttentionFilterValueV1,
   type CorpusStateFilterValueV1,
   type SurfaceFilterSelectionV1,
@@ -308,8 +310,7 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
   });
 }
 
-/** Build the canonical location for one lens. Absent fields stay absent. */
-export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
+function buildTriageRouteLensPrefixSubPathV1(lens: Omit<TriageRouteLensV1, 'selection'>): string {
   const segments: string[] = [];
   if (lens.sort !== undefined) segments.push(`s,${lens.sort.field},${lens.sort.direction}`);
   if (lens.filters.tasks !== undefined) segments.push(`tasks,${lens.filters.tasks}`);
@@ -323,30 +324,34 @@ export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
     segments.push(`sp,${encode(lens.smartPolicy.precedence[0])}`);
   }
   // Configured instance identifiers qualify client-local view state, never
-  // shareable identity. Reuse facet identity/deduplication after omitting only that part.
-  const facets: FacetDraft = { sources: [], types: [], scopes: [], states: [], attention: [] };
+  // shareable identity. Deduplicate in O(F) using the canonical facet keys.
+  const seenSourceKeys = new Set<string>();
   for (const value of lens.filters.sources) {
-    admitFacetValue(facets, 'sources', { source: value.source });
-  }
-  for (const value of lens.filters.scopes) {
-    admitFacetValue(facets, 'scopes', { source: value.source,
-      ...(value.unitId === undefined ? {} : { unitId: value.unitId }),
-      ...(value.collisionScope === undefined ? {} : { collisionScope: value.collisionScope }),
-    });
-  }
-  for (const value of facets.sources) {
+    const shareable = { source: value.source };
+    const key = triageSourceFilterKeyV1(shareable);
+    if (seenSourceKeys.has(key)) continue;
+    seenSourceKeys.add(key);
     segments.push(['fs', value.source.pluginId, value.source.localId].map(encode).join(','));
   }
   for (const value of lens.filters.types) {
     segments.push(`ft,${encode(value.source.pluginId)},${encode(value.source.localId)},${encode(value.kindId)}`);
   }
-  for (const value of facets.scopes) {
+  const seenScopeKeys = new Set<string>();
+  for (const value of lens.filters.scopes) {
+    const shareable = {
+      source: value.source,
+      ...(value.unitId === undefined ? {} : { unitId: value.unitId }),
+      ...(value.collisionScope === undefined ? {} : { collisionScope: value.collisionScope }),
+    };
+    const key = triageScopeFilterKeyV1(shareable);
+    if (seenScopeKeys.has(key)) continue;
+    seenScopeKeys.add(key);
     const source = [value.source.pluginId, value.source.localId];
-    if (value.unitId !== undefined) {
-      segments.push(['fu', ...source, value.unitId,
-        ...(value.collisionScope === undefined ? [] : [value.collisionScope])].map(encode).join(','));
-    } else if (value.collisionScope !== undefined) {
-      segments.push(['fp', ...source, value.collisionScope].map(encode).join(','));
+    if (shareable.unitId !== undefined) {
+      segments.push(['fu', ...source, shareable.unitId,
+        ...(shareable.collisionScope === undefined ? [] : [shareable.collisionScope])].map(encode).join(','));
+    } else if (shareable.collisionScope !== undefined) {
+      segments.push(['fp', ...source, shareable.collisionScope].map(encode).join(','));
     } else {
       segments.push(['fi', ...source].map(encode).join(','));
     }
@@ -360,8 +365,15 @@ export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
   if (lens.filters.labels?.length) segments.push(['fl', ...lens.filters.labels.map(encode)].join(','));
   if (lens.filters.ready !== undefined) segments.push(`fr,${lens.filters.ready ? '1' : '0'}`);
   if (lens.query.length > 0) segments.push(`q,${encode(lens.query)}`);
-  if (lens.selection) segments.push(buildTriageEntryRouteSegmentV1(lens.selection));
   return segments.join('/');
+}
+
+/** Build the canonical location for one lens. Absent fields stay absent. */
+export function buildTriageRouteSubPathV1(lens: TriageRouteLensV1): string {
+  const prefix = buildTriageRouteLensPrefixSubPathV1(lens);
+  if (!lens.selection) return prefix;
+  const selectionSegment = buildTriageEntryRouteSegmentV1(lens.selection);
+  return prefix.length === 0 ? selectionSegment : `${prefix}/${selectionSegment}`;
 }
 
 /** The route-carried view of the reducer's current state. */
@@ -409,6 +421,22 @@ export function preflightTriageRouteLensV1(lens: TriageRouteLensV1): TriageRoute
   // so no route this owner builds can be an escape or a control sequence: the
   // only refusal reachable from here is the byte bound.
   return normalized === null ? { kind: 'refused' } : { kind: 'accepted', subPath: normalized };
+}
+
+/**
+ * Pre-serializes the shared selection-less lens prefix once so projecting N
+ * entry-open routes from one list view avoids repeating O(N * F) facet encoding.
+ */
+export function createTriageEntryRoutePreflighterV1(
+  lens: Omit<TriageRouteLensV1, 'selection'>,
+): (selection: TriageEntryRefV1) => TriageRoutePreflightV1 {
+  const prefix = buildTriageRouteLensPrefixSubPathV1(lens);
+  return (selection) => {
+    const selectionSegment = buildTriageEntryRouteSegmentV1(selection);
+    const candidate = prefix.length === 0 ? selectionSegment : `${prefix}/${selectionSegment}`;
+    const normalized = normalizePluginUiSubPathV1(candidate);
+    return normalized === null ? { kind: 'refused' } : { kind: 'accepted', subPath: normalized };
+  };
 }
 
 export type TriageRouteWriteResultV1 =

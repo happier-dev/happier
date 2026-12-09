@@ -40,11 +40,18 @@ export async function selectSessionPullRequestRelations(
   input: RelationRequest, context: SessionPullRequestRelationContext,
 ) {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  const connectionIds = new Set<string>();
+  const selection = relationSelection(input);
+  // The exact membership selector shares Collection paging across the admitted set.
+  // Short-circuit before resolving the PR provider snapshot when no bindings exist.
+  const bindingRows = await readSessionPullRequestBindingRows({ collection, ...selection, signal: context.signal });
+  if (bindingRows.length === 0) {
+    context.signal.throwIfAborted();
+    return { result: { kind: 'relations' as const, links: [] }, connectionIds };
+  }
   const { contribution } = await readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal });
   const native = contribution.descriptor.pullRequests!;
   const repositoryIds = new Map<string, string>();
-  const connectionIds = new Set<string>();
-  const selection = relationSelection(input);
   const pullRequestFilter = 'pullRequest' in input ? input.pullRequest : undefined;
   const matches = (row: StateRow) => {
     const current = readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
@@ -69,8 +76,6 @@ export async function selectSessionPullRequestRelations(
     failures.set(sessionId, { sessionId, code, ...(requestId === undefined ? {} : { requestId }) });
   };
   const links: Array<Extract<SessionPullRequestBindingResultV1, { kind: 'relations' }>['links'][number]> = [];
-  // The exact membership selector shares Collection paging across the admitted set.
-  const bindingRows = await readSessionPullRequestBindingRows({ collection, ...selection, signal: context.signal });
   const uniqueConnectionIds = new Set<string>();
   for (const { binding } of bindingRows) uniqueConnectionIds.add(binding.connectionId);
   const connectionRowsById = new Map<string, StateRow>();

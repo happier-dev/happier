@@ -1380,14 +1380,41 @@ async function runObservedSource(input: Readonly<{
       priorSeenPreviewSyncIds: new Set(existing.cursor.seenPreviewSyncIds ?? []),
     });
     const observations: PluginEventObservationV1[] = [];
-    for (const observation of classified.observations.flat()) {
-      if (observation.eventRef.localId !== input.source.definition.eventRef.localId) continue;
+    const matchingObservations = classified.observations.flat().filter(
+      (observation) => observation.eventRef.localId === input.source.definition.eventRef.localId,
+    );
+    const openPreviewCache = new Map<string, boolean>();
+    if (template && candidate.readOpenPreviewPullRequest) {
+      const previewChecks = new Map<string, readonly [number, string]>();
+      for (const observation of matchingObservations) {
+        if ('pullRequest' in observation.payload && 'action' in observation.payload.pullRequest) {
+          const { action, id, number } = observation.payload.pullRequest;
+          if (action === 'opened' || action === 'reopened' || action === 'synchronize') {
+            const key = `${number}:${id}`;
+            if (!previewChecks.has(key)) previewChecks.set(key, [number, id] as const);
+          }
+        }
+      }
+      if (previewChecks.size > 0) {
+        const entries = [...previewChecks.entries()];
+        const MAX_PREVIEW_CONCURRENCY = 8;
+        let nextIndex = 0;
+        await Promise.all(Array.from({ length: Math.min(MAX_PREVIEW_CONCURRENCY, entries.length) }, async () => {
+          while (nextIndex < entries.length) {
+            input.context.signal.throwIfAborted();
+            const [key, [number, id]] = entries[nextIndex++]!;
+            openPreviewCache.set(key, Boolean(await candidate.readOpenPreviewPullRequest!(number, id)));
+          }
+        }));
+      }
+    }
+    for (const observation of matchingObservations) {
       if (template && candidate.readOpenPreviewPullRequest && 'pullRequest' in observation.payload
         && 'action' in observation.payload.pullRequest) {
         const { action, id, number } = observation.payload.pullRequest;
         // The timeline records past activity. Only a still-open PR can start Preview work.
         if ((action === 'opened' || action === 'reopened' || action === 'synchronize')
-          && !await candidate.readOpenPreviewPullRequest(number, id)) continue;
+          && !openPreviewCache.get(`${number}:${id}`)) continue;
       }
       observations.push({
         eventRef: observation.eventRef, sourceInstanceId: input.source.definition.sourceInstanceId,
@@ -1667,11 +1694,16 @@ export function createGithubAutomationEventCheckpointedPullObserver(
     // The catalog decoder already validated these typed witnesses. Raw Action
     // input gains no source authority until every member matches that same
     // active group exactly; never assert untrusted input into the source type.
+    const firstDefinitionJson = JSON.stringify(definitions[0]);
     const attempt = [...activeAttempts.values()].find(current => current.sources.some(member =>
-      JSON.stringify(member.definition) === JSON.stringify(definitions[0])));
+      JSON.stringify(member.definition) === firstDefinitionJson));
     if (!attempt) throw new GithubRepositoryEventsSourceContractError('GitHub source group is not active');
+    const attemptSourcesByJson = new Map<string, GithubAutomationObservedSourceV1>();
+    for (const current of attempt.sources) {
+      attemptSourcesByJson.set(JSON.stringify(current.definition), current);
+    }
     const members = definitions.map(value => {
-      const member = attempt.sources.find(current => JSON.stringify(current.definition) === JSON.stringify(value));
+      const member = attemptSourcesByJson.get(JSON.stringify(value));
       if (!member) throw new GithubRepositoryEventsSourceContractError('GitHub source group member is not active');
       return member;
     });
@@ -1697,11 +1729,11 @@ export function createGithubAutomationEventCheckpointedPullObserver(
       member.definition.sourceInstanceId, member.definition.sourceContractVersion,
       member.repository, member.checks ?? null, member.deploymentReview ?? null,
     ]);
+    const expectedProviderKey = providerKey(source);
     if (members.length !== attempt.sources.length
       || new Set(members.map(member => sourceAttemptKey({ kind: 'source', source: member }))).size !== members.length
-      || members.some(member => providerKey(member) !== providerKey(source)
-        || activeAttempts.get(sourceAttemptKey({ kind: 'source', source: member })) !== attempt
-        || !attempt.sources.some(current => JSON.stringify(current.definition) === JSON.stringify(member.definition)))
+      || members.some(member => providerKey(member) !== expectedProviderKey
+        || activeAttempts.get(sourceAttemptKey({ kind: 'source', source: member })) !== attempt)
       || !(await attempt.isCurrent())) {
       throw new GithubRepositoryEventsSourceContractError('GitHub source attempt is not part of the current observer cycle');
     }

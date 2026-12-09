@@ -245,7 +245,7 @@ export function createConversationOutwardDeliverySupervisorRuntime(
         }, notice => {
           if (isOwnDeliveryNotice(notice)) return;
           deliveryScanInvalidated = true;
-          deleteFinalizationInvalidated = true;
+          if (hasPendingDeletes) deleteFinalizationInvalidated = true;
           invalidate();
         }));
         while (!supervisorController.signal.aborted) {

@@ -296,6 +296,30 @@ export function projectPluginEventAdmissionSourceStatusV1(input: Readonly<{
     };
 }
 
+const MAX_CONCURRENT_SOURCE_STATUS_REPORTS = 8;
+
+async function reportStatusesConcurrently<T>(
+    items: readonly T[],
+    signal: AbortSignal,
+    report: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+    if (items.length === 0) return;
+    if (items.length === 1) {
+        await report(items[0]!, 0);
+        return;
+    }
+    let nextIndex = 0;
+    const workerCount = Math.min(MAX_CONCURRENT_SOURCE_STATUS_REPORTS, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < items.length) {
+            if (signal.aborted) return;
+            const index = nextIndex;
+            nextIndex += 1;
+            await report(items[index]!, index);
+        }
+    }));
+}
+
 async function reportAdmissionStatuses(input: Readonly<{
     context: PluginInvocationContext;
     definitions: readonly SourceDefinition[];
@@ -304,17 +328,18 @@ async function reportAdmissionStatuses(input: Readonly<{
     observedDelta: 0 | 1;
     failure?: PluginEventDispositionV1['failure'];
 }>): Promise<void> {
-    for (let index = 0; index < input.definitions.length; index += 1) {
-        await reportPluginEventSourceStatus(input.context,
+    await reportStatusesConcurrently(input.definitions, input.context.signal, async (definition, index) => {
+        await reportPluginEventSourceStatus(
+            input.context,
             projectPluginEventAdmissionSourceStatusV1({
-                    definition: input.definitions[index]!,
-                    result: input.results[index],
-                    observationReceivedAt: input.observationReceivedAt,
-                    observedDelta: input.observedDelta,
-                    ...(input.failure === undefined ? {} : { failure: input.failure }),
+                definition,
+                result: input.results[index],
+                observationReceivedAt: input.observationReceivedAt,
+                observedDelta: input.observedDelta,
+                ...(input.failure === undefined ? {} : { failure: input.failure }),
             }),
         );
-    }
+    });
 }
 
 function sourceStatusForConnection(input: Readonly<{
@@ -347,9 +372,9 @@ async function reportConnectionStatuses(input: Readonly<{
     definitions: readonly SourceDefinition[];
     status: PluginEventSourceConnectionStatusV1;
 }>): Promise<void> {
-    for (const definition of input.definitions) {
+    await reportStatusesConcurrently(input.definitions, input.context.signal, async (definition) => {
         await reportPluginEventSourceStatus(input.context, sourceStatusForConnection({ definition, status: input.status }));
-    }
+    });
 }
 
 /**

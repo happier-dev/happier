@@ -10,7 +10,7 @@ import {
 import { triageEntryRowKey, type TriageListRowV1 } from '../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
 import {
-  preflightTriageRouteLensV1,
+  createTriageEntryRoutePreflighterV1,
   readTriageRouteLensV1,
 } from './navigation/location.js';
 import { resolveTriageActionTargetV1 } from './state/actionTarget.js';
@@ -105,13 +105,14 @@ export function projectTriageCurrentUiContextV1(input: Readonly<{
       }) satisfies ContextDetailV1;
 
   const lens = readTriageRouteLensV1(input.surface);
+  const preflightEntryRoute = createTriageEntryRoutePreflighterV1(lens);
   const commands: CurrentUiCommandDeclarationV1[] = [...(input.mountedCommands ?? [])];
   const seen = new Set<string>();
   let routeOmitted = false;
   for (const { row, display } of displayedRows) {
     if (display.key === selected?.display.key || seen.has(display.key)) continue;
     seen.add(display.key);
-    const location = preflightTriageRouteLensV1({ ...lens, selection: row.entryRef });
+    const location = preflightEntryRoute(row.entryRef);
     if (location.kind === 'refused') {
       routeOmitted = true;
       continue;

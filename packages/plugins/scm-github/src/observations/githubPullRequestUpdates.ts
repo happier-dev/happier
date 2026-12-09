@@ -148,10 +148,46 @@ async function pushEvidence(input: Readonly<{ client: GithubApiClientV1; config:
   return { id: `github:push:${matching.eventId}`, revision: matching.eventId, occurredAt: matching.createdAtMs, author };
 }
 
+export type BucketedGithubPullRequestInlineCommentsV1 = Readonly<{
+  byPullRequestNumber: ReadonlyMap<number, readonly RecordValue[]>;
+  repositoryInlineAt: string;
+}>;
+
+/**
+ * Buckets a repository-wide inline-comment page once by PR number so multi-PR
+ * polls avoid O(P * R) repeated URL + timestamp parsing across every watched PR.
+ */
+export function bucketGithubPullRequestInlineComments(input: Readonly<{
+  inlineRows: readonly RecordValue[];
+  owner: string;
+  name: string;
+}>): BucketedGithubPullRequestInlineCommentsV1 {
+  const byPullRequestNumber = new Map<number, RecordValue[]>();
+  const prefix = `/repos/${input.owner}/${input.name}/pulls/`;
+  let repositoryInlineAt = '1970-01-01T00:00:00.000Z';
+  for (const raw of input.inlineRows) {
+    const providerAt = new Date(time(raw.updated_at)).toISOString();
+    if (providerAt > repositoryInlineAt) repositoryInlineAt = providerAt;
+    const url = new URL(text(raw.pull_request_url));
+    if (url.origin !== 'https://api.github.com' || !url.pathname.startsWith(prefix)) continue;
+    const rest = url.pathname.slice(prefix.length);
+    if (!/^[1-9][0-9]*$/u.test(rest)) continue;
+    const prNumber = Number(rest);
+    const bucket = byPullRequestNumber.get(prNumber);
+    if (bucket) bucket.push(raw);
+    else byPullRequestNumber.set(prNumber, [raw]);
+  }
+  return { byPullRequestNumber, repositoryInlineAt };
+}
+
 export async function collectGithubPullRequestUpdates(input: Readonly<{
   client: GithubApiClientV1; config: GithubChannelProviderConfigV1; endpoint: ConversationResolvedEndpointV1;
   pr: RecordValue; number: number; state: string; previous?: GithubPullRequestUpdateCheckpoint;
-  baseline: boolean; feedback: boolean; commentBaseline?: GithubIssueCommentCursorPositionV1; inlineRows?: readonly RecordValue[]; checks?: readonly GithubCheckObservationV1[]; signal: AbortSignal;
+  baseline: boolean; feedback: boolean; commentBaseline?: GithubIssueCommentCursorPositionV1;
+  inlineRows?: readonly RecordValue[];
+  prebucketedInlineRows?: readonly RecordValue[];
+  repositoryInlineAt?: string;
+  checks?: readonly GithubCheckObservationV1[]; signal: AbortSignal;
 }>): Promise<Readonly<{ head: Head | null; checkpoint?: GithubPullRequestUpdateCheckpoint; candidates: readonly GithubPullRequestUpdateCandidate[]; finish?(): void }>> {
   const nativeHead = record(input.pr.head) ? input.pr.head : null;
   if (!nativeHead || typeof nativeHead.sha !== 'string' || !nativeHead.sha) return { head: null, candidates: [] };
@@ -175,23 +211,51 @@ export async function collectGithubPullRequestUpdates(input: Readonly<{
   const candidates: GithubPullRequestUpdateCandidate[] = [];
   let finish: (() => void) | undefined;
   const route = `https://api.github.com/repos/${encodeURIComponent(input.config.repository.owner)}/${encodeURIComponent(input.config.repository.name)}`;
+  const needsPushEvidence = Boolean(
+    previous && !input.baseline && (head.sha !== previous.head.sha || head.ref !== previous.head.ref),
+  );
+  // Overlap independent REST fetches (PR reviews + commit push evidence) when both are needed.
+  const [reviews, measuredPush] = await Promise.all([
+    input.feedback
+      ? readPages(input.client, `${route}/pulls/${input.number}/reviews?per_page=100`, input.config.repository.repositoryId, input.signal)
+      : Promise.resolve(undefined),
+    needsPushEvidence
+      ? pushEvidence({ ...input, head })
+      : Promise.resolve(undefined),
+  ]);
   if (input.feedback) {
-    const inline = input.inlineRows ?? [];
     let repositoryInlineAt = checkpoint.inlineAt;
+    if (input.repositoryInlineAt !== undefined && input.repositoryInlineAt > repositoryInlineAt) {
+      repositoryInlineAt = input.repositoryInlineAt;
+    }
     const inlineEvents: Extract<Event, { kind: 'inlineComment' }>[] = [];
-    for (const raw of inline) {
-      const providerAt = new Date(time(raw.updated_at)).toISOString();
-      if (providerAt > repositoryInlineAt) repositoryInlineAt = providerAt;
-      const url = new URL(text(raw.pull_request_url));
-      if (url.origin !== 'https://api.github.com' || url.pathname !== `/repos/${input.config.repository.owner}/${input.config.repository.name}/pulls/${input.number}`) continue;
-      const id = readGithubPositiveDecimal(raw.id, 'inline comment ID');
-      if (typeof raw.body !== 'string') throw new RangeError('GitHub inline comment body is unavailable');
-      const occurredAt = time(raw.updated_at);
-      const event: Extract<Event, { kind: 'inlineComment' }> = { ...common(raw, id, occurredAt, [raw.body, raw.updated_at, raw.line, raw.path, raw.diff_hunk, raw.in_reply_to_id]), kind: 'inlineComment', body: raw.body,
-        path: text(raw.path), line: typeof raw.line === 'number' && Number.isSafeInteger(raw.line) && raw.line > 0 ? raw.line : null, diffHunk: typeof raw.diff_hunk === 'string' ? raw.diff_hunk : text(raw.diff_hunk),
-        ...(raw.pull_request_review_id == null ? {} : { reviewId: readGithubPositiveDecimal(raw.pull_request_review_id, 'review ID') }),
-        ...(raw.in_reply_to_id == null ? {} : { inReplyToId: readGithubPositiveDecimal(raw.in_reply_to_id, 'reply comment ID') }) };
-      inlineEvents.push(event);
+    if (input.prebucketedInlineRows !== undefined) {
+      for (const raw of input.prebucketedInlineRows) {
+        const id = readGithubPositiveDecimal(raw.id, 'inline comment ID');
+        if (typeof raw.body !== 'string') throw new RangeError('GitHub inline comment body is unavailable');
+        const occurredAt = time(raw.updated_at);
+        const event: Extract<Event, { kind: 'inlineComment' }> = { ...common(raw, id, occurredAt, [raw.body, raw.updated_at, raw.line, raw.path, raw.diff_hunk, raw.in_reply_to_id]), kind: 'inlineComment', body: raw.body,
+          path: text(raw.path), line: typeof raw.line === 'number' && Number.isSafeInteger(raw.line) && raw.line > 0 ? raw.line : null, diffHunk: typeof raw.diff_hunk === 'string' ? raw.diff_hunk : text(raw.diff_hunk),
+          ...(raw.pull_request_review_id == null ? {} : { reviewId: readGithubPositiveDecimal(raw.pull_request_review_id, 'review ID') }),
+          ...(raw.in_reply_to_id == null ? {} : { inReplyToId: readGithubPositiveDecimal(raw.in_reply_to_id, 'reply comment ID') }) };
+        inlineEvents.push(event);
+      }
+    } else {
+      const inline = input.inlineRows ?? [];
+      for (const raw of inline) {
+        const providerAt = new Date(time(raw.updated_at)).toISOString();
+        if (providerAt > repositoryInlineAt) repositoryInlineAt = providerAt;
+        const url = new URL(text(raw.pull_request_url));
+        if (url.origin !== 'https://api.github.com' || url.pathname !== `/repos/${input.config.repository.owner}/${input.config.repository.name}/pulls/${input.number}`) continue;
+        const id = readGithubPositiveDecimal(raw.id, 'inline comment ID');
+        if (typeof raw.body !== 'string') throw new RangeError('GitHub inline comment body is unavailable');
+        const occurredAt = time(raw.updated_at);
+        const event: Extract<Event, { kind: 'inlineComment' }> = { ...common(raw, id, occurredAt, [raw.body, raw.updated_at, raw.line, raw.path, raw.diff_hunk, raw.in_reply_to_id]), kind: 'inlineComment', body: raw.body,
+          path: text(raw.path), line: typeof raw.line === 'number' && Number.isSafeInteger(raw.line) && raw.line > 0 ? raw.line : null, diffHunk: typeof raw.diff_hunk === 'string' ? raw.diff_hunk : text(raw.diff_hunk),
+          ...(raw.pull_request_review_id == null ? {} : { reviewId: readGithubPositiveDecimal(raw.pull_request_review_id, 'review ID') }),
+          ...(raw.in_reply_to_id == null ? {} : { inReplyToId: readGithubPositiveDecimal(raw.in_reply_to_id, 'reply comment ID') }) };
+        inlineEvents.push(event);
+      }
     }
     const commitInline = (event: Event) => {
       const iso = new Date(event.occurredAt).toISOString();
@@ -213,8 +277,7 @@ export async function collectGithubPullRequestUpdates(input: Readonly<{
         checkpoint.inlineRevisions = {};
       }
     };
-    const reviews = await readPages(input.client, `${route}/pulls/${input.number}/reviews?per_page=100`, input.config.repository.repositoryId, input.signal);
-    for (const raw of reviews) {
+    for (const raw of reviews ?? []) {
       if (raw.submitted_at == null || raw.state === 'PENDING') continue;
       const id = readGithubPositiveDecimal(raw.id, 'review ID');
       const verdict = raw.state === 'APPROVED' ? 'approved' : raw.state === 'CHANGES_REQUESTED' ? 'changesRequested' : raw.state === 'COMMENTED' ? 'commented' : raw.state === 'DISMISSED' ? 'dismissed' : null;
@@ -232,8 +295,8 @@ export async function collectGithubPullRequestUpdates(input: Readonly<{
     }
   }
   if (previous && !input.baseline) {
-    if (head.sha !== previous.head.sha || head.ref !== previous.head.ref) {
-      const measured = await pushEvidence({ ...input, head });
+    if (needsPushEvidence) {
+      const measured = measuredPush ?? null;
       const author = measured?.author ?? { principalId: null, kind: 'unknown' as const };
       const event: Event = { ...(measured ?? { id: `github:head:${input.number}:${head.sha}`, revision: head.sha, occurredAt: time(input.pr.updated_at), author }), kind: 'push', sha: head.sha, ref: head.ref,
         writer: author.principalId === null ? 'unknown' : author.principalId === input.config.integrationPrincipal.id ? 'own' : 'other' };
