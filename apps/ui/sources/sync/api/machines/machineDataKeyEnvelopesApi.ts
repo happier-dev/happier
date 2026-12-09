@@ -89,8 +89,9 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                 : await resolveScopedMachineContentKeyPreparation({ serverId: authority.scope.serverId,
                     serverUrl: authority.context.targetServerUrl,
                     credentials: authority.context.credentials ?? { token: authority.context.token } });
+            const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
             return prepareCurrentMachineDataKeyEnvelopes({
-                serverId: authority.scope.serverId, machineId: params.machineId,
+                serverId: authority.scope.serverId, machineId: params.machineId, homeId,
                 isHostScopeCurrent: isCurrent,
                 ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),
                 ...(contentKeyPreparation ? {

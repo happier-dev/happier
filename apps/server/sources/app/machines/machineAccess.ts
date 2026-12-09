@@ -7,7 +7,9 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { decodePlainMachineStoredContent, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { isMachinePublishedContentSafeV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { MachineRecipientKeyEnvelopePageQueryV1Schema, type AccessibleMachineAccessV1, type MachineAdmission, type MachineAccessRoleV1, type MachineAccessRefusalV1, type MachineAccessRefusalCode, type MachineAccessGrantRowV1, type MachineAccessGrantsListResultV1, type MachineAccessMutationResultV1, type MachineAccessRecipientCensusResponseV1, type MachineRecipientKeyEnvelopeCommitInputV1, type MachineRecipientKeyEnvelopeCommitResponseV1, type MachineRecipientKeyEnvelopePageQueryV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -39,7 +41,9 @@ import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from '@
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsWithPostStateInTx } from './machineAccessEffects';
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from './machineOperationSupport';
-import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
+import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
+import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { isMachineRecipientWorkPending, readMachineRecipientEnvelope, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
 import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, readRestrictedDriveTargetsInTx } from './machineDriveReach';
@@ -293,14 +297,22 @@ async function readRecipientAccessMaterialInTx(tx: Tx, actorAccountId: string, m
     const recipient = await tx.account.findUnique({ where: { id: actorAccountId }, select: RECIPIENT_READINESS_SELECT });
     const readiness = recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
     const envelopes = new Map<string, MachineKeyEnvelope>();
-    if (readiness?.status === 'available') {
+    if (readiness?.status === 'available' || recipient?.encryptionMode === 'e2ee') {
         // Recipient equality and the portable Prisma OFFSET accompany the ID set.
         for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
             const rows = await tx.machineKeyEnvelope.findMany({ where: { machineId: { in: [...ids] }, recipientAccountId: actorAccountId } });
             for (const row of rows) envelopes.set(row.machineId, row);
         }
     }
-    return { recipient, readiness, envelopes };
+    const recipients = await readMachineEnvelopeRecipientBindingsInTx(tx, [...envelopes.values()]);
+    const currentRecipient: CurrentAccountResourceRecipient | undefined = recipients.get(actorAccountId);
+    return { recipient, readiness, envelopes, currentRecipient };
+}
+
+async function readMachineEnvelopeRecipientBindingsInTx(tx: Tx, envelopes: readonly MachineKeyEnvelope[]) {
+    return readCurrentAccountResourceRecipientsInTx(tx, envelopes.flatMap(envelope =>
+        readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
+            ? [envelope.recipientAccountId] : []));
 }
 
 /** Read the existing key tuples for exact admitted Machine/recipient pairs in sets. */
@@ -316,10 +328,13 @@ async function readRecipientAccessMaterialsInTx(tx: Tx, targets: readonly Machin
         recipients.push(...await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT }));
     }
     for (const recipient of recipients) materials.set(recipient.id, { recipient,
-        readiness: deriveAccountRecipientEnvelopeReadinessFromRow(recipient), envelopes: new Map() });
-    for (const accountId of recipientIds) if (!materials.has(accountId)) materials.set(accountId, { recipient: null, readiness: null, envelopes: new Map() });
+        readiness: deriveAccountRecipientEnvelopeReadinessFromRow(recipient), envelopes: new Map(), currentRecipient: undefined });
+    for (const accountId of recipientIds) if (!materials.has(accountId)) materials.set(accountId, { recipient: null, readiness: null, envelopes: new Map(), currentRecipient: undefined });
     const envelopeIds = [...new Map(targets
-        .filter(target => materials.get(target.actorAccountId)?.readiness?.status === 'available')
+        .filter(target => {
+            const material = materials.get(target.actorAccountId);
+            return material?.readiness?.status === 'available' || material?.recipient?.encryptionMode === 'e2ee';
+        })
         .map(target => {
             const id = { machineId: target.machineId, recipientAccountId: target.actorAccountId };
             return [JSON.stringify(id), id];
@@ -335,6 +350,11 @@ async function readRecipientAccessMaterialsInTx(tx: Tx, targets: readonly Machin
     }
     for (const envelope of envelopes) {
         materials.get(envelope.recipientAccountId)?.envelopes.set(envelope.machineId, envelope);
+    }
+    const currentRecipients = await readMachineEnvelopeRecipientBindingsInTx(tx, envelopes);
+    for (const [id, currentRecipient] of currentRecipients) {
+        const material = materials.get(id);
+        if (material) material.currentRecipient = currentRecipient;
     }
     return materials;
 }
@@ -358,18 +378,20 @@ async function accessFromFactsInTx(tx: Tx, row: MachineFacts, actorAccountId: st
         accessState = 'refused'; reason = 'content_unpublished';
     }
     if (accessState === 'ready' && !owned && encryptionMode === 'e2ee') {
-        const { recipient, readiness, envelopes } = material ?? await readRecipientAccessMaterialInTx(tx, actorAccountId, [row.id]);
+        const { readiness, envelopes, currentRecipient } = material ?? await readRecipientAccessMaterialInTx(tx, actorAccountId, [row.id]);
         if (readiness?.status === 'unavailable' && readiness.reason === 'plain_account') {
             accessState = 'refused'; reason = 'recipient_encryption_incompatible';
-        } else if (readiness?.status !== 'available') {
-            accessState = 'key_pending'; reason = 'encryption_material_unavailable';
-        }
-        else {
-            const envelope = envelopes.get(row.id);
-            accessState = row.dataEncryptionKey !== null && recipient
-                && projectMachineRecipientWork(recipient, envelope ?? null,
-                    computeMachineOwnerEnvelopeFingerprintV1(row.dataEncryptionKey), readiness).current ? 'ready' : 'key_pending';
-            if (accessState === 'key_pending') { reason = 'recipient_key_pending'; canPrepareKeys = true; }
+        } else {
+            const callerKey = row.dataEncryptionKey && readiness
+                ? readMachineRecipientEnvelope(envelopes.get(row.id) ?? null, computeMachineOwnerEnvelopeFingerprintV1(row.dataEncryptionKey),
+                    () => readiness, currentRecipient, true)
+                : null;
+            if (callerKey) accessState = 'ready';
+            else if (readiness?.status === 'available' || currentRecipient) {
+                accessState = 'key_pending'; reason = 'recipient_key_pending'; canPrepareKeys = true;
+            } else {
+                accessState = 'key_pending'; reason = 'encryption_material_unavailable';
+            }
         }
     }
     return { custodianAccountId: row.accountId, role, encryptionMode, accessState, reason, canPrepareKeys,
@@ -1311,7 +1333,15 @@ export async function readMachineRecipientCensusInTx(tx: Tx, input: MachineActor
         const page = (work.get(row.id)?.recipients ?? []).filter(recipient =>
             (after === null || recipient.recipientAccountId > after)
             && (query.state !== 'action_required' || isMachineRecipientWorkPending(recipient)));
-        for (const { current: _current, ...recipient } of page.slice(0, query.limit)) recipients.push(recipient);
+        const bounded = page.slice(0, query.limit);
+        const currentRecipients = pqcWriterActivationEnabled
+            ? await readCurrentAccountResourceRecipientsInTx(tx, bounded.map(recipient => recipient.recipientAccountId))
+            : undefined;
+        for (const { current: _current, ...recipient } of bounded) {
+            const current = currentRecipients?.get(recipient.recipientAccountId);
+            recipients.push(current ? { ...recipient, contentPublicKeyFingerprint: current.recipient.bindingFingerprint,
+                signedXWingRecipient: current.signedXWingRecipient, recipientEd25519Pk: current.recipientEd25519Pk } : recipient);
+        }
         if (page.length > query.limit) {
             nextCursor = encodeSessionDataKeyEnvelopeCursorV1(recipients[recipients.length - 1]!.recipientAccountId);
         }
@@ -1379,21 +1409,24 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
     const callerKey = admitted.callerDataEncryptionKey;
     if (!callerKey || !isDeepStrictEqual(callerKey, decodeBase64(input.expectedCallerDataEncryptionKey))) return refusal('recipient_binding_changed');
     const recipientIds = [...new Set(input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId))];
-    const accounts = recipientIds.length === 0 ? [] : await tx.account.findMany({
-        where: { id: { in: recipientIds }, ...classicalRecipientEnvelopeWriteFilter() }, select: RECIPIENT_READINESS_SELECT,
-    });
-    const accountsById = new Map(accounts.map(account => [account.id, account]));
+    const accounts = await readExplicitResourceRecipientAccountsInTx(tx, recipientIds,
+        pqcWriterActivationEnabled ? {} : classicalRecipientEnvelopeWriteFilter());
+    const recipientsById = new Map(accounts.map(account => [account.id, account]));
     const roles = await machineRolesInTx(tx, [row], recipientIds);
-    const prepared: Array<{ recipientAccountId: string; encryptedDataKey: Uint8Array<ArrayBuffer>; recipientContentPublicKeyFingerprint: string }> = [];
-    for (const envelope of input.recipientKeyEnvelopes) {
-        const encryptedDataKey = new Uint8Array(decodeBase64(envelope.encryptedDataKey));
-        if (!isLegacyEncryptedDataKeyEnvelopeV1(encryptedDataKey)) return refusal('invalid_recipient_envelope');
-        if (envelope.recipientAccountId === row.accountId || !roles.get(row.id)?.get(envelope.recipientAccountId)) return refusal('access_denied');
-        const account = accountsById.get(envelope.recipientAccountId);
-        const readiness = account ? deriveAccountRecipientEnvelopeReadinessFromRow(account) : null;
-        if (readiness?.status !== 'available' || readiness.binding.contentPublicKeyFingerprint !== envelope.recipientContentPublicKeyFingerprint) return refusal('recipient_binding_changed');
-        prepared.push({ recipientAccountId: envelope.recipientAccountId, encryptedDataKey, recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint });
+    const prepared = input.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
+        encryptedDataKey: new Uint8Array(decodeBase64(envelope.encryptedDataKey)) }));
+    const requiredTag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+    if (prepared.some(envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== requiredTag)) {
+        return refusal('invalid_recipient_envelope');
     }
+    if (prepared.some(envelope => envelope.recipientAccountId === row.accountId || !roles.get(row.id)?.get(envelope.recipientAccountId))) {
+        return refusal('access_denied');
+    }
+    const rejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: prepared.map(envelope => ({
+        ...envelope, accountId: envelope.recipientAccountId,
+    })) });
+    if (rejection) return refusal(rejection === 'malformed_envelope' || rejection === 'duplicate_recipient'
+        ? 'invalid_recipient_envelope' : 'recipient_binding_changed');
     await writeMachineRecipientEnvelopesInTx(tx, row.id, fingerprint, prepared);
     await markAccountsChanged(tx, { accountIds: prepared.map(envelope => envelope.recipientAccountId), kind: 'machine', entityId: row.id });
     return { appliedRecipientAccountIds: prepared.map(envelope => envelope.recipientAccountId), skippedRecipientAccountIds: [] };

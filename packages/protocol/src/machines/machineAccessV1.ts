@@ -10,7 +10,8 @@ import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
 import { MachineInstallationPublicIdentityV1Schema } from './identity/installationKeySchemas.js';
-import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, SessionDataKeyRecipientContentKeyV1Schema, DataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, DataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { ResourceRecipientCensusRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 } from '../plugins/actions/daemonInvocationKindsV1.js';
 
 /** Machine access wire epoch V1: every authority/mutation object is closed. */
@@ -176,10 +177,7 @@ export const MachineAccessRecipientCensusResponseV1Schema = lazyZodSchema(() => 
   callerDataEncryptionKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   nextCursor: z.nullable(DataKeyEnvelopePageQueryV1Schema.shape.cursor._zod.def.innerType),
   content: z.strictObject({ metadata: z.string(), metadataVersion: z.number().check(z.int(), z.nonnegative()), daemonState: z.nullable(z.string()), daemonStateVersion: z.number().check(z.int(), z.nonnegative()) }),
-  recipients: z.array(z.strictObject({ recipientAccountId: z.string().check(z.minLength(1)), contentKey: SessionDataKeyRecipientContentKeyV1Schema,
-    contentPublicKeyFingerprint: z.nullable(ContentPublicKeyFingerprintSchema), encryptedDataKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
-    recipientContentPublicKeyFingerprint: z.nullable(ContentPublicKeyFingerprintSchema),
-  })),
+  recipients: z.array(ResourceRecipientCensusRowV1Schema),
 }));
 export type MachineAccessRecipientCensusResponseV1 = z.infer<typeof MachineAccessRecipientCensusResponseV1Schema>;
 

@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { AES256Encryption } from './encryptor';
@@ -91,6 +92,19 @@ describe('Machine current key preparation', () => {
         expect(await encryption.readTransferableMachineDataKey(borrowedEnvelope)).toBeNull();
         expect(await encryption.readTransferableMachineDataKey(ownerEnvelope)).toEqual(key);
     });
+    it.runIf(pqcWriterActivationEnabled)('does not send a Machine key to an Account with only a predecessor recipient', async () => {
+        let committed = false;
+        const patchPage = vi.fn(async () => {
+            committed = true;
+            return { appliedRecipientAccountIds: ['later-team-member'], skippedRecipientAccountIds: [] };
+        });
+        const outcome = await prepareCurrentMachineDataKeyEnvelopes({ serverId: 'home', machineId: 'machine', transport: {
+            fetchPage: async () => ({ ...page, recipients: committed ? [] : page.recipients }), patchPage,
+        }, resolveTransferableMachineDataKey: async () => key, isHostScopeCurrent: () => true });
+        expect(patchPage).not.toHaveBeenCalled();
+        expect(outcome).toMatchObject({ kind: 'recipient_incompatible' });
+    });
+
     it('seals the current Manage holder key to a later member without a custodian RPC', async () => {
         let committed = false;
         const fetchPage = vi.fn(async () => ({ ...page, recipients: committed ? [] : page.recipients }));

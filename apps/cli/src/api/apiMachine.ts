@@ -1906,6 +1906,7 @@ export class ApiMachineClient {
                     await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
                         () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
                             serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
+                            serverIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? undefined,
                             isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }));
                 }
             }));

@@ -6,6 +6,8 @@ import { decodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { prepareResourceDataKeyEnvelopeItemV1 } from '../sessions/encryption/prepareSessionDataKeyEnvelopeItemV1.js';
 import { runSessionDataKeyPreparationPass } from '../sessions/encryption/sessionDataKeyPreparationPass.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
+import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachinePublishedRowV1Schema } from './machineContentKeyTransitionV1.js';
 
 export class MachineDataKeyPreparationErrorV1 extends Error {
@@ -37,6 +39,7 @@ export function isMachineRetiredForKeyPreparationV1(machine: Readonly<{
 /** One trusted-holder flow; the Home alone owns audience, permission and conditional tuple writes. */
 export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
   machineId: string;
+  homeId?: string;
   transport: MachineDataKeyEnvelopeTransportV1;
   ownerPreparation?: MachineDataKeyOwnerPreparationV1;
   /** Automatic delivery receives another Account wake when an empty worklist gains recipients. */
@@ -104,6 +107,31 @@ export async function prepareMachineDataKeyEnvelopesV1(params: Readonly<{
       },
       itemKey: item => item.recipientAccountId,
       prepareEntries: async items => {
+        if (pqcWriterActivationEnabled) {
+          const entries: MachineRecipientKeyEnvelopeInputV1[] = [];
+          const failedItemKeys: string[] = [];
+          // Sequentially await each protected seal so cancellation bounds unfinished crypto.
+          for (const item of items) {
+            if (!params.isScopeCurrent()) break;
+            if (!item.signedXWingRecipient && (item.contentKey.status === 'available' || item.contentKey.reason === 'plain_account')) {
+              incompatible = true;
+              failedItemKeys.push(item.recipientAccountId);
+              continue;
+            }
+            try {
+              const [entry] = await sealResourceRecipientKeyEnvelopesV1({
+                purpose: 'machine', dataKey: key, recipients: [item], homeId: params.homeId, randomBytes: params.randomBytes,
+              });
+              if (entry) entries.push(entry);
+              else failedItemKeys.push(item.recipientAccountId);
+            } catch (error) {
+              if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
+              failedItemKeys.push(item.recipientAccountId);
+              invalidBinding = true;
+            }
+          }
+          return { entries, failedItemKeys };
+        }
         const failedItemKeys: string[] = [];
         const prepared = await params.mapRecipients(items, item => {
           const sealed = prepareResourceDataKeyEnvelopeItemV1({

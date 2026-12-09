@@ -51,6 +51,18 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+
+const writerSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
+
 describe('Machine current access (real SQLite)', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-machine-access-', initAuth: false }); }, 180_000);
@@ -1914,6 +1926,48 @@ describe('Machine current access (real SQLite)', () => {
                 content: { t: 'plain', v: 'Operator rotation' }, recipientEnvelope: null,
             } } },
         }]);
+    });
+
+    it('seals and reads a Machine key for a rotated Account through the exact current binding', async () => {
+        const f = await fixture('e2ee');
+        writerSelection.enabled = true;
+        try {
+            const recipient = await createRotatedE2eeAccount({ seed: 53 });
+            expect(await grant(f.owner.id, f.machine.id, recipient.accountId, 'admin')).toMatchObject({ kind: 'saved' });
+            const readCensus = (actorAccountId: string) => inTx(tx => access.readMachineRecipientCensusInTx(tx, {
+                actorAccountId, machineId: f.machine.id,
+            }));
+            const census = await readCensus(f.owner.id);
+            if ('kind' in census) throw new Error(census.code);
+            const [offered]: readonly ResourceRecipientCensusRowV1[] = census.recipients;
+            const verified = offered && await resolveVerifiedResourceRecipientV1({ ...offered,
+                accountId: recipient.accountId, homeId: await getOrCreateServerIdentityId() });
+            expect(verified?.bindingFingerprint).toBe(offered?.contentPublicKeyFingerprint);
+            if (!verified) throw new Error('Expected the signed current recipient');
+            const tuple = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: f.key,
+                recipient: { kind: 'other', recipient: verified }, randomBytes: tweetnacl.randomBytes });
+            const request = { actorAccountId: f.owner.id, machineId: f.machine.id,
+                expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+                expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+                expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion };
+            await expect(inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, {
+                ...request, recipientKeyEnvelopes: [{ ...tuple,
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.retiredContent.publicKey) }],
+            }))).resolves.toMatchObject({ kind: 'refused', code: 'recipient_binding_changed' });
+            await expect(inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, {
+                ...request, recipientKeyEnvelopes: [tuple],
+            }))).resolves.toEqual({ appliedRecipientAccountIds: [recipient.accountId], skippedRecipientAccountIds: [] });
+            const current = await readCensus(recipient.accountId);
+            expect(current).toMatchObject({ callerDataEncryptionKey: tuple.encryptedDataKey });
+            expect(openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(tuple.encryptedDataKey), purpose: 'machine',
+                recipient: recipient.currentRecipient, kem: await loadXWingDraft11(),
+            })).toEqual(f.key);
+            writerSelection.enabled = false;
+            expect(await readCensus(recipient.accountId)).toMatchObject({ callerDataEncryptionKey: tuple.encryptedDataKey });
+        } finally {
+            writerSelection.enabled = false;
+        }
     });
 
     it('E2EE refuses Plain, derives pending until current tuple and rejects stale holder, owner and recipient bindings atomically', async () => {

@@ -63,7 +63,7 @@ export async function prepareMachineAccessKeyEnvelopes(
     return response.data;
   };
   return prepareMachineDataKeyEnvelopesV1({
-    machineId: params.machineId,
+    machineId: params.machineId, homeId: params.serverIdentityId,
     settleOnEmptyFirstPage: params.settleOnEmptyFirstPage,
     ...(!params.resolveTransferableMachineDataKey && credentials?.encryption && accountId ? {
       ownerPreparation: {

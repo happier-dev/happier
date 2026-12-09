@@ -6088,6 +6088,13 @@ Account recipient from the custodian snapshot. The proposal names that
 binding’s fingerprint. Home checks it and the exact installation’s root
 acknowledgement before committing the new envelope and ciphertext together.
 
+When protected writes are enabled, a Machine key holder verifies each
+recipient's signed Account binding against the captured Home. The existing
+Machine commit fence rechecks the audience, holder envelope, content versions
+and current recipient fingerprint before writing the X-Wing envelope.
+Authorized reads continue to accept retained classical envelopes and check an
+X-Wing envelope against the Account's current signed binding.
+
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
 links and Workflow Runs use the same Account check. Task and Collection
