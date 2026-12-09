@@ -22,10 +22,10 @@ vi.mock('@expo/vector-icons', () => ({
 
 installNavigationShellCommonModuleMocks({
     reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
+        const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeNativeMock({ platformOS: 'ios' }, {
             Platform: {
-                OS: 'ios',
+                isPad: true,
             },
             View: 'View',
             Text: 'Text',
@@ -66,10 +66,6 @@ vi.mock('@/components/sessions/shell/search/useSessionListViewFilterController',
 
 vi.mock('@/hooks/inbox/useInboxAvailable', () => ({
     useInboxAvailable: () => false,
-}));
-
-vi.mock('@/utils/platform/responsive', () => ({
-    useIsTablet: () => true,
 }));
 
 vi.mock('@/hooks/server/useFriendsEnabled', () => ({
@@ -158,10 +154,6 @@ vi.mock('@/components/projects/ProjectsListView', () => ({
 
 vi.mock('@/components/sessions/shell/SessionsListWrapper', () => ({
     SessionsListWrapper: 'SessionsListWrapper',
-}));
-
-vi.mock('@/components/navigation/Header', () => ({
-    Header: 'Header',
 }));
 
 vi.mock('@/components/ui/navigation/HeaderLogo', () => ({
