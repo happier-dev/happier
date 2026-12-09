@@ -2974,8 +2974,8 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       unpdf:
-        specifier: 1.8.1
-        version: 1.8.1(@napi-rs/canvas@1.0.11)
+        specifier: 3.0.0
+        version: 3.0.0(@napi-rs/canvas@1.0.11)(pdfjs-dist@6.4.299)
     devDependencies:
       '@happier-dev/plugins-channel-discord':
         specifier: 0.0.0
@@ -18360,13 +18360,15 @@ packages:
     resolution: {integrity: sha512-CJ1QgKmNg3CwvAv/kOFmtnEN05f0D/cn9QntgNOQlQF9dgvVTHj3t+8JPdjqawCHk7V/KA+fbUqzZ9XWhcqPUg==}
     engines: {node: '>= 4.0.0'}
 
-  unpdf@1.8.1:
-    resolution: {integrity: sha512-xkURhy2SoGpOIH0a1gLHNkASPIQYonadDJs2AQwPEfUakafeD9EA1WTWWsaR++gfTCXJpV27W7tU1nXuk82UKQ==}
-    engines: {node: '>=22'}
+  unpdf@3.0.0:
+    resolution: {integrity: sha512-mhQzkhOZIB13g/zXCjxKBU26ymcBZvO1NJc9rYTseut8Byo9N84oPG9f7z9KI5Q9DjIvLA+R+yTo6cwRzA+lGA==}
     peerDependencies:
       '@napi-rs/canvas': ^0.1.69 || ^1.0.0
+      pdfjs-dist: '*'
     peerDependenciesMeta:
       '@napi-rs/canvas':
+        optional: true
+      pdfjs-dist:
         optional: true
 
   unpipe@1.0.0:
@@ -33680,9 +33682,10 @@ snapshots:
 
   universalify@0.2.0: {}
 
-  unpdf@1.8.1(@napi-rs/canvas@1.0.11):
+  unpdf@3.0.0(@napi-rs/canvas@1.0.11)(pdfjs-dist@6.4.299):
     optionalDependencies:
       '@napi-rs/canvas': 1.0.11
+      pdfjs-dist: 6.4.299
 
   unpipe@1.0.0: {}
 

@@ -51,7 +51,7 @@
     "@noble/hashes": "^1.8.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
-    "unpdf": "1.8.1"
+    "unpdf": "3.0.0"
   },
   "devDependencies": {
     "@types/node": ">=20",
