@@ -389,6 +389,7 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedOut' as const, connected: true, selected: 'native', acpReady: true, ready: false },
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: true, selected: 'connected-native-picker', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected-late', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected-late-edited', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native', acpReady: true, ready: false },
@@ -417,6 +418,7 @@ describe('New Session selected credential launch gate', () => {
         const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' };
         const purposeValue = { v: 1 as const, bindings: [] };
         const acpRecord = { v: 1 as const, definitions: [] };
+        const nativePicker = scenario.selected === 'connected-native-picker';
         const lateDraft = scenario.selected.startsWith('connected-late');
         const editedLateDraft = scenario.selected === 'connected-late-edited';
         const profileId = 'credential-late-profile';
@@ -438,6 +440,8 @@ describe('New Session selected credential launch gate', () => {
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Promise.resolve(Response.json(features));
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return Promise.resolve(createMachineReadBatchResponseFixture(
                     init.body, id => id === machineRow.id ? machineRow : null));
+                if (nativePicker && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
+                    content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useProfiles: true, useEnhancedSessionWizard: false, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
@@ -460,7 +464,7 @@ describe('New Session selected credential launch gate', () => {
         const scope = { serverId: connection.home.id, accountId };
         mountedConnection = connection;
         rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: null });
-        storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: false, useProfiles: lateDraft },
+        storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker, useProfiles: lateDraft },
             profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
@@ -513,6 +517,18 @@ describe('New Session selected credential launch gate', () => {
             rows: [{ ...providerGroup.rows[0]!, ref: accountModel, gatewaySlots: [accountBinding],
                 descriptor: { id: accountModel.modelId, name: 'Claude Sonnet' } }],
         })] });
+        const nativeModelRef = { agentTargetKey, providerConnectionId: null, modelId: 'claude-exact-account-model' };
+        const nativeTarget = { kind: 'account', account: { service, accountId: 'work' } } as const;
+        const nativeProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [createProviderModelProjectionGroupFixture({
+            ...providerGroup, connectionId: 'connected-source:claude-work', providerName: 'Claude', connectionName: 'Work',
+            connectedAccountTarget: nativeTarget, catalogObserved: true,
+            // The daemon emits a native model ref but the observed catalog carries its Provider purpose.
+            rows: [{ ...providerGroup.rows[0]!, ref: nativeModelRef,
+                gatewaySlots: [{ target: nativeTarget, purpose: {
+                    consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'anthropic-upstream',
+                } }],
+                descriptor: { id: nativeModelRef.modelId, name: 'Claude work model' } }],
+        })] });
         let nativeStatus = scenario.native;
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
@@ -535,7 +551,7 @@ describe('New Session selected credential launch gate', () => {
                 } },
             } } },
         } satisfies NewSessionDraft;
-        if (scenario.selected === 'connected') writeNewSessionDraftToRepository({ scope, draftId, draft: connectedDraft });
+        if (scenario.selected === 'connected' || nativePicker) writeNewSessionDraftToRepository({ scope, draftId, draft: connectedDraft });
         if (scenario.selected === 'account-provider') {
             const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
             expect(await getServerFeaturesSnapshot({ serverId: scope.serverId })).toMatchObject({
@@ -565,6 +581,38 @@ describe('New Session selected credential launch gate', () => {
                 ? providerRef : { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
             permissionMode: 'default', updatedAt: 1,
         } });
+        if (nativePicker) {
+            const { NewSessionWizard } = await import('../components/NewSessionWizard');
+            let current!: ReturnType<typeof useNewSessionScreenModel>;
+            function Wizard() {
+                current = useNewSessionScreenModel({ draftId });
+                if (current.variant !== 'wizard') return null;
+                // Supply the schema-parsed daemon catalog at the Wizard's projection input. Its
+                // picker, draft Action and exact connected credential all run their real paths.
+                return <NewSessionWizard {...current.wizardProps} sectionPresentation={{ models: 'expanded' }}
+                    agent={{ ...current.wizardProps.agent, providerModelGroups: nativeProjection.groups }} />;
+            }
+            const screen = await renderScreen(<Wizard />);
+            try {
+                const exactAccountBinding = { 'happier.agent.claude/claude-subscription': {
+                    source: 'connected', selection: 'profile', profileId: 'work',
+                } };
+                await vi.waitFor(() => {
+                    if (current.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+                    expect(current.wizardProps.agent.modelCatalogConnectedServices?.bindingsByServiceId).toMatchObject(exactAccountBinding);
+                });
+                const row = `model-picker-overlay-option:${JSON.stringify([agentTargetKey, null, nativeModelRef.modelId])}`;
+                await vi.waitFor(() => expect(screen.findByTestId(row)).toBeTruthy());
+                await screen.pressByTestIdAsync(row);
+                await vi.waitFor(() => {
+                    if (current.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+                    expect(current.wizardProps.agent.modelSelection?.ref).toEqual(nativeModelRef);
+                    expect(current.wizardProps.agent.modelCatalogConnectedServices?.bindingsByServiceId).toMatchObject(exactAccountBinding);
+                    expect(current.wizardProps.footer.canCreate).toBe(true);
+                });
+            } finally { await screen.unmount(); }
+            return;
+        }
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
         try {
             await vi.waitFor(() => expect(machineAgentInventoryStore.read(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id)))

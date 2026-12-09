@@ -2112,10 +2112,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
     const applyDraftConnectedAccountBinding = (ref: SessionModelSelection['ref'] | null, binding: QualifiedConnectedAccountPurposeBindingV1 | undefined) => {
         if (!binding) return true;
-        if (!ref || !('source' in ref) || ref.source !== 'connected_account'
-            || qualifiedPurposeKey(ref.purpose) !== qualifiedPurposeKey(binding.purpose)) return false;
+        if (!ref) return false;
         const { target } = binding;
         const serviceId = buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service);
+        if (!isSessionModelRefSourceBound(ref)) {
+            // A native catalog describes the credential already chosen for this Agent.
+            // Picking its model must preserve that exact Account or Pool.
+            if (ref.agentTargetKey !== selectedBackendTargetKey) return false;
+            const currentBinding = connectedServicesBindingsPayload?.bindingsByServiceId[serviceId];
+            return currentBinding?.source === 'connected' && (target.kind === 'account'
+                ? currentBinding.selection === 'profile' && currentBinding.profileId === target.account.accountId
+                : currentBinding.selection === 'group' && currentBinding.groupId === target.groupId);
+        }
+        if (!('source' in ref) || ref.source !== 'connected_account'
+            || qualifiedPurposeKey(ref.purpose) !== qualifiedPurposeKey(binding.purpose)) return false;
         setBackendNewSessionOptionStateByTargetKey(previous => {
             const options = previous[ref.agentTargetKey] ?? {};
             return { ...previous, [ref.agentTargetKey]: { ...options, [CONNECTED_SERVICES_BINDINGS_KEY]: {
