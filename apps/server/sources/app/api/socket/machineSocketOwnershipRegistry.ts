@@ -51,13 +51,13 @@ const CLAIM_IF_AVAILABLE_OR_SELF_OR_TAKEOVER_SCRIPT = [
     "if (not existingSocketId) or existingSocketId == ARGV[1] or (ARGV[2] ~= '' and existingRuntimeId == ARGV[2]) then",
     "  redis.call('HSET', KEYS[1], 'socketId', ARGV[1], 'runtimeId', ARGV[2], 'instanceId', ARGV[3], 'updatedAt', ARGV[4], 'cliVersion', ARGV[5], 'publicReleaseChannel', ARGV[6], 'startupSource', ARGV[7], 'serviceManaged', ARGV[8], 'serviceLabel', ARGV[9])",
     "  redis.call('EXPIRE', KEYS[1], ARGV[10])",
-    "  if existingSocketId and (existingSocketId == ARGV[1] or (ARGV[2] ~= '' and existingRuntimeId == ARGV[2])) then return 'self' end",
+    "  if existingSocketId and (existingSocketId == ARGV[1] or (ARGV[2] ~= '' and existingRuntimeId == ARGV[2])) then return {'self', existingSocketId} end",
     "  return 'granted'",
     "end",
     "if takeoverRequested and not existingServiceManagedEffective then",
     "  redis.call('HSET', KEYS[1], 'socketId', ARGV[1], 'runtimeId', ARGV[2], 'instanceId', ARGV[3], 'updatedAt', ARGV[4], 'cliVersion', ARGV[5], 'publicReleaseChannel', ARGV[6], 'startupSource', ARGV[7], 'serviceManaged', ARGV[8], 'serviceLabel', ARGV[9])",
     "  redis.call('EXPIRE', KEYS[1], ARGV[10])",
-    "  return 'takeover'",
+    "  return {'takeover', existingSocketId}",
     "end",
     "return 'conflict'",
 ].join(" ");
@@ -450,10 +450,6 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
             const takeoverRequested = paramsForClaim.owner.takeoverRequested === true;
             const normalizedOwner = normalizeOwnerSnapshot(paramsForClaim.socketId, paramsForClaim.owner);
             const localOwner = localOwners.get(key);
-            const redisOwnerBeforeClaim =
-                params.config.enabled && (takeoverRequested || Boolean(normalizedOwner.runtimeId))
-                    ? await readRedisOwner(key)
-                    : null;
             let takeoverSocketId: string | null = null;
             if (localOwner) {
                 const isSelf = localOwner.socketId === paramsForClaim.socketId
@@ -498,18 +494,21 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
                     ttlSeconds.toString(),
                     takeoverRequested ? "1" : "0",
                 );
-                if (claimResult === "conflict") {
+                const claimKind = Array.isArray(claimResult) ? claimResult[0] : claimResult;
+                const claimPriorSocketId = Array.isArray(claimResult) && typeof claimResult[1] === "string" && claimResult[1].length > 0
+                    ? claimResult[1]
+                    : null;
+                if (claimKind === "conflict") {
                     const owner = await readRedisOwner(key);
                     if (owner) {
                         return { result: "conflict", owner };
                     }
                     return { result: "conflict", owner: { socketId: UNKNOWN_REDIS_CONFLICT_OWNER_SOCKET_ID } };
                 }
-                if (claimResult === "self") {
+                if (claimKind === "self") {
                     const priorSocketId =
-                        redisOwnerBeforeClaim?.socketId && redisOwnerBeforeClaim.socketId !== paramsForClaim.socketId
-                            ? redisOwnerBeforeClaim.socketId
-                            : null;
+                        (claimPriorSocketId && claimPriorSocketId !== paramsForClaim.socketId ? claimPriorSocketId : null)
+                        ?? (localOwner?.socketId && localOwner.socketId !== paramsForClaim.socketId ? localOwner.socketId : null);
                     if (priorSocketId) {
                         disconnectSocketById(priorSocketId);
                     }
@@ -518,12 +517,11 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
                     startRefreshLoop(key, paramsForClaim.socketId);
                     return { result: "already-owned-by-self" };
                 }
-                if (claimResult === "takeover") {
+                if (claimKind === "takeover") {
                     const takeoverTargetSocketId =
                         takeoverSocketId
                         || (localOwner?.socketId && localOwner.socketId !== paramsForClaim.socketId ? localOwner.socketId : null)
-                        || redisOwnerBeforeClaim?.socketId
-                        || null;
+                        || (claimPriorSocketId && claimPriorSocketId !== paramsForClaim.socketId ? claimPriorSocketId : null);
                     if (takeoverTargetSocketId && takeoverTargetSocketId !== paramsForClaim.socketId) {
                         disconnectSocketById(takeoverTargetSocketId);
                     }

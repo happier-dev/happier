@@ -271,16 +271,7 @@ describe("createMachineSocketOwnershipRegistry", () => {
         const oldSocket = setSocket(io, "socket-old", true);
         setSocket(io, "socket-new", true);
 
-        redisHmgetMock.mockResolvedValueOnce([
-            "socket-old",
-            "runtime-same",
-            "0.2.3",
-            "preview",
-            "manual",
-            "false",
-            null,
-        ]);
-        redisEvalMock.mockResolvedValueOnce("self");
+        redisEvalMock.mockResolvedValueOnce(["self", "socket-old"]);
 
         const registry = createMachineSocketOwnershipRegistry({
             io,
@@ -339,20 +330,9 @@ describe("createMachineSocketOwnershipRegistry", () => {
                 resolveStaleRefresh = resolve;
             });
 
-            redisHmgetMock
-                .mockResolvedValueOnce([null, null, null, null, null, null, null])
-                .mockResolvedValueOnce([
-                    "socket-old",
-                    "runtime-same",
-                    "0.2.3",
-                    "preview",
-                    "manual",
-                    "false",
-                    null,
-                ]);
             redisEvalMock.mockResolvedValueOnce("granted");
             redisEvalMock.mockImplementationOnce(() => staleRefresh);
-            redisEvalMock.mockResolvedValueOnce("self");
+            redisEvalMock.mockResolvedValueOnce(["self", "socket-old"]);
             redisEvalMock.mockResolvedValueOnce(1);
 
             const registry = createMachineSocketOwnershipRegistry({
@@ -413,9 +393,7 @@ describe("createMachineSocketOwnershipRegistry", () => {
         setSocket(io, "socket-new", true);
 
         redisEvalMock.mockResolvedValueOnce("conflict");
-        redisHmgetMock
-            .mockResolvedValueOnce([null, null, null, null, null, null, null])
-            .mockResolvedValueOnce([null, null, null, null, null, null, null]);
+        redisHmgetMock.mockResolvedValueOnce([null, null, null, null, null, null, null]);
 
         const registry = createMachineSocketOwnershipRegistry({
             io,

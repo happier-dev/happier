@@ -7,6 +7,7 @@ import {
     type MachineRuntimeFactsPublicationRequestV1,
 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/storage/prisma';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { readMachineAdmissionFactsInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -39,10 +40,15 @@ export async function withdrawMachineConnectionCapabilitiesForSocketClaim(input:
     installationId: string | null;
     isCurrent: () => Promise<boolean>;
 }>): Promise<boolean> {
+    const isSqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
     return inTx(async tx => {
-        // Take the publication fence even for an absent leaf: an incumbent
-        // publisher admitted before this claim must settle before this read.
-        const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, input.machineId);
+        // On PostgreSQL/MySQL, take the publication fence even for an absent leaf so an
+        // incumbent publisher admitted before this claim settles before this read. On
+        // SQLite, inTx already holds the single-writer fence, so defer audience
+        // resolution until a connection leaf actually requires withdrawal.
+        const prefetchedRecipientAccountIds = isSqlite
+            ? null
+            : await acquireMachinePublicationLocksInTx(tx, input.machineId);
         if (!await input.isCurrent()) return false;
         const machine = await tx.machine.findFirst({
             where: { accountId: input.accountId, id: input.machineId, installationId: input.installationId },
@@ -54,6 +60,8 @@ export async function withdrawMachineConnectionCapabilitiesForSocketClaim(input:
         if (!stored || typeof stored !== 'object' || Array.isArray(stored)
             || !Object.hasOwn(stored, 'requesterExecutionIsolation')
                 && !Object.hasOwn(stored, 'connectedAccountAuthentication')) return true;
+        const recipientAccountIds = prefetchedRecipientAccountIds
+            ?? await acquireMachinePublicationLocksInTx(tx, input.machineId);
         // These connection facts belong to the replacing daemon; retain other and newer sibling leaves.
         const capabilities = { ...stored };
         delete capabilities.requesterExecutionIsolation;

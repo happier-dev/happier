@@ -969,18 +969,21 @@ export function startSocket(app: Fastify): () => Promise<void> {
             socket.disconnect(true);
         };
         try {
-            await socket.join(getAccountRevocationSocketRoom(userId));
+            const revocationRooms: string[] = [getAccountRevocationSocketRoom(userId)];
             if (socket.data.signInId) {
-                await socket.join(getSignInRevocationSocketRoom(userId, socket.data.signInId));
+                revocationRooms.push(getSignInRevocationSocketRoom(userId, socket.data.signInId));
             }
             if (socket.data.signedCredential?.legacySignIn) {
-                await socket.join(getLegacySignInRevocationSocketRoom(userId));
+                revocationRooms.push(getLegacySignInRevocationSocketRoom(userId));
             }
             if (handshakeEphemeralRunnerAdmission?.kind === "api-token-session-viewer") {
                 const principal = handshakeEphemeralRunnerAdmission.principal;
-                await socket.join([getApiTokenRevocationSocketRoom(principal.credentialId),
-                    ...(principal.parentTokenId ? [getApiTokenRevocationSocketRoom(principal.parentTokenId)] : [])]);
+                revocationRooms.push(getApiTokenRevocationSocketRoom(principal.credentialId));
+                if (principal.parentTokenId) {
+                    revocationRooms.push(getApiTokenRevocationSocketRoom(principal.parentTokenId));
+                }
             }
+            await socket.join(revocationRooms);
             // Bearer verification belongs to the handshake. After joining the
             // eviction rooms, close the connect-time publication gap using the
             // existing credential row owners, without verifying the bearer again.
@@ -991,13 +994,16 @@ export function startSocket(app: Fastify): () => Promise<void> {
                     await rejectPostConnectAdmission(); return;
                 }
                 const origin = socket.handshake.headers.origin;
+                if (origin !== undefined && !await isApiTokenRequestOriginAllowed(principal.grant, origin, () => readHomeConfigEnv())) {
+                    await rejectPostConnectAdmission(); return;
+                }
                 const admitted = await admitApiTokenSessionOperation({ principal,
                     sessionId: admission.sessionId, actionId: 'session.transcript.get',
                     capability: 'readTranscript', targetMachineId: await resolveCurrentSessionMachine({
                         accountId: userId, sessionId: admission.sessionId,
                     }),
                 });
-                if (!admitted.ok || (origin !== undefined && !await isApiTokenRequestOriginAllowed(principal.grant, origin, () => readHomeConfigEnv()))) {
+                if (!admitted.ok) {
                     await rejectPostConnectAdmission(); return;
                 }
                 socket.data.apiTokenPrincipal = principal;
@@ -1010,9 +1016,11 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 await rejectPostConnectAdmission(); return;
             }
             await socket.join(protectedRooms);
-            await confirmSessionScopedMachineAccess({ socket, accountId: userId });
+            if (clientType === 'session-scoped') {
+                await confirmSessionScopedMachineAccess({ socket, accountId: userId });
+            }
             // Handlers rely on push disconnects to the Machine room just joined; one read closes the join window.
-            if (!socket.connected || !await isMachineScopedSocketAdmissionCurrent(socket, userId)) {
+            if (!socket.connected || (clientType === 'machine-scoped' && !await isMachineScopedSocketAdmissionCurrent(socket, userId))) {
                 await rejectPostConnectAdmission();
                 return;
             }
@@ -1261,7 +1269,9 @@ export function startSocket(app: Fastify): () => Promise<void> {
             });
         }
         if (!ephemeralRunnerAdmission) {
-            externalSessionStatusDemandHandler(userId, socket, { io });
+            if (connection.connectionType === "user-scoped") {
+                externalSessionStatusDemandHandler(userId, socket, { io });
+            }
             if (connection.connectionType === "machine-scoped") {
                 machineTransferHandler(userId, socket, {
                     io,
