@@ -16,8 +16,9 @@ vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: browserOpen }))
 type Call = Readonly<{ method: string; url: string; body: string | null }>;
 
 const CODE = '0123456789abcdef0123456789abcdef';
-// A supporter who also contributed: the contributor fact travels with the rest to the own server.
-const facts = { number: 42, kind: 'supporter_once', contributor: true, grantedAt: 1, recurringActive: false, revokedAt: null };
+const facts = { number: 42, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null };
+// An older lookup may include the Contributor marker. A Supporter transfer carries only financial facts.
+const legacyLookup = { ...facts, contributor: true };
 const planBody = {
     plan: null,
     limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null },
@@ -51,7 +52,7 @@ describe('purchaseFlow', () => {
                 return new Response(JSON.stringify({ record: supporterRecord }), { status: 200 });
             }
             if (url.endsWith('/v1/account/supporter') && method === 'PUT') return new Response(JSON.stringify({ ok: true }), { status: 200 });
-            if (url.endsWith('/v1/supporter/lookup')) return new Response(JSON.stringify(facts), { status: 200 });
+            if (url.endsWith('/v1/supporter/lookup')) return Response.json(legacyLookup);
             if (url.endsWith('/v1/billing/refresh')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
             if (url.endsWith('/v1/billing/checkout')) return checkout();
             if (url.endsWith('/v1/billing/portal')) return portal();
