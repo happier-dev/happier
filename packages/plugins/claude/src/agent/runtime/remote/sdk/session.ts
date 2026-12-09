@@ -2834,10 +2834,6 @@ export function createClaudeAgentSdkTurnOperations(
                     outcome: ClaudeRuntimePromptSubmissionOutcome,
                     nativeUserMessageId: string,
                 ): void => {
-                    if (params.enableFileCheckpointing && submittedTurnId && outcome.kind === 'accepted') {
-                        publishRuntimeEvent({ kind: 'sdk-file-checkpoint', turnId: submittedTurnId,
-                            sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), userMessageId: nativeUserMessageId });
-                    }
                     const localIds = [
                         ...(readClaudePendingLocalId(meta?.localId)
                             ? [readClaudePendingLocalId(meta?.localId)!]
@@ -2847,13 +2843,18 @@ export function createClaudeAgentSdkTurnOperations(
                             .filter((value): value is string => value !== null),
                     ].filter((value, index, values) => values.indexOf(value) === index);
                     if (localIds.length !== 1) return;
+                    const inputId = localIds[0]!;
+                    if (params.enableFileCheckpointing && submittedTurnId && outcome.kind === 'accepted') {
+                        publishRuntimeEvent({ kind: 'sdk-file-checkpoint', turnId: submittedTurnId, inputId,
+                            sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(), userMessageId: nativeUserMessageId });
+                    }
                     const userMessageSeq = Number.isSafeInteger(meta?.userMessageSeq) && meta!.userMessageSeq! >= 0
                         ? meta!.userMessageSeq!
                         : null;
                     const userMessageSeqs = (meta?.userMessageSeqs ?? [])
                         .filter((seq, index, values) => Number.isSafeInteger(seq) && seq >= 0 && values.indexOf(seq) === index);
                     const identity = {
-                        localInputId: localIds[0]!,
+                        localInputId: inputId,
                         userMessageSeq,
                         ...(userMessageSeqs.length === 0 ? {} : { userMessageSeqs }),
                     };

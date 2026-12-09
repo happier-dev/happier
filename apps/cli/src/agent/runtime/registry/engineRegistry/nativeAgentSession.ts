@@ -2862,7 +2862,14 @@ export function createNativeAgentSessionOperations(
                 return;
             }
         }
-        const observation = invariant.observe(input);
+        let runtimeEvent = input;
+        if (input.kind === 'turn-rollback-boundary' && input.inputId !== undefined) {
+            // Select the opening input before the invariant consumes the turn's boundary.
+            const { inputId, ...boundary } = input;
+            if (!rollbackTurns.some(turn => turn.turnId === boundary.turnId && turn.localId === inputId)) return;
+            runtimeEvent = boundary;
+        }
+        const observation = invariant.observe(runtimeEvent);
         if (observation.status === 'rejected') {
             logger.warn('[NativeAgentSession] rejected canonical runtime event', {
                 code: observation.diagnostic.code,

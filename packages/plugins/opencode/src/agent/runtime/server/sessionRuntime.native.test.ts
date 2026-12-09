@@ -712,6 +712,7 @@ describe('createOpenCodeSessionRuntime', () => {
       expect.objectContaining({
         kind: 'turn-rollback-boundary',
         turnId: 'turn-1',
+        inputId: 'input-1',
         providerCheckpoint: {
           kind: 'opencode_incoming_message_id',
           messageId: 'provider-user-message-1',

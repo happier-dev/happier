@@ -77,7 +77,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(user).toMatchObject({ uuid: expect.any(String) });
       const uuid = Reflect.get(user as object, 'uuid') as string;
       const providerCheckpoint = { kind: 'claude_sdk_user_message_id', userMessageId: uuid };
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-rollback-boundary', turnId: 'files-turn', providerCheckpoint }));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'turn-rollback-boundary', turnId: 'files-turn', inputId: 'files-input', providerCheckpoint,
+      }));
       const firstProcess = exec.processes[0]!;
       await firstProcess.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-files' });
       await vi.waitFor(() => expect(operations.isTurnInFlight()).toBe(false));

@@ -12633,6 +12633,17 @@ describe('native Agent session host adapter', () => {
                 kind: 'turn-rollback-boundary',
                 turnId: 'host-turn-1',
                 agentTurnId: 'provider-turn-1',
+                inputId: 'queue-follow-up',
+                providerCheckpoint: 'wrong-follow-up-checkpoint',
+            });
+            listener({
+                sequence: 5,
+                sessionId: 'session-checkpoint',
+                emittedAtMs: 5,
+                kind: 'turn-rollback-boundary',
+                turnId: 'host-turn-1',
+                agentTurnId: 'provider-turn-1',
+                inputId: 'queue-checkpoint',
                 providerCheckpoint: 'provider-turn-1',
             });
         }
@@ -12646,7 +12657,7 @@ describe('native Agent session host adapter', () => {
         });
         for (const listener of listeners) {
             listener({
-                sequence: 5,
+                sequence: 6,
                 sessionId: 'session-checkpoint',
                 emittedAtMs: 5,
                 kind: 'input-accepted',
@@ -12654,7 +12665,7 @@ describe('native Agent session host adapter', () => {
                 delivery: { kind: 'newTurn', turnId: 'host-turn-2' },
             });
             listener({
-                sequence: 6,
+                sequence: 7,
                 sessionId: 'session-checkpoint',
                 emittedAtMs: 6,
                 kind: 'turn-start',
@@ -12663,7 +12674,7 @@ describe('native Agent session host adapter', () => {
                 startedBy: 'host',
             });
             listener({
-                sequence: 7,
+                sequence: 8,
                 sessionId: 'session-checkpoint',
                 emittedAtMs: 7,
                 kind: 'turn-rollback-boundary',
@@ -12672,7 +12683,7 @@ describe('native Agent session host adapter', () => {
                 providerCheckpoint: 'provider-turn-2',
             });
             listener({
-                sequence: 8,
+                sequence: 9,
                 sessionId: 'session-checkpoint',
                 emittedAtMs: 8,
                 kind: 'turn-complete',

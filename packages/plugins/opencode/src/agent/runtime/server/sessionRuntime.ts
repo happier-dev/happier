@@ -536,10 +536,11 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         };
       }
       publishInputCustody(ownedPendingSend, 'accepted', 'opencode_input_accepted');
-      if (request.delivery.kind === 'newTurn' && providerUserMessageId) {
+      if (providerUserMessageId && meta.localInputId) {
         publish({
           kind: 'turn-rollback-boundary',
           turnId: request.delivery.turnId,
+          inputId: meta.localInputId,
           providerCheckpoint: createOpenCodeIncomingTurnCheckpoint(providerUserMessageId),
         });
       }

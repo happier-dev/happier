@@ -325,7 +325,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
     case 'turn-agent-id-observed':
       return { kind: event.kind, turnId: event.turnId, agentTurnId: event.agentTurnId };
     case 'sdk-file-checkpoint':
-      return { kind: 'turn-rollback-boundary', turnId: event.turnId,
+      return { kind: 'turn-rollback-boundary', turnId: event.turnId, inputId: event.inputId,
         providerCheckpoint: { kind: 'claude_sdk_user_message_id', userMessageId: event.userMessageId } };
     case 'turn-complete':
       return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}) };
@@ -502,9 +502,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   let disposed = false;
   let appliedConfiguration = request.configuration;
   let currentProviderBinding = request.providerBinding;
-  let bufferedEvents: (AgentSessionPreAdmissionBuffer<NativeSessionEventInput> & Readonly<{
-    delivery: Parameters<AgentSessionRuntime['send']>[0]['delivery'];
-  }>) | null = null;
+  let bufferedEvents: AgentSessionPreAdmissionBuffer<NativeSessionEventInput> | null = null;
   let currentActivity: Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }> | null = null;
   // Configuration chooses the next launch; only native evidence reports the running model.
   let currentModelId: string | null = null;
@@ -637,7 +635,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   const runtimeAuthServiceId = readClaudeConnectedServiceRuntimeServiceFromEnv(request.launchEnvironment?.values);
   const unsubscribeEvents = operations.subscribeProviderEvents((event) => {
-    if (event.kind === 'sdk-file-checkpoint' && bufferedEvents?.delivery.kind === 'followUp') return;
     const mapped = mapEvent(event, runtimeAuthServiceId, event.kind === 'turn-failed' ? operations.runtimeAuthIdentity?.readFailure(event.issue.occurredAt, operations.readProviderIdentity().sessionId) : undefined);
     if (mapped) enqueueOrEmit(mapped, event.emittedAtMs);
   });
@@ -841,13 +838,10 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     },
     async send(nativeRequest) {
       if (disposed) return sendFailure('unavailable', 'Claude runtime is disposed.');
-      bufferedEvents = {
-        ...createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
-          turnId: nativeRequest.delivery.turnId,
-          readEvent: event => event,
-        }),
-        delivery: nativeRequest.delivery,
-      };
+      bufferedEvents = createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
+        turnId: nativeRequest.delivery.turnId,
+        readEvent: event => event,
+      });
       const nativeDelivery: NativeInputAcceptedDelivery = nativeRequest.delivery.kind === 'followUp'
         ? { kind: 'followUp', turnId: nativeRequest.delivery.turnId }
         : nativeRequest.delivery;
