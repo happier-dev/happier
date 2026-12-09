@@ -4414,8 +4414,10 @@ For the first cold Run, the user's Full controller verifies the guest's installa
 keys over its pinned native provider connection and opens the grant with its existing
 Account custody. It re-seals only that selection to the installation and signs the
 exact Run, arm and delivered ciphertext. The Home-managed provider worker has no role
-in this alpha handoff. A resource from a different owner requires that owner's consent
-for the exact armed revision and resource.
+in this alpha handoff. Arming accepts only resources the Automation Account owns.
+Selecting a resource from another Account returns `automation_resource_owner_not_supported`,
+even when the other Account has shared it with a Team. Team-owned credentials are
+outside the alpha grant.
 
 Terminal pairings that advertise support in the authenticated installation candidate can
 receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.

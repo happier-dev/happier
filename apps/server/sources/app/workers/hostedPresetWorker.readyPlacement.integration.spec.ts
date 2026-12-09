@@ -216,6 +216,30 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             } });
             expect(unsealed.statusCode, unsealed.body).toBe(400);
             expect(await db.automation.count({ where: { id: automationId } })).toBe(0);
+
+            const foreignOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const shared = await db.savedSecretResource.create({ data: {
+                ownerAccountId: foreignOwner.id, displayName: 'Another Account resource', kind: 'value',
+                encryptionMode: 'e2ee', storedContent: 'opaque-value',
+            } });
+            const armWithForeignResource = () => app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                ...input, restrictedArmingGrant: { ...input.restrictedArmingGrant, resources: [{
+                    kind: 'savedSecret', ownerAccountId: foreignOwner.id, resourceId: shared.id, resourceRevision: shared.revision,
+                }] },
+            } });
+            const assertForeignResourceRefusal = async () => {
+                const refusal = await armWithForeignResource();
+                expect(refusal.statusCode, refusal.body).toBe(400);
+                expect(refusal.json()).toEqual({ error: 'automation_resource_owner_not_supported' });
+                expect(await db.automation.count({ where: { id: automationId } })).toBe(0);
+            };
+            await assertForeignResourceRefusal();
+
+            const team = await db.team.create({ data: { name: 'Resource sharing Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: account.accountId, role: 'member' } });
+            await db.savedSecretTeamGrant.create({ data: { resourceId: shared.id, teamId: team.id, createdByAccountId: foreignOwner.id } });
+            await assertForeignResourceRefusal();
+
             const armed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });
             expect(armed.statusCode, armed.body).toBe(200);
             expect(armed.body).not.toContain(input.restrictedArmingGrant.sealedContent);

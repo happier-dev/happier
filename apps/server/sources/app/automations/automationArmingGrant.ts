@@ -38,9 +38,11 @@ async function readGrantCredentialEpochInTx(
     return account.tokenEpoch;
 }
 
-async function selectedResourcesAreCurrentInTx(tx: Tx, accountId: string, selected: AutomationArmingGrantV1['resources']): Promise<boolean> {
-    // Additional owners require their own exact arming consent.
-    if (selected.some(resource => resource.ownerAccountId !== accountId)) return false;
+async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: AutomationArmingGrantV1['resources']): Promise<
+    'automation_resource_owner_not_supported' | 'automation_rearm_required' | null
+> {
+    // Restricted arming currently accepts only resources the Automation Account owns.
+    if (selected.some(resource => resource.ownerAccountId !== accountId)) return 'automation_resource_owner_not_supported';
     const saved = selected.filter(resource => resource.kind === 'savedSecret');
     const revisions = new Map<string, number>();
     const savedIds = [...new Set(saved.map(resource => resource.resourceId))];
@@ -51,14 +53,14 @@ async function selectedResourcesAreCurrentInTx(tx: Tx, accountId: string, select
         });
         for (const row of rows) revisions.set(row.id, row.revision);
     }
-    if (saved.some(resource => revisions.get(resource.resourceId) !== resource.resourceRevision)) return false;
+    if (saved.some(resource => revisions.get(resource.resourceId) !== resource.resourceRevision)) return 'automation_rearm_required';
 
     const connected = selected.filter(resource => resource.kind === 'connectedService');
     const identities = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(resource => ({
         accountId, ref: resource.ref,
     })));
     return identities.every((identity, index) => identity?.status === 'connected'
-        && identity.credentialRevision === connected[index]?.credentialRevision);
+        && identity.credentialRevision === connected[index]?.credentialRevision) ? null : 'automation_rearm_required';
 }
 
 async function hasFullControllerInTx(
@@ -99,9 +101,9 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         throw new AutomationValidationError('automation_rearm_required');
     }
     const tokenEpoch = await readGrantCredentialEpochInTx(tx, accountId, grant);
-    if (tokenEpoch === null || !await selectedResourcesAreCurrentInTx(tx, accountId, grant.resources)) {
-        throw new AutomationValidationError('automation_rearm_required');
-    }
+    if (tokenEpoch === null) throw new AutomationValidationError('automation_rearm_required');
+    const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
+    if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
     return { ...grant, accountId, tokenEpoch };
 }
 
@@ -167,7 +169,7 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
     if (grant.homeId !== pin.homeId || grant.accountId !== pin.accountId
         || grant.automationId !== pin.automationId || grant.templateVersion !== pin.templateVersion
         || await readGrantCredentialEpochInTx(tx, pin.accountId, grant) !== grant.tokenEpoch
-        || !await selectedResourcesAreCurrentInTx(tx, pin.accountId, grant.resources)) return rearmRequired;
+        || await selectedResourceRefusalInTx(tx, pin.accountId, grant.resources) !== null) return rearmRequired;
     if (!run.executionInputEnvelope) return rearmRequired;
     const [accountCurrentness, trigger] = await Promise.all([
         fetchAutomationAccountCurrentnessWitnessTx(tx, pin.accountId),
