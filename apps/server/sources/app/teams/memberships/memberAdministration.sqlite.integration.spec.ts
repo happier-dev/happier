@@ -103,19 +103,33 @@ describe("Team member administration (SQLite integration)", () => {
         return admitted.membership;
     }
 
-    it.each([removeTeamMemberForActorInTx, suspendTeamMemberForActorInTx])(
-        "preserves the grace period when a paid Team withdraws membership",
-        async (withdraw) => {
+    it.each([
+        ["removal", null, removeTeamMemberForActorInTx],
+        ["suspension", null, suspendTeamMemberForActorInTx],
+        ["removal", "polar", removeTeamMemberForActorInTx],
+        ["suspension", "manual", suspendTeamMemberForActorInTx],
+    ] as const)(
+        "preserves access after paid Team withdrawal by %s with personal source %s",
+        async (_operation, personalSource, withdraw) => {
             const owner = await account();
             const target = await account();
             const acme = await db.team.create({ data: { name: "Paid Team" } });
             await member(acme.id, owner.id, "owner");
             const membership = await member(acme.id, target.id, "member");
             await db.team.update({ where: { id: acme.id }, data: { paidSeats: 3 } });
+            const personal = personalSource && {
+                plan: "lite", planSource: personalSource,
+                planEndsAt: new Date(Date.now() + 30 * 86_400_000), planRenews: personalSource === "polar",
+            };
+            if (personal) await db.account.update({ where: { id: target.id }, data: personal });
             const previousConfig = process.env.HAPPIER_PLANS__CONFIG;
             process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
                 v: 1, graceDays: 7, supporter: null, teams: { freeSeats: 3, limitsFromPlanId: "plus", seatPrices: [] },
                 plans: [{
+                    id: "lite", name: "Lite", prices: [{ interval: "month", amountMinor: 299, currency: "usd" }],
+                    limits: { sessionRetentionDays: 90, subagentRetentionDays: 15,
+                        toolOutputRetentionDays: 30, pinnedSessions: 100, artifactStorageBytes: null },
+                }, {
                     id: "plus", name: "Plus", prices: [{ interval: "month", amountMinor: 699, currency: "usd" }],
                     limits: { sessionRetentionDays: 365, subagentRetentionDays: 30,
                         toolOutputRetentionDays: 90, pinnedSessions: 500, artifactStorageBytes: null },
@@ -130,7 +144,9 @@ describe("Team member administration (SQLite integration)", () => {
                 }));
                 expect(result.ok).toBe(true);
                 const row = await db.account.findUniqueOrThrow({ where: { id: target.id } });
-                expect(row).toMatchObject({ plan: "plus", planSource: "team", planRenews: false, planEndsAt: expect.any(Date) });
+                expect(row).toMatchObject(personal ?? {
+                    plan: "plus", planSource: "team", planRenews: false, planEndsAt: expect.any(Date),
+                });
             } finally {
                 if (previousConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
                 else process.env.HAPPIER_PLANS__CONFIG = previousConfig;

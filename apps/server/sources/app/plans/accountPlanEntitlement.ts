@@ -1124,6 +1124,9 @@ export async function endTeamPlanForMembersInTx(tx: Tx, accountIds: readonly str
     for (const accountId of uniqueAccountIds) {
         const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
         if (!entitlement?.team || (teamId !== undefined && entitlement.team.id !== teamId) || !entitlement.resolved.plan) continue;
+        const { account } = entitlement;
+        const personal = resolveAccountPlan({ account, table, now });
+        if (account.planSource !== 'team' && personal.plan && personal.graceEndsAt === null) continue;
         const previousEnd = entitlement.team.planEndsAt;
         await writeAccountPlanStateInTx(tx, accountId, {
             plan: entitlement.resolved.plan.id,
