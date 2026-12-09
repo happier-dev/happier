@@ -47,6 +47,24 @@ describe('presentQualifiedConnectedAccountTarget', () => {
       account: () => import('../../../../../../packages/plugins/machine-e2b/src/account'), response: [] },
     { name: 'Freestyle', load: () => import('../../../../../../packages/plugins/machine-freestyle/src/manifest'),
       account: () => import('../../../../../../packages/plugins/machine-freestyle/src/account'), response: { vms: [], totalCount: 0 } },
+    { name: 'Agent37', load: () => import('../../../../../../packages/plugins/machine-agent37/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-agent37/src/account'), response: { data: [] } },
+    { name: 'Boat', load: () => import('../../../../../../packages/plugins/machine-boat/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-boat/src/account'), response: { ok: true, type: 'limits' } },
+    { name: 'DigitalOcean', load: () => import('../../../../../../packages/plugins/machine-digitalocean/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-digitalocean/src/account'), response: { account: { status: 'active' } } },
+    { name: 'Fly', load: () => import('../../../../../../packages/plugins/machine-fly/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-fly/src/account'), response: { total_apps: 0, apps: [] } },
+    { name: 'Hetzner', load: () => import('../../../../../../packages/plugins/machine-hetzner/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-hetzner/src/account'), response: { servers: [] } },
+    { name: 'Maritime', load: () => import('../../../../../../packages/plugins/machine-maritime/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-maritime/src/account'), response: { plan: 'fixture-plan' } },
+    { name: 'Superserve', load: () => import('../../../../../../packages/plugins/machine-superserve/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-superserve/src/account'), response: [] },
+    { name: 'Modal', load: async () => ({ PLUGIN: (await import('../../../../../../packages/plugins/machine-modal/src/manifest')).MODAL_PLUGIN }),
+      account: async () => ({ connectedAccountRuntime: (await import('../../../../../../packages/plugins/machine-modal/src/machine/connectedAccount')).MODAL_CONNECTED_ACCOUNT_RUNTIME }), response: {} },
+    { name: 'Upstash Box', load: () => import('../../../../../../packages/plugins/machine-upstash-box/src/manifest'),
+      account: () => import('../../../../../../packages/plugins/machine-upstash-box/src/account'), response: [] },
   ])('recognizes $name’s real unnamed connection as a service fallback while preserving a personal label', async ({ load, account, response }) => {
     const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
     const { projectConnectedAccountDescriptorV1 } = await import('@happier-dev/protocol/connect/connectedAccountUiProjectionV1');
@@ -58,6 +76,7 @@ describe('presentQualifiedConnectedAccountTarget', () => {
     // The vendor HTTP/credential adapters are boundaries; the real probe produces the saved display facts.
     const connected = await (await account()).connectedAccountRuntime.status({
       signal: new AbortController().signal, credentials: { get: async () => 'fixture-token' },
+      configuration: { target: { modeId: 'token' }, values: { organizationSlug: 'fixture-organization', serverUrl: 'https://api.modal.com' } },
       services: { http: { request: async (request: { url: string }) => ({ status: 200, finalUrl: request.url,
         headers: {}, body: new TextEncoder().encode(JSON.stringify(response)) }) } },
     } as unknown as import('@happier-dev/plugin-sdk/connected-accounts').ConnectedAccountReadContext);

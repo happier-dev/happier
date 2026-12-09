@@ -114,7 +114,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Fly cloud account', ui: { category: 'cloud-machines' }, authentication: { defaultModeId: 'token', modes: [{
+    declaration: { title: 'Fly', ui: { category: 'cloud-machines' }, authentication: { defaultModeId: 'token', modes: [{
       id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
       setup: { url: 'https://docs.fly.io/security/tokens', createKeyTitle: 'Read Fly.io token instructions',
         checklist: ['Sign in to Fly.io with fly auth login.', 'Run fly tokens create org --org YOUR_ORGANIZATION to create a token for the organization that will own your Machines.', 'Paste the token here and enter the same organization slug below.'],

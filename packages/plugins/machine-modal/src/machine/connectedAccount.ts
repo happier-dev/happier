@@ -31,10 +31,10 @@ export const MODAL_CONNECTED_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
     if (!tokenId || !tokenSecret) return { status: 'rejected', diagnostic };
     await context.attemptCredentials.set(tokenIdKey, tokenId);
     await context.attemptCredentials.set(tokenSecretKey, tokenSecret);
-    return { status: 'connected', displayName: 'Modal token', scopes: [],
+    return { status: 'connected', displayName: 'Modal', scopes: [],
       ...(context.attempt.kind === 'reconnect' ? { accountId: context.attempt.account.accountId } : {}) };
   } } } },
-  async status(context) { return await profile(context) ? { status: 'connected', displayName: 'Modal token', scopes: [] } : { status: 'unavailable', diagnostic }; },
+  async status(context) { return await profile(context) ? { status: 'connected', displayName: 'Modal', scopes: [] } : { status: 'unavailable', diagnostic }; },
   async refresh(context) { return this.status(context); },
   async revoke() { return { status: 'remoteUnsupported' }; },
   async materialize(request, context) {
