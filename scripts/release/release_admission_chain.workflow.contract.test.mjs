@@ -4,6 +4,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 import YAML from 'yaml';
 import { inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const workflow = file => YAML.parse(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'));
 const rootCaller = inheritedCallerAdmission('release-npm.yml');
 test('root performs ref, control SHA, dispatch, source and actor admission in one runner before any child', () => {
@@ -21,13 +25,40 @@ test('channel has one preparation runner and preserves source, notes, risk admis
   const { jobs } = workflow('release-channel.yml');
   for (const removed of ['trusted_ref_guard', 'release_preflight', 'resolve_resume', 'admit_release_notes', 'release_admission', 'prepare_release_candidate', 'deploy_plan']) assert.equal(jobs[removed], undefined, removed);
   const plan = workflow('release-channel-plan.yml').jobs.plan;
-  for (const name of ['Validate release dispatch', 'Resolve resumable release candidates', 'Verify authorized promotion source', 'Project approved release notes from exact candidate', 'Compute deploy plan (deploy/<env>/* behind release source?)']) assert.ok(plan.steps.some(step => step.name === name), name);
+  for (const name of ['Resolve resumable release candidates', 'Verify authorized promotion source', 'Project approved release notes from exact candidate', 'Compute deploy plan (deploy/<env>/* behind release source?)']) assert.ok(plan.steps.some(step => step.name === name), name);
   assert.equal(plan.steps.filter(step => step.run?.includes('project-release-notes.mjs')).length, 1);
   assert.ok(plan.outputs.release_notes_github_markdown);
   assert.ok(plan.outputs.resume_cli_version);
   assert.ok(plan.outputs.deploy_server_requested);
   assert.ok(jobs.plan.steps.some(step => step.run?.includes('admit-release.mjs')));
   assert.equal(jobs.plan.outputs.value, '${{ inputs.shared_plan_json }}');
+});
+test('standard channel planning consumes the root admitted source, profile and publication facts', () => {
+  const { jobs } = workflow('release.yml');
+  const plan = workflow('release-channel-plan.yml').jobs.plan;
+  const repeatedAdmission = plan.steps.filter(step => /(?:resolve-profile|validate-release-dispatch)\.mjs/.test(step.run ?? ''));
+  assert.equal(repeatedAdmission.length, 0, 'the channel must not re-admit a request already decided by preflight');
+  for (const id of ['plan_preview', 'plan_production']) {
+    assert.ok(jobs[id].needs.includes('release_preflight'));
+    assert.equal(jobs[id].with.admission_json, '${{ toJSON(needs.release_preflight.outputs) }}');
+  }
+  const admitted = { source_sha: 'a'.repeat(40), source_ref: 'dev', source_branch: 'dev', base_ref: 'main', base_sha: 'b'.repeat(40), deploy_targets: 'server', ui_expo_action: 'none', desktop_mode: 'none', publish_ui_web: 'false', validation_profile: 'hotfix', checks_profile: 'fast' };
+  for (const key of Object.keys(admitted)) assert.ok(jobs.release_preflight.outputs[key], `preflight produces ${key}`);
+  const compose = plan.steps.find(step => step.id === 'request');
+  const root = mkdtempSync(join(tmpdir(), 'admitted-release-plan-'));
+  try {
+    const output = join(root, 'outputs');
+    const result = spawnSync('bash', ['-c', compose.run], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output, REQUEST_JSON: JSON.stringify({ environment: 'production', validation_profile: 'stable', deploy_targets: 'ui,server', ui_expo_action: 'full', desktop_mode: 'build_and_publish', confirm: 'release dev to main' }), ADMISSION_JSON: JSON.stringify(admitted), RELEASE_ENVIRONMENT: 'production' } });
+    assert.equal(result.status, 0, result.stderr);
+    const request = JSON.parse(readFileSync(output, 'utf8').trim().slice('request_json='.length));
+    for (const key of Object.keys(admitted).filter(key => key !== 'publish_ui_web')) assert.equal(request[key], admitted[key], key);
+    const steps = { request: { outputs: { request_json: JSON.stringify(request) } } };
+    for (const key of ['source_ref', 'base_ref', 'base_sha', 'validation_profile', 'checks_profile']) assert.equal(evaluate(plan.outputs[key], {}, {}, {}, steps), admitted[key], key);
+    const changed = plan.steps.find(step => step.id === 'plan');
+    for (const [key, fact] of Object.entries({ PLAN_SOURCE_REF: 'source_ref', PLAN_BASE_REF: 'base_ref', PLAN_BASE_SHA: 'base_sha' })) assert.equal(evaluate(changed.env[key], {}, {}, {}, steps), admitted[fact], key);
+    assert.equal(request.authorized_promotion_source_sha, admitted.source_sha);
+    assert.equal(request.publish_ui_web, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('reusable children skip duplicate trusted-ref runners only for the admitted release root', () => {
   const seen = new Set();

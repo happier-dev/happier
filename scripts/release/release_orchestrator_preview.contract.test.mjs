@@ -35,7 +35,7 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   }
   assert.doesNotMatch(`${raw}\n${planning}`, /^  bump_versions_dev:/m);
   assert.doesNotMatch(`${raw}\n${planning}`, /needs\.bump_versions_dev/);
-  assert.match(planning, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
+  assert.doesNotMatch(planning, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/, 'channel planning consumes root admission');
   const previewDispatch = {
     authorizedPromotionSourceSha: 'a'.repeat(40),
     releaseNotesId: 'release-1',

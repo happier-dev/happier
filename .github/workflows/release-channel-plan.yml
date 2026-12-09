@@ -22,18 +22,18 @@ permissions:
 
 jobs:
   plan:
-    name: Admit and plan exact release candidate
+    name: Plan admitted exact release candidate
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
-      source_ref: ${{ steps.dispatch.outputs.source_ref }}
-      base_ref: ${{ steps.dispatch.outputs.base_ref }}
-      base_sha: ${{ steps.dispatch.outputs.base_sha }}
-      validation_profile: ${{ steps.profile.outputs.profile }}
-      checks_profile: ${{ steps.profile.outputs.checks_profile }}
+      source_ref: ${{ fromJSON(steps.request.outputs.request_json).source_ref }}
+      base_ref: ${{ fromJSON(steps.request.outputs.request_json).base_ref }}
+      base_sha: ${{ fromJSON(steps.request.outputs.request_json).base_sha }}
+      validation_profile: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
+      checks_profile: ${{ fromJSON(steps.request.outputs.request_json).checks_profile }}
       resume_verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json }}
       resume_desktop_run_number: ${{ steps.resolve_resume.outputs.desktop_run_number }}
       resume_desktop_artifacts: ${{ steps.resolve_resume.outputs.desktop_artifacts }}
@@ -161,51 +161,6 @@ jobs:
             };
             appendFileSync(process.env.GITHUB_OUTPUT, `request_json=${JSON.stringify(result)}\n`);
           '
-      - name: Resolve public profile
-        id: profile
-        env:
-          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
-      - name: Validate release dispatch
-        id: dispatch
-        env:
-          AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}
-          RESUME_RUN_ID: ${{ fromJSON(steps.request.outputs.request_json).resume_run_id }}
-          HMAINT_OPERATION_ID: ${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}
-          HMAINT_ATTEMPT_ID: ${{ fromJSON(steps.request.outputs.request_json).hmaint_attempt_id }}
-          RELEASE_DISPATCH_ADMITTED: "true"
-          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
-          HOTFIX_BASE_REF: ${{ fromJSON(steps.request.outputs.request_json).hotfix_base_ref }}
-          PLANNING_BASE_SHA: ${{ fromJSON(steps.request.outputs.request_json).planning_base_sha }}
-          RELEASE_NOTES_ID: ${{ fromJSON(steps.request.outputs.request_json).release_notes_id }}
-          CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
-          DEPLOY_TARGETS: ${{ fromJSON(steps.request.outputs.request_json).deploy_targets }}
-          UI_EXPO_ACTION: ${{ fromJSON(steps.request.outputs.request_json).ui_expo_action }}
-          DESKTOP_MODE: ${{ fromJSON(steps.request.outputs.request_json).desktop_mode }}
-          ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
-          DRY_RUN: ${{ fromJSON(steps.request.outputs.request_json).dry_run }}
-          WAIVE_CI: ${{ fromJSON(steps.request.outputs.request_json).waive_ci }}
-          INCLUDE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).include_validation_suites }}
-          WAIVE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
-          OVERRIDE_REASON: ${{ fromJSON(steps.request.outputs.request_json).override_reason }}
-        run: |
-          set -euo pipefail
-          node scripts/pipeline/release/validate-release-dispatch.mjs
-      - name: Record explicit maintainer overrides
-        if: ${{ fromJSON(steps.request.outputs.request_json).waive_ci == true || fromJSON(steps.request.outputs.request_json).waive_validation_suites != '' }}
-        env:
-          WAIVE_CI: ${{ fromJSON(steps.request.outputs.request_json).waive_ci }}
-          WAIVE_VALIDATION_SUITES: ${{ fromJSON(steps.request.outputs.request_json).waive_validation_suites }}
-          OVERRIDE_REASON: ${{ fromJSON(steps.request.outputs.request_json).override_reason }}
-        run: |
-          {
-            echo '### Maintainer release overrides'
-            if [ "$WAIVE_CI" = "true" ]; then echo '- Exact-SHA CI evidence: **WAIVED**'; fi
-            if [ -n "$WAIVE_VALIDATION_SUITES" ]; then echo "- Validation suites: **WAIVED** ($WAIVE_VALIDATION_SUITES)"; fi
-            echo "- Reason: $OVERRIDE_REASON"
-          } >> "$GITHUB_STEP_SUMMARY"
       - name: Resolve resumable release candidates
         id: resolve_resume
         uses: ./.github/actions/resolve-release-resume
@@ -242,9 +197,9 @@ jobs:
         working-directory: release-source
         env:
           VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
-          PLAN_SOURCE_REF: ${{ steps.dispatch.outputs.source_ref }}
-          PLAN_BASE_REF: ${{ steps.dispatch.outputs.base_ref }}
-          PLAN_BASE_SHA: ${{ steps.dispatch.outputs.base_sha }}
+          PLAN_SOURCE_REF: ${{ fromJSON(steps.request.outputs.request_json).source_ref }}
+          PLAN_BASE_REF: ${{ fromJSON(steps.request.outputs.request_json).base_ref }}
+          PLAN_BASE_SHA: ${{ fromJSON(steps.request.outputs.request_json).base_sha }}
         run: |
           set -euo pipefail
 
@@ -285,7 +240,7 @@ jobs:
           CHANGED_STACK: ${{ steps.plan.outputs.changed_stack }}
           CHANGED_UI: ${{ steps.plan.outputs.changed_ui }}
           CHANGED_WEBSITE: ${{ steps.plan.outputs.changed_website }}
-          CHECKS_PROFILE: ${{ steps.profile.outputs.checks_profile }}
+          CHECKS_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).checks_profile }}
           CLI_BASELINE_TAG: ${{ steps.versioned_plan.outputs.cli_baseline_tag || 'none' }}
           COMMIT_COUNT: ${{ steps.plan.outputs.commit_count }}
           CONFIRM: ${{ fromJSON(steps.request.outputs.request_json).confirm }}
