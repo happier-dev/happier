@@ -189,6 +189,13 @@ type OhMyPiTranscriptRecordClassification =
       parentId: string | null;
     }>;
 
+const OH_MY_PI_LIFECYCLE_CUSTOM_RECORDS = new Set([
+  'session_activation',
+  'session_exit',
+  'date-cwd-reminder',
+  'system-prompt-digest',
+]);
+
 function classifyOhMyPiTranscriptRecord(
   value: unknown,
 ): OhMyPiTranscriptRecordClassification {
@@ -202,8 +209,16 @@ function classifyOhMyPiTranscriptRecord(
   if (record.type === 'title' && record.v === 1 && typeof record.title === 'string') {
     return { kind: 'preamble' };
   }
-  if ((record.type === 'session_info' && typeof record.name === 'string')
-    || (record.type === 'model_change' && typeof record.provider === 'string' && typeof record.modelId === 'string')) {
+  if (
+    (record.type === 'session_info' && typeof record.name === 'string')
+    || (record.type === 'model_change' && (
+      typeof record.model === 'string'
+      || (typeof record.provider === 'string' && typeof record.modelId === 'string')
+    ))
+    || (record.type === 'thinking_level_change' && typeof record.thinkingLevel === 'string')
+    || (record.type === 'custom' && typeof record.customType === 'string'
+      && OH_MY_PI_LIFECYCLE_CUSTOM_RECORDS.has(record.customType))
+  ) {
     const id = typeof record.id === 'string' && record.id.length > 0 ? record.id : null;
     const parentId = record.parentId === null
       ? null

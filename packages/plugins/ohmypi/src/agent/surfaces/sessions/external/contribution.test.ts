@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   opendir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -15,9 +16,11 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { OH_MY_PI_PLUGIN } from '../../../../manifest.js';
 import { createOhMyPiExternalSessionsContribution } from './contribution.js';
 import { listOhMyPiSessionRoots } from './files.js';
 
@@ -1120,6 +1123,56 @@ describe('Oh My Pi public External Sessions contribution', () => {
       ok: true,
       value: { outcome: 'already_current' },
     });
+  });
+
+  it('browses and follows the Oh My Pi 19.4.9 writer without showing lifecycle records', async () => {
+    // Captured from two vendor CLI runs. The second explicitly resumed the first
+    // file against a loopback model. Only the disposable project path was normalized.
+    const initialBytes = await readFile(new URL('./__fixtures__/ohmypi-19.4.9-initial.jsonl', import.meta.url));
+    const appendBytes = await readFile(new URL('./__fixtures__/ohmypi-19.4.9-append.jsonl', import.meta.url));
+    const remoteSessionId = '01a25a3e-d9d7-76d2-8a1e-c27322f3b005';
+    const agentDir = await createAgentDir();
+    const bucket = join(agentDir, 'sessions', '-fixture-work');
+    await mkdir(bucket, { recursive: true });
+    const sessionFilePath = join(bucket, `2026-12-09T09-59-58-167Z_${remoteSessionId}.jsonl`);
+    await writeFile(sessionFilePath, initialBytes);
+
+    const kit = await createPluginTestkit({
+      manifest: OH_MY_PI_PLUGIN.manifest,
+      module: { activate: OH_MY_PI_PLUGIN.activate },
+    });
+    try {
+      const reader = kit.registration('agents', 'ohmypi')?.externalSessions;
+      if (!reader) throw new Error('Expected the Oh My Pi external session contribution');
+      const request = { ...invocation(), source: { kind: 'ohMyPiAgentDir' as const, agentDir },
+        remoteSessionId, direction: 'older' as const, maxItems: 20 };
+      await expect(reader.listCandidates(request)).resolves.toMatchObject({
+        ok: true, value: { candidates: [expect.objectContaining({ remoteSessionId })] },
+      });
+      const link = await reader.resolveLinkIdentity?.(request);
+      if (!link?.ok) throw new Error('Expected to resolve the current vendor session');
+      const linked = { ...request, source: link.value.source, linkData: link.value.linkData };
+      const before = await reader.pageTranscript(linked);
+      if (!before.ok || !before.value.tailCursor) throw new Error('Expected a readable vendor tail');
+      expect.soft(before.value.items).toHaveLength(2);
+      expect.soft(before.value.items[1]).toMatchObject({
+        raw: { role: 'agent', content: { data: { type: 'message', message: 'EXTERNAL_READER_REPLY_FIRST' } } },
+      });
+      expect.soft(before.value.diagnostics ?? []).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'external_sessions_transcript_unsupported_record' }),
+      ]));
+
+      await appendFile(sessionFilePath, appendBytes);
+      const after = await reader.readAfterTranscript({ ...linked, cursor: before.value.tailCursor });
+      if (!after.ok || after.value.outcome !== 'advanced') throw new Error('Expected the native resume to advance');
+      expect.soft(after.value.items).toHaveLength(2);
+      expect.soft(after.value.items[1]).toMatchObject({
+        raw: { role: 'agent', content: { data: { type: 'message', message: 'EXTERNAL_READER_REPLY_SECOND' } } },
+      });
+      expect.soft(after.value.diagnostics ?? []).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'external_sessions_transcript_unsupported_record' }),
+      ]));
+    } finally { await kit.dispose(); }
   });
 
   it('keeps known Oh My Pi model bookkeeping silent while advancing its native branch', async () => {
