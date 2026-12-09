@@ -10,6 +10,7 @@ import { getActionSpec, parsePluginHostActionInvocation } from '@happier-dev/plu
 import { AutomationConversationAdmitInputV1Schema } from '@happier-dev/plugin-sdk/automations';
 import { createScmCapabilities } from '@happier-dev/plugin-sdk/scm';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
+import { settledSessionAttentionFixture } from './testkit/sessionPullRequestBindingFixture.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type {
   JsonValue,
@@ -6390,7 +6391,8 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       native.input.ciEndpoints = [githubPullRequestUpdatesEndpoint];
       const seen: SessionPullRequestUpdateEventV1[] = [];
       const harness = createIngressHarness({ execute: (action): JsonValue => {
-        if (action === 'session.read_state.set' || action === 'session.attention.set') return { updated: true };
+        if (action === 'session.attention.set') return settledSessionAttentionFixture('session-1');
+        if (action === 'session.read_state.set') return { updated: true };
         throw new Error(`Unexpected Session effect ${action}`);
       }, pollExecution: async () => {
         native.input.nowMs = Date.now();
@@ -6545,7 +6547,8 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     } } };
     let polls = 0;
     const harness = createIngressHarness({ execute: async actionId => {
-      if (actionId === 'session.read_state.set' || actionId === 'session.attention.set') return { ok: true };
+      if (actionId === 'session.attention.set') return settledSessionAttentionFixture('session-1');
+      if (actionId === 'session.read_state.set') return { ok: true };
       throw new Error(`Unexpected Action ${actionId}`);
     }, pollExecution: async (): Promise<JsonValue> => ++polls === 1 ? { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'baseline' } }
       : { kind: 'batch', observations: [entry], pullRequestEndpoints: [terminal], checkpointAfterBatch: { cursor: 'terminal' } } });
@@ -7124,6 +7127,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       execute: (action, input): JsonValue => {
         if (action === 'session.targets.resolve') return { coverage: 'complete',
           addresses: [{ sessionId: 'session-1', serverId: 'srv_home', serverUrl: 'https://home.example' }], error: null };
+        if (action === 'session.attention.set') return settledSessionAttentionFixture('session-1');
         if (action === 'session.input.result.get') {
           const localId = record(input).localId;
           if (typeof localId !== 'string') throw new Error('Missing exact input');
@@ -11094,7 +11098,7 @@ describe('Conversation checkpointed-poll ingress', () => {
       },
     };
     const harness = createIngressHarness({
-      execute: async () => ({ updated: true }),
+      execute: async (id) => id === 'session.attention.set' ? settledSessionAttentionFixture('session-1') : { updated: true },
       afterBatch: ({ operations }) => { bindingPuts += operations.filter(operation => operation.kind === 'put' && operation.value['record-kind'] === 'binding').length; },
       pollExecution: async input => {
         const request = ConversationPollInputV1Schema.parse(input);
@@ -11140,7 +11144,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     let polls = 0;
     let bindingPuts = 0;
     const harness = createIngressHarness({
-      execute: async () => ({ updated: true }),
+      execute: async (id) => id === 'session.attention.set' ? settledSessionAttentionFixture('session-1') : { updated: true },
       afterBatch: ({ operations }) => { bindingPuts += operations.filter(operation => operation.kind === 'put' && operation.value['record-kind'] === 'binding').length; },
       pollExecution: input => {
         polls += 1;
@@ -11206,16 +11210,16 @@ describe('Conversation checkpointed-poll ingress', () => {
       // records private outcomes and returns the actual read/standing shapes.
       execute: async (id, input): Promise<JsonValue> => {
         const request = record(input);
-        expect(request.sessionId).toBe('session-1');
         if (id === 'session.read_state.set') {
+          expect(request.sessionId).toBe('session-1');
           expect(request.state).toBe('read');
           privateSession.state = 'read';
           return { state: 'read', lastViewedSessionSeq: 1, didChange: true };
         }
         if (id === 'session.attention.set') {
-          expect(request.standing).toBe(false);
+          expect(request).toEqual({ sessionIds: ['session-1'], standing: false });
           privateSession.standing = false;
-          return { standing: { sessionId: 'session-1', standing: false, updatedAt: 30 } };
+          return settledSessionAttentionFixture('session-1', 30);
         }
         throw new Error('Unexpected PR settlement Action');
       },
@@ -11245,7 +11249,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context)).resolves.toMatchObject({ kind: 'committed' });
     expect(harness.execute.mock.calls).toEqual([
       ['session.read_state.set', { sessionId: 'session-1', state: 'read' }, { signal: harness.context.signal }],
-      ['session.attention.set', { sessionId: 'session-1', standing: false }, { signal: harness.context.signal }],
+      ['session.attention.set', { sessionIds: ['session-1'], standing: false }, { signal: harness.context.signal }],
     ]);
     expect(record(record(harness.rows.get('binding-1')!.value.payload).endpoint).pullRequestState).toEqual({ state, observedAt: 30 });
     expect(privateSession).toEqual({ state: 'read', standing: false });
@@ -11305,7 +11309,7 @@ describe('Conversation checkpointed-poll ingress', () => {
         return { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: `pr-${polls}` },
           pullRequestEndpoints: [{ ...endpoint, pullRequestState: { state: polls === 4 ? 'merged' : 'open', observedAt: polls * 10 } }] };
       },
-      execute: async () => ({ updated: true }),
+      execute: async (id) => id === 'session.attention.set' ? settledSessionAttentionFixture('session-1') : { updated: true },
       afterBatch: ({ operations }) => { bindingPuts += operations.filter(operation => operation.kind === 'put' && operation.value['record-kind'] === 'binding').length; },
     });
     const original = harness.rows.get('binding-1')!;
@@ -11369,7 +11373,7 @@ describe('Conversation checkpointed-poll ingress', () => {
         afterCollectionQuery: ({ index, rowIds }) => {
           if (index === CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1) membershipPages.push([...rowIds]);
         },
-        execute: async () => ({ updated: true }),
+        execute: async (id) => id === 'session.attention.set' ? settledSessionAttentionFixture('session-2') : { updated: true },
       });
       const original = harness.rows.get('binding-1')!;
       const payload = record(original.value.payload);
@@ -11403,7 +11407,7 @@ describe('Conversation checkpointed-poll ingress', () => {
       });
       expect(harness.execute.mock.calls.map(([id, input]) => [id, input])).toEqual([
         ['session.read_state.set', { sessionId: 'session-2', state: 'read' }],
-        ['session.attention.set', { sessionId: 'session-2', standing: false }],
+        ['session.attention.set', { sessionIds: ['session-2'], standing: false }],
       ]);
       for (const id of ['binding-1', 'binding-2']) {
         expect(record(record(harness.rows.get(id)?.value.payload).endpoint).pullRequestState).toEqual({ state: 'merged', observedAt: 20 });
@@ -11418,7 +11422,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     let lastState = 'open';
     const harness = createIngressHarness({ getPollResult: () => ({ kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'pr-state' },
       pullRequestEndpoints: [pr(1, 'merged', 20), pr(2, lastState, lastState === 'open' ? 20 : 30)] }),
-      execute: async () => ({ updated: true }) });
+      execute: async (id) => id === 'session.attention.set' ? settledSessionAttentionFixture('session-1') : { updated: true } });
     const original = harness.rows.get('binding-1')!;
     const payload = record(original.value.payload);
     if (crossConnection) harness.rows.set('connection-2', stateRow({ ...channelConnection(), id: 'connection-2', 'connection-id': 'connection-2' }));
@@ -11439,18 +11443,22 @@ describe('Conversation checkpointed-poll ingress', () => {
     await expect(runConversationCheckpointedPollForInvocation({ connectionId: crossConnection ? 'connection-2' : 'connection-1', waitMs: 0 }, harness.context)).resolves.toMatchObject({ kind: 'committed' });
     expect(harness.execute.mock.calls).toEqual([
       ['session.read_state.set', { sessionId: 'session-1', state: 'read' }, { signal: harness.context.signal }],
-      ['session.attention.set', { sessionId: 'session-1', standing: false }, { signal: harness.context.signal }],
+      ['session.attention.set', { sessionIds: ['session-1'], standing: false }, { signal: harness.context.signal }],
     ]);
   });
 
-  it('does not consume a terminal PR observation when the attention Action fails', async () => {
+  it.each(['transport', 'per-Session refusal'] as const)('does not consume a terminal PR observation after %s', async failure => {
     const endpoint = { kind: 'githubPullRequest', audience: 'shared', id: 'pr-1', parentId: '77',
       pullRequest: { repository: 'acme/widgets', number: 1 } };
     let fail = true;
     const harness = createIngressHarness({ pollResult: { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'pr-state' },
       pullRequestEndpoints: [{ ...endpoint, pullRequestState: { state: 'merged', observedAt: 20 } }] },
       execute: async (id) => {
-        if (id === 'session.attention.set' && fail) throw new Error('Account attention transport unavailable');
+        if (id === 'session.attention.set') {
+          if (fail && failure === 'transport') throw new Error('Account attention transport unavailable');
+          if (fail) return { results: [{ sessionId: 'session-1', ok: false, error: 'session-not-found' }] };
+          return settledSessionAttentionFixture('session-1');
+        }
         return { updated: true };
       } });
     const original = harness.rows.get('binding-1')!;
@@ -11459,8 +11467,18 @@ describe('Conversation checkpointed-poll ingress', () => {
     const value = { ...original.value, payload: { ...payload, enabled: false, endpoint, target } };
     if (!isChannelStateJsonRecord(value) || !isChannelStateJsonRecord(target)) throw new Error('Expected JSON PR binding fixture.');
     harness.rows.set('binding-1', stateRow(withChannelStateSessionIdentity(value, target)));
-    await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context)).rejects.toThrow('Account attention transport unavailable');
+    const checkpoint = currentCheckpoint(harness.rows);
+    const poll = runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
+    if (failure === 'transport') await expect(poll).rejects.toThrow('Account attention transport unavailable');
+    else await expect(poll).resolves.toMatchObject({ kind: 'retry' });
+    expect(currentCheckpoint(harness.rows)).toBe(checkpoint);
     expect(record(record(harness.rows.get('binding-1')!.value.payload).endpoint)).not.toHaveProperty('pullRequestState');
+    if (failure === 'per-Session refusal') {
+      expect(record(harness.rows.get('connection-1')?.value.payload).pollFailure).toMatchObject({
+        evidence: { kind: 'action', code: 'channels_pr_settlement_not_applied' },
+      });
+      return;
+    }
     fail = false;
     await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context)).resolves.toMatchObject({ kind: 'committed' });
     expect(record(record(harness.rows.get('binding-1')!.value.payload).endpoint).pullRequestState).toEqual({ state: 'merged', observedAt: 20 });
@@ -11472,7 +11490,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     const watch = { policy: { mode: 'notify', archiveAfterMerge: false },
       progress: { roundsStarted: 2, continuationRounds: 0 } };
     let bindingPuts = 0;
-    const harness = createIngressHarness({ execute: async () => ({ updated: true }),
+    const harness = createIngressHarness({ execute: async (id) => id === 'session.attention.set' ? settledSessionAttentionFixture('session-1') : { updated: true },
       pollResult: { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: `terminal-${state}` },
         pullRequestEndpoints: [{ ...endpoint, pullRequestState: { state, observedAt: 20 } }] },
       afterBatch: ({ operations }) => { bindingPuts += operations.filter(operation => operation.kind === 'put' && operation.value['record-kind'] === 'binding').length; },
@@ -11513,6 +11531,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     const harness = createIngressHarness({ execute: async (action): Promise<JsonValue> => {
       if (action === 'session.status.get') return { session: { id: 'session-1', pendingCount: 0, pendingBlockedCount: 0, archivedAt: null },
         awareness: { runtime: 'idle', freshness: 'live', availability: 'complete' }, pendingRequests: [], agentState: { pendingRequestsCount: 0 } };
+      if (action === 'session.attention.set') return settledSessionAttentionFixture('session-1');
       if (action === 'session.archive') { assertStopped(); return { success: true, sessionId: 'session-1' }; }
       return { updated: true };
     }, pollResult: { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'archive-merge' },
@@ -11879,7 +11898,7 @@ describe('Conversation checkpointed-poll ingress', () => {
         if (action === 'session.targets.resolve') return { coverage: 'complete', error: null,
           addresses: [{ sessionId: 'session-1', serverId: 'srv_home', serverUrl: 'https://home.example' }] };
         if (action === 'session.read_state.set') return { state: 'read', lastViewedSessionSeq: 1, didChange: true };
-        if (action === 'session.attention.set') return { standing: { sessionId: 'session-1', standing: false, updatedAt: 20 } };
+        if (action === 'session.attention.set') return settledSessionAttentionFixture('session-1');
         throw new Error(`Unexpected credential recovery Action ${action}`);
       },
       pollExecution: async (input): Promise<JsonValue> => {

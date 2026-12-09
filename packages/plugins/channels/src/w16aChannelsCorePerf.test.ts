@@ -34,7 +34,7 @@ import { createConversationPairingResourceRuntime } from './pairingResource.js';
 import { createConversationSessionProjectionFrontierRowId } from './sessionProjection.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
-import { sessionPullRequestBindingFixture } from './testkit/sessionPullRequestBindingFixture.js';
+import { sessionPullRequestBindingFixture, settledSessionAttentionFixture } from './testkit/sessionPullRequestBindingFixture.js';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
 
 const TEST_ROUTING = {
@@ -469,7 +469,8 @@ describe('W16-A Channels Core end-to-end cost contracts', () => {
       signal: new AbortController().signal,
       services: {
         actions: {
-          execute: vi.fn(async () => ({ ok: true })),
+          execute: vi.fn(async (id: string, input: { sessionIds: string[] }) =>
+            id === 'session.attention.set' ? settledSessionAttentionFixture(input.sessionIds[0]!) : { ok: true }),
         },
         logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
         storage: { account: { collection: () => state } },

@@ -4273,12 +4273,17 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
     })
     .map(({ sessionId }) => sessionId);
   if (settledSessionIds.length > 0) {
-    const settlementResults = await Promise.all(settledSessionIds.flatMap(sessionId => [
+    const settlementResults = await Promise.all(settledSessionIds.map(sessionId => Promise.all([
       context.services.actions.execute('session.read_state.set', { sessionId, state: 'read' }, { signal: context.signal }),
-      context.services.actions.execute('session.attention.set', { sessionId, standing: false }, { signal: context.signal }),
-    ]));
-    if (settlementResults.some(isPluginActionApprovalRequestCreated)) {
-      throw pluginError('channels_pr_settlement_not_applied', 'PR settlement requires an Account Action decision.', true);
+      context.services.actions.execute('session.attention.set', { sessionIds: [sessionId], standing: false }, { signal: context.signal }),
+    ])));
+    for (const [read, attention] of settlementResults) {
+      if (isPluginActionApprovalRequestCreated(read) || isPluginActionApprovalRequestCreated(attention)) {
+        throw pluginError('channels_pr_settlement_not_applied', 'PR settlement requires an Account Action decision.', true);
+      }
+      if (attention.results.some(result => !result.ok)) {
+        throw pluginError('channels_pr_settlement_not_applied', 'PR settlement could not update Session attention.', true);
+      }
     }
   }
   let connectionRow = input.connectionRow;

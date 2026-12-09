@@ -1,4 +1,5 @@
 import { ConversationBindingV1Schema } from '@happier-dev/channels-protocol/v1';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 
 export function sessionPullRequestBindingFixture(id: string, sessionId: string, number: number,
   state?: 'open' | 'merged' | 'closed') {
@@ -18,3 +19,7 @@ export function sessionPullRequestBindingFixture(id: string, sessionId: string, 
     'session-id': sessionId, 'created-at': createdAt, 'updated-at': updatedAt, payload };
 }
 
+
+export function settledSessionAttentionFixture(sessionId: string, updatedAt = 20): PluginActionResultById['session.attention.set'] {
+  return { results: [{ sessionId, ok: true, result: { standing: { sessionId, standing: false, updatedAt } } }] };
+}

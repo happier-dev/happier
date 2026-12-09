@@ -4,7 +4,7 @@ import { CHANNEL_STATE_COLLECTION } from './collections.js';
 import { withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
-import { sessionPullRequestBindingFixture } from './testkit/sessionPullRequestBindingFixture.js';
+import { sessionPullRequestBindingFixture, settledSessionAttentionFixture } from './testkit/sessionPullRequestBindingFixture.js';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
 import { refreshSessionPullRequestBindingsForInvocation } from './management.js';
 
@@ -65,28 +65,30 @@ describe('refreshSessionPullRequestBindingsForInvocation concurrency', () => {
     );
 
     const settlementStarted: string[] = [];
-    const settlementDeferreds = new Map<string, ReturnType<typeof createDeferred<{ ok: boolean }>>>();
+    const settlementDeferreds = new Map<string, ReturnType<typeof createDeferred<{ ok: boolean } | ReturnType<typeof settledSessionAttentionFixture>>>>();
     const archiveStatusStarted: string[] = [];
     const archiveStatusDeferreds = new Map<string, ReturnType<typeof createDeferred<Record<string, unknown>>>>();
     const archivedSessions: string[] = [];
 
-    const execute = vi.fn(async (actionId: string, input: { sessionId: string }) => {
+    const execute = vi.fn(async (actionId: string, input: { sessionId: string } | { sessionIds: string[] }) => {
+      const sessionId = 'sessionIds' in input ? input.sessionIds[0] : input.sessionId;
+      if (!sessionId) throw new Error('Missing settlement Session id');
       if (actionId === 'session.read_state.set' || actionId === 'session.attention.set') {
-        const key = `${actionId}:${input.sessionId}`;
+        const key = `${actionId}:${sessionId}`;
         settlementStarted.push(key);
-        const deferred = createDeferred<{ ok: boolean }>();
+        const deferred = createDeferred<{ ok: boolean } | ReturnType<typeof settledSessionAttentionFixture>>();
         settlementDeferreds.set(key, deferred);
         return deferred.promise;
       }
       if (actionId === 'session.status.get') {
-        archiveStatusStarted.push(input.sessionId);
+        archiveStatusStarted.push(sessionId);
         const deferred = createDeferred<Record<string, unknown>>();
-        archiveStatusDeferreds.set(input.sessionId, deferred);
+        archiveStatusDeferreds.set(sessionId, deferred);
         return deferred.promise;
       }
       if (actionId === 'session.archive') {
-        archivedSessions.push(input.sessionId);
-        return { success: true, sessionId: input.sessionId };
+        archivedSessions.push(sessionId);
+        return { success: true, sessionId };
       }
       throw new Error(`Unexpected action ${actionId}`);
     });
@@ -128,8 +130,9 @@ describe('refreshSessionPullRequestBindingsForInvocation concurrency', () => {
       expect(settlementStarted).toHaveLength(4);
     }, { timeout: 250 });
 
-    for (const deferred of settlementDeferreds.values()) {
-      deferred.resolve({ ok: true });
+    for (const sessionId of ['session-a', 'session-b']) {
+      settlementDeferreds.get(`session.read_state.set:${sessionId}`)?.resolve({ ok: true });
+      settlementDeferreds.get(`session.attention.set:${sessionId}`)?.resolve(settledSessionAttentionFixture(sessionId));
     }
 
     // 2. After sequential CAS binding commits succeed, both post-merge archives must overlap concurrently.
