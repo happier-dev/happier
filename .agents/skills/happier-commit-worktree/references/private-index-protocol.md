@@ -81,7 +81,7 @@ commit=$(printf '%s\n' "$finalization" | sed -n 's/^committed \([0-9a-f]*\):.*/\
 git show --no-patch --format=fuller "$commit"
 ```
 
-**Fast path (default for lane commits, owner 2026-11-07).** Skip the finalizer. After the focused tests and entry-loads pass:
+**Fast path for an authorized shared-checkout commit.** Skip the finalizer. After the focused tests and entry-loads pass:
 
 ```bash
 node scripts/git/commitFromPrivateIndex.mjs --message-file /tmp/happier-commit-message.txt -- "${files[@]}"
@@ -130,8 +130,8 @@ The publication worker applies the batch to a temporary index. It then claims Gi
 After publication, the shell and Node writers reconcile the landed parent delta
 against the live checkout in a private index. Each compatible file receives
 only the proven delta. The writer preserves conflicting bytes and reports the
-commit, unresolved files, and missing hunk counts on the Board for the authoring
-lane and P03 ORCH. A conflict in one file leaves compatible files eligible for
+commit, unresolved files, and missing hunk counts to the author and the coordinating
+ownership contact. A conflict in one file leaves compatible files eligible for
 reconciliation.
 
 If the process is interrupted after CAS, its stderr identifies the created commit. Resume synchronization without making another commit:

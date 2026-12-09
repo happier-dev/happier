@@ -45,33 +45,22 @@ Runtime prompt guidance and runtime action discovery are authoritative. After a 
 
 For bounded Happier delegation, discover and use `subagents.delegate.start`; use `execution.run.start` when the requested work needs its lower-level controls. In an in-session call, omit `sessionId` to host the run in the current invoking session. An explicit `sessionId` remains supported for a deliberate authorized cross-session target.
 
-Monitor runs through the discovered action contract: use start-and-wait or `execution.run.wait` for bounded observation, and use the action-based list/send/stop surfaces when needed. A wait that ends on a timeout or a server/daemon reconnect is observational and the run may still be active: check `execution.run.get` and wait again. Report-file watchers are only the backup described in [.claude/references/waiting.md](references/waiting.md); do not create completion ledgers or marker files to infer execution-run completion.
+Monitor runs through the discovered action contract: use start-and-wait or `execution.run.wait` for bounded observation, and use the action-based list/send/stop surfaces when needed. A wait that ends on a timeout or a server/daemon reconnect is observational and the run may still be active: check `execution.run.get` and wait again. Use a bounded watcher only when no completion signal or interruptible wait is available. Do not infer completion from marker files or a separate ledger. Follow [the waiting guidance](../docs/agent-craft.md#9-tool-batching-waiting-and-resuming-moved-from-root-agentsmd).
 
 `session.spawn_new` creates an independent, persistent top-level Happier session. It remains valid for that purpose, but it is not routine delegation.
 
 ## Orchestration economy
 
-Before briefing a lane whose change renders anything (new state, control, copy, error or repair view), including Codex/Sol behavior, fix, parity and QA lanes, or changing, capturing or judging a rendered surface, read `.claude/references/ui-orchestration.md` in full and load `.agents/skills/happier-ui-craft`; all UI ownership, live-render and whole-page acceptance rulings remain there.
+Before briefing a lane whose change renders anything (new state, control, copy, error or repair view), including behavior, fix, parity and QA lanes, or changing, capturing or judging a rendered surface, read `.claude/references/ui-orchestration.md` in full and load `.agents/skills/happier-ui-craft`; all UI ownership, live-render and whole-page acceptance rulings remain there.
 
-- **Keep the orchestrator context lean:** detail lives in the workspace tracking docs, not in lane
-  prompts or orchestrator prose. Every tracking-doc edit by a lane is auto-injected into the main
-  context — that is the (worthwhile) tax of the living-ledger pattern; don't add to it with
-  redundant status narration.
-- **Lane reports live in per-lane files; ONLY the orchestrator writes the shared TRACKING.md.**
-  Lanes write `subagents/<lane>.md` (or `lanes/<lane>.md`); the orchestrator merges one-line
-  statuses into the ledger. Line 1 is the current verdict, replaced in place.
-  Use `IN PROGRESS` during work. At handoff use `DONE` for committed work with green deciding checks,
-  `IMPLEMENTED_NOT_VERIFIED` with the owed check, or `BLOCKED` with the missing prerequisite.
-  Follow [waiting.md's first-line convention](references/waiting.md).
-- **Lane reports stay within 150 lines.** Archive closed rows when `TRACKING.md` exceeds 30 KB.
-  - **Format:** the verdict block comes first, then a row table (check → verdict → evidence pointer), then residual risk.
-  - **Raw evidence:** observations, counts and logs go to JSON or log files under the lane's evidence folder, pointed to rather than pasted.
-  - **Reruns:** a resumed or relaunched lane replaces sections in place instead of appending history.
+- **Keep the orchestrator context lean.** Put detail in the existing tracking document and lane reports. Keep lane prompts and orchestrator updates focused on the decision or handoff. Some tools inject tracking edits into the main context, so avoid repeating those edits in status messages.
+- **Each lane owns its own report.** Only the orchestrator writes the shared tracking document and merges one-line statuses there. The lane report’s first line is its current verdict. Replace it in place. Use `IN PROGRESS` during work, `DONE` for committed work with green deciding checks, `IMPLEMENTED_NOT_VERIFIED` with the check still owed, or `BLOCKED` with the missing prerequisite.
+- **Keep lane reports within 150 lines.** Archive closed rows when the shared tracking document exceeds 30 KB. Put the verdict first, followed by a row table of check, verdict and evidence pointer, then residual risk. Save raw observations, counts and logs in evidence files and point to them. On rerun or resumption, replace the relevant sections in place.
 - **Brief the full lane up front.** Include all follow-up work in the initial brief. An ended
   run cannot be resumed (`resume: true` returns not-running).
 - **Test recurring cut failures end to end.** After two fix-forward cuts on the same flow,
   add one composed end-to-end test that covers the whole flow before another cut.
-- **Land complete live-path and shared-tree diffs in one step and commit immediately.**
+- **Land complete live-path and shared-tree diffs in one step when ready and authorized.**
   Keep the shared tree loadable. On 12-05 an absolute symlink into the shared tree broke routed
   sync, a missing import broke routed dispatch, a `node:crypto` import in `cli-common` broke
   the shared web bundle, and deleting an export with a live importer broke Home boot.
@@ -80,42 +69,20 @@ Before briefing a lane whose change renders anything (new state, control, copy, 
   root constitution and repository skills rather than copying a private operating manual. Plan-local
   documents contain only product decisions, seam ownership, acceptance criteria, and evidence specific
   to that program.
-- **One lifecycle owner per QA stack.** Only the orchestrator starts, restarts or stops a program's QA stack; lanes never do. A QA lane may reload its own named fixture identity daemon itself; host holds and one-at-a-time rules still apply, and a shared stack keeps its single lifecycle owner.
-  Each restart can force remote daemon runtimes to rebuild behind shared locks and strands every other lane mid-row
-  (ORC, 2026-10-11: repeated lane restarts kept the daemon down for hours). A UI lane that needs its edits loaded asks
-  in its report; the orchestrator batches reloads at quiet points and tells the lanes when the new build is live.
+- **One lifecycle owner per shared QA stack.** Only the named lifecycle owner starts, restarts or stops a shared QA stack. Repeated lane restarts once kept the daemon down for hours because each restart forced rebuilds behind the same locks. Batch reloads at quiet points with that owner. A QA lane may reload its own fixture daemon when authorized. Confirm the new loaded build before resuming checks against it.
 
-- **Current override (owner ruling 2026-10-29, Claude/Opus quota low):** delegate everything that
-  does not judge or change visual design to Codex `gpt-6.1-sol` at high effort, including UI logic,
-  stores, data seams, virtualization data, tests, measurement, QA capture, audits and digests. Opus 5.5
-  at high effort is reserved for taste reviews and real UI/design work (composition, styling, motion,
-  copy hierarchy, recomposition, whole-page acceptance); Sol is poor at visual design, so never route
-  that to Sol. Sonnet UI lanes are not used meanwhile. The orchestrator stays Claude. This overrides
-  the suspended table in `.claude/references/ui-orchestration.md` until the owner lifts it.
+## Review and usage economy
 
-## Claude usage economy (owner, 2026-10-12)
-
-- **Sol verifies; Opus doesn't re-review Sol by default.** Boundary/challenge reviews run as two Sol reviewers with an
-  adversarial brief (re-derive each claim from current bytes, deletion test, look for the simpler design, check owner
-  stances). The orchestrator spot-checks only load-bearing claims. Opus review is reserved for ship-boundary or taste calls. Exception: reviews of authorization, credential or encryption seams run on Claude Opus by default, because OpenAI's cybersecurity filter refuses or kills Codex security reviews (N2, 2026-10-27/28); their brief applies the subtraction step in `.agents/skills/happier-review/references/review-standard.md` "Security, auth, and privacy". A Codex diagnose or fix lane on those seams that the filter stops is relaunched once on Claude at medium effort, not retried on Codex, and a lane whose brief is to find a bypass starts on Claude (Database Workbench retro 2026-11-20: two Codex lanes killed mid-fix). Batch them (owner 2026-11-04): one Opus security review per reload/integration boundary covers every authorization, credential or encryption delta landed since the previous boundary, rather than one review per small delta; a security review gates release, never QA. Exception (owner 2026-10-29): every Sol intent or simplification report gets an Opus challenge before owner approval, using the "Challenge pass" in `.agents/skills/happier-review/references/intent-review.md`.
-- **Sol digests, the orchestrator reads digests.** After a wave, one Sol run reads all lane reports and applies root
-  **Validation**'s evidence-reuse rule, then writes one short digest with evidence pointers; the orchestrator reads that plus targeted lines, never whole
-  reports or long board threads.
-- **Fewer wakes:** follow the watcher lifecycle below and batch decisions per wake.
-- **Board replies:** keep it short: what the reader must do, the result, and pointers; never paste logs or large output; detail lives in the lane report. Cause claims follow the evidence-basis rules in `docs/agent-craft.md` §4–§5.
-- Blocked Claude lanes park: write what they
-  owe, stop all background jobs, end the turn — the orchestrator records the resume trigger in its ledger and its
-  watcher, when needed under the rule below, wakes on that trigger.
-
-- **Waiting:** wait on the run's own completion (`execution_run_wait` or a background job's notification); use one bounded watcher only for facts with no event path, and check failed runs on every wake. The full watcher protocol (seen set, heading matching, wake batching, heartbeat, parking) lives in `.claude/references/waiting.md` (moved there verbatim).
-- **Orchestrator sessions:** medium effort by default; keep the same session (it holds program context that ledgers
-  don't) — keep turns lean instead of starting over, and raise effort only for synthesis or rulings. At a completed
-  milestone, `/compact` the same Session when old tool output dominates context; keep decisions, open obligations,
-  evidence pointers and resume triggers (owner 2026-11-02; Claude main transcripts averaged ~490k input per request).
+- **Use a verifier suited to the decision.** A lower-cost reviewer can re-derive claims from current bytes, test whether the design can be simplified and check the owner’s decisions. The orchestrator spot-checks the load-bearing claims. Reserve the strongest reviewer for ship boundaries, taste calls and other high-risk judgments. Default to Claude for defensive reviews of authorization, credentials and encryption because Codex’s cybersecurity filter can refuse or terminate those reviews. Follow the [security, auth and privacy review standard](../.agents/skills/happier-review/references/review-standard.md). Batch independent security review at the integration boundary and retain the release gate.
+- **Use a digest for integration waves.** Have a lower-cost verifier read lane reports, apply the root validation-reuse rule and write a short digest with evidence pointers. Read the digest and the few deciding lines from its sources.
+- **Use fewer wakes.** Batch decisions per wake. Keep coordination replies short with the action, result and evidence pointers. Leave raw logs in evidence files. Follow [Agent Craft](../docs/agent-craft.md) for evidence and attribution.
+- **Park blocked lanes with a resume trigger.** Record the missing prerequisite and remaining work, stop owned background jobs and end the turn. The orchestrator records the resume trigger in the shared tracking document.
+- **Wait on the run’s own completion signal or background job notification.** Use one bounded watcher only when there is no event path. Check for failed runs at each wake because failed runs can end before writing a report. See the [waiting guidance](references/waiting.md).
+- **Keep the same orchestrator session.** Use medium effort by default and raise it for synthesis or decisions. Compact at a completed milestone when old tool output dominates the context. Preserve decisions, open obligations, evidence pointers and triggers for resumption.
 
 ## Delegation shape (what worked)
 
-- **Set model and effort explicitly at every launch.** Session defaults can be low (three Opus UI lanes ran at low effort on 11-16).
+- **Set model and effort explicitly at every launch.** Session defaults can be low. Three UI lanes ran at low effort because they inherited the session’s low effort.
 - **Corridor-sized lanes, never micro-tasks.** A lane owns a whole responsibility (a corridor, a
   full QA matrix, a full review) end to end: analysis, implementation, tests, validation, ledger
   updates. Micro-slicing (one-boolean extractions) provably grows god-files instead of shrinking
@@ -123,33 +90,25 @@ Before briefing a lane whose change renders anything (new state, control, copy, 
   explicit outcome; it is not a universal architecture or review rule.
 - Shared-checkout collision handling follows root `AGENTS.md` **Efficient execution and uncertainty resolution** and **Multi-agent and Git safety**; concurrent dirty files/hunks are not reservations; never make a lane wait for another lane's files.
 
-- **Confirm a defect before briefing a fix.** Before an orchestrator briefs a fix lane, confirm the defect with one cheap read: which instance, PID or file, current bytes, and the latest board post. If it can't be confirmed cheaply, brief a diagnose-first lane whose fix step runs only after reproduction (Systemic 2026-11-03: five "defects" refuted by a single read each).
+- **Confirm a defect before briefing a fix.** Before an orchestrator briefs a fix lane, confirm the defect with one cheap read: which instance, PID or file, current bytes and current coordination evidence. If it can't be confirmed cheaply, brief a diagnose-first lane whose fix step runs only after reproduction.
 - **Never ask a lane to prove an attribution negative.** A brief demanding "include pre-existing
   failures you did NOT cause" makes the lane establish a clean basis, and the standard procedure for
   that is stashing or checking out — which sweeps the shared checkout. Ask instead for failures
   observed but unattributed, and adjudicate them at the orchestrator. Pair every prohibition with the
   safe procedure and state the blast radius; a bare NEVER does not correct a wrong mental model (a
   lane wrote `cd <package> && git stash` believing it was directory-scoped).
-- **Lanes share the one primary checkout; do NOT isolate them into worktrees.** `git worktree add`
-  checks out a commit-ish, so this checkout's uncommitted and untracked work — normally thousands of
-  files — does not travel to it. An isolated lane would start at bare HEAD, seeing none of the
-  program's in-flight work, which is the same failure a stray `git stash` causes and would break the
-  moving-bytes model outright (a downstream lane must be able to read the upstream lane's just-landed
-  bytes without a commit/merge cycle). Shared live tooling follows the narrow out-of-tree exception in
-  [happier-remote-work](../.agents/skills/happier-remote-work/SKILL.md#shared-live-tooling-changes).
-  Enforcement
-  belongs in `.claude/hooks/prevent-destructive-git.sh`, which inspects literal invocations in compound commands and shell substitutions.
+- **Choose the checkout from the work’s dependencies.** Use the shared checkout when a lane needs other lanes’ uncommitted source. A new Git worktree starts at a committed revision and will omit that source. Use private worktrees for changes that need isolation, following [the shared live tooling guidance](../.agents/skills/happier-remote-work/SKILL.md#shared-live-tooling-changes). The `.claude/hooks/prevent-destructive-git.sh` hook inspects literal invocations in compound commands and shell substitutions.
 The same guard also refuses controller-wide `rg`, recursive `grep`, `find`, and `du`; route those
 searches through `./apps/stack/bin/hstack-exec -- rg <pattern> <narrow path>` or use a narrow path.
 It also refuses index/older-revision bytes written over shared source (including temp-file copies),
 shared-tree `checkout-index`, archive extraction, and literal stale-base Python private-index
-publication. Read-only inspection, OS-temp and `.project/tmp/<lane>/` copies, and external worktrees
+publication. Read-only inspection, temporary copies outside shared source, and external worktrees
 remain available. Observe RED in an OS-temp copy or a separate `git worktree add`; never restore
 older bytes over shared source. This lexical guard is not a shell or Python sandbox.
-- **A blocked row names a live holder.** A row is BLOCKED only on a named person, lane or program that is running now and knows it holds the row, plus the one thing it must deliver. "Needs a fixture", "needs credentials" or an ended lane's name is unowned work: build the fixture, look for the credential, or relaunch the lane (Lane 12, 11-23: 56 rows sat this way).
+- **A blocked row names a live holder.** A blocked row records its missing prerequisite and, for another lane’s deliverable, the active owner who knows it holds the row. "Needs a fixture", "needs credentials" or an ended lane's name is unowned work: build the fixture, look for the credential, or relaunch the lane. In one review, 56 rows sat unowned behind a completion claim.
 - **Every open QA row has an owner; briefs carry no size caps.** Before reporting "nothing remains", list each
   PARTIAL / BLOCKED / NOT EXERCISED row in the program's coverage matrix and name its owning lane or the real
-  prerequisite (Voice 11-03: two PARTIAL rows sat unowned behind a "nothing remains" report). Never put a file-count
+  prerequisite. Two partial rows once sat unowned behind a "nothing remains" report. Never put a file-count
   or diff-size stop in a lane brief; a coherent closure of 47 paths was blocked an hour by an invented 25-file stop.
 - **Record material transitions, not every thought.** Update the lane report and orchestrator
   ledger when scope, ownership, validation basis, finding disposition, validation state, or a
@@ -159,7 +118,7 @@ older bytes over shared source. This lexical guard is not a shell or Python sand
 - **Live verification closes the lane's own line.** When a later live replay verifies a lane that
   ended `IMPLEMENTED_NOT_VERIFIED`, the orchestrator updates that lane report's line 1
   (citing the replay) in the same ledger update, so status lines don't go stale.
-- **Check the board for an existing claim right before launching a lane on a routed spec.** On 2026-10-26 two orchestrators launched the same Claude UI fix a minute apart. Before granting a fixture slot after reload, follow [Stack's fixture-daemon ownership rule](../apps/stack/AGENTS.md#stacks).
+- **Check whether the same work has an active owner before dispatching.** Two orchestrators once launched the same fix a minute apart. Before granting a fixture slot after reload, follow [Stack's fixture-daemon ownership rule](../apps/stack/AGENTS.md#stacks).
 - **Stalled/killed agent ≠ lost work.** Before re-running, check its artifacts (report, evidence
   files, ledger rows, run sidechain). Resume with context (SendMessage / `execution.run.send` with
   `resume: true`) instead of restarting; only fresh-start when the transcript/session is genuinely gone.
@@ -201,4 +160,4 @@ tar transcript trees before routine lanes.
   energy and that the exact active route consumes it before claiming transcription or assistant
   audio. Text injection and a live microphone track alone do not establish acoustic behavior.
   Physical-device AEC/audio-focus/route checks remain release evidence. When executing an approved
-  Voice program, read its current live recipe as that program's execution contract.
+  voice QA plan, read its current live recipe as that program's execution contract.

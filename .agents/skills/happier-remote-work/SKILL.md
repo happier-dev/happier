@@ -18,7 +18,7 @@ Remote compute is an execution transport over the repository's canonical Mutagen
 
 ### Shared live tooling changes
 
-Edits to typecheck, executor, dependency-refresh, stack or generator scripts are live for the whole fleet once saved. Develop them in a lightweight Git worktree outside the checkout with the relevant current inputs. Use the shared per-lockfile install through the executor. A private tree never gets a full `pnpm install`, a web export or a `/var/tmp` stack. At lane end, save the diff to `.project/tmp/parked/` before removing the worktree. The executor reclaims shared routed replicas (SYS-REPLICA-1205). Apply the complete diff in one step, commit immediately and smoke the result. On a fleet failure, reverse only the landed tooling delta, preserving concurrent edits under root Git safety. Apply the same deletion test to tooling machinery as to product code: count the failure modes each guard added against the incidents it prevented. This is the narrow exception to `.claude/CLAUDE.md` "Delegation shape"; ordinary product lanes still share the primary checkout.
+Edits to typecheck, executor, dependency-refresh, stack or generator scripts are live for the whole shared checkout once saved. Develop them in a lightweight Git worktree outside the checkout with the relevant current inputs. Use the shared per-lockfile install through the executor. A private tree never gets a full `pnpm install`, a web export or a `/var/tmp` stack. Save the diff at the approved handoff location before relinquishing the worktree. The executor reclaims shared routed replicas. Apply the complete diff in one step, smoke the result and commit when authorized. On a shared-tooling failure, reverse only the landed tooling delta, preserving concurrent edits under root Git safety. Apply the same deletion test to tooling machinery as to product code: count the failure modes each guard added against the incidents it prevented. Use the shared checkout when a product lane depends on another lane’s current uncommitted source.
 
 Basis worktrees must not link `node_modules` into the primary checkout for local runs; run heavy validation on workers through `hstack-exec --repo=<basis>`. Create the basis with `git worktree add --detach /home/…/workspace/<name> <sha>` and run either launcher from any cwd: a linked worktree's own `apps/stack/bin/hstack-exec --repo=<basis>` hands off to its primary checkout's executor, and a cwd outside the basis runs from the basis root. Sibling preparation creates the basis `.project` (avoiding the replica conflict) and runs its `packages/protocol` embedded feature-policy generator; the worker installs the basis lockfile frozen through the dependency refresh owner on first use.
 
@@ -202,12 +202,12 @@ Independent commands may run concurrently, but preserve the repository's existin
 
 ### Dedicated QA host (0.3 development)
 
-On nl3 (Ubuntu 24.04), Codex needs a narrowly scoped AppArmor user-namespace
+On an affected Ubuntu 24.04 QA host, Codex needs a narrowly scoped AppArmor user-namespace
 exception. The owner-approved host setup in `/etc/apparmor.d/happier-codex-bwrap`
 uses `flags=(unconfined)` profiles granting `userns`. The 2026-10-30 repair covers
 only `bin/codex` and `codex-resources/bwrap` under
 `/home/happier/.local/share/codex-standalone/*-x86_64-unknown-linux-musl/` and
-`/home/happier/.happier/dev-targets/nl3/stack-state/*/cli/tools/providers/codex/current/`,
+`/home/happier/.happier/dev-targets/<target>/stack-state/*/cli/tools/providers/codex/current/`,
 alongside the retained exact helper attachments. Some installs invoke system
 bwrap, so their exception is inherited from the scoped Codex executable. Keep
 `kernel.apparmor_restrict_unprivileged_userns=1`; direct `/usr/bin/bwrap` and
@@ -221,11 +221,11 @@ reproduced policy failure. Establish the live Agent's actual executable and
 AppArmor label rather than inferring them from its managed install directory.
 An explicit missing-helper startup error is a separate install issue; its QA
 owner repairs the install through the normal Agent install Action. Host profile
-loading needs no QA stack restart. Yolo remains owner-approved on nl3.
+loading needs no QA stack restart.
 
 The canonical QA browser launcher uses `--no-sandbox` under the approved QA-host policy for Happier's own QA app. Attach controller automation to that browser; do not introduce a separate per-lane launch policy. Retain a TTY-backed foreground tool handle and verify cleanup after SIGINT: cancelling a non-TTY checkout launcher can leave the actual command and forward running.
 
-New controlled `--qa`/`agent-qa-*`/`qa-*` stacks in the shared 0.3 checkout use nl3 for server, daemon, QA browser and QA commands by default. The producer's `HAPPIER_STACK_QA_DEFAULT_TARGET=nl3` env setting seeds the existing consumer placement fields at creation, including stacks created outside this skill. Follow [happier-controlled-stack-qa](../happier-controlled-stack-qa/SKILL.md#default-placement-for-the-shared-03-checkout-2026-10-17) for shared development Postgres and borrowed development Expo before first start. The existing config and `service_placement.mjs` remain the placement owners. Heavy validation stays in its separately authorized build pool. Existing QA stacks move only at their owners' next explicit restart; do not operate running stacks to apply this default. The 0.3 development stack and owner-managed 0.2 stack keep their local placement.
+For a controlled stack, follow [the configured QA placement recipe](../happier-controlled-stack-qa/SKILL.md#configured-qa-placement). The producer can seed placement through `HAPPIER_STACK_QA_DEFAULT_TARGET`; the existing config and `service_placement.mjs` own role placement. Shared development Postgres and borrowed Expo must be authorized and configured before first start. Heavy validation stays in its separately authorized build pool. Change existing stack placements at their owners’ next authorized restart.
 
 Use `dev-targets qa setup <target> --stack=<qa-stack>` for idempotent managed JS, Claude Code/Codex CLI, Chromium, scratch, power and disk-retention preparation. Never copy user Agent credentials: the paired daemon owns connected-service materialization. Service-memory observation reserves live daemon/browser trees alongside server/Expo trees through the existing admission input; small jobs may use spare capacity and heavy classes retain their canonical envelopes.
 

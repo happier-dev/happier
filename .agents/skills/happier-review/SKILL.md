@@ -165,7 +165,7 @@ For a finding whose proposed response adds a check, state, code, retry or guard,
 
 Every review output states the net mechanism delta of the reviewed change (checks, states, error codes, timers, retries, files: `+added / −removed`) and, for touched flows with shape-contract tests in `.agents/skills/happier-performance/references/flow-budgets.md`, their counts before and after. An addition without its one-line justification (harm, how reachable, evidence, owner) is a finding.
 
-After accepted fixes, review only the finding delta and the paths needed to verify its fix and regressions. Restart a full round only when the approved contract, architecture, scope, review boundary, or risk materially changed. After three fixes on one owner, use `intent` mode before a fourth patch. Evidence: `.project/OWNER-RULINGS.md` (10-29 guardrails); `.project/plans/2026-10-29-program-census/RESUME-DECISIONS.md` §2.
+After accepted fixes, review only the finding delta and the paths needed to verify its fix and regressions. Restart a full round only when the approved contract, architecture, scope, review boundary, or risk materially changed. After three fixes on one owner, use `intent` mode before a fourth patch.
 
 When a fix introduces or extends an owner (an operation, status, admission or lifecycle owner), the delta review lists every pre-existing entry point and consumer of that concept and states, for each, whether it now goes through the owner. One reachable entry point that still decides on its own is a finding: it is the split-brain itself, so it needs no separate scenario.
 

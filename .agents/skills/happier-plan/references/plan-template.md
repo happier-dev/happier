@@ -33,7 +33,7 @@ One composed end-to-end recipe: entry point, Account and state, actions, visible
 
 ### 5. Prevention
 
-| Digest pattern (`.project/tmp/QA-PATTERNS-1116/DIGEST.md`) the flows can hit | Composed-test case or existing owner that prevents it |
+| Pattern from the program’s QA failure digest the flows can hit | Composed-test case or existing owner that prevents it |
 |---|---|
 
 ## Design

@@ -31,7 +31,7 @@ Compare each mechanism with what the cited reference open-source projects do for
 - References are evidence of what is enough, not authority. Don't copy a weaker practice where Happier has a named requirement (for example a secret passed through ENV), and don't add reference features the plan doesn't include.
 - **Summary line:** how many mechanisms have no reference equivalent, and how many of those have a Happier-specific requirement.
 
-Evidence and rulings to apply: `.project/OWNER-RULINGS.md`, especially its 2026-10-29 rows and the Approvals and Actions rows (`approvals-default-never-mandatory`, `ui-confirm-only-irreversible`, `present-user-floors-simplify-ruling`, `cli-approval-replay-by-app`); `.project/plans/2026-10-29-program-census/RESUME-DECISIONS.md` §2.
+Apply the approved requirements and evidence cited by the campaign brief, including any applicable Approvals and Actions decisions.
 
 ## Deliverables
 
@@ -67,6 +67,6 @@ When the owner asks every lead to review its own program for over-building, each
 3. **Deletion lanes** implementing the corrected plan: shape RED → delete → GREEN, keeping the protection tests the review names, producers before consumers, and `pnpm check:entry-loads` per batch.
 4. **Security seams** (authorization, credentials, encryption) get the owner-designated security review before they count as done; that review applies the subtraction step in [review-standard.md](review-standard.md#security-auth-and-privacy).
 
-Cleanup plans that follow the approved rules (check once at admission with server per-call authorization and a local cancel signal; revocation at the next natural boundary; no invented limits; reference comparison; no lost user feature) are approved by default (`.project/OWNER-RULINGS.md`, 2026-10-29). Only real product questions go to the owner, through the campaign's reporting route with a recommendation. This grant does not approve changes to the rules or instructions themselves.
+Cleanup plans that follow the approved rules (check once at admission with server per-call authorization and a local cancel signal; revocation at the next natural boundary; no invented limits; reference comparison; no lost user feature) may proceed under an explicit campaign grant that covers them. Only real product questions go to the owner, through the campaign's reporting route with a recommendation. This grant does not approve changes to the rules or instructions themselves.
 
 The campaign brief names the already-reviewed programs whose reports are consumed rather than redone, the output paths, and the reporting route.

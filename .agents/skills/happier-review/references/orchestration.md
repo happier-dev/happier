@@ -4,13 +4,13 @@ Use orchestration to deepen independent work, not to perform parallelism theater
 
 ## Workspace and source of truth
 
-Reuse the existing canonical program/boundary record; create a `.project/reviews/...` workspace only under SKILL.md §10's conditions when none exists for the boundary. The orchestrator alone updates the tracking record; lane agents write only their assigned lane report, and raw evidence goes beside it. Update tracking only when scope, readiness, blockers, authority, finding disposition, substantial review-boundary state, or the verdict changes. Ordinary searches, lane dispatches, self-checks, RED/GREEN loops, fixes, and local validations stay in command output and concise lane handoffs.
+Reuse the existing canonical program/boundary record; create a dedicated review workspace only under SKILL.md §10's conditions when none exists for the boundary. The orchestrator alone updates the tracking record; lane agents write only their assigned lane report, and raw evidence goes beside it. Update tracking only when scope, readiness, blockers, authority, finding disposition, substantial review-boundary state, or the verdict changes. Ordinary searches, lane dispatches, self-checks, RED/GREEN loops, fixes, and local validations stay in command output and concise lane handoffs.
 
 Never read or merge sibling review workspaces unless the user explicitly placed them in scope. They may belong to concurrent agents.
 
 ## Defect routing
 
-The corridor owner routes its defects. A cross-program orchestrator checks the board and routes only after ten minutes of owner silence; reuse the existing live lane rather than launch a second fix (ORCH-TOP, 2026-11-15: duplicate Create-link, backup publication and DJ24 containment lanes).
+The corridor owner routes its defects. A cross-program orchestrator checks for an active owner and reuses an existing fix lane before dispatching another.
 
 ## Lane design
 

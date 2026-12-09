@@ -27,7 +27,7 @@ Root `AGENTS.md` "Compatibility and version skew" points here; these are standin
 
 ### Repo-local development database reconciliation (root summary)
 
-- Follow the 2026-10-31 **Migrations: no edits during development, one consolidation before 0.3 release** row in `.project/OWNER-RULINGS.md` for migration authoring, the named release check and accidental-edit reconciliation; the reconciliation procedure is in `apps/stack/AGENTS.md` **Repo-local development database reconciliation**.
+- Follow root `AGENTS.md` **Compatibility and version skew** for migration authoring and release consolidation, and [the Stack reconciliation procedure](../../../apps/stack/AGENTS.md#repo-local-development-database-reconciliation) for accidental edits.
 - Reconciled means the database schema is equivalent to what a fresh canonical deploy of the current migration set produces, proven by a semantic schema comparison; a ledger checksum update alone is never a reconciliation. Follow the exact procedure in `apps/stack/AGENTS.md` ("Repo-local development database reconciliation").
 - The agent that makes the last edit to those migration bytes owns the fresh reconciliation. Re-check current migration bytes and the repo-local ledger immediately before handoff; earlier evidence is stale after any later edit.
 
@@ -139,11 +139,11 @@ Classify every affected migration before changing it:
 - `development-exposed`: the migration appeared on a shared development branch or `*-dev.*` artifact but still has no supported release obligation;
 - `released`: the migration shipped in an active stable/preview artifact.
 
-Follow the 2026-10-31 **Migrations: no edits during development, one consolidation before 0.3 release** row in `.project/OWNER-RULINGS.md` for migration authoring, the named release check and accidental-edit reconciliation; the reconciliation procedure is in `apps/stack/AGENTS.md` **Repo-local development database reconciliation**.
+Follow root `AGENTS.md` **Compatibility and version skew** for migration authoring and release consolidation, and [the Stack reconciliation procedure](../../../apps/stack/AGENTS.md#repo-local-development-database-reconciliation) for accidental edits.
 
 Published and released migrations are append-only: never modify their name or bytes. If a published migration is wrong, preserve it and design the smallest forward correction that works from the published state. If the published migration cannot run at all for a supported provider, stop and resolve the release/deployment contract explicitly instead of silently rewriting history.
 
-A local database that applied an unpublished draft does not justify product compatibility code. For accidental applied-migration edits, follow the migration-policy owner row and the Stack reconciliation procedure above. Its database is retained and non-disposable; never delete, reset, recreate, replace, truncate, clean, or discard it. Inspect actual data, schema, and ledger; apply the exact provider-specific delta or canonical backfill; then deploy and verify. Do not add checksum allowlists, migration aliases, duplicate identities, no-op bridge migrations, or automatic runtime ledger rewriting solely for local development history.
+A local database that applied an unpublished draft does not justify product compatibility code. For accidental applied-migration edits, follow the Stack reconciliation procedure above. Its database is retained and non-disposable; never delete, reset, recreate, replace, truncate, clean, or discard it. Inspect actual data, schema, and ledger; apply the exact provider-specific delta or canonical backfill; then deploy and verify. Do not add checksum allowlists, migration aliases, duplicate identities, no-op bridge migrations, or automatic runtime ledger rewriting solely for local development history.
 
 Reconciliation ownership and verification follow `apps/stack/AGENTS.md` **Repo-local development database reconciliation**, including refreshed evidence after any later accidental edit.
 

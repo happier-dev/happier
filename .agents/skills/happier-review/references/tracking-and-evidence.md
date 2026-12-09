@@ -3,7 +3,7 @@
 ## Tracking tiers
 
 - **Direct review:** no workspace unless requested; report directly when the work is bounded and evidence fits safely in the handoff.
-- **Durable review:** use one isolated `.project/reviews/<unique-id>/` workspace when the review is long-lived, multi-lane, plan-wide, substantively QA-heavy, or has bulky evidence that must survive context loss. Output mode alone does not require a workspace.
+- **Durable review:** use one isolated workspace at an approved review location when the review is long-lived, multi-lane, plan-wide, substantively QA-heavy, or has bulky evidence that must survive context loss. Output mode alone does not require a workspace.
 - **Release validation:** use the release-validation workspace and skill, not a competing generic workspace.
 
 Bootstrap deep reviews with `scripts/bootstrap-review.mjs`. Pass repeatable `--path` arguments for feature, session, corridor, or plan reviews; use `--full-worktree` only when the explicit target is the whole dirty worktree. The script records global dirty state as a boolean and captures detailed status plus staged/unstaged diffs only for the selected paths or explicit whole-worktree target. It never hashes or freezes review inputs.
