@@ -17,11 +17,11 @@ import type { BinaryTarget } from './targets.js';
  * Bumping `.node-version` without adding its digests fails the build.
  */
 const NODE_RELEASE_ASSET_SHA256: Readonly<Record<string, string>> = {
-  'v24.22.1/node-v24.22.1-linux-x64.tar.gz': 'eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c',
-  'v24.22.1/node-v24.22.1-linux-arm64.tar.gz': '33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3',
-  'v24.22.1/node-v24.22.1-darwin-x64.tar.gz': 'd132557e7ee2b85af08b0c8c34338e65c6430f2238d01f727728ef42dc83b035',
-  'v24.22.1/node-v24.22.1-darwin-arm64.tar.gz': '89c682593d76cd44233fa53b1563264e7de9cbb189cad169135c5b4fadfbc0a7',
-  'v24.22.1/win-x64/node.exe': 'd702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5',
+  'v24.23.0/node-v24.23.0-linux-x64.tar.gz': '87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a',
+  'v24.23.0/node-v24.23.0-linux-arm64.tar.gz': 'bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd',
+  'v24.23.0/node-v24.23.0-darwin-x64.tar.gz': 'fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666',
+  'v24.23.0/node-v24.23.0-darwin-arm64.tar.gz': 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6',
+  'v24.23.0/win-x64/node.exe': '1a86b01b32f129527aaf4226c334a8f75a0d318fd021c9f05112f3b8bac08c25',
 };
 
 const NODE_RELEASE_BASE_URL = 'https://nodejs.org/download/release';
@@ -79,7 +79,7 @@ export async function buildNodeSingleExecutableMain(): Promise<string> {
 
 export type NodeReleaseAsset = Readonly<{
   version: string;
-  /** Path below the release root, e.g. `v24.22.1/node-v24.22.1-linux-x64.tar.gz`. */
+  /** Path below the release root, e.g. `v24.23.0/node-v24.23.0-linux-x64.tar.gz`. */
   path: string;
   sha256: string;
   /** Archive member holding the binary, or null when the asset is the binary itself. */
