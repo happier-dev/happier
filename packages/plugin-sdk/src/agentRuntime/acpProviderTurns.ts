@@ -34,6 +34,9 @@ export type AgentAcpProviderTurnSourceHost = Readonly<{
 }>;
 
 export type AgentAcpProviderTurnSource = Readonly<{
+  /** Read retained updates for a terminal child on the supplied foreground launch. The adapter verifies its native witness. */
+  readRetainedChildUpdates?(child: Readonly<{ launchToolCallId: string; childId: string }>,
+    update: (value: Readonly<Record<string, unknown>>) => void): Promise<void>;
   /** After the peer answers a foreground prompt, the journal owns subsequent turn output. */
   foregroundUpdatesEndAtPromptResponse?: boolean;
   /** Claim a current session's live ACP update before the normal prompt-turn fence. */

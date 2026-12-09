@@ -137,6 +137,13 @@ journal to supply task-origin continuations omitted by Kimi 2.4.1's ACP stream.
 Journal protocol 1.5 is supported. Unknown protocols, replacement, truncation,
 and read errors fail the session; historical records are skipped on load.
 
+When Kimi 2.9.1 reports a terminal foreground `Agent` result, the plugin
+matches its launch and child identifier to `subagent.spawned` in the active
+journal. It reads that child's journal through the admitted member-Machine
+file reader. The shared ACP sidechain importer keeps the child's reply and
+tool activity under the existing Work row and uses the launch summary when
+the child journal cannot be read.
+
 The shared ACP and [host turn owners](runtime-core.md) correlate exact task
 descendants to admitted parent tool calls. A continuation retains its original
 permission context for host-mediated effects. Kimi applies its native approval

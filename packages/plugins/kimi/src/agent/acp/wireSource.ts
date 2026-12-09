@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import type {
@@ -126,6 +126,62 @@ async function openLocalJournal(host: AgentAcpProviderTurnSourceHost) {
     return { path, version: await journalVersion(path) };
 }
 
+type ReadMemberJournal = NonNullable<AgentAcpProviderTurnSourceHost['memberJournal']>['read'];
+
+async function readLocalChildJournal({ path, onLine }: Parameters<ReadMemberJournal>[0], signal: AbortSignal) {
+    // The parent Session directory was already resolved. The child may only
+    // open its exact journal within that directory.
+    if (await realpath(path) !== path) throw new Error('Kimi child journal is outside its agent storage');
+    const input = createReadStream(path, { encoding: 'utf8', signal });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
+        for await (const line of lines) if (onLine(line) === false) break;
+    } finally { lines.close(); input.destroy(); }
+}
+
+async function replayChildJournal(read: ReadMemberJournal, path: string, childId: string,
+    emit: (update: SessionUpdate) => void): Promise<void> {
+    let version: string | null = null;
+    let currentTurn: string | null = null;
+    let updates: SessionUpdate[] = [];
+    const tools = new Map<string, string>();
+    await read({ path, onLine(line) {
+        if (!line.trim()) return;
+        let value: unknown;
+        try { value = JSON.parse(line); }
+        catch { throw new Error('Cannot decode Kimi child journal'); }
+        const event = decodeKimiWireRecord(value, childId);
+        if (version === null) {
+            if (event?.kind !== 'metadata' || event.version !== '1.5') throw new Error('Unsupported Kimi child journal protocol');
+            version = event.version;
+            return;
+        }
+        if (event?.kind === 'turn-start') {
+            currentTurn = event.turnId;
+            updates = [];
+            tools.clear();
+        } else if (event?.kind === 'turn-end' && event.turnId === currentTurn) {
+            for (const update of updates) emit(update);
+            currentTurn = null;
+            updates = [];
+            tools.clear();
+        } else if (event?.kind === 'update' && currentTurn !== null) {
+            if (event.parentToolCallUuid) {
+                if (tools.get(event.parentToolCallUuid) !== event.toolCallId) return;
+            } else if (event.turnId !== currentTurn) return;
+            if (event.toolCallUuid && event.toolCallId) tools.set(event.toolCallUuid, event.toolCallId);
+            for (const update of event.updates) {
+                if (update.sessionUpdate === 'agent_message_chunk') updates.push(update);
+                else if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+                    // Replay the ACP-visible content. Kimi's raw output can carry hidden records.
+                    const { rawOutput: _hiddenOutput, ...visible } = update;
+                    updates.push({ ...visible, toolCallId: `${currentTurn}:${update.toolCallId}` });
+                }
+            }
+        }
+    } });
+}
+
 /** Observe the same ACP process's versioned journal; ACP remains the execution and permission owner. */
 export function createKimiWireSource(): AcpProviderTurnSourceFactory {
     return async (host) => {
@@ -164,6 +220,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         const tasks = new Set<string>();
         const pendingTasks = new Map<string, string>();
         const endedToolCalls = new Set<string>();
+        const foregroundChildren = new Map<string, string>();
         let latestTurn = -1;
         const wakeups = new Set<() => void>();
         const wake = () => { for (const resolveWait of wakeups) resolveWait(); wakeups.clear(); };
@@ -284,9 +341,14 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                         currentOrigin = event.originKind;
                         turnTools.clear();
                         tools.clear();
+                        foregroundChildren.clear();
                         currentDelivery = event.taskId && tasks.delete(event.taskId)
                             ? { id: event.taskId, turnId: event.turnId, sink: null, actions: [], actionIndex: 0 } : null;
                         if (currentDelivery) deliveries.push(currentDelivery);
+                    } else if (event.kind === 'child-spawned') {
+                        if (currentTurn && currentOrigin === 'user') {
+                            foregroundChildren.set(currentTurn + ':' + event.parentToolCallId, event.childId);
+                        }
                     } else if (event.kind === 'task') {
                         if (currentTurn && turnTools.has(`${currentTurn}:${event.parentToolCallId}`)) {
                             pendingTasks.set(event.taskId, `${currentTurn}:${event.parentToolCallId}`);
@@ -325,6 +387,15 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         return {
             // From 2.9 the peer streams autonomous turn output on ACP as well as recording it.
             foregroundUpdatesEndAtPromptResponse: isKimiAcpReleaseAtLeast(host.agentVersion, '2.9.0'),
+            async readRetainedChildUpdates({ launchToolCallId, childId }, emit) {
+                if (!foregroundChildren.has(launchToolCallId)) await follower.drainNow();
+                if (disposed || failure || host.signal.aborted || foregroundChildren.get(launchToolCallId) !== childId) return;
+                foregroundChildren.delete(launchToolCallId);
+                const childPath = join(dirname(dirname(path)), childId, 'wire.jsonl');
+                const read: ReadMemberJournal = host.memberJournal?.read
+                    ?? (input => readLocalChildJournal(input, host.signal));
+                await replayChildJournal(read, childPath, childId, emit);
+            },
             /** Drain journal evidence before permission admission and wait for the exact native turn or an ownership failure. */
             async catchUp(input) {
                 await follower.drainNow();
@@ -372,6 +443,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
                 pendingTasks.clear();
                 endedToolCalls.clear();
                 tools.clear();
+                foregroundChildren.clear();
             },
         };
     };

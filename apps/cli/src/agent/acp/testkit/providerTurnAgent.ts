@@ -5,6 +5,7 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
     nativeBackground?: boolean;
     pendingPermissionOnHeldPrompt?: boolean;
     rawContinuationAfterPrompt?: boolean;
+    firstPromptUpdates?: readonly Readonly<Record<string, unknown>>[];
 }> = {}): string {
     return writeAcpTestAgentScript({
         dir: directory, fileName: 'provider-turns.mjs',
@@ -65,6 +66,7 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
                     }
                     else if (message.method === 'session/prompt') {
                         const id = turn++ + ':background';
+                        if (turn === 1) for (const update of ${JSON.stringify(options.firstPromptUpdates ?? [])}) notify(update);
                         notify({ sessionUpdate: 'tool_call', toolCallId: id, title: 'Bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'fixture' } });
                         if (${options.settleToolDuringPrompt !== false}) {
                             notify({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', rawOutput: 'started' });

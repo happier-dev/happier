@@ -2411,6 +2411,10 @@ export class AcpBackend implements CatalogAcpBackend {
 
   async catchUpProviderTurns(): Promise<void> { await this.providerTurns?.catchUp(); }
 
+  createRetainedChildReplayReader(child: Parameters<AcpProviderTurns['createRetainedChildReplayReader']>[0]) {
+    return this.providerTurns?.createRetainedChildReplayReader(child) ?? null;
+  }
+
   /** Require the declared native safety mode even when mode UI is disabled, and reject providers that do not advertise it. */
   private async applyInitialSessionMode(response: unknown, omittedModeId?: string): Promise<unknown> {
     if (this.restrictsSessionModes) this.sessionModeState = null;

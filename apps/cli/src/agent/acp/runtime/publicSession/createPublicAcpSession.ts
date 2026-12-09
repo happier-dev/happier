@@ -1068,6 +1068,18 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return decision.prompt;
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
+  const isSidechainImportCurrent = () => !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent();
+  const trackSidechainImport = (work: Promise<void> | null, onSettled?: () => void): void => {
+    if (!work) return;
+    const observed = work.catch((error) => {
+      logger.warn(`[${dependencies.agentId}] Child replay import failed`, error);
+    });
+    sidechainImports.add(observed);
+    void observed.finally(() => {
+      sidechainImports.delete(observed);
+      onSettled?.();
+    });
+  };
   const publishChildObservations = (
     message: Extract<AgentMessage, { type: 'tool-call' }>,
     origin: EmittedToolCall,
@@ -1080,12 +1092,22 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       publish({ kind: 'tool-call', toolCallId: sidechainId, toolName: 'SubAgent', input: { sidechainId,
         ...(label ? { label } : {}), ...(child.providerSessionId ? { providerSessionId: child.providerSessionId } : {}),
       } }, message);
-      if (output?.id.trim() && output.text) {
+      const terminal = status === 'completed' || status === 'failed' || status === 'aborted';
+      const readReplay = terminal && dependencies.sidechainSession && child.providerSessionId
+        ? backend.createRetainedChildReplayReader({ launchToolCallId: message.callId, childId: child.providerSessionId })
+        : null;
+      if (readReplay && dependencies.sidechainSession && child.providerSessionId) {
+        trackSidechainImport(importToolSidechain({
+          agentId: dependencies.agentId, sidechainId, remoteSessionId: child.providerSessionId,
+          fallbackText: output?.text ?? '', session: dependencies.sidechainSession,
+          isCurrent: isSidechainImportCurrent, readReplay,
+        }));
+      } else if (output?.id.trim() && output.text) {
         const { resultLocalId: messageId } = createAcpToolIdentity({ sessionId: request.sessionId, turnId: origin.turnId,
           sidechainId, toolCallId: output.id });
         publish({ kind: 'transcript-message-committed', messageId, role: 'assistant', text: output.text, sidechainId }, message);
       }
-      if (status === 'completed' || status === 'failed' || status === 'aborted') {
+      if (terminal) {
         publish({ kind: 'tool-result', toolCallId: sidechainId, output: { status },
           ...(status === 'failed' ? { isError: true } : {}),
         }, message);
@@ -1159,7 +1181,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           remoteSessionId: childReplay.providerSessionId,
           fallbackText: childReplay.text,
           session: dependencies.sidechainSession,
-          isCurrent: () => !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent(),
+          isCurrent: isSidechainImportCurrent,
           createReplayBackend() {
             // Reuse this composer's resolved launch and transport. Replay has no
             // primary-turn callbacks, extensions, permissions or filesystem effects.
@@ -1183,16 +1205,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             return replayBackend;
           },
         });
-        if (importPromise) {
-          const observed = importPromise.catch((error) => {
-            logger.warn(`[${dependencies.agentId}] Child replay import failed`, error);
-          });
-          sidechainImports.add(observed);
-          void observed.finally(() => {
-            sidechainImports.delete(observed);
-            if (replayBackend) replayBackends.delete(replayBackend);
-          });
-        }
+        trackSidechainImport(importPromise, () => { if (replayBackend) replayBackends.delete(replayBackend); });
       }
     }
   };

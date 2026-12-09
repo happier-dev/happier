@@ -9,6 +9,7 @@ export type KimiWireEvent =
   | Readonly<{ kind: 'metadata'; version: string }>
   | Readonly<{ kind: 'turn-start'; turnId: string; originKind: string; taskId?: string }>
   | Readonly<{ kind: 'task'; taskId: string; parentToolCallId: string }>
+  | Readonly<{ kind: 'child-spawned'; childId: string; parentToolCallId: string }>
   | Readonly<{
     kind: 'update'; turnId?: string; updates: SessionUpdate[];
     toolCallId?: string; toolCallUuid?: string; parentToolCallUuid?: string;
@@ -19,6 +20,10 @@ const identifier = z.string().refine(value => value.trim().length > 0);
 const turnIdSchema = z.union([z.number().int().nonnegative(), z.string().regex(/^(0|[1-9]\d*)$/)]).transform(String);
 const turnStartSchema = z.object({ turnId: turnIdSchema, origin: z.object({ kind: identifier, taskId: identifier.optional() }) });
 const taskSchema = z.object({ info: z.object({ taskId: identifier, parentToolCallId: identifier, detached: z.literal(true) }) });
+const foregroundChildSchema = z.object({
+  parentAgentId: z.literal('main'), runInBackground: z.literal(false), parentToolCallId: identifier,
+  subagentId: identifier.refine(id => id !== '.' && id !== '..' && !/[\\/:]/u.test(id)),
+});
 const turnEndSchema = z.object({
   turnId: turnIdSchema, reason: z.enum(['completed', 'cancelled', 'blocked', 'failed']),
   error: z.object({ code: z.string().optional(), message: z.string().optional() }).optional(),
@@ -113,15 +118,21 @@ function decodeLoopEvent(event: Record<string, unknown>): KimiWireEvent | null {
   return null;
 }
 
-/** Decode committed main-agent records; the reader owns admission and turn correlation. */
-export function decodeKimiWireRecord(value: unknown): KimiWireEvent | null {
+/** Decode one agent's committed records; the reader owns admission and turn correlation. */
+export function decodeKimiWireRecord(value: unknown, agentId = 'main'): KimiWireEvent | null {
   const record = asRecord(value);
   if (!record) return null;
   if (record.type === 'metadata') {
     const version = identifier.safeParse(record.protocol_version);
     return version.success ? { kind: 'metadata', version: version.data } : null;
   }
-  if (record.agentId !== 'main') return null;
+  if (record.type === 'subagent.spawned' && agentId === 'main') {
+    const parsed = foregroundChildSchema.safeParse(record);
+    return parsed.success
+      ? { kind: 'child-spawned', childId: parsed.data.subagentId, parentToolCallId: parsed.data.parentToolCallId }
+      : null;
+  }
+  if (record.agentId !== agentId) return null;
   if (record.type === 'turn.prompt') {
     const parsed = turnStartSchema.safeParse(record);
     if (!parsed.success) return null;

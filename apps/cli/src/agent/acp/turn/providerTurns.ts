@@ -7,6 +7,7 @@ import type {
   AgentTranscriptFileFollowHandle,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
+import { AcpReplayCapture } from '../history/acpReplayCapture';
 
 export type AcpProviderTurnLifecycle = Readonly<{
   registerContinuation(input: Readonly<{ id: string; parentToolCallId: string }>): boolean;
@@ -62,6 +63,20 @@ export class AcpProviderTurns {
   hasUnattributedWork(): boolean { return this.source?.hasUnattributedWork?.() === true; }
 
   readExecutedModelId(): string | null { return this.source?.readExecutedModelId?.() ?? null; }
+
+  createRetainedChildReplayReader(child: Parameters<NonNullable<AgentAcpProviderTurnSource['readRetainedChildUpdates']>>[0]) {
+    const source = this.source;
+    // A continuation can already be waiting for the composer to publish its update.
+    // Its child retains the ordinary ACP preview without draining that same journal.
+    if (this.active || !source?.readRetainedChildUpdates) return null;
+    const read = source.readRetainedChildUpdates;
+    return async () => {
+      if (this.source !== source) return [];
+      const capture = new AcpReplayCapture();
+      await read(child, update => capture.handleUpdate(update));
+      return this.source === source ? capture.finalize() : [];
+    };
+  }
 
   onForegroundTurnFinished(outcome: AgentAcpCompletionEvidenceOutcome): readonly string[] | undefined {
     return this.source?.onForegroundTurnFinished?.(outcome);

@@ -10,18 +10,24 @@ export function importToolSidechain(params: Readonly<{
   fallbackText: string;
   session: AcpReplaySidechainSessionClient;
   isCurrent(): boolean;
-  createReplayBackend(): AcpBackend;
-}>): Promise<void> | null {
+}> & (
+  | Readonly<{ createReplayBackend(): AcpBackend; readReplay?: never }>
+  | Readonly<{ readReplay(): Promise<readonly unknown[]>; createReplayBackend?: never }>
+)): Promise<void> | null {
   if (!params.isCurrent()) return null;
   const { remoteSessionId, fallbackText } = params;
   return (async () => {
-    const backend = params.createReplayBackend();
+    const backend = params.createReplayBackend?.();
     try {
       let replay: ReadonlyArray<unknown> = [];
       try {
-        const loaded = await backend.loadSessionWithReplayCapture(remoteSessionId, { kind: 'detached' });
-        if (loaded.sessionId !== remoteSessionId) throw new Error('ACP child replay returned a different provider session');
-        replay = loaded.replay;
+        if (backend) {
+          const loaded = await backend.loadSessionWithReplayCapture(remoteSessionId, { kind: 'detached' });
+          if (loaded.sessionId !== remoteSessionId) throw new Error('ACP child replay returned a different provider session');
+          replay = loaded.replay;
+        } else if (params.readReplay) {
+          replay = await params.readReplay();
+        }
       } catch (error) {
         logger.warn(`[${params.agentId}] Child replay unavailable; using its launch result`, error);
       }
@@ -34,7 +40,9 @@ export function importToolSidechain(params: Readonly<{
         replay: replay.length > 0 ? replay : fallbackText ? [{ type: 'message', role: 'agent', text: fallbackText }] : [],
       });
     } finally {
-      await backend.dispose({ preserveProviderSession: true });
+      await backend?.dispose({ preserveProviderSession: true }).catch(error => {
+        logger.warn(`[${params.agentId}] Child replay transport cleanup failed`, error);
+      });
     }
   })();
 }

@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { createAntigravityBackgroundContinuation } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/backgroundContinuation';
 import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
+import { projectKimiChildTasks, resolveKimiAgentToolName } from '../../../../../../../packages/plugins/kimi/src/agent/acp/childTasks';
 import type { AgentAcpProviderTurnSourceFactory, AgentAcpProviderTurnSourceHost, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { TestInteractions, type TestInteractionRequester } from '@/agent/acp/testkit/interactionsFixture';
 import { writeProviderTurnAgent } from '../../testkit/providerTurnAgent';
@@ -11,7 +12,9 @@ import { createMemberTranscriptFilesystemEffect } from '@/rpc/handlers/fileSyste
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicAcpSession, createPublicAcpSessionFromAwaitableAdapter, type PublicAcpAwaitableAdapter, type PublicAcpSessionRuntime, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
-it.skipIf(process.platform === 'win32').each(['owned', 'foreign', 'missing'] as const)('opens a Kimi journal through the admitted member filesystem (%s)', async kind => {
+it.skipIf(process.platform === 'win32').each([
+  'owned', 'foreign', 'missing', 'owned-child', 'unmatched-child', 'foreign-child',
+] as const)('opens a Kimi journal through the admitted member filesystem (%s)', async kind => {
   await withTempDir('kimi-member-acp-', async directory => {
     const memberHome = join(directory, 'unmounted-member');
     const nativeHome = join(memberHome, 'session', 'native-home');
@@ -22,18 +25,39 @@ it.skipIf(process.platform === 'win32').each(['owned', 'foreign', 'missing'] as 
     const mount = (path: string) => join(mountedHome, relative(memberHome, path));
     await mkdir(dirname(mount(journal)), { recursive: true });
     const header = JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\n';
+    const childId = 'agent-child';
+    const childScenario = kind.endsWith('-child');
+    const childJournal = join(sessionDir, 'agents', childId, 'wire.jsonl');
+    const records = (rows: readonly unknown[]) => rows.map(row => JSON.stringify(row) + '\n').join('');
     if (kind !== 'missing') await writeFile(mount(index), JSON.stringify({ sessionId: 'owned', sessionDir, workDir: directory }) + '\n');
     if (kind === 'foreign') {
       const foreign = join(mountedHome, 'other-session.jsonl');
       await writeFile(foreign, header);
       await symlink(foreign, mount(journal));
     } else await writeFile(mount(journal), header);
+    if (childScenario) {
+      await mkdir(dirname(mount(childJournal)), { recursive: true });
+      const childWire = header + records([
+        { agentId: childId, type: 'turn.prompt', turnId: 0, origin: { kind: 'system_trigger' } },
+        { agentId: childId, type: 'context.append_loop_event', event: { type: 'content.part', turnId: '0',
+          part: { type: 'text', text: 'CHILD_JOURNAL' } } },
+        { agentId: childId, type: 'turn.ended', turnId: 0, reason: 'completed' },
+      ]);
+      if (kind === 'foreign-child') {
+        const foreign = join(mountedHome, 'other-session.jsonl');
+        await writeFile(foreign, childWire);
+        await symlink(foreign, mount(childJournal));
+      } else await writeFile(mount(childJournal), childWire);
+    }
+    const imported: unknown[] = [];
+    const openedPaths: string[] = [];
     const memberTranscriptFilesystem: MemberTranscriptFilesystemWithNativeHome = {
       home: memberHome, nativeHome,
       // The runner sees an unmounted path. Only the admitted OS channel can
       // observe the backing files; transcript authorization remains real.
       async open(configuration, signal) {
         const target = configuration.memberTranscript!;
+        openedPaths.push(target.path);
         const effect = createMemberTranscriptFilesystemEffect({ home: mount(target.home), path: mount(target.path) }, signal);
         return { async request(request) {
           const result = await effect.execute(request) as Readonly<{ path: string }>;
@@ -44,15 +68,27 @@ it.skipIf(process.platform === 'win32').each(['owned', 'foreign', 'missing'] as 
     const dependencies: PublicAcpComposerDependencies = {
       pluginId: 'fixture', agentId: 'kimi', signal: new AbortController().signal, isCurrent: () => true,
       systemTools: { resolve: async () => ({ toolId: 'fixture', launch: { kind: 'binary',
-        executablePath: process.execPath, args: [writeProviderTurnAgent(directory)] } }) },
+        executablePath: process.execPath, args: [writeProviderTurnAgent(directory, {
+          firstPromptUpdates: childScenario ? [
+            { sessionUpdate: 'tool_call', toolCallId: '0:agent-launch', title: 'Agent', kind: 'other', status: 'pending' },
+            { sessionUpdate: 'tool_call_update', toolCallId: '0:agent-launch', status: 'completed',
+              rawOutput: `agent_id: ${childId}\nactual_subagent_type: explore\nstatus: completed\nstop_reason: completed\n\n[summary]\nCHILD_PREVIEW\n\nresume_hint: Continue with Agent(...)` },
+          ] : [],
+        })] } }) },
       interactions: new TestInteractions(async () => { throw new Error('Unexpected interaction'); }),
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
       resolveMemberTranscriptFilesystem: async () => memberTranscriptFilesystem,
+      sidechainSession: { async enqueueAgentMessageCommitted(_provider, body) {
+        imported.push(body);
+        return { persisted: true, delivered: false };
+      } },
     };
     const opening = createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd: directory }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: nativeHome } },
       providerTurnSource: createKimiWireSource(),
+      definition: { mcp: { policy: 'pass_through' }, toolNameResolver: resolveKimiAgentToolName,
+        sessionUpdates: { project: () => null, projectToolChildObservations: projectKimiChildTasks } },
     }, dependencies);
     if (kind === 'foreign') {
       await expect(opening).rejects.toMatchObject({ code: 'access_denied' });
@@ -68,9 +104,26 @@ it.skipIf(process.platform === 'win32').each(['owned', 'foreign', 'missing'] as 
     const events: AgentSessionRuntimeEvent[] = [];
     const subscription = runtime.watch(event => { events.push(event); });
     try {
+      if (childScenario) {
+        await appendFile(mount(journal), records([
+          { type: 'turn.prompt', agentId: 'main', turnId: 0, origin: { kind: 'user' } },
+          { type: 'subagent.spawned', parentAgentId: 'main', runInBackground: false, subagentId: childId,
+            parentToolCallId: kind === 'unmatched-child' ? 'different-launch' : 'agent-launch' },
+        ]));
+      }
       await runtime.send({ inputIds: ['input'], input: { text: 'first' }, delivery: { kind: 'newTurn', turnId: 'parent' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'parent')).toBe(true);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'parent', text: 'FOREGROUND' }));
+      if (childScenario) {
+        const child = events.find(event => event.kind === 'tool-call' && event.toolName === 'SubAgent');
+        if (child?.kind !== 'tool-call') throw new Error('Missing exact child row');
+        const childMessage = kind === 'owned-child' ? 'CHILD_JOURNAL' : 'CHILD_PREVIEW';
+        const previews = events.flatMap(event => event.kind === 'transcript-message-committed' && event.sidechainId === child.toolCallId
+          ? [{ type: 'message', message: event.text, sidechainId: event.sidechainId }] : []);
+        expect([...imported, ...previews]).toEqual([{ type: 'message', message: childMessage, sidechainId: child.toolCallId }]);
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'CHILD_JOURNAL' }));
+        if (kind === 'unmatched-child') expect(openedPaths).not.toContain(childJournal);
+      }
     } finally { subscription.dispose(); await runtime.dispose(); }
   });
 });
