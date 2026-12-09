@@ -36,6 +36,7 @@ export const DeploymentEnvironmentCreateBaseInputV1Schema = lazyZodSchema(() => 
     new Set(links.map(link => link.templateDataTargetLinkId)).size === links.length
       && new Set(links.map(link => link.contentArtifactId)).size === links.length,
   { message: 'Preview DATA clones name each template link and child content once.' }))),
+  definitionCommitment: z.optional(deploymentEnvironmentIntentCommitmentV1Schema),
   /** The first own-server runtime link shares this create intent and approval. */
   firstTargetLink: z.optional(z.strictObject({
     ...DeploymentArtifactContentReferenceV1Schema.shape,

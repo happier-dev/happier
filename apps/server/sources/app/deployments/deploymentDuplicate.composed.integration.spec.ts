@@ -213,4 +213,54 @@ describe('Duplicate through the Environment create HTTP/storage boundary', () =>
             expect((await post(f.input)).statusCode).toBe(200);
         });
     });
+
+    it.each(['plain', 'e2ee'] as const)('replays ordinary %s Environment create with identical definitionCommitment after fresh Artifact preparation and conflicts on changed definitionCommitment', async mode => {
+        const f = await fixture(mode);
+        const definitionCommitment = createHash('sha256').update('ordinary-create-intent-fixture').digest('base64url');
+        const changedCommitment = createHash('sha256').update('ordinary-create-changed-content-fixture').digest('base64url');
+        const controllerInstallationId = (await db.machine.findUniqueOrThrow({ where: { id: f.input.controllerMachineId } })).installationId!;
+        const initialContent = await f.artifactFor(f.actor.id, 'Ordinary environment');
+        const initialLink = await f.artifactFor(f.actor.id, 'Runtime', 'deployment-target-link.v1');
+        const ordinaryInput = {
+            serverId, projectSourceId: f.destination.source.id, requestKey: crypto.randomUUID(),
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: f.input.controllerMachineId,
+            ...initialContent,
+            definitionCommitment,
+            firstTargetLink: { ...initialLink, machines: [{ machineId: f.input.controllerMachineId, installationId: controllerInstallationId }] },
+        };
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const post = (payload: unknown) => app.inject({ method: 'POST', url: '/v1/deployments/environments',
+                headers: { 'x-test-user-id': f.actor.id }, payload });
+            const createdResponse = await post(ordinaryInput);
+            expect(createdResponse.statusCode).toBe(200);
+            const created = DeploymentEnvironmentCreateResultV1Schema.parse(createdResponse.json());
+            if (!created.ok) throw new Error(created.error);
+
+            // Same requestKey replay after fresh private Artifact preparation with identical definitionCommitment -> idempotent replay
+            const freshContent = await f.artifactFor(f.actor.id, 'Ordinary environment');
+            const freshLink = await f.artifactFor(f.actor.id, 'Runtime', 'deployment-target-link.v1');
+            expect(freshContent.contentArtifactId).not.toBe(initialContent.contentArtifactId);
+            expect(freshLink.contentArtifactId).not.toBe(initialLink.contentArtifactId);
+            const replayResponse = await post({
+                ...ordinaryInput,
+                ...freshContent,
+                firstTargetLink: { ...ordinaryInput.firstTargetLink, ...freshLink },
+            });
+            expect(replayResponse.statusCode).toBe(200);
+            expect(replayResponse.json()).toEqual({ ...created, replayed: true });
+
+            // Same requestKey replay with different content (different definitionCommitment) -> deployment_conflict
+            const conflictResponse = await post({
+                ...ordinaryInput,
+                ...freshContent,
+                definitionCommitment: changedCommitment,
+                firstTargetLink: { ...ordinaryInput.firstTargetLink, ...freshLink },
+            });
+            expect(conflictResponse.json()).toEqual({ ok: false, error: 'deployment_conflict' });
+            expect(await db.deploymentEnvironment.count({ where: { projectSourceId: f.destination.source.id } })).toBe(1);
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } }))
+                .toMatchObject({ contentArtifactId: initialContent.contentArtifactId });
+        });
+    });
 });

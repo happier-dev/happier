@@ -173,8 +173,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
 export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHost) {
     const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
     return async ({ input, context, projectOwner, copy, nativeOrigin, admittedPreview, telemetry }: EnvironmentCreateRequest,
-        commitDefinitionForReview: boolean,
-    ): Promise<Readonly<{ content: DeploymentEnvironmentContentV1; definitionCommitment?: string;
+        _commitDefinitionForReview = false,
+    ): Promise<Readonly<{ content: DeploymentEnvironmentContentV1; definitionCommitment: string;
         publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> }> | ActionExecuteFailure> => {
         const projectFailure = (error: unknown, signal: AbortSignal | undefined) => {
             if (!signal?.aborted && (error instanceof ArtifactEncryptionMaterialUnavailableError
@@ -309,7 +309,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     return projectFailure(error, context.signal);
                 }
             }
-            return { content, ...(definitionCommitment ? { definitionCommitment } : {}), publish };
+            return { content, definitionCommitment, publish };
         } catch (error) {
             return projectFailure(error, context.signal);
         }

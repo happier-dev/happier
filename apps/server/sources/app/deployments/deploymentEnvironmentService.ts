@@ -415,9 +415,11 @@ function environmentCreationRepeatKey(actorAccountId: string, requestKey: string
     return `deployments.environments.create:${actorAccountId}:${requestKey}`;
 }
 
-/** The host commitment covers copied content; random Artifact materialization is not a new reviewed intent. */
+/** The host commitment covers private authored content; random Artifact materialization is not a new reviewed intent. */
 function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateAdmissionInputV1): string {
-    if (!('contentArtifactId' in input) || !input.copyFrom) return deploymentIntentDigest(input);
+    const hasCommitment = 'definitionCommitment' in input && Boolean(input.definitionCommitment)
+        || 'copyIntentCommitment' in input && Boolean(input.copyIntentCommitment);
+    if (!('contentArtifactId' in input) || !hasCommitment) return deploymentIntentDigest(input);
     const { contentArtifactId: _contentArtifactId, contentHeaderVersion: _contentHeaderVersion,
         contentBodyVersion: _contentBodyVersion, firstTargetLink, ...intent } = input;
     if (!firstTargetLink) return deploymentIntentDigest(intent);

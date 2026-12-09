@@ -30,8 +30,9 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ExternalActionExecutionAuthorizationV1Schema,
     createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1,
+    convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 
@@ -45,6 +46,25 @@ function createPrepareEnvironmentCreateForHost(host: Parameters<typeof createEnv
     };
 }
 
+function currentnessForCredentials(mode: 'plain' | 'e2ee', credentials: StoredCredentials) {
+    if (mode === 'plain' || !credentials.encryption) return createAccountEncryptionCurrentnessFixture({ mode });
+    const material = credentials.encryption.type === 'legacy'
+        ? { type: 'legacy' as const, secret: credentials.encryption.secret }
+        : credentials.encryption.type === 'dataKey'
+            ? { type: 'dataKey' as const, machineKey: credentials.encryption.machineKey }
+            : null;
+    if (!material) return createAccountEncryptionCurrentnessFixture({ mode });
+    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee',
+        material,
+        ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
+    });
+    return {
+        ...createAccountEncryptionCurrentnessFixture({ mode }),
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+    };
+}
+
 it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selected template before writing child content', async mode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
@@ -53,7 +73,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(url).pathname;
         if (path === '/v1/account/encryption/currentness') return { status: 200,
-            data: createAccountEncryptionCurrentnessFixture({ mode }) };
+            data: currentnessForCredentials(mode, credentials) };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
         const artifact = artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
         if (!artifact) throw new Error(`Unexpected Artifact read: ${path}`);
@@ -185,7 +205,7 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
     const artifacts = new Map<string, Record<string, unknown>>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(url).pathname;
-        if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentnessForCredentials(mode, credentials) };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
         const artifact = artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
         if (!artifact) throw new Error('Forks must not open any parent data or secret Artifact');
@@ -426,7 +446,7 @@ describe('authored Environment creation through protected preparation and the ex
             choices: { ...input.copyFrom!.choices, secrets: [{ binding: variable('DATABASE_PASSWORD'), kind: 'rebind', source: reboundSecret.source }] } } },
             context: {} }, host);
         if ('errorCode' in rebound) throw new Error(rebound.errorCode);
-        expect(rebound.copyPlan?.bindings[0]).toEqual(reboundSecret);
+        expect(rebound.copyPlan?.bindings[0]).toEqual({ ...secret, source: reboundSecret.source });
         const reusedInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...input,
             copyFrom: { ...input.copyFrom!, choices: { ...input.copyFrom!.choices,
                 data: [{ targetLinkId: dataLink.id, kind: 'reuse', bindings: [variable('DATABASE_PASSWORD')] }] } } });
@@ -536,7 +556,7 @@ describe('authored Environment creation through protected preparation and the ex
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: createAccountEncryptionCurrentnessFixture({ mode }) };
+                data: currentnessForCredentials(mode, credentials) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             if (!path.startsWith('/v1/artifacts/')) throw new Error('Prepared execution must not read defaults or Source again');
             const id = decodeURIComponent(path.slice('/v1/artifacts/'.length));
@@ -710,7 +730,7 @@ describe('authored Environment creation through protected preparation and the ex
         vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: createAccountEncryptionCurrentnessFixture({ mode }) };
+                data: currentnessForCredentials(mode, credentials) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
             const id = decodeURIComponent(path.split('/')[3]!);
             const artifact = artifacts.get(id);
@@ -824,7 +844,7 @@ describe('authored Environment creation through protected preparation and the ex
             if (path === '/v1/account/encryption/currentness') {
                 retireDuringPreparation = true;
                 current = false;
-                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+                return { status: 200, data: currentnessForCredentials(mode, credentials) };
             }
             if (path === '/v1/account/encryption') {
                 retireDuringPreparation = true;
@@ -922,5 +942,48 @@ describe('authored Environment creation through protected preparation and the ex
         if ('errorCode' in signedPlan) throw new Error(signedPlan.errorCode);
         expect(signedPlan.definitionCommitment).toBe(ownPlan.definitionCommitment);
         expect(currentnessGetCount, 'signed Action request must retain fresh authenticated HTTP transport').toBe(2);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('computes and attaches deterministic definitionCommitment for ordinary %s Create without copyFrom', async mode => {
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
+            : { type: 'legacy', secret: new Uint8Array(32).fill(53) } };
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') return { status: 200,
+                data: currentnessForCredentials(mode, credentials) };
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+            throw new Error(`Unexpected GET ${path}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+            expect(url).toBe('https://home.test/v1/artifacts');
+            if (!body || typeof body !== 'object' || !('id' in body) || typeof body.id !== 'string') throw new Error('Expected Artifact');
+            return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
+        });
+        const host = { credentials, serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
+            resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) };
+        const materialize = createPrepareEnvironmentCreateForHost(host);
+        const projectOwner = { kind: 'account' as const, accountId: 'owner' };
+        const baseInput = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: 'home', projectSourceId: 'source',
+            requestKey: 'ordinary-create-replay', name: 'Production', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: 'controller', buildMachineId: 'builder', retainPreviousDeployments: 1,
+            firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'runtime-installation' }] },
+            definition: { from: 'compose', document: 'services:\n  app:\n    image: nginx:1\n', profiles: [], services: ['app'] } });
+
+        const first = await materialize({ input: baseInput, context: {}, projectOwner });
+        if ('errorCode' in first) throw new Error(first.errorCode);
+        const replay = await materialize({ input: baseInput, context: {}, projectOwner });
+        if ('errorCode' in replay) throw new Error(replay.errorCode);
+        const changed = await materialize({ input: { ...baseInput,
+            definition: { from: 'compose', document: 'services:\n  app:\n    image: nginx:2\n', profiles: [], services: ['app'] } },
+            context: {}, projectOwner });
+        if ('errorCode' in changed) throw new Error(changed.errorCode);
+
+        expect(first.contentArtifactId).not.toBe(replay.contentArtifactId);
+        expect(first.definitionCommitment).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+        expect(replay.definitionCommitment).toBe(first.definitionCommitment);
+        expect(changed.definitionCommitment).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+        expect(changed.definitionCommitment).not.toBe(first.definitionCommitment);
+        expect(first.copyIntentCommitment).toBeUndefined();
     });
 });
