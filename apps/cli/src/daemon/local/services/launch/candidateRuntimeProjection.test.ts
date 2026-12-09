@@ -1,0 +1,285 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1 } from '@happier-dev/deployments/telemetry';
+import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
+import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
+
+describe('createNativeRuntimeProjectionForHost own-collector sampler preservation', () => {
+    it.each(['record', 'array'] as const)(
+        'suppresses collector export keys while preserving non-authored sampler keys in %s environment form',
+        async form => {
+            const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-'));
+            try {
+                const projectionFile = join(root, 'projection.json');
+                const includeFile = join(root, 'include.json');
+                const interpolationFile = join(root, 'interpolation.env');
+                const emptyEnvironmentFile = join(root, 'empty.env');
+                const facts: NativeComposeTelemetryProjectionFact[] = [];
+                let selectedNames: readonly string[] = [];
+
+                const telemetryKeys = [
+                    ...TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1,
+                    'OTEL_TRACES_SAMPLER',
+                    'OTEL_TRACES_SAMPLER_ARG',
+                ];
+                const environmentNames = ['APP_MODE', ...telemetryKeys];
+
+                const model = {
+                    services: {
+                        web: {
+                            image: 'example/app:1',
+                            environment: form === 'record'
+                                ? {
+                                    APP_MODE: null,
+                                    OTEL_EXPORTER_OTLP_ENDPOINT: 'https://own-collector.example',
+                                    OTEL_EXPORTER_OTLP_PROTOCOL: null,
+                                    OTEL_EXPORTER_OTLP_HEADERS: null,
+                                    OTEL_SERVICE_NAME: null,
+                                    OTEL_RESOURCE_ATTRIBUTES: null,
+                                    OTEL_METRICS_EXPORTER: null,
+                                    OTEL_TRACES_SAMPLER: null,
+                                    OTEL_TRACES_SAMPLER_ARG: null,
+                                }
+                                : [
+                                    'APP_MODE',
+                                    'OTEL_EXPORTER_OTLP_ENDPOINT=https://own-collector.example',
+                                    'OTEL_EXPORTER_OTLP_PROTOCOL',
+                                    'OTEL_EXPORTER_OTLP_HEADERS',
+                                    'OTEL_SERVICE_NAME',
+                                    'OTEL_RESOURCE_ATTRIBUTES',
+                                    'OTEL_METRICS_EXPORTER',
+                                    'OTEL_TRACES_SAMPLER',
+                                    'OTEL_TRACES_SAMPLER_ARG',
+                                ],
+                        },
+                    },
+                };
+
+                const io: ProjectNativeToolchainIo = {
+                    resolveTool: async () => ({ executablePath: '/docker', version: '29.9.0' }),
+                    async run(request) {
+                        if (request.args.includes('--variables')) {
+                            return {
+                                exitCode: 0,
+                                stdout: JSON.stringify({
+                                    APP_MODE: {},
+                                    OTEL_TRACES_SAMPLER: {},
+                                    OTEL_TRACES_SAMPLER_ARG: {},
+                                }),
+                            };
+                        }
+                        if (request.args.includes('config')) {
+                            return {
+                                exitCode: 0,
+                                stdout: JSON.stringify({
+                                    services: {
+                                        web: {
+                                            image: 'example/app:1',
+                                            environment: Object.fromEntries(environmentNames.map(key => [key, ''])),
+                                        },
+                                    },
+                                }),
+                            };
+                        }
+                        throw new Error(`Unexpected command: ${request.args.join(' ')}`);
+                    },
+                };
+
+                const projection = createNativeRuntimeProjectionForHost({
+                    kind: 'configuration',
+                    source: {
+                        environmentId: 'env',
+                        environmentInstanceId: 'instance',
+                        deploymentId: 'deploy',
+                        machineId: 'machine',
+                        installationId: 'installation',
+                        rootPath: root,
+                        manifestFingerprint: 'manifest',
+                        async assertCurrent() {},
+                        async commit() {},
+                        async abort() {},
+                    },
+                    composeArguments: ['compose', '--project-name', 'test'],
+                    io,
+                    assertCurrent: async () => {},
+                    onTelemetryProjection: next => { facts.push(...next); },
+                    model,
+                    services: ['web'],
+                    bindRuntimeEnvironment: true,
+                });
+
+                await projection.prepare({
+                    host: { command: '/docker', prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                    environmentNames,
+                    telemetryEnvironmentNames: telemetryKeys,
+                    assertCurrent: async () => {},
+                    retainBytes() {},
+                    emptyEnvironmentFile: async () => emptyEnvironmentFile,
+                    emptyValueAlias: async () => 'EMPTY_ALIAS',
+                    files: async names => {
+                        selectedNames = [...names];
+                        return { projectionFile, includeFile, interpolationFile, emptyEnvironmentFile };
+                    },
+                    admitNormalization: async request => ({
+                        command: '/docker',
+                        args: request.args,
+                        cwd: root,
+                        env: request.env,
+                        stdin: request.stdin,
+                        async release() {},
+                    }),
+                });
+
+                const written = JSON.parse(await readFile(projectionFile, 'utf8')) as {
+                    services: { web: { environment: string[] } };
+                };
+
+                expect(facts).toEqual([{
+                    service: 'web',
+                    usesOwnCollector: true,
+                    samplingProvenance: 'managed',
+                    requiresTelemetryEndpoint: false,
+                    receivesTelemetry: false,
+                }]);
+
+                expect(selectedNames).toEqual(expect.arrayContaining([
+                    'APP_MODE',
+                    'OTEL_TRACES_SAMPLER',
+                    'OTEL_TRACES_SAMPLER_ARG',
+                ]));
+                for (const exportKey of TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1) {
+                    expect(selectedNames).not.toContain(exportKey);
+                }
+
+                expect(written.services.web.environment).toContain('OTEL_EXPORTER_OTLP_ENDPOINT=https://own-collector.example');
+                expect(written.services.web.environment).toContain('OTEL_TRACES_SAMPLER=${OTEL_TRACES_SAMPLER}');
+                expect(written.services.web.environment).toContain('OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG}');
+                for (const exportKey of TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1) {
+                    if (exportKey === 'OTEL_EXPORTER_OTLP_ENDPOINT') continue;
+                    expect(written.services.web.environment).not.toContain(exportKey);
+                    expect(written.services.web.environment).not.toContain(`${exportKey}=\${${exportKey}}`);
+                }
+            } finally {
+                await rm(root, { recursive: true, force: true });
+            }
+        },
+    );
+
+    it('keeps authored sampler precedence under usesOwnCollector without projecting managed sampler keys', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-authored-'));
+        try {
+            const projectionFile = join(root, 'projection.json');
+            const includeFile = join(root, 'include.json');
+            const interpolationFile = join(root, 'interpolation.env');
+            const emptyEnvironmentFile = join(root, 'empty.env');
+            const facts: NativeComposeTelemetryProjectionFact[] = [];
+            let selectedNames: readonly string[] = [];
+
+            const telemetryKeys = [
+                'OTEL_EXPORTER_OTLP_ENDPOINT',
+                'OTEL_EXPORTER_OTLP_HEADERS',
+                'OTEL_TRACES_SAMPLER',
+                'OTEL_TRACES_SAMPLER_ARG',
+            ];
+            const model = {
+                services: {
+                    web: {
+                        image: 'example/app:1',
+                        environment: {
+                            OTEL_EXPORTER_OTLP_ENDPOINT: 'https://own-collector.example',
+                            OTEL_EXPORTER_OTLP_HEADERS: null,
+                            OTEL_TRACES_SAMPLER: 'always_off',
+                            OTEL_TRACES_SAMPLER_ARG: null,
+                        },
+                    },
+                },
+            };
+
+            const io: ProjectNativeToolchainIo = {
+                resolveTool: async () => ({ executablePath: '/docker', version: '29.9.0' }),
+                async run(request) {
+                    if (request.args.includes('--variables')) {
+                        return { exitCode: 0, stdout: JSON.stringify({ OTEL_TRACES_SAMPLER_ARG: {} }) };
+                    }
+                    return {
+                        exitCode: 0,
+                        stdout: JSON.stringify({
+                            services: {
+                                web: {
+                                    image: 'example/app:1',
+                                    environment: Object.fromEntries(telemetryKeys.map(key => [key, ''])),
+                                },
+                            },
+                        }),
+                    };
+                },
+            };
+
+            const projection = createNativeRuntimeProjectionForHost({
+                kind: 'configuration',
+                source: {
+                    environmentId: 'env',
+                    environmentInstanceId: 'instance',
+                    deploymentId: 'deploy',
+                    machineId: 'machine',
+                    installationId: 'installation',
+                    rootPath: root,
+                    manifestFingerprint: 'manifest',
+                    async assertCurrent() {},
+                    async commit() {},
+                    async abort() {},
+                },
+                composeArguments: ['compose', '--project-name', 'test'],
+                io,
+                assertCurrent: async () => {},
+                onTelemetryProjection: next => { facts.push(...next); },
+                model,
+                services: ['web'],
+                bindRuntimeEnvironment: true,
+            });
+
+            await projection.prepare({
+                host: { command: '/docker', prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                environmentNames: telemetryKeys,
+                telemetryEnvironmentNames: telemetryKeys,
+                assertCurrent: async () => {},
+                retainBytes() {},
+                emptyEnvironmentFile: async () => emptyEnvironmentFile,
+                emptyValueAlias: async () => 'EMPTY_ALIAS',
+                files: async names => {
+                    selectedNames = [...names];
+                    return { projectionFile, includeFile, interpolationFile, emptyEnvironmentFile };
+                },
+                admitNormalization: async request => ({
+                    command: '/docker',
+                    args: request.args,
+                    cwd: root,
+                    env: request.env,
+                    stdin: request.stdin,
+                    async release() {},
+                }),
+            });
+
+            const written = JSON.parse(await readFile(projectionFile, 'utf8')) as {
+                services: { web: { environment: string[] } };
+            };
+
+            expect(facts).toEqual([{
+                service: 'web',
+                usesOwnCollector: true,
+                samplingProvenance: 'authored',
+                requiresTelemetryEndpoint: false,
+                receivesTelemetry: false,
+            }]);
+            expect(selectedNames).toEqual(['OTEL_TRACES_SAMPLER_ARG']);
+            expect(written.services.web.environment).toContain('OTEL_TRACES_SAMPLER=always_off');
+            expect(written.services.web.environment).not.toContain('OTEL_TRACES_SAMPLER=${OTEL_TRACES_SAMPLER}');
+            expect(written.services.web.environment).toContain('OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG}');
+            expect(written.services.web.environment).not.toContain('OTEL_EXPORTER_OTLP_HEADERS');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});

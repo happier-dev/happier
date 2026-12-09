@@ -35,6 +35,8 @@ function run(
     targetKind?: 'cloudflare-workers'; move?: true; off?: true; confirm?: true;
     selected?: true;
     publiclyServed?: true;
+    incumbentSecretRef?: string;
+    childInvoke?: (request: { input: unknown }) => Promise<unknown>;
     rotateOn?: Pick<Parameters<typeof createEnvironmentTelemetrySetForHost>[0], 'credentials' | 'serverHttpBaseUrl' | 'savedSecretOperationContext'>;
   },
   destination?: unknown,
@@ -48,7 +50,7 @@ function run(
       environmentId: detail.environment.id, targetKind: platform.targetKind ?? 'vercel', machines: [], members: [],
       source: { kind: 'plugin', contribution: { pluginId: platform.targetKind ? 'happier.deploy.cloudflare' : 'happier.deploy.vercel', localId: platform.targetKind ? 'workers' : 'runtime' } } }) }];
   }
-  detail.content = DeploymentEnvironmentContentV1Schema.parse({
+  const content = DeploymentEnvironmentContentV1Schema.parse({
     ...detail.content,
     bindings: [
       {
@@ -57,7 +59,7 @@ function run(
           name: 'OTEL_EXPORTER_OTLP_HEADERS',
           source: {
             kind: 'secret',
-            ref: 'happier:shared-secret:v1:resource-id',
+            ref: platform?.incumbentSecretRef ?? 'happier:shared-secret:v1:resource-id',
             resourceRevision: 37,
           },
         }),
@@ -80,7 +82,7 @@ function run(
     ...platform?.rotateOn,
     readEnvironment: async () => ({
       environment: detail.environment,
-      content: detail.content,
+      content,
       targetLinks: detail.targetLinks.map((link) => link.targetLink),
     }),
     readProject: async () => ({ name: 'Project' }),
@@ -122,6 +124,7 @@ function run(
     hostReviewedChild: {
       invoke: async (request: { input: unknown }) => {
         invoked.push(request.input);
+        if (platform?.childInvoke) return platform.childInvoke(request);
         return {
           ok: true,
           result: {
@@ -230,11 +233,79 @@ describe('Vercel collector exporter', () => {
       const outcome = await result;
       expect('errorCode' in outcome ? outcome.errorCode : outcome.ok).toBe(true);
       expect(domainReads).toEqual([]);
-      expect(fixture.writes).toMatchObject([{ resourceId: 'resource-id', expectedRevision: 37 }]);
+      expect(fixture.writes).toHaveLength(1);
+      const createdResourceId = String(fixture.writes[0]!.resourceId);
+      expect(createdResourceId).not.toBe('resource-id');
       expect(invoked).toEqual([expect.objectContaining({ set: expect.arrayContaining([
         expect.objectContaining({ name: endpoint.name, source: endpoint.source }),
         expect.objectContaining({ name: 'OTEL_EXPORTER_OTLP_HEADERS',
-          source: { kind: 'secret', ref: 'happier:shared-secret:v1:resource-id', resourceRevision: 38 } }),
+          source: { kind: 'secret', ref: `happier:shared-secret:v1:${createdResourceId}`, resourceRevision: 1 } }),
+      ]) })]);
+    } finally { await fixture.close(); }
+  });
+
+  it('does not mutate the incumbent secret when bindings.set fails during rotate, allowing clean retry at the same expectedRevision', async () => {
+    const fixture = await createSavedSecretsCliHttpFixture();
+    try {
+      const credentials = await fixture.deps.readCredentialsFn?.();
+      if (!credentials) throw new Error('Missing fixture credentials');
+      const endpoint = { ...createDeploymentVariableBindingV1({
+        phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
+        source: { kind: 'value', value: 'https://collector.example.test/' },
+      }), managedBy: 'telemetry' as const };
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
+        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
+          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
+      });
+      const first = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+        childInvoke: async () => ({ ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' }),
+      }));
+      await expect(first.result).resolves.toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+      expect(fixture.writes.some(write => write.resourceId === 'resource-id')).toBe(false);
+
+      const retry = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+      }));
+      const retryOutcome = await retry.result;
+      expect('errorCode' in retryOutcome ? retryOutcome.errorCode : retryOutcome.ok).toBe(true);
+      expect(fixture.writes.some(write => write.resourceId === 'resource-id')).toBe(false);
+      const retryResourceId = String(fixture.writes.at(-1)!.resourceId);
+      expect(retryResourceId).not.toBe('resource-id');
+      expect(retry.invoked).toEqual([expect.objectContaining({ set: expect.arrayContaining([
+        expect.objectContaining({ name: 'OTEL_EXPORTER_OTLP_HEADERS',
+          source: { kind: 'secret', ref: `happier:shared-secret:v1:${retryResourceId}`, resourceRevision: 1 } }),
+      ]) })]);
+    } finally { await fixture.close(); }
+  });
+
+  it('allows a second Environment manager to rotate without custody of the first manager private Saved Secret', async () => {
+    const fixture = await createSavedSecretsCliHttpFixture();
+    try {
+      const credentials = await fixture.deps.readCredentialsFn?.();
+      if (!credentials) throw new Error('Missing fixture credentials');
+      const endpoint = { ...createDeploymentVariableBindingV1({
+        phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
+        source: { kind: 'value', value: 'https://collector.example.test/' },
+      }), managedBy: 'telemetry' as const };
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: fixture.origin, isCurrent: async () => true,
+        snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 7, loadedAtMs: 1,
+          scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] },
+      });
+      const secondManager = fixture.inHome(() => run({ encryptionMode: 'plain' }, [endpoint], {
+        incumbentSecretRef: 'happier:shared-secret:v1:first-manager-private-secret',
+        rotateOn: { credentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext },
+      }));
+      const outcome = await secondManager.result;
+      expect('errorCode' in outcome ? outcome.errorCode : outcome.ok).toBe(true);
+      expect(fixture.writes).toHaveLength(1);
+      const createdResourceId = String(fixture.writes[0]!.resourceId);
+      expect(createdResourceId).not.toBe('first-manager-private-secret');
+      expect(secondManager.invoked).toEqual([expect.objectContaining({ set: expect.arrayContaining([
+        expect.objectContaining({ name: 'OTEL_EXPORTER_OTLP_HEADERS',
+          source: { kind: 'secret', ref: `happier:shared-secret:v1:${createdResourceId}`, resourceRevision: 1 } }),
       ]) })]);
     } finally { await fixture.close(); }
   });

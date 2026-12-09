@@ -19,7 +19,7 @@ type Host = Readonly<{
 export function createPlatformVariablesForHost(host: Host) {
     const sync: PreparePlatformBindingsForHost = async request => {
         const environment: DeploymentEnvironmentDetailV1 = { environment: request.environment.environment,
-            content: request.previousContent, targetLinks: request.environment.targetLinks.map(targetLink => ({ targetLink,
+            content: request.previousContent, targetLinks: request.environment.targetLinks.map((targetLink: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink']) => ({ targetLink,
                 ...(targetLink.id === request.targetLink.id ? { content: request.linkContent } : {}) })) };
         return host.withTargetRole({ environmentId: environment.environment.id, targetLinkId: request.targetLink.id,
             context: request.context }, environment, 'variables.sync', async scope => {
@@ -57,9 +57,10 @@ export function createPlatformVariablesForHost(host: Host) {
                 }
                 const set = request.content.bindings.filter((binding): binding is Extract<(typeof request.content.bindings)[number], { purpose: 'variable' }> => {
                     if (binding.purpose !== 'variable') return false;
-                    if (worker && (telemetryDestination || ownedDestinations.length > 0) && binding.managedBy === 'telemetry'
-                        && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => name === binding.name)) return false;
-                    if (!ownCollector || binding.managedBy !== 'telemetry') return true;
+                    const isTelemetryExportKey = binding.managedBy === 'telemetry'
+                        && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => name === binding.name);
+                    if (worker && (telemetryDestination || ownedDestinations.length > 0) && isTelemetryExportKey) return false;
+                    if (!ownCollector || !isTelemetryExportKey) return true;
                     // An existing caller-authored header remains theirs; only a
                     // previously managed value may be removed with its provenance.
                     if (!previousManaged.has(binding.name)) keepTheirs.add(binding.name);

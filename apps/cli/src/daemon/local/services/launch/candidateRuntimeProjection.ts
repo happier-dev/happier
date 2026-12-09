@@ -18,6 +18,7 @@ export type NativeComposeTelemetryProjectionFact = Readonly<{
 }>;
 
 const samplerKeys = ['OTEL_TRACES_SAMPLER', 'OTEL_TRACES_SAMPLER_ARG'] as const;
+const isSamplerKey = (key: string): boolean => samplerKeys.some(samplerKey => samplerKey === key);
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const unavailable = (form: string, cause?: unknown): never => {
@@ -159,7 +160,7 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 const authoredTelemetry = new Set([...new Set([...runtime.telemetryEnvironmentNames,
                     ...TELEMETRY_COLLECTOR_ENDPOINT_ENVIRONMENT_KEYS_V1])].filter(hasAuthoredValue));
                 const usesOwnCollector = usesOwnTelemetryCollectorV1(authoredTelemetry);
-                const serviceTelemetryNames = runtime.telemetryEnvironmentNames.filter(key => !usesOwnCollector
+                const serviceTelemetryNames = runtime.telemetryEnvironmentNames.filter(key => (!usesOwnCollector || isSamplerKey(key))
                     && !authoredTelemetry.has(key) && serviceEnvironmentNames.get(name)?.has(key));
                 for (const key of serviceTelemetryNames) selectedTelemetryNames.add(key);
                 const receivesAuthoredSampling = samplerKeys.some(key => hasAuthoredValue(key)
@@ -176,14 +177,14 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                         && !authoredTelemetry.has('OTEL_EXPORTER_OTLP_HEADERS') });
                 if (record(service.environment)) service.environment = Object.entries(service.environment).flatMap(([name, value]) => {
                     if (value === null) {
-                        if (usesOwnCollector && runtime.telemetryEnvironmentNames.includes(name)) return [];
+                        if (usesOwnCollector && runtime.telemetryEnvironmentNames.includes(name) && !isSamplerKey(name)) return [];
                         bareNames.push(name); return [name];
                     }
                     if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return unavailable('service_environment');
                     return [`${name}=${String(value)}`];
                 });
                 if (usesOwnCollector && Array.isArray(service.environment)) service.environment = service.environment.filter(value =>
-                    !runtime.telemetryEnvironmentNames.includes(value));
+                    !runtime.telemetryEnvironmentNames.includes(value) || isSamplerKey(value));
                 if (bindRuntimeEnvironment) {
                     const environment = service.environment ?? [];
                     if (!Array.isArray(environment)) return unavailable('service_environment');

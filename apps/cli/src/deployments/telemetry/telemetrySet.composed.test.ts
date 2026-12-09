@@ -215,7 +215,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         expect(await set({ rotate: true })).toMatchObject({ ok: true });
         expect(writes).toHaveLength(2);
         expect(fixture.writes).toHaveLength(2);
-        expect(fixture.writes[1]!.resourceId).toBe(fixture.writes[0]!.resourceId);
+        expect(fixture.writes[1]!.resourceId).not.toBe(fixture.writes[0]!.resourceId);
         expect(await set({ collector: { machineId: 'other' }, confirmDelete: true })).toMatchObject({ ok: true });
         expect(writes).toHaveLength(3);
         expect(fixture.writes).toHaveLength(2);
@@ -226,7 +226,8 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         expect(writes).toHaveLength(4);
         expect(writes[3]).toMatchObject({ telemetryMachineId: 'other' });
         expect(fixture.writes).toHaveLength(3);
-        expect(fixture.writes[2]!.resourceId).toBe(fixture.writes[0]!.resourceId);
+        expect(fixture.writes[2]!.resourceId).not.toBe(fixture.writes[0]!.resourceId);
+        expect(fixture.writes[2]!.resourceId).not.toBe(fixture.writes[1]!.resourceId);
         expect(await set({ collector: null })).toMatchObject({ ok: false, errorCode: 'telemetry_deletion_confirmation_required' });
         expect(await set({ collector: null, confirmDelete: true })).toMatchObject({ ok: true });
         expect(writes).toHaveLength(5);

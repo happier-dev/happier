@@ -9,22 +9,21 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { readExecutorKeyPinFromMachineContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { DeploymentEnvironmentDetailV1, DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments/telemetry';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createDeploymentTemplateGeneratedSecretForHost } from '../templates/generatedSecretForHost';
-import { updateOwnedSavedSecretResourceForOperation } from '@/settings/secrets/personalSavedSecretActionHost';
 import { sameBindingIntent } from '../secrets/sameBindingIntent';
 import { projectDeploymentException } from '../deploymentFailure';
+import type { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import type { Machine } from '@/api/types';
 import { readTelemetryCollectorDomainForHost, type PublicCollectorDomainInput } from '../targets/ownServer/domainRouteSelection';
 
-type Environment = Pick<DeploymentEnvironmentDetailV1, 'environment' | 'content'> & Readonly<{
+type Environment = Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'> & Readonly<{
     targetLinks: readonly DeploymentTargetLinkHeaderV1[];
 }>;
 type Host = Readonly<{
@@ -135,24 +134,10 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                         authorization: context.externalActionExecutionAuthorization,
                         credentials: host.credentials, operationContext: host.savedSecretOperationContext });
                     const signal = context.signal ?? new AbortController().signal;
-                    if (secret) {
-                        const ref = parseSavedSecretRefV1(secret.ref);
-                        if (ref.kind !== 'shared_resource') return refuse('deployment_invalid');
-                        const entropy = randomBytes(32);
-                        let value = entropy.toString('base64url');
-                        entropy.fill(0);
-                        try {
-                            const rotated = await updateOwnedSavedSecretResourceForOperation({ credentials, operationContext: operation,
-                                serverHttpBaseUrl: host.serverHttpBaseUrl, resourceId: ref.resourceId, expectedRevision: secret.resourceRevision,
-                                nextValue: value, signal });
-                            secret = { ...secret, resourceRevision: rotated.revision };
-                        } finally { value = ''; }
-                    } else {
-                        secret = await createDeploymentTemplateGeneratedSecretForHost({ name: `${current.content.name} telemetry`,
-                            profile: { kind: 'base64url-32-bytes' }, audience: { accountGrants: [], teamGrants: [], groupGrants: [] },
-                            expectedScopeKey: resolveAccountSettingsScopeKey(credentials), signal, readCredentials: async () => credentials,
-                            operationContext: operation });
-                    }
+                    secret = await createDeploymentTemplateGeneratedSecretForHost({ name: `${current.content.name} telemetry`,
+                        profile: { kind: 'base64url-32-bytes' }, audience: { accountGrants: [], teamGrants: [], groupGrants: [] },
+                        expectedScopeKey: resolveAccountSettingsScopeKey(credentials), signal, readCredentials: async () => credentials,
+                        operationContext: operation });
                 }
                 const values: Record<typeof TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1[number], EnvironmentVariableBindingInputV1['source']> = {
                     OTEL_EXPORTER_OTLP_ENDPOINT: exporterEndpoint,
