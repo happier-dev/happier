@@ -41,7 +41,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
 import { registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createStatelessMcpRequestHandler } from '@/mcp/runtime/statelessMcpRequestHandler';
-import { getMcpToolDisplayName, isMcpOAuthInvalidClientError } from './protocolBoundary';
+import { attachDualMcpProtocolBoundary, getMcpToolDisplayName, isMcpOAuthInvalidClientError } from './protocolBoundary';
 
 describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
   const httpServers: HttpServer[] = [];
@@ -617,6 +617,137 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       await serverA.close();
       await clientB.close();
       await serverB.close();
+    }
+  });
+
+  it('AUDIT-W7B-MCP: suppresses uncorrelated list_changed fallback through server.server.notification for 2026-07-28 sessions (including after last unlisten) while preserving it for legacy 2025-11-25 clients', async () => {
+    const { createMcpWatchSession } = await import('@/mcp/resources/watchSubscriptions');
+    const owner = createActionExecutor({
+      sessionActivityGet: async () => projectSessionAwarenessV1({
+        nowMs: 1_800_000_000_000,
+        sessionId: 'session',
+        lifecycle: {},
+        runtime: { presence: 'online', active: true, thinking: false, thinkingAtMs: 1_800_000_000_000 },
+        pending: {},
+        content: { mode: 'plain' },
+        currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed' },
+      }),
+      sessionAwarenessWait: async ({ input: request, options, readAwareness }) => waitForSessionAwarenessV1({
+        condition: request.condition,
+        deadlineMs: options.deadlineMs,
+        signal: options.signal,
+        onSnapshot: options.onSnapshot,
+        read: async () => ({ awareness: SessionAwarenessProjectionV1Schema.parse(await readAwareness()) }),
+        open: () => ({
+          currentRevision: () => 0,
+          close: async () => {},
+          waitForChange: async (_previous, { signal }) => new Promise<boolean>((resolve) => {
+            if (signal?.aborted) { resolve(false); return; }
+            signal?.addEventListener('abort', () => resolve(false), { once: true });
+          }),
+        }),
+      }),
+    } satisfies Pick<ActionExecutorDeps, 'sessionActivityGet' | 'sessionAwarenessWait'> as unknown as ActionExecutorDeps);
+    const bridge = createActionToolExecutorBridge({
+      surface: 'mcp',
+      executor: { execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }) },
+    });
+
+    const session2026 = createMcpWatchSession();
+    const session2026NeverSubscribed = createMcpWatchSession();
+    const sessionLegacy = createMcpWatchSession();
+
+    const caps = { capabilities: { tools: { listChanged: true }, prompts: { listChanged: true }, resources: { subscribe: true, listChanged: true } } };
+    const server2026 = new McpServer({ name: 'mcp-2026-unlisten', version: '1' }, caps);
+    const server2026NeverSub = new McpServer({ name: 'mcp-2026-never-sub', version: '1' }, caps);
+    const serverLegacy = new McpServer({ name: 'mcp-legacy-2025', version: '1' }, caps);
+
+    attachDualMcpProtocolBoundary(server2026, { protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28 });
+    attachDualMcpProtocolBoundary(server2026NeverSub, { protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28 });
+    attachDualMcpProtocolBoundary(serverLegacy, { protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25 });
+
+    registerHappierMcpResources(server2026, {
+      surface: 'mcp',
+      watch: { server: server2026, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: session2026, isEnabled: () => true },
+    });
+    registerHappierMcpResources(server2026NeverSub, {
+      surface: 'mcp',
+      watch: { server: server2026NeverSub, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: session2026NeverSubscribed, isEnabled: () => true },
+    });
+    registerHappierMcpResources(serverLegacy, {
+      surface: 'mcp',
+      watch: { server: serverLegacy, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: sessionLegacy, isEnabled: () => true },
+    });
+
+    const client2026 = new Client({ name: 'client-2026', version: '1' });
+    const client2026NeverSub = new Client({ name: 'client-2026-never-sub', version: '1' });
+    const clientLegacy = new Client({ name: 'client-legacy', version: '1' });
+    const [a1, a2] = InMemoryTransport.createLinkedPair();
+    const [b1, b2] = InMemoryTransport.createLinkedPair();
+    const [c1, c2] = InMemoryTransport.createLinkedPair();
+    await server2026.connect(a1);
+    await client2026.connect(a2);
+    await server2026NeverSub.connect(b1);
+    await client2026NeverSub.connect(b2);
+    await serverLegacy.connect(c1);
+    await clientLegacy.connect(c2);
+
+    const received2026: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const received2026NeverSub: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const receivedLegacy: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const toolsChangedSchema = z.object({ method: z.literal('notifications/tools/list_changed'), params: z.optional(z.looseObject({})) });
+
+    client2026.setNotificationHandler(toolsChangedSchema, (n) => {
+      received2026.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
+    });
+    client2026NeverSub.setNotificationHandler(toolsChangedSchema, (n) => {
+      received2026NeverSub.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
+    });
+    clientLegacy.setNotificationHandler(toolsChangedSchema, (n) => {
+      receivedLegacy.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
+    });
+
+    try {
+      // 1. 2026-07-28 client subscribes then unlistens (emptying both subscription maps).
+      const subRes = await client2026.request(
+        { method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true } } },
+        z.looseObject({}),
+      );
+      const subId = String((subRes._meta as Record<string, unknown>)[MCP_SUBSCRIPTION_ID_META_KEY]);
+      await server2026.server.notification({ method: 'notifications/tools/list_changed' });
+      await expect.poll(() => received2026.length).toBe(1);
+      expect(received2026[0]).toEqual({
+        method: 'notifications/tools/list_changed',
+        params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subId } },
+      });
+
+      await client2026.request(
+        { method: 'subscriptions/unlisten', params: { subscriptionId: subId } },
+        z.looseObject({}),
+      );
+      received2026.length = 0;
+
+      // 2. Emit through the REAL SDK notification wrapper (`server.server.notification`) on all three servers.
+      await server2026.server.notification({ method: 'notifications/tools/list_changed' });
+      await server2026NeverSub.server.notification({ method: 'notifications/tools/list_changed' });
+      await serverLegacy.server.notification({ method: 'notifications/tools/list_changed' });
+
+      // Legacy 2025-11-25 client STILL receives the uncorrelated fallback.
+      await expect.poll(() => receivedLegacy.length).toBe(1);
+      expect(receivedLegacy[0]?.method).toBe('notifications/tools/list_changed');
+      expect((receivedLegacy[0]?.params as { _meta?: Record<string, unknown> } | undefined)?._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]).toBeUndefined();
+
+      // Both 2026-07-28 sessions (after last unlisten AND never subscribed) MUST suppress uncorrelated fallback!
+      await new Promise((r) => setTimeout(r, 20));
+      expect(received2026).toEqual([]);
+      expect(received2026NeverSub).toEqual([]);
+    } finally {
+      await client2026.close();
+      await server2026.close();
+      await client2026NeverSub.close();
+      await server2026NeverSub.close();
+      await clientLegacy.close();
+      await serverLegacy.close();
     }
   });
 });

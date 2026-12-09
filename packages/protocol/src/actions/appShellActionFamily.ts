@@ -164,10 +164,17 @@ const SideChatTargetSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
 }));
 const SideChatTargetInputSchema = lazyZodSchema(() => z.strictObject({ target: SideChatTargetSchema }));
+const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ target: SideChatTargetSchema }),
+  z.strictObject({
+    fresh: z.literal(true),
+    prompt: z.optional(z.string().check(z.refine(text => text.trim().length > 0))),
+  }),
+]));
 const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
 
 export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
-  [SIDE_CHAT_ACTION_IDS.open]: SideChatTargetInputSchema,
+  [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenInputSchema,
   [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatTargetInputSchema,
   [SIDE_CHAT_ACTION_IDS.switch]: SideChatTargetInputSchema,

@@ -362,6 +362,19 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     return sessionId;
   }
 
+  async function openFreshSideChatDraft(prompt: string): Promise<boolean> {
+    if (!params.getApiMachineForSessions()) return false;
+    const outcome = await extensionBridgeClientActionDispatch({
+      actionId: 'ui.side_chat.open',
+      input: { fresh: true, prompt },
+      context: buildExtensionBridgeReverseContext(),
+    });
+    if (!outcome.ok || !outcome.result || typeof outcome.result !== 'object' || Array.isArray(outcome.result)) {
+      return false;
+    }
+    return (outcome.result as { status?: unknown }).status === 'applied';
+  }
+
   async function deliverCaptureToSessionDraft(sessionId: string, text: string, destinationLabel: string): Promise<void> {
     const outcome = await extensionBridgeClientActionDispatch({
       actionId: 'session.draft.append',
@@ -392,13 +405,18 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           await params.deliverExtensionBridgeSideChatCapture(capture);
           return;
         }
+        if (capture.newSideChat === true && !explicitSessionId) {
+          const opened = await openFreshSideChatDraft(formatExtensionBridgeCaptureText(capture));
+          if (!opened) {
+            throw new Error('No open Side Chat target is available for capture delivery.');
+          }
+          return;
+        }
         let sideChatSessionId: string | undefined;
         if (explicitSessionId) {
           sideChatSessionId = (await openSideChatForSession(explicitSessionId)) ?? explicitSessionId;
         } else {
-          if (capture.newSideChat !== true) {
-            sideChatSessionId = await resolveOpenSideChatSessionId();
-          }
+          sideChatSessionId = await resolveOpenSideChatSessionId();
           if (!sideChatSessionId) {
             const activeSessionId =
               (await params.resolveActiveSessionCaptureTarget?.())?.trim() ||

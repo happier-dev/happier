@@ -1824,4 +1824,128 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       expect(finalOutcome.finalOutput).toEqual({ outcome: 'continue', summary: 'ok-after-two-interrupts' });
     }
   });
+
+  it('AUDIT-W7B-D1: workspace unavailable before pre-spawn approval rejoin writes needs_attention and next reclaim rejoins approval instead of settling outcome_uncertain', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition: WorkflowDefinition = {
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      blocks: [
+        {
+          kind: 'code',
+          id: 'guarded-code-ws',
+          code: 'return { outcome: "continue", summary: "ok-after-workspace-unavailable" };',
+          timeoutMs: 10_000,
+          input: [],
+        },
+      ],
+      finalOutput: { kind: 'result', producer: { blockId: 'guarded-code-ws', scope: { kind: 'current' } }, path: [] },
+    };
+
+    // 1. First run creates pre-spawn approval and aborts while waiting for approval.
+    const waitAbort = new AbortController();
+    let waitStarted!: () => void;
+    const waitReady = new Promise<void>((r) => { waitStarted = r; });
+    const firstCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation', serverId: 'home-1' }),
+        executor: {
+          prepare: async () => ({
+            kind: 'settled' as const,
+            result: {
+              ok: true as const,
+              result: {
+                kind: 'approval_request_created',
+                artifactId: 'art-w7b-ws-1',
+                actionId: 'machines.command.run',
+              },
+            },
+          }),
+        } as never,
+        observeApproval: async ({ signal }) => {
+          waitStarted();
+          return await new Promise((resolve) => {
+            signal.addEventListener('abort', () => resolve({ ok: false, errorCode: 'cancelled', error: 'cancelled' }), { once: true });
+          });
+        },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    const firstRun = firstCoordinator.run({
+      runId: 'w7b-d1-ws-unavailable',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      signal: waitAbort.signal,
+    });
+    await waitReady;
+    waitAbort.abort();
+    await expect(firstRun).rejects.toThrow();
+
+    // 2. Reclaim while retained workspace is temporarily unavailable -> commits needs_attention (no Code worker ever launched).
+    const unavailableCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: false, code: 'workspace_unavailable' }),
+      action: {
+        buildContext: async () => { throw new Error('should not buildContext when workspace is unavailable'); },
+        executor: { prepare: async () => { throw new Error('should not re-prepare'); } } as never,
+        observeApproval: async () => { throw new Error('should not reach observeApproval'); },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    const unavailableOutcome = await unavailableCoordinator.run({
+      runId: 'w7b-d1-ws-unavailable',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(unavailableOutcome.state).toBe('interrupted');
+
+    const rowAfterWsUnavailable = await store.readCurrent({
+      runId: 'w7b-d1-ws-unavailable',
+      blockId: 'guarded-code-ws',
+      scope: { kind: 'current' },
+      memberOrdinal: '0',
+    });
+    expect(rowAfterWsUnavailable?.lifecycle).toBe('needs_attention');
+
+    // 3. Reclaim once workspace is available again -> must rejoin persisted pre-spawn approval and succeed, NOT settle outcome_uncertain!
+    const observedArtifacts: string[] = [];
+    const recoveredCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation', serverId: 'home-1' }),
+        executor: { prepare: async () => { throw new Error('should not re-prepare'); } } as never,
+        observeApproval: async ({ artifactId }) => {
+          observedArtifacts.push(artifactId);
+          return { ok: true, result: { exitCode: 0, stdout: '', stderr: '' } };
+        },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    const finalOutcome = await recoveredCoordinator.run({
+      runId: 'w7b-d1-ws-unavailable',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(finalOutcome.state, JSON.stringify(finalOutcome)).toBe('succeeded');
+    expect(observedArtifacts).toEqual(['art-w7b-ws-1']);
+    if (finalOutcome.state === 'succeeded') {
+      expect(finalOutcome.finalOutput).toEqual({ outcome: 'continue', summary: 'ok-after-workspace-unavailable' });
+    }
+  });
 });

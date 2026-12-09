@@ -10,6 +10,8 @@ describe('Side Chat Actions', () => {
     const cases = [
       { actionId: 'ui.side_chat.list', input: {} },
       { actionId: 'ui.side_chat.open', input: { target } },
+      { actionId: 'ui.side_chat.open', input: { fresh: true } },
+      { actionId: 'ui.side_chat.open', input: { fresh: true, prompt: 'Captured browser context' } },
       { actionId: 'ui.side_chat.close', input: { target } },
       { actionId: 'ui.side_chat.focus', input: { target } },
       { actionId: 'ui.side_chat.switch', input: { target } },

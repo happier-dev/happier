@@ -3,6 +3,7 @@ import { ResourceTemplate, type McpServer } from '@modelcontextprotocol/sdk/serv
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { ErrorCode, McpError, SubscribeRequestSchema, UnsubscribeRequestSchema, type CallToolResult, type ServerRequest, type ServerNotification } from '@modelcontextprotocol/sdk/types.js';
 import {
+  isMcpProtocol2026OrNewer,
   MCP_RESULT_TYPE_COMPLETE,
   MCP_SUBSCRIPTION_ID_META_KEY,
   McpSubscriptionsListenRequestSchema,
@@ -12,6 +13,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import type { WaitActionInputV1 } from '@happier-dev/protocol';
 import type { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { getAttachedMcpProtocolVersion } from '@/mcp/sdk/protocolBoundary';
 import type { ToolRegistrar } from '@/mcp/server/registerHappierMcpBuiltInTools';
 
 export type McpWatchOptions = Readonly<{
@@ -81,6 +83,7 @@ export type McpWatchSession = {
   subscriptions: Map<string, Observation>;
   subscriptionUris: Map<string, Set<string>>;
   subscriptionListChanged?: Map<string, McpWatchListChangedFlags>;
+  usesSubscriptions2026?: boolean;
   attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>): void;
   attachListChangedStream?(
     send: McpWatchListChangedNotificationSender,
@@ -210,7 +213,12 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
         }
         return;
       }
-      if (subscriptionListChanged.size > 0 || subscriptionUris.size > 0) {
+      if (
+        session.usesSubscriptions2026 === true
+        || isMcpProtocol2026OrNewer(getAttachedMcpProtocolVersion(server))
+        || subscriptionListChanged.size > 0
+        || subscriptionUris.size > 0
+      ) {
         return;
       }
     }
@@ -347,6 +355,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
 
   // 2026-07-28 subscriptions/listen & subscriptions/unlisten on the same McpWatchSession
   server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
+    session.usesSubscriptions2026 = true;
     if (options.supportsSubscriptions === false) {
       throw new McpError(
         ErrorCode.InvalidRequest,
@@ -414,6 +423,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     };
   });
   server.server.setRequestHandler(McpSubscriptionsUnlistenRequestSchema, async (request) => {
+    session.usesSubscriptions2026 = true;
     const uris = new Set<string>([
       ...(request.params.notifications?.resourceSubscriptions ?? []),
       ...(request.params.resourceSubscriptions ?? []),

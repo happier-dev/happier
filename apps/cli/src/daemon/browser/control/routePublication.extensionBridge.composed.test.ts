@@ -1297,7 +1297,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
       );
 
       // 3b. Explicit New Side Chat (popup "New Side Chat" option with newSideChat: true) invokes ui.side_chat.open
-      // even when another Side Chat is already open, instead of appending to the already-open Side Chat.
+      // in canonical fresh-draft form (`{ fresh: true, prompt }`) instead of reusing an already-open Side Chat
+      // or binding to the active session's existing Side Chat!
       clientRpcCalls.length = 0;
       sideChats.push({
         focused: true,
@@ -1314,21 +1315,15 @@ describe('daemon live extension bridge wiring (composed)', () => {
       });
       expect(explicitNewSideChat).toEqual({ captured: true });
       expect(clientRpcCalls.some((c) => c.params.actionId === 'ui.side_chat.list')).toBe(false);
+      expect(clientRpcCalls.some((c) => c.params.actionId === 'session.draft.append')).toBe(false);
       expect(clientRpcCalls).toContainEqual(
         expect.objectContaining({
           params: expect.objectContaining({
             actionId: 'ui.side_chat.open',
             input: {
-              target: { serverId: 'home-w6a', sessionId: 'sess-from-target' },
+              fresh: true,
+              prompt: expect.stringContaining('Must open fresh side chat'),
             },
-          }),
-        }),
-      );
-      expect(clientRpcCalls).toContainEqual(
-        expect.objectContaining({
-          params: expect.objectContaining({
-            actionId: 'session.draft.append',
-            input: expect.objectContaining({ sessionId: 'sess-from-target' }),
           }),
         }),
       );

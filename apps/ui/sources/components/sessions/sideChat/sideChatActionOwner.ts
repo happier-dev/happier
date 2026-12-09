@@ -14,6 +14,7 @@ type MountedSideChatOwner = Readonly<{
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
     open: (target: SessionAddress, recordRef?: undefined, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
+    openDraft?: (prompt?: string) => boolean;
     close: (sessionId: string) => void;
 }>;
 
@@ -42,11 +43,24 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         })) };
     }
 
+    if (actionId === SIDE_CHAT_ACTION_IDS.open) {
+        const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.open].parse(input);
+        if ('fresh' in parsed) {
+            if (!owner.openDraft) return { status: 'unavailable' as const, reason: 'side_chat_draft_unavailable' };
+            return owner.openDraft(parsed.prompt)
+                ? { status: 'applied' as const }
+                : { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
+        }
+        if (!areServerProfileIdentifiersEquivalent(parsed.target.serverId, owner.lifetime.scope.serverId)) {
+            return { status: 'unavailable' as const };
+        }
+        return owner.open(parsed.target, undefined, () => !context.signal?.aborted);
+    }
+
     const { target } = AppShellActionInputSchemas[actionId].parse(input);
     if (!areServerProfileIdentifiersEquivalent(target.serverId, owner.lifetime.scope.serverId)) {
         return { status: 'unavailable' as const };
     }
-    if (actionId === SIDE_CHAT_ACTION_IDS.open) return owner.open(target, undefined, () => !context.signal?.aborted);
 
     const chat = owner.presentation.read().find(row => row.address.sessionId === target.sessionId);
     if (!chat) return { status: 'unavailable' as const };

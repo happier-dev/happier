@@ -51,7 +51,12 @@ export function isStatelessMcpDiscoveryRequest(body: unknown): boolean {
   );
 }
 
-const attachedServers = new WeakMap<object, { protocolVersion?: McpProtocolVersion }>();
+const attachedServers = new WeakMap<object, { protocolVersion?: McpProtocolVersion; sessionProtocolVersion?: McpProtocolVersion }>();
+
+export function getAttachedMcpProtocolVersion(server: McpServer): McpProtocolVersion | undefined {
+  const state = server.server ? attachedServers.get(server.server) : undefined;
+  return state?.protocolVersion ?? state?.sessionProtocolVersion;
+}
 
 type InternalSdkServerShape = Readonly<{
   _serverInfo?: Readonly<{ name?: string; version?: string; title?: string }>;
@@ -83,7 +88,7 @@ export function attachDualMcpProtocolBoundary(
     }
     return;
   }
-  const boundaryState: { protocolVersion?: McpProtocolVersion } = {
+  const boundaryState: { protocolVersion?: McpProtocolVersion; sessionProtocolVersion?: McpProtocolVersion } = {
     ...(options?.protocolVersion ? { protocolVersion: options.protocolVersion } : {}),
   };
   attachedServers.set(lowLevel, boundaryState);
@@ -167,6 +172,7 @@ export function attachDualMcpProtocolBoundary(
                   initializeProtocolVersion: (params as { protocolVersion?: unknown }).protocolVersion,
                 });
                 sessionProtocolVersion = initVersion;
+                boundaryState.sessionProtocolVersion = initVersion;
               }
               const version = readMcpRequestProtocolVersionV1({
                 headerVersion: boundaryState.protocolVersion,

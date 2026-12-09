@@ -2576,7 +2576,8 @@ async function executeCodeBlock(
     if (holdReadiness(admitted) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
   }
   if (admitted?.lifecycle === 'completed') return;
-  const pendingPreSpawnApproval = admitted?.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
+  const pendingPreSpawnApproval = (admitted?.lifecycle === 'waiting_for_approval' || admitted?.lifecycle === 'needs_attention')
+    && admitted.execution?.kind === 'action'
     ? ActionApprovalRequestCreatedResultSchema.safeParse(admitted.execution.output)
     : null;
   if (admitted) {
@@ -2584,8 +2585,11 @@ async function executeCodeBlock(
     if (priorFailure) throw priorFailure;
     // A reclaimed in-flight Code invocation that already launched its worker may
     // have started side effects; settle as outcome_uncertain instead of relaunching.
-    // A pre-spawn pending or waiting_for_approval row never launched a Code worker.
-    if (admitted.lifecycle !== 'pending' && !pendingPreSpawnApproval?.success) {
+    // A pre-spawn pending, needs_attention (e.g. workspace unavailable before launch),
+    // or waiting_for_approval row with persisted pre-spawn approval never launched a Code worker.
+    const launchedWorker = admitted.lifecycle === 'running'
+      || (admitted.lifecycle !== 'pending' && admitted.lifecycle !== 'needs_attention' && !pendingPreSpawnApproval?.success);
+    if (launchedWorker) {
       await context.deps.store.commitFact({
         key: admitted.key,
         lifecycle: 'outcome_uncertain',
@@ -2708,6 +2712,13 @@ async function executeCodeBlock(
       }
     };
     if (pendingPreSpawnApproval?.success && admitted.execution?.kind === 'action') {
+      if (admitted.lifecycle !== 'waiting_for_approval') {
+        admitted = await context.deps.store.commitFact({
+          key: admitted.key,
+          lifecycle: 'waiting_for_approval',
+          reason: 'approval_required',
+        });
+      }
       await awaitCodeApproval(pendingPreSpawnApproval.data, admitted.execution.actionRequestId);
     } else {
       const codeApprovalInput = { command: `happier-workflow-code:${block.id}` };

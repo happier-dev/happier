@@ -116,4 +116,53 @@ describe('mounted Side Chat Actions', () => {
             release();
         }
     });
+
+    it('AUDIT-W7B-BR: opens a fresh Side Chat draft when ui.side_chat.open receives fresh: true instead of reusing an existing session chat', async () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const existingTarget = { serverId: scope.serverId, sessionId: 'existing-session' };
+        const presentation = createSideChatPresentation(scope.serverId, true);
+        presentation.open(existingTarget);
+
+        const openedDraftPrompts: Array<string | undefined> = [];
+        const existingOpenCalls: string[] = [];
+        const release = registerSideChatActionOwner({
+            lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation,
+            isWindowPresented: () => true,
+            open: async (target) => {
+                existingOpenCalls.push(target.sessionId);
+                return { status: 'applied' };
+            },
+            openDraft: (prompt) => {
+                openedDraftPrompts.push(prompt);
+                return true;
+            },
+            close: presentation.close,
+        });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+            appShellAction: ({ actionId, input, context }) => {
+                if (!isSideChatActionId(actionId)) throw new Error('Unexpected app-shell Action');
+                return Promise.resolve(invokeSideChatAction(actionId, input, context));
+            },
+        }));
+        try {
+            const outcome = await executor.execute(
+                SIDE_CHAT_ACTION_IDS.open,
+                { fresh: true, prompt: 'Captured page summary' },
+                {
+                    surface: 'agent',
+                    authority: 'account_automation',
+                    serverId: scope.serverId,
+                    runtimeAccountId: scope.accountId,
+                    bypassApprovals: true,
+                },
+            );
+            expect(outcome).toEqual({ ok: true, result: { status: 'applied' } });
+            expect(openedDraftPrompts).toEqual(['Captured page summary']);
+            expect(existingOpenCalls).toEqual([]);
+        } finally {
+            release();
+        }
+    });
 });
