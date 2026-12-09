@@ -20,7 +20,8 @@ import { HappyError } from '@/utils/errors/errors';
 
 export type ConfiguredCheckDefinitionFacts =
     | Readonly<{ kind: 'loading' | 'unavailable' }>
-    | Readonly<{ kind: 'available'; checks: readonly Pick<ServiceCheckDefinitionFacts, 'checkId' | 'customName' | 'name' | 'targetLabel' | 'titleTarget' | 'periodMs' | 'domainId' | 'keyFlow'>[];
+    | Readonly<{ kind: 'available'; checks: readonly (Pick<ServiceCheckDefinitionFacts, 'checkId' | 'customName' | 'name' | 'targetLabel' | 'titleTarget' | 'periodMs' | 'domainId' | 'keyFlow'>
+        & Readonly<{ collectorMachineId?: string }>)[];
         environmentNames?: ReadonlyMap<string, string>;
         /** The Machine assigned to run the source's checks; null until assigned, or when results arrive by webhook. */
         observerMachineId: string | null }>;
@@ -184,8 +185,10 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const needsDomains = domainIds.length > 0;
     const domainDemand = React.useMemo(() => ({ mounted: presented && needsDomains, visible: presented && needsDomains, focused: presented && needsDomains }),
         [presented, needsDomains]);
-    const localEnvironmentIds = React.useMemo(() => base.flatMap(entry => entry.checks?.flatMap(check =>
-        check.titleTarget?.kind === 'environment' ? [check.titleTarget.id] : []) ?? []), [base]);
+    const localEnvironmentIds = React.useMemo(() => [...new Set(base.flatMap(entry => entry.checks?.flatMap(check => [
+        ...(check.titleTarget?.kind === 'environment' ? [check.titleTarget.id] : []),
+        ...(check.keyFlow ? [check.keyFlow.environmentId] : []),
+    ]) ?? []))], [base]);
     const needsNames = presented && localEnvironmentIds.length > 0;
     const nameDemand = React.useMemo(() => ({ mounted: needsNames, visible: needsNames, focused: needsNames }), [needsNames]);
     const readDemand = needsNames ? nameDemand : domainDemand;
@@ -193,8 +196,10 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const environmentPage = useDeploymentCollection(controller, nameDemand,
         { environmentIds: localEnvironmentIds, namesOnly: true }, true);
     const environments = environmentPage.snapshot.value?.items;
-    const environmentNames = React.useMemo(() => environments
-        ? new Map(environments.map(row => [row.environment.id, row.title])) : undefined, [environments]);
+    const environmentLookup = React.useMemo(() => environments ? {
+        names: new Map(environments.map(row => [row.environment.id, row.title])),
+        collectors: new Map(environments.map(row => [row.environment.id, row.environment.telemetryMachineId])),
+    } : undefined, [environments]);
     const domainPage = useDeploymentDomainPage(controller, domainDemand, needsDomains ? { domainIds } : {});
     const domains = domainPage.snapshot.value?.items ?? NO_DOMAINS;
     const byTrigger = React.useMemo(() => {
@@ -242,11 +247,14 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                 const declaration = findHealthCheckKind(manifest, kind.localId);
                 return declaration ? resolvePluginLocalizedText({ projection, pluginId: kind.pluginId, value: declaration.title }) : null;
             } });
-            return [entry.key, checks ? { kind: 'available', checks: checks.map(({ checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow }) =>
-                ({ checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow })), environmentNames,
+            return [entry.key, checks ? { kind: 'available', checks: checks.map(({ checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow }) => {
+                const collectorMachineId = keyFlow ? environmentLookup?.collectors.get(keyFlow.environmentId) : undefined;
+                return { checkId, customName, name, targetLabel, titleTarget, periodMs, domainId, keyFlow,
+                    ...(collectorMachineId ? { collectorMachineId } : {}) };
+            }), environmentNames: environmentLookup?.names,
                 observerMachineId: entry.observation?.kind === 'durablePush' ? null : entry.observation?.watcher?.machineId ?? null } : UNAVAILABLE];
         }));
-    }, [base, domains, reader, environmentNames]);
+    }, [base, domains, reader, environmentLookup]);
     return { byTrigger, read, retry, automations, sourceIds, nextCursor: current?.nextCursor ?? null, loadNext, domainsPending: needsDomains && domainPage.snapshot.status !== 'ready',
         domainContinuation: needsDomains && domainPage.hasNextPage ? domainPage.nextPage : undefined };
 }

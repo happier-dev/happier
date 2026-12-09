@@ -235,7 +235,9 @@ export function ServiceCheckDetail(
     serverId,
     settings?.observerMachineId ?? null,
   );
-  const collectorLabel = useServerScopedMachineLabel(serverId, serviceCheckListFacts(row).collectorTrend?.collectorMachineId ?? null);
+  // The collector reads the saved window. The observer remains the owner of the persisted Check result.
+  const collectorTrend = serviceCheckListFacts(row).collectorTrend;
+  const collectorLabel = useServerScopedMachineLabel(serverId, collectorTrend?.collectorMachineId ?? null);
   const [pendingPaused, setPendingPaused] = React.useState<boolean | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const pausing = pendingPaused !== null;
@@ -416,8 +418,6 @@ export function ServiceCheckDetail(
     },
   ];
   const keyFlow = definition?.keyFlow ?? settings?.keyFlow ?? null;
-  // A Key flow's trend and routes come from the collector that runs it (D33); its bars and uptime stay the persisted results.
-  const collectorTrend = serviceCheckListFacts(row).collectorTrend;
   const expect = settings?.expectStatus
     ? settings.keyword
       ? t(`${k}.expectStatusKeyword`, {

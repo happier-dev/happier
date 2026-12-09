@@ -4,6 +4,7 @@ import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRAN
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
+  createPluginUiActionControlTestHost,
   createPluginUiTestkit,
   createSurfaceContextFixture,
   type PluginUiTestkit,
@@ -150,9 +151,20 @@ async function mount(
   read: (input: Record<string, unknown>, localId: string) => Promise<JsonValue>,
   presentationHost?: PluginUiPresentationHost,
   options?: Pick<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>, 'openResource'> &
-    Pick<NonNullable<Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0]>, 'peopleDirectory'>,
+    Pick<NonNullable<Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0]>, 'peopleDirectory'> &
+    { presentedActions?: boolean },
 ) {
   const calls: Call[] = [];
+  const presented = createPluginUiActionControlTestHost(async ({ action, input }) => {
+    const localId = typeof action === 'string' ? action : action.localId;
+    calls.push({ localId, input: input as JsonValue });
+    try {
+      return { ok: true, result: await read(input as Record<string, unknown>, localId) };
+    } catch (error) {
+      if (!(error instanceof PluginError)) throw error;
+      return { ok: false, errorCode: error.code, error: error.message };
+    }
+  });
   const surfaceContext = createSurfaceContextFixture({
     locale: 'en-GB',
     accountScope: { serverId: 'home-1', accountId: 'account-1' },
@@ -177,6 +189,7 @@ async function mount(
       }),
       launchInput: input,
       handlers: {
+        ...(options?.presentedActions ? { actionControl: presented.handler } : {}),
         ...(options?.openResource === undefined ? {} : { openResource: options.openResource }),
         executeAction: async ({ action, input: actionInput }) => {
           const localId = typeof action === 'string' ? action : action.localId;
@@ -187,7 +200,7 @@ async function mount(
     });
   });
   mounted.push(fixture);
-  return { page: fixture, calls };
+  return { page: fixture, calls, presented };
 }
 
 const HOUR = 3_600_000;
@@ -541,11 +554,16 @@ describe('the Happier exception detail', () => {
       ? 'Code: telemetry_collector_read_failed' : 'telemetry_collector_read_failed')).resolves.toBeDefined();
   });
 
-  it('opens the Team-shared issue’s occurrences by its Issue ID', async () => {
-    const { page, calls } = await mount(
+  it('loads the Team-shared issue’s occurrences by its Issue ID through the presented control', async () => {
+    const { page, calls, presented } = await mount(
       (await detailInput(true, 'occurrences')) as unknown as JsonValue,
       okRead,
+      undefined,
+      { presentedActions: true },
     );
+    await vi.waitFor(() => expect(presented.presentation('Load occurrences')).toBeDefined());
+    expect(calls).toEqual([]);
+    await act(async () => { await presented.press('Load occurrences'); });
     await vi.waitFor(async () => {
       await expect(page.getByText('v1.43 · api-2')).resolves.toBeDefined();
     });
@@ -562,15 +580,20 @@ describe('the Happier exception detail', () => {
   });
 
   it('keeps the typed Environment refusal visible beside a Team-shared issue', async () => {
-    const { page } = await mount(
+    const { page, presented } = await mount(
       (await detailInput(true, 'occurrences')) as unknown as JsonValue,
       async () => { throw new PluginError({ code: 'deployment_access_denied', message: 'This Environment refused occurrence access.' }); },
+      undefined,
+      { presentedActions: true },
     );
+    await vi.waitFor(() => expect(presented.presentation('Load occurrences')).toBeDefined());
+    await act(async () => { await presented.press('Load occurrences'); });
     await vi.waitFor(async () => {
       await expect(page.getByText('This Environment refused occurrence access.')).resolves.toBeDefined();
     });
     await page.press(await page.getByRole('button', { name: 'Details' }));
     await expect(page.getByText('deployment_access_denied')).resolves.toBeDefined();
+    await vi.waitFor(() => expect(presented.presentation('Retry')).toBeDefined());
   });
 
   it('keeps the issue usable when the collector is away and reads again on Retry', async () => {

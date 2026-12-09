@@ -1,10 +1,26 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ContextType } from 'react';
-import { TELEMETRY_METRICS_READ_ACTION_ID_V1, type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1,
+  type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { PluginUiJsonValueV1Schema, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
+import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { renderSurface as renderNativeException } from '@happier-dev/plugins-telemetry/happier-plugin-ui/telemetry-exception-detail-native';
+import { exceptionLocalRefV1, getTelemetryException, TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1, TELEMETRY_EXCEPTION_SOURCE_V1 }
+  from '../../../../../../packages/plugins/telemetry/src/exceptions/source';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -14,6 +30,7 @@ import {
   installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/telemetryCollectorActionBoundary';
 import { t } from '@/text';
 
 // The real sync owner under the canonical Account/RPC boundary; the collector read is the network edge, supplied
@@ -23,6 +40,7 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { ServiceCheckDetail } = await import('./ServiceCheckDetail');
 const { ServiceCheckList } = await import('./ServiceCheckList');
@@ -32,6 +50,16 @@ const { serviceCheckListFacts } = await import('./serviceCheckPresentation');
 const { ServiceCheckCollectorTrendReaderContext } = await import('./useServiceCheckCollectorTrend');
 const { readTelemetryCheckHistory } = await import('./telemetryMetricSeries');
 const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+const { createPluginSurfaceActionControls } = await import('@/components/plugins/surfaces/pluginSurfaceActionControls');
+const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { configuredCheckDefinitionKey, useConfiguredCheckDefinitions } = await import('@/components/store/inventory/useConfiguredCheckDefinitions');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 afterEach(async () => {
   standardCleanup();
@@ -61,10 +89,10 @@ function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlo
     kind: 'configuredCheck', key: `check-${kind}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
     automationId, triggerId: 'trigger-1',
     native: { name: 'Checkout', templateVersion: 1, enabled: true, triggers: [] },
-    definitionFacts: { kind: 'available', observerMachineId: 'collector-b', environmentNames: presentation?.environmentNames,
+    definitionFacts: { kind: 'available', observerMachineId: 'observer-a', environmentNames: presentation?.environmentNames,
       checks: [{ checkId: 'c1', name: kind === 'keyFlow' ? 'Key flow' : 'HTTP',
       targetLabel: kind === 'keyFlow' ? 'POST /checkout, GET /api/cart' : 'shop.example', periodMs: 60_000, domainId: null,
-      keyFlow: kind === 'keyFlow' ? config : null }] },
+      keyFlow: kind === 'keyFlow' ? config : null, ...(kind === 'keyFlow' ? { collectorMachineId: 'collector-b' } : {}) }] },
     lastResults: { kind: 'available', checks: [{ checkId: 'c1', result: latest,
       recentResults: [result(2, 'up', 380), result(1, 'down', 1380), latest], recentResultsCoverage: 'complete' }] },
   } as never;
@@ -149,6 +177,206 @@ it('opens a Key flow check and reads its trend and routes from its collector onc
   expect(screen.findHostByTestId('services.check.keyFlow.route.POST /checkout')).toBeTruthy();
   // The retained check timings no longer draw a second response chart for a Key flow.
   expect(screen.findHostByTestId('services.check.response')).toBeFalsy();
+});
+
+it('opens a Team Environment Key flow on its foreign collector without Machine access and preserves the Home refusal', async () => {
+  const serverIdentityId = 'srv_check_team_collector';
+  const accountId = 'team-reader';
+  const collectorId = 'foreign-collector';
+  const observerId = 'check-observer';
+  const automationId = 'team-check';
+  const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333341');
+  const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('22222222-2222-4222-8222-222222222241');
+  const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+  const detail = AutomationDefinitionDetailSchema.parse({
+    id: automationId, name: 'Checkout', description: null, enabled: true, targetType: null, existingSessionId: null,
+    templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+    triggers: [{ id: triggerId, kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, sourceSelectorId,
+      sourceStatus: null, sourceCatalogStatus: null, eventRef, sourceContractVersion: 1,
+      observation: { kind: 'checkpointedPull', watcher: { machineId: observerId, machineInstallationId: 'observer-installation',
+        pluginId: eventRef.pluginId, materializationId: 'observer-materialization' } },
+      triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: 'checkout-source', displayLabel: 'Checkout', filter: null, maximumObservationAgeMs: null,
+          sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: keyFlow.environmentId },
+            checks: [{ checkId: 'c1', kind: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, binding: { kind: 'healthCheck' },
+              config: keyFlow, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] } },
+      })) }],
+  });
+  const scope = await account.restore({ accountId, currentAccount: true, serverIdentityId,
+    features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId } } }),
+    httpAnswers: { [`GET /v3/automations/${automationId}`]: { body: detail },
+      [AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]: { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) },
+    } });
+  const environment = createDeploymentEnvironmentHeaderV1({ id: keyFlow.environmentId, serverId: serverIdentityId,
+    telemetryMachineId: collectorId, owner: { kind: 'team', teamId: 'services-team' },
+    capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
+      manageBindings: false, manageTargets: false, delete: false } });
+  const captured = await captureLazyActionAccountContext(scope.serverId);
+  try {
+    await captured.createArtifactDocument({ artifactId: environment.contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Checkout production' }, body: '{}' });
+  } finally { captured.dispose(); }
+  account.home.answer(scope.serverId, 'GET /v1/deployments/environments', {
+    body: { ok: true, items: [environment], nextCursor: null, coverage: 'complete' },
+  });
+  const collector = createTelemetryCollectorActionBoundary({ accountId, custodianAccountId: 'collector-owner', serverIdentityId,
+    machineId: collectorId, readMetrics: () => read });
+  const mint = '/v1/actions/action.invoke/execution-authorization';
+  const invoke = '/v1/actions/action.invoke';
+  let allowed = false;
+  account.home.answer(scope.serverId, `POST ${mint}`, { select: async input => {
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+    expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId: collectorId },
+      deploymentReadAdmission: { telemetryCollector: { environmentIds: [keyFlow.environmentId] } } });
+    if (!allowed) return { status: 403, body: { error: 'credential_scope_denied', requestId: request.envelope.requestId } };
+    const response = collector.handle({ path: mint, body: input })!;
+    return { status: response.status, body: await response.json() };
+  } });
+  account.home.answer(scope.serverId, `POST ${invoke}`, { select: async input => {
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+    expect(request.executionAuthorization?.binding).toMatchObject({ accountId, custodianAccountId: 'collector-owner', machineId: collectorId });
+    const response = collector.handle({ path: invoke, body: input })!;
+    return { status: response.status, body: await response.json() };
+  } });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  expect(lifetime.scope).toEqual({ serverId: serverIdentityId, accountId });
+  function Check() {
+    const current = useConfiguredCheckDefinitions(lifetime, true, { automationId, triggerId });
+    const definitionFacts = current.byTrigger.get(configuredCheckDefinitionKey(automationId, triggerId));
+    if (!definitionFacts) return null;
+    return <ItemList><ServiceCheckDetail row={{ ...(row('keyFlow') as object), scope: lifetime.scope, automationId, triggerId, definitionFacts } as never}
+      nowMs={NOW} /></ItemList>;
+  }
+  const screen = await renderScreen(<AccountNoticeInvestigationBoundary><Check /></AccountNoticeInvestigationBoundary>);
+  try {
+    await vi.waitFor(() => expect(account.home.requestsFor(mint), screen.getTextContent()).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.findHostByTestId('services.check.keyFlow.retry')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+    expect(account.home.requestsFor(invoke)).toHaveLength(0);
+    allowed = true;
+    await screen.pressByTestIdAsync('services.check.keyFlow.retry');
+    await vi.waitFor(() => expect(screen.findHostByTestId('services.check.keyFlow.latency')).toBeTruthy());
+    expect(account.home.requestsFor(invoke)).toHaveLength(1);
+    expect(rpc.state.requests.every(request => request.machineId !== collectorId)).toBe(true);
+  } finally { await screen.unmount(); }
+});
+
+it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact foreign Issue occurrences from native ActionControl (%s)', async access => {
+  const serverIdentityId = 'srv_issue_occurrences';
+  const accountId = access === 'member' ? 'team-reader' : `outside-team-${access}`;
+  const machineId = 'issue-collector';
+  const scope = await account.restore({ accountId, currentAccount: true, serverIdentityId,
+    features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId } } }),
+    httpAnswers: { [AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]: { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) } } });
+  const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1)!;
+  const environmentId = 'production';
+  const issueId = 'issue-17';
+  const custodianAccountId = 'issue-owner';
+  const instance = { v: 1 as const,
+    instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1, sourceInstanceId: '0b0e57a0-3c7e-4c7a-9f39-6a4f1f0a1b2c' },
+    binding: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.binding, localInstanceKey: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.localInstanceKey,
+    configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration };
+  const signal = new AbortController().signal;
+  const getSharedIssue = async () => ({ rowId: issueId, ownerAccountId: custodianAccountId, value: {
+    id: issueId, environmentId, fingerprint: 'checkout-fingerprint', title: 'Checkout write failed', serviceName: 'billing-api', type: 'TypeError',
+    status: 'open', count: 1, firstSeenAtMs: NOW, lastSeenAtMs: NOW, asOfMs: NOW, createdAtMs: NOW, updatedAtMs: NOW,
+  } });
+  // The account collection is the producer's persistence boundary. Its exact source read builds the real Triage launch data.
+  const issue = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1(issueId, custodianAccountId) },
+    { signal, services: { storage: { account: { collection: () => ({ sharing: { get: getSharedIssue } }) } } } } as never);
+  if (issue.kind !== 'present') throw new Error('Expected the Team-shared Issue fixture');
+  const launchInput = PluginUiJsonValueV1Schema.parse(TriageDetailSurfaceInputV1Schema.parse({
+    v: 1, instance, detailData: issue.detailData, panel: 'occurrences', linkedSessions: [],
+    observation: { entryRef: { source: TELEMETRY_EXCEPTION_SOURCE_V1, ...issue.localRef },
+      observedAtMs: NOW, locator: issue.locator, snapshot: issue.snapshot, viewer: issue.viewer },
+  }));
+  const result = { status: 'ok', items: [{ id: 'occurrence-17', at: NOW, origin: 'span', serviceName: 'api-2', serviceVersion: 'v1.43' }] };
+  const collector = createTelemetryCollectorActionBoundary({ accountId, custodianAccountId: 'issue-owner', serverIdentityId, machineId,
+    readOccurrences: opened => {
+      expect(opened).toMatchObject({ environmentId, issueId, page: { limit: 25 },
+        window: { since: expect.any(Number), until: expect.any(Number), bucketMs: expect.any(Number) } });
+      expect(opened).not.toHaveProperty('fingerprint');
+      return result;
+    } });
+  const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId,
+    telemetryMachineId: machineId, owner: { kind: 'team', teamId: 'services-team' } });
+  const headers = '/v1/deployments/environments';
+  const headerRequestId = 'collector-placement-header';
+  const headerFailureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 } as const;
+  account.home.answer(scope.serverId, `GET ${headers}`, access === 'headerRefused' ? {
+    status: 403, body: { error: 'credential_scope_denied', requestId: headerRequestId, failureCause: headerFailureCause },
+  } : {
+    body: { ok: true, items: access === 'hidden' ? [] : [environment], nextCursor: null, coverage: 'complete' },
+  });
+  const mint = '/v1/actions/action.invoke/execution-authorization';
+  const invoke = '/v1/actions/action.invoke';
+  account.home.answer(scope.serverId, `POST ${mint}`, { select: async input => {
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+    expect(request.envelope).toMatchObject({ target: { kind: 'machine', machineId },
+      deploymentReadAdmission: { action, telemetryCollector: { environmentIds: [environmentId] } } });
+    expect(request.envelope.v === 2 ? request.envelope.pluginInvocation : undefined).toBeUndefined();
+    if (access !== 'member') return { status: 403, body: { error: 'credential_scope_denied', requestId: request.envelope.requestId } };
+    const response = collector.handle({ path: mint, body: input })!;
+    return { status: response.status, body: await response.json() };
+  } });
+  account.home.answer(scope.serverId, `POST ${invoke}`, { select: async input => {
+    const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+    expect(request.executionAuthorization?.binding).toMatchObject({ accountId, custodianAccountId, machineId });
+    const response = collector.handle({ path: invoke, body: input })!;
+    return { status: response.status, body: await response.json() };
+  } });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  expect(lifetime.scope).toEqual({ serverId: serverIdentityId, accountId });
+  const requestSurface: PluginUiSurfaceContextV1 = { pluginId: action.pluginId, contributionId: 'exception-detail', surfaceId: 'triage-exception',
+    placement: 'appSurface', platform: 'ios', channel: 'internal', resourceScope: [], diagnostics: [] };
+  const controls = createPluginSurfaceActionControls({ pluginId: action.pluginId, surfaceId: requestSurface.surfaceId,
+    hostAction: { execute: scopedHomeActionExecutor(lifetime.scope), context: { serverId: lifetime.scope.serverId, runtimeAccountId: accountId } },
+    projectionScope: lifetime.scope, accountLifetime: lifetime, signal, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
+  const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
+  const surface = createPluginSurfaceContextFixture({ accountScope: lifetime.scope, target: { kind: 'app' } });
+  const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+    surface, requestSurface, installedMethods: host.admissionMethods, handleRequest: host.handleRequest, isCurrent: lifetime.isCurrent,
+  });
+  const onSettled = vi.fn();
+  const hostApi: typeof adapter.api = { ...adapter.api, actionControl(spec, controller, options) {
+    return adapter.api.actionControl(spec, { ...controller, onSettled(outcome) {
+      onSettled(outcome);
+      controller.onSettled?.(outcome);
+    } }, options);
+  } };
+  const screen = await renderScreen(<PluginUiHostPresentationScope environment={projectHappierUiEnvironment(surface)}
+    presentationHost={createPluginUiPrivatePresentationHost(undefined, { actionControls: controls })}>
+    {renderNativeException({ plugin: { id: action.pluginId, version: '0.0.0' }, surface, hostApi, signal, launchInput })}
+  </PluginUiHostPresentationScope>);
+  try {
+    await vi.waitFor(() => expect(controls.getSnapshot()).toEqual([expect.objectContaining({ presentation: expect.objectContaining({ title: 'Load occurrences' }) })]));
+    expect(screen.getTextContent()).toContain('Load occurrences');
+    const headerDemands = () => account.home.requests.map(request => new URL(request.path, request.serverUrl))
+      .filter(url => url.pathname === headers).map(url => url.searchParams.getAll('environmentIds'));
+    expect(headerDemands()).toEqual([]);
+    expect(account.home.requestsFor(mint)).toHaveLength(0);
+    await screen.pressByTestIdAsync(`plugin-surface-action-control:${controls.getSnapshot()[0]!.id}`);
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    expect(onSettled).toHaveBeenLastCalledWith(access === 'member' ? expect.objectContaining({ ok: true, result })
+      : expect.objectContaining({ ok: false, errorCode: access === 'hidden' ? 'deployment_unavailable' : 'credential_scope_denied',
+        ...(access === 'headerRefused' ? { requestId: headerRequestId, failureCause: headerFailureCause } : {}) }));
+    if (access === 'member') {
+      await vi.waitFor(() => expect(controls.getSnapshot()).toHaveLength(0));
+    } else {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Retry'));
+    }
+    expect(headerDemands()).toEqual([[environmentId]]);
+    expect(account.home.requestsFor(mint)).toHaveLength(access === 'member' || access === 'revoked' ? 1 : 0);
+    expect(account.home.requestsFor(invoke)).toHaveLength(access === 'member' ? 1 : 0);
+    expect(rpc.state.requests.every(request => request.machineId !== machineId)).toBe(true);
+  } finally {
+    await screen.unmount();
+    adapter.retire();
+    controls.dispose();
+    host.dispose?.();
+  }
 });
 
 it('keeps the settled Key flow history after a collector refusal and retries the current window', async () => {

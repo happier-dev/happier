@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 
 const loadCacheEntry = vi.hoisted(() => vi.fn());
 vi.mock('@/agents/backendCatalog/loadDaemonMergedProjectionInputs', () => ({
@@ -76,5 +78,23 @@ describe('acquirePluginSurfaceContributedAction Link-only Guest database carrier
             accountLifetime,
         });
         expect(pinned).toBeNull();
+    });
+
+    it.each([
+        [TELEMETRY_METRICS_READ_ACTION_ID_V1, { serverId: 'home-1', environmentId: 'env-1' }],
+        [TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, { serverId: 'home-1', environmentId: 'env-1', issueId: 'issue-1' }],
+    ])('acquires %s through its exact Environment without a Machine projection', async (qualified, input) => {
+        loadCacheEntry.mockClear();
+        const action = parseQualifiedPluginActionId(qualified)!;
+        const requestId = 'collector-read';
+        const acquired = await acquirePluginSurfaceContributedAction({ action, input, invocationSurface: 'ui',
+            actionRequestId: requestId,
+            hostAction: { context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                ...(qualified === TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 ? { presentedActionControlRequestId: requestId } : {}) } },
+        } as never, action, { machineId: 'collector-1', serverId: 'home-1', accountLifetime });
+        expect(acquired && 'resolveContributedAction' in acquired && acquired.resolveContributedAction?.(action)).toMatchObject({
+            unpinnedCarrier: true, execution: { target: 'daemon' },
+        });
+        expect(loadCacheEntry).not.toHaveBeenCalled();
     });
 });

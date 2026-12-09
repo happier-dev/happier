@@ -15,6 +15,7 @@ import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
+  Action,
   Banner,
   Button,
   CodeBlock,
@@ -80,6 +81,7 @@ import { HAPPIER_PAGE_METRICS, formatHappierDuration } from '@happier-dev/plugin
 import { OccurrenceRequest, useOccurrenceTrace } from './occurrenceRequest.js';
 import {
   EXCEPTION_TREND_BUCKET_MS,
+  OCCURRENCES_ACTION,
   TELEMETRY_PLUGIN_ID,
   useExceptionOccurrences,
   type ExceptionOccurrenceAddressV1,
@@ -375,7 +377,7 @@ function ExceptionsOff(): React.ReactElement {
   );
 }
 
-function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: ExceptionReadFailureV1; onRetry: () => void }>): React.ReactElement {
+function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: ExceptionReadFailureV1; onRetry?: () => void }>): React.ReactElement {
   return (
     <ErrorState
       kind="unavailable"
@@ -386,6 +388,20 @@ function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: Exceptio
       onRetry={onRetry}
     />
   );
+}
+
+/** Team reads start at the host-presented press, which can carry the present person's Home admission. */
+function OccurrenceReadControl({ controller, mode, title, titleKey }: Readonly<{
+  controller: NonNullable<ExceptionOccurrencesControllerV1['presentedRead']>;
+  mode: Parameters<NonNullable<ExceptionOccurrencesControllerV1['presentedRead']>>[0];
+  title: string;
+  titleKey: string;
+}>): React.ReactElement | null {
+  const { active, activeSignal } = useTabPanelActivity();
+  return active ? (
+    <Action.Control action={OCCURRENCES_ACTION} controller={controller(mode)} signal={activeSignal}
+      title={title} titleKey={titleKey} variant="plain" />
+  ) : null;
 }
 
 function OccurrencesPanel({
@@ -400,7 +416,7 @@ function OccurrencesPanel({
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
   const openStack = useTriageDetailPanelOpener('stack-trace');
-  const { demand, select, state } = controller;
+  const { demand, presentedRead, select, state } = controller;
   React.useEffect(() => {
     if (active) demand();
   }, [active, demand]);
@@ -414,6 +430,10 @@ function OccurrencesPanel({
     return previous;
   }, [items]);
 
+  if (state.kind === 'idle' && presentedRead) {
+    return <OccurrenceReadControl controller={presentedRead} mode="first" title="Load occurrences"
+      titleKey="plugins.telemetry.exceptions.loadOccurrences" />;
+  }
   if (state.kind === 'idle' || state.kind === 'loading')
     return (
       <LoadingState
@@ -424,10 +444,11 @@ function OccurrencesPanel({
   if (state.kind === 'disabled') return <ExceptionsOff />;
   if (state.kind === 'unavailable')
     return (
-      <CollectorUnavailable
-        failure={state.failure}
-        onRetry={controller.retry}
-      />
+      <Stack gap="small">
+        <CollectorUnavailable failure={state.failure} onRetry={presentedRead ? undefined : controller.retry} />
+        {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="first" title="Retry"
+          titleKey="plugins.telemetry.exceptions.retry" /> : null}
+      </Stack>
     );
 
   return (
@@ -447,16 +468,20 @@ function OccurrencesPanel({
       }}
       header={
         state.failure === null ? undefined : (
-          <FreshnessLine
-            tone="warning"
-            asOf={state.readAtMs}
-            now={nowMs}
-            reason={state.failure.message}
-            action={{
-              label: text('plugins.telemetry.exceptions.retry', 'Retry'),
-              onPress: controller.retry,
-            }}
-          />
+          <Stack gap="small">
+            <FreshnessLine
+              tone="warning"
+              asOf={state.readAtMs}
+              now={nowMs}
+              reason={state.failure.message}
+              action={presentedRead ? undefined : {
+                label: text('plugins.telemetry.exceptions.retry', 'Retry'),
+                onPress: controller.retry,
+              }}
+            />
+            {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="first" title="Retry"
+              titleKey="plugins.telemetry.exceptions.retry" /> : null}
+          </Stack>
         )
       }
       empty={
@@ -468,7 +493,10 @@ function OccurrencesPanel({
         />
       }
       footer={
-        !state.hasMore ? undefined : (
+        !state.hasMore ? undefined : presentedRead ? (
+          <OccurrenceReadControl controller={presentedRead} mode="more" title="Older occurrences"
+            titleKey="plugins.telemetry.exceptions.olderOccurrences" />
+        ) : (
           <Button
             title={text(
               'plugins.telemetry.exceptions.olderOccurrences',
@@ -599,24 +627,30 @@ function StackTracePanel({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
-  const { demand, demandStack, selected, state, stack } = controller;
+  const { demand, demandStack, presentedRead, selected, state, stack } = controller;
   const demandTrace = trace.demand;
+  const canReadTrace = !presentedRead || stack?.kind === 'ready';
   React.useEffect(() => {
     if (!active) return;
     demand();
     if (selected !== null) {
       demandStack();
-      demandTrace();
+      if (canReadTrace) demandTrace();
     }
-  }, [active, demand, demandStack, demandTrace, selected]);
+  }, [active, canReadTrace, demand, demandStack, demandTrace, selected]);
 
+  if (state.kind === 'idle' && presentedRead) {
+    return <OccurrenceReadControl controller={presentedRead} mode="first" title="Load occurrences"
+      titleKey="plugins.telemetry.exceptions.loadOccurrences" />;
+  }
   if (state.kind === 'disabled') return <ExceptionsOff />;
   if (state.kind === 'unavailable')
     return (
-      <CollectorUnavailable
-        failure={state.failure}
-        onRetry={controller.retry}
-      />
+      <Stack gap="small">
+        <CollectorUnavailable failure={state.failure} onRetry={presentedRead ? undefined : controller.retry} />
+        {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="first" title="Retry"
+          titleKey="plugins.telemetry.exceptions.retry" /> : null}
+      </Stack>
     );
   if (state.kind === 'ready' && selected === null) {
     return (
@@ -628,6 +662,10 @@ function StackTracePanel({
       />
     );
   }
+  if (selected !== null && stack === null && presentedRead) {
+    return <OccurrenceReadControl controller={presentedRead} mode="stack" title="Load stack trace"
+      titleKey="plugins.telemetry.exceptions.loadStack" />;
+  }
   if (selected === null || stack === null || stack.kind === 'loading')
     return (
       <LoadingState
@@ -637,7 +675,11 @@ function StackTracePanel({
     );
   if (stack.kind === 'unavailable')
     return (
-      <CollectorUnavailable failure={stack.failure} onRetry={demandStack} />
+      <Stack gap="small">
+        <CollectorUnavailable failure={stack.failure} onRetry={presentedRead ? undefined : demandStack} />
+        {presentedRead ? <OccurrenceReadControl controller={presentedRead} mode="stack" title="Retry"
+          titleKey="plugins.telemetry.exceptions.retry" /> : null}
+      </Stack>
     );
 
   const newest = state.kind === 'ready' && state.items[0]?.id === selected.id;

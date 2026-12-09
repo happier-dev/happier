@@ -785,8 +785,8 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
     ? row.definitionFacts.checks.find((check) => check.checkId === shown?.checkId) ?? definition : null;
   const keyFlow = shownDefinition?.keyFlow ?? null;
   const newest = recent?.results[0]?.observedAt;
-  const collectorTrend = shownDefinition && keyFlow && observerMachineId !== null && newest !== undefined
-    ? { collectorMachineId: observerMachineId, config: keyFlow, periodMs: shownDefinition.periodMs, until: newest } : null;
+  const collectorTrend = shownDefinition?.collectorMachineId && keyFlow && newest !== undefined
+    ? { collectorMachineId: shownDefinition.collectorMachineId, config: keyFlow, periodMs: shownDefinition.periodMs, until: newest } : null;
   const named = serviceCheckTitle(definition ? { ...definition, keyFlow } : null,
     row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined);
   return {

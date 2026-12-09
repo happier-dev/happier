@@ -59,7 +59,13 @@ function failure(code: string, retryable = false): Extract<DeploymentReadResultV
 }
 
 function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>, { ok: false }> {
-    if (error instanceof HappyError) return failure(error.code ?? 'deployment_read_failed', error.canTryAgain);
+    if (error instanceof HappyError) return { ok: false, failure: {
+        code: error.code ?? 'deployment_read_failed',
+        retryable: error.canTryAgain,
+        ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),
+        ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+        ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }),
+    } };
     if (error instanceof Error && 'code' in error && typeof error.code === 'string') return failure(error.code);
     return failure('deployment_read_failed', true);
 }

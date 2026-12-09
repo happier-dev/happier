@@ -19,7 +19,7 @@ import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCo
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
-import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
+import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, readEnvironmentTelemetryActionCarrier, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DaemonPluginTargetedSourceDeclarationV1, DaemonPluginUiResourceDeclarationsByPluginIdV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { MachineRecipeReadTargetV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1021,7 +1021,7 @@ export async function machinePluginStructuredMessageActionExecute(
         onApprovalPending?: (registration: ActionApprovalRegistration) => void;
         /** Host-owned declaration; never part of the plugin invocation DTO. */
         operation?: ActionOperationDeclarationV1;
-        /** The mounted host is presenting this Environment database request for a Person. */
+        /** The mounted host is presenting this exact Environment request for a Person. */
         presentedByPerson?: true;
     }>,
 ): Promise<MachinePluginStructuredMessageActionResult> {
@@ -1051,14 +1051,18 @@ export async function machinePluginStructuredMessageActionExecute(
             ? payload.invocation : undefined;
         // An Environment database Action is admitted by its Environment owner at Home's mint (P3 M7);
         // the raw Machine RPC carries no such decision, so it always takes the Home relay below.
-        const environmentDatabase = Boolean(actionInput && !selectedRead
-            && isEnvironmentDatabaseAdmissionV1(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput)));
-        if (!machineRequest && (!environmentDatabase || payload.executionSurface !== 'ui'
+        const admission = actionInput && !selectedRead
+            ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
+        const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
+        const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
+        const environmentTelemetry = telemetryCarrier?.kind === 'savedCheck' && !payload.invocation
+            || telemetryCarrier?.kind === 'issueOccurrences' && opts.presentedByPerson === true;
+        if (!machineRequest && (!(environmentDatabase || environmentTelemetry) || payload.executionSurface !== 'ui'
             || payload.selectedActionInputCarrier !== undefined || payload.resolveClientMessageContext
             || payload.messageActionReference !== undefined || (payload.invocation && payload.invocation.kind !== 'mountedPluginSurface'))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || selectedRead || environmentDatabase) {
+        if (!machineRequest || !payload.invocation || selectedRead || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
@@ -1076,7 +1080,7 @@ export async function machinePluginStructuredMessageActionExecute(
                 // The containing Session belongs to requester context. The
                 // Action wrapper carries only the contributor and its operands.
                 const target = { kind: 'machine' as const, machineId };
-                const pluginInvocation = environmentDatabase && opts.presentedByPerson ? undefined : mounted;
+                const pluginInvocation = (environmentDatabase || environmentTelemetry) && opts.presentedByPerson ? undefined : mounted;
                 const authority = pluginInvocation ? 'account_automation' as const : 'present_user' as const;
                 const callerBinding = pluginInvocation?.kind === 'mountedPluginSurface' ? pluginInvocation.mountedBinding : pluginInvocation?.clientActionBinding;
                 const context = { surface: payload.executionSurface, authority,

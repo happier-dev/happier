@@ -1,11 +1,15 @@
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema, type DaemonPluginStructuredMessageActionExecuteRequest } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
+import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { isTerminalDeploymentTelemetryReadAdmissionV1, type DeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 export type MachinePluginActionExecuteOptions = Readonly<Omit<DaemonPluginStructuredMessageActionExecuteRequest, 'machineId' | 'executionSurface' | 'expectedContributorOccurrenceId'> & {
     executionSurface: PluginActionInvocationSurfaceV2;
-    /** A Home-admitted Environment database Action can resolve the receiver without a Machine projection. */
+    /** A Home-admitted Environment carrier can resolve the receiver without a Machine projection. */
     expectedContributorOccurrenceId?: DaemonPluginStructuredMessageActionExecuteRequest['expectedContributorOccurrenceId'];
     serverId?: string | null;
     timeoutMs?: number | null;
@@ -13,6 +17,19 @@ export type MachinePluginActionExecuteOptions = Readonly<Omit<DaemonPluginStruct
     accountLifetime?: ServerAccountScopeLifetime | null;
     isCurrent?: () => boolean;
 }>;
+
+/** Local routing for an exact mounted Issue or saved Check read. Home admits the requester. */
+export function readEnvironmentTelemetryActionCarrier(admission: DeploymentReadAdmissionV1 | undefined, input: unknown) {
+    if (!admission || !('telemetryCollector' in admission)) return undefined;
+    const [environmentId] = admission.telemetryCollector.environmentIds;
+    const { serverId } = admission.telemetryCollector;
+    if (isTerminalDeploymentTelemetryReadAdmissionV1(admission)) return { kind: 'savedCheck' as const, environmentId, serverId };
+    if (admission.telemetryCollector.environmentIds.length !== 1
+        || formatQualifiedPluginActionId(admission.action) !== TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1) return undefined;
+    const { issueId, fingerprint } = readRecord(input);
+    return typeof issueId === 'string' && issueId.length > 0 && fingerprint === undefined
+        ? { kind: 'issueOccurrences' as const, environmentId, serverId } : undefined;
+}
 
 /** Execution and observation borrow the same captured Account/Home authority. */
 export function isMachinePluginActionScopeCurrent(opts: MachinePluginActionExecuteOptions): boolean {

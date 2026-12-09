@@ -146,6 +146,7 @@ describe('A Check’s settings come from its saved source (the edit seed), as sa
       alertChannels: 2,
       observerMachineId: 'machine-observer',
       subjectMachineId: 'machine-service',
+      sourceCheckCount: 2,
       label: 'n8n from outside',
       run: {
         subject: { kind: 'machineService', machineId: 'machine-service', serviceId: 'n8n' },
@@ -279,10 +280,10 @@ describe('the Check detail names what it checks from the inventory’s definitio
   const facts = (checks: unknown[]) => ({ kind: 'available', checks }) as never;
   const definition = (checkId: string, targetLabel: string | null) => ({ checkId, name: 'HTTP', targetLabel, periodMs: 300_000, domainId: null });
 
-  it('reads the shown check’s kind, target and cadence, else the first check', () => {
+  it('reads the shown check’s kind, target and cadence, else reports an unavailable selection', () => {
     const available = facts([definition('a', 'shop.example/ready'), definition('b', 'api.example/health')]);
     expect(serviceCheckShownDefinition(available, 'b')).toEqual({ kind: 'available', definition: definition('b', 'api.example/health') });
-    expect(serviceCheckShownDefinition(available, 'missing')).toEqual({ kind: 'available', definition: definition('a', 'shop.example/ready') });
+    expect(serviceCheckShownDefinition(available, 'missing')).toEqual({ kind: 'unavailable' });
   });
 
   it('says loading or unavailable as the owner reports it; an empty definition list is unavailable', () => {
@@ -538,13 +539,13 @@ describe('a Key flow check names its routes and reads its trend from the collect
       ({ status: 'up', observedAt: today - hoursAgo * 3_600_000, latencyMs, evidence: { kind: 'none' } }) as never;
     const facts = serviceCheckListFacts({
       native: { name: 'Checkout' },
-      definitionFacts: { kind: 'available', observerMachineId: 'collector-b', checks: [{ checkId: 'Checkout', name: 'Key flow',
-        targetLabel: 'POST /checkout, GET /api/cart', periodMs: 60_000, domainId: null, keyFlow }] },
+      definitionFacts: { kind: 'available', observerMachineId: 'observer-a', checks: [{ checkId: 'Checkout', name: 'Key flow',
+        targetLabel: 'POST /checkout, GET /api/cart', periodMs: 60_000, domainId: null, keyFlow, collectorMachineId: 'collector-b' }] },
       lastResults: { kind: 'available', checks: [{ checkId: 'Checkout', result: at(0, 412),
         recentResults: [at(2, 380), at(1, 395), at(0, 412)], recentResultsCoverage: 'complete' }] },
     } as never);
     expect(facts.response24h).toEqual([]);
-    expect(facts.collectorTrend).toEqual({ collectorMachineId: 'collector-b', config: keyFlow, until: today });
+    expect(facts.collectorTrend).toEqual({ collectorMachineId: 'collector-b', config: keyFlow, periodMs: 60_000, until: today });
   });
 
   it('says a failing or unknown Key flow in its measurement, never the producer’s reason code', async () => {

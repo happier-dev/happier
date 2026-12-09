@@ -1491,7 +1491,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ? createPluginSurfaceActionControls({
             pluginId: surfaceContext.pluginId, surfaceId: surfaceContext.surfaceId, hostAction,
             resolveContributedAction: resolveCurrentContributedAction,
-            environmentDatabaseTarget,
+            environmentDatabaseTarget, accountLifetime: accountLifetime ?? undefined,
             // AppShell discovery can lag a targeted mount. Carry the mount's
             // exact source into the existing Machine Action acquisition.
             readMountedActionMachineId: occurrenceId => {

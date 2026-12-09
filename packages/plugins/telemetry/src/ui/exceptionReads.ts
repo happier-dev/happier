@@ -9,9 +9,12 @@
 
 import * as React from 'react';
 import {
+  projectPluginActionControlExecutionV1,
   useExecutePluginAction,
+  usePluginTranslation,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui';
+import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 
@@ -19,7 +22,7 @@ import { exceptionOccurrencesReadResultSchema } from '../exceptions/contracts.js
 
 export const TELEMETRY_PLUGIN_ID = 'happier.telemetry';
 
-const OCCURRENCES_ACTION = Object.freeze({
+export const OCCURRENCES_ACTION = Object.freeze({
   pluginId: TELEMETRY_PLUGIN_ID,
   localId: databaseActionLocalIdV1(
     TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
@@ -103,6 +106,7 @@ export type ExceptionOccurrencesControllerV1 = Readonly<{
   loadMore: () => void;
   select: (occurrenceId: string) => void;
   demandStack: () => void;
+  presentedRead: ((mode: 'first' | 'more' | 'stack') => PluginUiActionControlController) | null;
 }>;
 
 function failureOf(
@@ -162,6 +166,7 @@ export function useExceptionOccurrences(
   address: ExceptionOccurrenceAddressV1 | null,
   signal: AbortSignal,
 ): ExceptionOccurrencesControllerV1 {
+  const translate = usePluginTranslation();
   const { execute: executeList } = useExecutePluginAction(OCCURRENCES_ACTION);
   const { execute: executeStack } = useExecutePluginAction(OCCURRENCES_ACTION);
   const [state, setState] = React.useState<ExceptionOccurrencesStateV1>(IDLE);
@@ -174,22 +179,20 @@ export function useExceptionOccurrences(
   const stateRef = React.useRef(state);
   stateRef.current = state;
 
-  const readPage = React.useCallback(
-    async (mode: 'first' | 'more') => {
-      if (address === null || signal.aborted) return;
-      const before = mode === 'more' ? cursor.current : undefined;
-      const execution = await executeList(
-        {
-          ...address,
-          page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
-          // The first page also carries the Overview's trend and Requests affected: one read serves both.
-          ...(mode === 'first' ? { window: trendWindow(Date.now()) } : {}),
-        },
-        { signal },
-      );
-      if (signal.aborted) return;
-      const read = readOf(execution);
-      if (read === null) return;
+  const presented = address !== null && 'issueId' in address;
+  const pageInput = React.useCallback((readAddress: ExceptionOccurrenceAddressV1, mode: 'first' | 'more') => {
+    const before = mode === 'more' ? cursor.current : undefined;
+    return {
+      ...readAddress,
+      page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
+      // The first page also supplies the owning reader's Overview trend and Requests affected.
+      ...(mode === 'first' ? { window: trendWindow(Date.now()) } : {}),
+    };
+  }, []);
+
+  const settlePage = React.useCallback(
+    (mode: 'first' | 'more', read: Read | null) => {
+      if (signal.aborted || read === null) return;
       setState((current) => {
         const retained = current.kind === 'ready' ? current : null;
         if (read.kind === 'disabled') return { kind: 'disabled' };
@@ -219,28 +222,34 @@ export function useExceptionOccurrences(
         };
       });
     },
-    [address, executeList, signal],
+    [signal],
   );
 
+  const readPage = React.useCallback(async (mode: 'first' | 'more') => {
+    if (address === null || signal.aborted) return;
+    settlePage(mode, readOf(await executeList(pageInput(address, mode), { signal })));
+  }, [address, executeList, pageInput, settlePage, signal]);
+
   const demand = React.useCallback(() => {
-    if (stateRef.current.kind !== 'idle') return;
+    if (presented || stateRef.current.kind !== 'idle') return;
     setState({ kind: 'loading' });
     void readPage('first');
-  }, [readPage]);
+  }, [presented, readPage]);
 
   const retry = React.useCallback(() => {
+    if (presented) return;
     // A failed first read shows the reading state again; retained rows stay while the walk restarts.
     if (stateRef.current.kind !== 'ready') setState({ kind: 'loading' });
     void readPage('first');
-  }, [readPage]);
+  }, [presented, readPage]);
 
   const loadMore = React.useCallback(() => {
     const current = stateRef.current;
-    if (current.kind !== 'ready' || !current.hasMore || current.loadingMore)
+    if (presented || current.kind !== 'ready' || !current.hasMore || current.loadingMore)
       return;
     setState({ ...current, loadingMore: true, failure: null });
     void readPage('more');
-  }, [readPage]);
+  }, [presented, readPage]);
 
   const items = state.kind === 'ready' ? state.items : null;
   const selected =
@@ -249,38 +258,47 @@ export function useExceptionOccurrences(
       : (items.find((item) => item.id === selectedId) ?? items[0] ?? null);
   const selectedKey = selected?.id ?? null;
 
-  const demandStack = React.useCallback(() => {
-    if (address === null || selectedKey === null || signal.aborted) return;
-    const occurrenceId = selectedKey;
-    const known = stacksRef.current[occurrenceId];
-    if (known !== undefined && known.kind !== 'unavailable') return;
-    stacksRef.current = { ...stacksRef.current, [occurrenceId]: { kind: 'loading' } };
+  const settleStack = React.useCallback((occurrenceId: string, read: Read | null) => {
+    if (signal.aborted || read === null) return;
+    const next: ExceptionStackStateV1 =
+      read.kind === 'ok'
+        ? { kind: 'ready', stacktrace: read.stacktrace ?? null, sourceContext: read.sourceContext ?? null }
+        : {
+            kind: 'unavailable',
+            failure: read.kind === 'failed' ? read.failure : {
+              code: 'telemetry_exceptions_disabled',
+              message: 'Exceptions are off for this Environment.',
+            },
+          };
+    stacksRef.current = { ...stacksRef.current, [occurrenceId]: next };
     setStacks(stacksRef.current);
-    void (async () => {
-      const execution = await executeStack(
-        { ...address, page: { limit: 1 }, occurrenceId, detailOnly: true },
-        { signal },
-      );
-      if (signal.aborted) return;
-      const read = readOf(execution);
-      if (read === null) return;
-      const next: ExceptionStackStateV1 =
-        read.kind === 'ok'
-          ? { kind: 'ready', stacktrace: read.stacktrace ?? null, sourceContext: read.sourceContext ?? null }
-          : {
-              kind: 'unavailable',
-              failure:
-                read.kind === 'failed'
-                  ? read.failure
-                  : {
-                      code: 'telemetry_exceptions_disabled',
-                      message: 'Exceptions are off for this Environment.',
-                    },
-            };
-      stacksRef.current = { ...stacksRef.current, [occurrenceId]: next };
-      setStacks(stacksRef.current);
-    })();
-  }, [address, executeStack, selectedKey, signal]);
+  }, [signal]);
+
+  const stackInput = React.useCallback((readAddress: ExceptionOccurrenceAddressV1, occurrenceId: string) => ({
+    ...readAddress, page: { limit: 1 }, occurrenceId, detailOnly: true as const,
+  }), []);
+  const demandStack = React.useCallback(() => {
+    if (presented || address === null || selectedKey === null || signal.aborted) return;
+    const known = stacksRef.current[selectedKey];
+    if (known !== undefined && known.kind !== 'unavailable') return;
+    stacksRef.current = { ...stacksRef.current, [selectedKey]: { kind: 'loading' } };
+    setStacks(stacksRef.current);
+    void executeStack(stackInput(address, selectedKey), { signal }).then(execution => settleStack(selectedKey, readOf(execution)));
+  }, [address, executeStack, presented, selectedKey, settleStack, signal, stackInput]);
+
+  const preparePresentedRead = React.useCallback<NonNullable<ExceptionOccurrencesControllerV1['presentedRead']>>(mode => ({
+    prepare: ({ signal: pressSignal }) => {
+      if (address === null || pressSignal.aborted || signal.aborted) return null;
+      if (mode === 'stack') return selectedKey === null ? null : { input: stackInput(address, selectedKey) };
+      return { input: pageInput(address, mode) };
+    },
+    onSettled: execution => {
+      const read = readOf(projectPluginActionControlExecutionV1(execution, translate));
+      if (mode === 'stack') {
+        if (selectedKey !== null) settleStack(selectedKey, read);
+      } else settlePage(mode, read);
+    },
+  }), [address, pageInput, selectedKey, settlePage, settleStack, signal, stackInput, translate]);
 
   return {
     state,
@@ -291,5 +309,6 @@ export function useExceptionOccurrences(
     loadMore,
     select: setSelectedId,
     demandStack,
+    presentedRead: presented ? preparePresentedRead : null,
   };
 }

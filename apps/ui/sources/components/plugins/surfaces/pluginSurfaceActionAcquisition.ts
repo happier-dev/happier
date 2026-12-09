@@ -1,5 +1,6 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { daemonProjectionPluginSectionId } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { isEnvironmentDatabaseAdmissionV1, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -10,23 +11,40 @@ import type { PluginAccountExecutionAdmission } from '@/sync/domains/plugins/ava
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable,
     type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
+import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionBinding } from './pluginSurfaceActionDispatch';
 import { createPluginSurfaceActionFailure as failure } from './actionFailure';
 
-function resolveUnpinnedEnvironmentDatabaseCarrierAction(
+export function isPresentedPluginSurfaceActionControl(input: DispatchPluginSurfaceActionInput): boolean {
+    const context = input.hostAction?.context;
+    return (input.originSurface ?? input.invocationSurface ?? 'ui') === 'ui' && Boolean(input.actionRequestId && context
+        && context.presentedActionControlRequestId === input.actionRequestId && isPresentUserHostInvocation(context));
+}
+
+function acquireUnpinnedEnvironmentCarrierAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
-): PluginUiActionProjection | null {
+    scope: 'database' | 'telemetry',
+): DispatchPluginSurfaceActionInput | null {
     if (input.expectedContributorOccurrenceId !== undefined) return null;
     const admission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, {
         action: identity,
         ...(input.input === undefined ? {} : { input: input.input }),
     });
-    if (!isEnvironmentDatabaseAdmissionV1(admission)) return null;
+    if (scope === 'database') {
+        if (!isEnvironmentDatabaseAdmissionV1(admission)) return null;
+    } else {
+        const carrier = readEnvironmentTelemetryActionCarrier(admission, input.input);
+        const context = input.hostAction?.context;
+        const nativeSavedCheck = carrier?.kind === 'savedCheck' && context && (input.originSurface ?? input.invocationSurface) === 'ui'
+            && !input.admissionOnly && !input.callerPluginId && !input.callerBinding && !input.invocation && !input.resourceCaller
+            && isPresentUserHostInvocation(context);
+        if (!nativeSavedCheck && !(carrier?.kind === 'issueOccurrences' && isPresentedPluginSurfaceActionControl(input))) return null;
+    }
     const actionId = formatQualifiedPluginActionId(identity);
     if (!Object.prototype.hasOwnProperty.call(databaseActionMetadata, actionId)) return null;
     const metadata = databaseActionMetadata[actionId as keyof typeof databaseActionMetadata];
-    return {
+    const action = {
         ...metadata,
         id: identity.localId,
         pluginId: identity.pluginId,
@@ -35,6 +53,8 @@ function resolveUnpinnedEnvironmentDatabaseCarrierAction(
         available: true,
         unpinnedCarrier: true,
     } as unknown as PluginUiActionProjection;
+    return { ...input, resolveContributedAction: candidate => candidate.pluginId === identity.pluginId
+        && candidate.localId === identity.localId ? action : input.resolveContributedAction?.(candidate) ?? null };
 }
 
 /** Resolve only the addressed declaration under the caller's existing admission. */
@@ -72,6 +92,12 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
     accountLifetime = input.actionAccountLifetime ?? machine?.accountLifetime,
     accountDeclaration?: PluginAccountExecutionAdmission,
 ): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+    // These explicitly addressed reads use the Environment's collector. They
+    // do not depend on the requesting Account having installed Telemetry.
+    if (machine) {
+        const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'telemetry');
+        if (telemetry) return telemetry;
+    }
     if (accountLifetime) {
         const availability = readPluginAccountAvailability(accountLifetime.scope);
         // A nested caller can supply the declaration it just read for placement.
@@ -112,14 +138,8 @@ export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSur
         sections: [daemonProjectionPluginSectionId('actionsById', identity.pluginId)], reuseFreshReady: true });
     const unavailable = () => failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
     if (loaded?.kind === 'error' && loaded.reason === 'access-denied') {
-        const carrierAction = resolveUnpinnedEnvironmentDatabaseCarrierAction(input, identity);
-        if (carrierAction) {
-            return {
-                ...input,
-                resolveContributedAction: (candidate: PluginContributionIdentityV1) => candidate.pluginId === identity.pluginId
-                    && candidate.localId === identity.localId ? carrierAction : input.resolveContributedAction?.(candidate) ?? null,
-            };
-        }
+        const database = acquireUnpinnedEnvironmentCarrierAction(input, identity, 'database');
+        if (database) return database;
     }
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;

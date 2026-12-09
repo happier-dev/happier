@@ -14,6 +14,7 @@ import {
 import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -24,10 +25,11 @@ import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler
 import type { PluginSurfaceContributedActionDescriptorResolver, PluginSurfaceHostActionBinding } from './pluginSurfaceActionDispatch';
 import { randomUUID } from '@/platform/randomUUID';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
+import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 
 export type MountedPluginActionControl = Readonly<{
     id: string;
@@ -126,6 +128,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     readMountedActionMachineId?(occurrenceId?: string): string | undefined;
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     projectionScope?: ServerAccountScope;
+    accountLifetime?: ServerAccountScopeLifetime;
     signal: AbortSignal;
     isCurrent(): boolean;
     canManageActions?(): boolean;
@@ -244,9 +247,25 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             const carrierTarget = contributed && !foreignContribution
                 ? resolveEnvironmentDatabaseSurfaceActionTarget(input.environmentDatabaseTarget, contributed, preparation.input, 'pressedControl')
                 : undefined;
+            const telemetryCarrier = contributed && !foreignContribution && input.accountLifetime
+                ? readEnvironmentTelemetryActionCarrier(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1,
+                    { action: contributed, input: preparation.input }), preparation.input)
+                : undefined;
             if (carrierTarget) {
                 machineId = carrierTarget.machineId;
                 occurrenceId = undefined;
+            } else if (telemetryCarrier?.kind === 'issueOccurrences' && input.accountLifetime) {
+                const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
+                const read = await createDeploymentReadTransport(input.accountLifetime).listEnvironmentHeaders(
+                    { ...input.accountLifetime.scope, serverId: telemetryCarrier.serverId },
+                    { environmentIds: [telemetryCarrier.environmentId] }, { signal });
+                if (!read.ok) {
+                    const { code, failureCause, requestId } = read.failure;
+                    return { ok: false, errorCode: code, error: code, effectAttempted: false,
+                        ...(requestId ? { requestId } : {}), ...(failureCause ? { failureCause } : {}) };
+                }
+                machineId = read.value.items[0]?.telemetryMachineId ?? undefined;
+                if (!machineId) return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable', effectAttempted: false };
             } else if (foreignContribution) {
                 const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
                 if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;

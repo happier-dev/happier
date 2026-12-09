@@ -104,7 +104,7 @@ import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/
 import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { readPluginUiContributionOrigin, readPluginUiContributionSupplies, resolvePluginUiExecutionDeclaration } from '@/sync/domains/plugins/ui/projectionUnion';
-import { acquirePluginSurfaceContributedAction, acquirePluginSurfaceMachineAction, resolveProjectedContributedAction } from './pluginSurfaceActionAcquisition';
+import { acquirePluginSurfaceContributedAction, acquirePluginSurfaceMachineAction, isPresentedPluginSurfaceActionControl, resolveProjectedContributedAction } from './pluginSurfaceActionAcquisition';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import {
     type PluginUiActionProjection,
@@ -2933,10 +2933,8 @@ async function executeContributedAction(
         input.onDaemonActionOperationAdmitted?.(admittedOperation, admittedRequestId);
     }
     const actionInput = normalizedInput;
-    const hostContext = input.hostAction?.context;
     // The private host control preserves the Person who pressed it through Home admission.
-    const presentedByPerson = originSurface === 'ui' && admittedRequestId && hostContext
-        && hostContext.presentedActionControlRequestId === admittedRequestId && isPresentUserHostInvocation(hostContext);
+    const presentedByPerson = isPresentedPluginSurfaceActionControl(input);
     const projectionScope = {
         machineId: binding.machineId,
         serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null,

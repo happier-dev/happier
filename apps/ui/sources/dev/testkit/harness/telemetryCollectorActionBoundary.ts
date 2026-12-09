@@ -12,8 +12,11 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { DatabaseCaptureCostsReadInputV1Schema, type DatabaseCaptureCostsReadInputV1, type DatabaseCaptureCostsReadResultV1 } from '@happier-dev/database-protocol';
-import { TELEMETRY_COSTS_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DatabaseCaptureCostsReadInputV1Schema, TelemetryMetricsReadInputV1Schema, type DatabaseCaptureCostsReadInputV1,
+  type DatabaseCaptureCostsReadResultV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_COSTS_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
+  TELEMETRY_METRICS_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import {
   createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
@@ -27,19 +30,24 @@ import { publishCommittedAppShellPluginUiProjection } from '@/components/appShel
 
 /**
  * An Environment's telemetry collector Machine at its Home HTTP boundary, for `serveActionHomes` routes: the Machine
- * rows, the Home's execution authorization and the forwarded `action.invoke` of happier.telemetry `capture/costs/read`.
- * Account capture, requester provenance, envelope digests and the Action front door stay real; only the collector's
- * answer (`readCosts`) is the fixture.
+ * rows, the Home's execution authorization and the forwarded telemetry read. Account capture, requester
+ * provenance, envelope digests and the Action front door stay real.
  */
 export function createTelemetryCollectorActionBoundary(
   params: Readonly<{
     machineId: string;
     accountId: string;
+    custodianAccountId?: string;
     serverIdentityId: string;
+  }> & (Readonly<{
     readCosts(
       input: DatabaseCaptureCostsReadInputV1,
     ): DatabaseCaptureCostsReadResultV1;
-  }>,
+  }> | Readonly<{
+    readMetrics(input: ReturnType<typeof TelemetryMetricsReadInputV1Schema.parse>): TelemetryMetricsReadResultV1;
+  }> | Readonly<{
+    readOccurrences(input: unknown): PluginJsonValueV2;
+  }>),
 ) {
   const installation = tweetnacl.sign.keyPair.fromSeed(
     new Uint8Array(32).fill(7),
@@ -47,18 +55,20 @@ export function createTelemetryCollectorActionBoundary(
   const machine = {
     ...createPlainMachineRowFixture({
       id: params.machineId,
-      accountId: params.accountId,
+      accountId: params.custodianAccountId ?? params.accountId,
     }),
     active: true,
     installationId: `${params.machineId}-installation`,
     installationPublicKey: encodeBase64(installation.publicKey, "base64url"),
   };
-  const localId = databaseActionLocalIdV1(TELEMETRY_COSTS_READ_ACTION_ID_V1);
+  const actionId = 'readOccurrences' in params ? TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1
+    : 'readMetrics' in params ? TELEMETRY_METRICS_READ_ACTION_ID_V1 : TELEMETRY_COSTS_READ_ACTION_ID_V1;
+  const localId = databaseActionLocalIdV1(actionId);
   const reads: DatabaseCaptureCostsReadInputV1[] = [];
   // The collector's daemon projects the costs read as an ordinary daemon plugin Action (as the picker boundary does).
   const executionOrigin = { serverIdentityId: params.serverIdentityId, materializationRef: {
     pluginId: 'happier.telemetry', machineId: params.machineId, materializationId: 'telemetry-current' } };
-  const projected = PluginProjectedActionV2Schema.parse({ id: localId, pluginId: 'happier.telemetry', title: 'Read selected app LLM cost operands',
+  const projected = PluginProjectedActionV2Schema.parse({ id: localId, pluginId: 'happier.telemetry', title: 'Read selected telemetry',
     scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true,
     occurrenceId: 'happier.telemetry:costs', available: true, executionOrigin });
   const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
@@ -117,14 +127,15 @@ export function createTelemetryCollectorActionBoundary(
             target: envelope.target,
             machineId: params.machineId,
             installationId: machine.installationId,
-            custodianAccountId: params.accountId,
+            custodianAccountId: params.custodianAccountId ?? params.accountId,
             accountEncryptionMode: 'plain',
             machineRuntimeDemand: envelope.machineRuntimeDemand,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             telemetryCollectorCodec: true,
             deploymentReadAdmission: envelope.deploymentReadAdmission,
             deploymentTelemetryRead: envelope.deploymentReadAdmission.telemetryCollector.environmentIds.map(environmentId => ({
-              environmentId, revision: 1, capabilities: { appLlmCost: true },
+              environmentId, revision: 1, capabilities: 'readOccurrences' in params ? { exceptions: true }
+                : 'readMetrics' in params ? { metrics: true } : { appLlmCost: true },
             })),
           },
         }));
@@ -139,11 +150,19 @@ export function createTelemetryCollectorActionBoundary(
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
       const invoked = ActionInvokeInputSchema.parse(opened?.input);
       if (invoked.action.pluginId !== 'happier.telemetry' || invoked.action.localId !== localId) return undefined;
-      const input = DatabaseCaptureCostsReadInputV1Schema.parse(invoked.input);
-      reads.push(input);
+      let result: TelemetryMetricsReadResultV1 | DatabaseCaptureCostsReadResultV1 | PluginJsonValueV2;
+      if ('readOccurrences' in params) {
+        result = params.readOccurrences(invoked.input);
+      } else if ('readMetrics' in params) {
+        result = params.readMetrics(TelemetryMetricsReadInputV1Schema.parse(invoked.input));
+      } else {
+        const input = DatabaseCaptureCostsReadInputV1Schema.parse(invoked.input);
+        reads.push(input);
+        result = params.readCosts(input);
+      }
       return Response.json(prepareExternalActionResponseV2({ binding, request: envelope, material,
         executedMachineId: params.machineId, randomBytes: getRandomBytes,
-        execution: { ok: true, result: params.readCosts(input) } }).response);
+        execution: { ok: true, result } }).response);
     },
   };
 }
