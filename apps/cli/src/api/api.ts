@@ -1602,6 +1602,17 @@ export class ApiClient {
     });
     const machinesUrl = `${resolveServerHttpBaseUrl()}/v1/machines`;
 
+    // Registration material is prepared against the earlier Account mode. Recheck
+    // current Home authority before transmitting it, even with live socket custody.
+    let registrationMode: ConnectedServiceAccountEncryptionMode;
+    try {
+      registrationMode = await this.getAccountEncryptionMode({ usage: 'fresh-authority', throwOnTransportError: true });
+    } catch (error) {
+      if (isAccountModeDowngradeUnverifiedError(error)) throw new MachineContentKeyUnavailableError(opts.machineId);
+      throw error;
+    }
+    if (registrationMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
+
     // Create machine
     try {
       const timeoutMs =

@@ -1095,7 +1095,9 @@ The former is the Account-wide sequence, not an encryption-only revision.
 Outside plugin Account Data admission below, UI exact cursor witnesses, sealing, mutation and cleanup-before-write
 keep a fresh server observation point; mode/storage
 readers identify that phase with `usage:'fresh-authority'`. They do not join an
-earlier identity bootstrap or wait for a socket update. A read-only catalog or
+earlier identity bootstrap or wait for a socket update. The CLI Machine
+registration writer makes this same fresh read before sending its prepared
+metadata and key material. A read-only catalog or
 row read (Profiles, Prompt Library, MCP, ACP, Provider connections, Connected
 Accounts, Connected metadata, Notification channels, Remote hosts, Session follow
 rules and Follow preview/get/list disclosure, Saved Secret catalog loads and
