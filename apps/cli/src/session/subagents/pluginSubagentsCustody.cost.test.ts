@@ -59,11 +59,15 @@ describe('plugin subagents & durable custody cost contracts', () => {
     let custodyListGetCalls = 0;
     let casConflicts = 0;
 
-    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const href = String(url);
       if (href.endsWith('/capability')) return { status: 200, data: capability } as never;
       if (href.includes('/subagents/custody')) {
         custodyListGetCalls += 1;
+        if (typeof config?.params?.contentFor === 'string') {
+          const record = records.get(config.params.contentFor);
+          return { status: 200, data: { records: record ? [{ ...record, content: { t: 'plain', v: null } }] : [] } } as never;
+        }
         return { status: 200, data: { records: [...records.values()] } } as never;
       }
       return { status: 200, data: { session: rawPlainSession() } } as never;

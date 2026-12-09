@@ -76,6 +76,7 @@ function observationOperationId(input: Readonly<{
   groupId: string | null;
   status: SubagentSummary['status'];
   detail: JsonValue;
+  hasNativeEvidence: boolean;
 }>): string {
   const digest = createHash('sha256')
     .update(JSON.stringify([
@@ -86,7 +87,9 @@ function observationOperationId(input: Readonly<{
       serializeSessionSubagentCustodyDetailV1(input.detail),
     ]), 'utf8')
     .digest('hex');
-  return `plugin-subagent-observation-v1:sha256:${digest}`;
+  // Custom detail can have the same shape as native evidence. It keeps its original receipt namespace.
+  const namespace = input.hasNativeEvidence ? 'plugin-native-subagent-observation-v1' : 'plugin-subagent-observation-v1';
+  return `${namespace}:sha256:${digest}`;
 }
 
 function assertDataOnly(value: unknown, seen = new Set<object>()): void {
@@ -381,6 +384,7 @@ export function createPluginSubagentsService(params: Readonly<{
             groupId: normalizedGroupId ?? null,
             status: observation.status,
             detail: detail ?? null,
+            hasNativeEvidence: observation.nativeChild !== undefined,
           }),
           subagentId: id,
           groupId: observation.groupId,

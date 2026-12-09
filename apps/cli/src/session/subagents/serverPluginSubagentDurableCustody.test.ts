@@ -87,24 +87,34 @@ describe('server-backed plugin subagent custody', () => {
       receipts.set(input.operationId, { record, fingerprint: input.contentFingerprint });
       return { status: 200, data: { record, replayed: false } } as never;
     });
-    const nativeChild = { vendorSessionId: 'native-child', sidechainId: 'child-log', label: 'Review' };
+    const nativeChild = { vendorSessionId: 'vendor-child-42', sidechainId: 'child-log', label: 'Review' };
     const previous = service();
     const started = { observationId: 'child', status: 'running' as const, nativeChild };
-    const child = await previous.service.observe(started);
-    await previous.service.observe({ observationId: 'child', status: 'running', nativeChild: { label: 'Reviewed' } });
+    const custom = { observationId: 'child', status: 'running' as const, detail: { nativeChild, detail: null } };
+    const customChild = await previous.service.observe(custom);
+    await expect(previous.store.get({ id: customChild.id, parentSessionId: identity.parentSessionId })).resolves.toMatchObject({ kind: 'custom' });
+    const nativeHost = service();
+    const child = await nativeHost.service.observe(started);
+    expect(child.id).toBe(customChild.id);
+    await expect(nativeHost.store.get({ id: child.id, parentSessionId: identity.parentSessionId })).resolves.toMatchObject({
+      kind: 'native', vendorRef: { agentSessionId: 'vendor-child-42' },
+    });
+    await expect(nativeHost.service.observe(custom)).resolves.toEqual(customChild);
+    await expect(nativeHost.service.observe(started)).resolves.toEqual(child);
+    await nativeHost.service.observe({ observationId: 'child', status: 'running', nativeChild: { label: 'Reviewed' } });
     await service().service.observe({ observationId: 'child', status: 'completed' });
-    if (mode === 'e2ee') expect(JSON.stringify(retained?.content)).not.toContain('native-child');
+    if (mode === 'e2ee') expect(JSON.stringify(retained?.content)).not.toContain('vendor-child-42');
 
     const restored = service();
     await expect(restored.service.observe(started)).resolves.toEqual(child);
     await expect(restored.service.get(child.id)).resolves.toMatchObject({ status: 'completed' });
     await expect(restored.store.get({ id: child.id, parentSessionId: identity.parentSessionId })).resolves.toMatchObject({
       origin: 'agent', kind: 'native', label: 'Reviewed',
-      vendorRef: { agentSessionId: 'native-child' },
+      vendorRef: { agentSessionId: 'vendor-child-42' },
       transcript: { parentSessionId: identity.parentSessionId, sidechainId: 'child-log' },
     });
     await restored.service.list();
-    expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(2);
+    expect(get.mock.calls.filter(([, request]) => request?.params?.contentFor)).toHaveLength(3);
   });
 
   it('does not infer native lineage from an unmarked legacy custody envelope', async () => {
@@ -594,15 +604,18 @@ describe('server-backed plugin subagent custody', () => {
     vi.spyOn(axios, 'get').mockImplementation(async (url) => String(url).endsWith('/capability')
       ? { status: 200, data: capability } as never
       : { status: 200, data: { session: rawSession('plain') } } as never);
+    let committedOperationId: unknown;
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const request = body as Record<string, unknown>;
-      return ({
-      status: 200,
-      data: {
-        record: { subagentId: request.subagentId, groupId: null, status: 'running', revision: 0, updatedAt: 400 },
-        replayed: true,
-      },
-      }) as never;
+      const replayed = committedOperationId === request.operationId;
+      committedOperationId = request.operationId;
+      return {
+        status: 200,
+        data: {
+          record: { subagentId: request.subagentId, groupId: null, status: 'running', revision: 0, updatedAt: 400 },
+          replayed,
+        },
+      } as never;
     });
     const current = service();
     const observation = { observationId: 'child', status: 'running' as const };
