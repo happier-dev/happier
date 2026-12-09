@@ -7,19 +7,6 @@ import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { findGestureByKind, type TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-
-const homes = createHomeGovernanceHarness();
-let copyServerId: string;
-installHomeGovernanceBoundaries(homes);
-beforeEach(async () => {
-    await homes.reset();
-    const serverId = await homes.addHome({ name: 'Message copy', serverUrl: 'https://message-copy.test', accountId: 'copy-owner' });
-    copyServerId = serverId;
-    await homes.setActionPolicy(serverId, 'clipboard.write', 'ui', 'allowed');
-    await homes.selectHomes([serverId]);
-});
-
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const platformState = vi.hoisted(() => ({
@@ -28,8 +15,8 @@ const platformState = vi.hoisted(() => ({
 
 installMessageViewCommonModuleMocks({
     reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
+        const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeNativeMock({ platformOS: 'ios' }, {
             Platform: {
                 get OS() {
                     return platformState.os;
@@ -47,6 +34,21 @@ installMessageViewCommonModuleMocks({
         });
     },
 });
+
+// Load Account boundaries after the platform factory is configured.
+const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+
+const homes = createHomeGovernanceHarness();
+let copyServerId: string;
+installHomeGovernanceBoundaries(homes);
+beforeEach(async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Message copy', serverUrl: 'https://message-copy.test', accountId: 'copy-owner' });
+    copyServerId = serverId;
+    await homes.setActionPolicy(serverId, 'clipboard.write', 'ui', 'allowed');
+    await homes.selectHomes([serverId]);
+});
+
 
 vi.mock('@/components/markdown/MarkdownView', () => ({
     MarkdownView: (props: any) => React.createElement('MarkdownView', props),
@@ -117,6 +119,11 @@ function findNearestAncestorStyle(node: { parent?: unknown }): Record<string, un
 }
 
 describe('MessageView (native inline action targets)', () => {
+    beforeEach(async () => {
+        const { closeTranscriptRowTouchActions } = await import('./messageActions/transcriptRowTouchReveal');
+        closeTranscriptRowTouchActions();
+    });
+
     it('keeps one checkbox per message and hides individual actions while selecting two messages', async () => {
         platformState.os = 'ios';
         const { MessageView } = await import('./MessageView');
@@ -156,7 +163,7 @@ describe('MessageView (native inline action targets)', () => {
     });
 
     it.each(['ios', 'android'] as const)(
-        'renders inline message actions on %s instead of relying on long-press dropdowns',
+        'reveals inline message actions on %s through native activation',
         async (platformOS) => {
             platformState.os = platformOS;
             const { MessageView } = await import('./MessageView');
@@ -179,9 +186,13 @@ describe('MessageView (native inline action targets)', () => {
                 </HappierUiPlatformProvider>,
             );
 
-            const copyButtons = screen.findAll(
-                (node: any) => node.type === 'Pressable' && node.props?.testID === 'transcript-message-copy:m1',
-            );
+            // d8de664a6bf made native actions lazy; 374740a8330 exposes their accessibility opener.
+            expect(screen.findHostByTestId('transcript-message-copy:m1')).toBeNull();
+            await act(async () => {
+                screen.findHostByTestId('transcript-message-actions-row:m1')!.props.onAccessibilityTap();
+            });
+
+            const copyButtons = screen.findAllHostsByTestId('transcript-message-copy:m1');
             expect(copyButtons.length).toBe(1);
             const minimumSize = platformOS === 'android' ? 48 : 44;
             // Each action keeps its drawn square; its hit area reaches half the gap to each neighbour and
@@ -194,9 +205,7 @@ describe('MessageView (native inline action targets)', () => {
             expect(copyDrawn.width).toBeLessThan(minimumSize);
             expect(Math.min(copyArea.width, copyArea.height)).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
 
-            const selectButtons = screen.findAll(
-                (node: any) => node.type === 'Pressable' && node.props?.testID === 'transcript-message-select:m1',
-            );
+            const selectButtons = screen.findAllHostsByTestId('transcript-message-select:m1');
             expect(selectButtons.length).toBe(1);
             const selectStyle = typeof selectButtons[0].props.style === 'function'
                 ? selectButtons[0].props.style({ pressed: false })
@@ -212,7 +221,8 @@ describe('MessageView (native inline action targets)', () => {
             const selectionCheckbox = screen.findByTestId('transcript-message-select-checkbox:m1');
             if (!selectionCheckbox) throw new Error('expected transcript selection checkbox to render');
             const selectionAnchorStyle = findNearestAncestorStyle(selectionCheckbox);
-            expect(selectionAnchorStyle).toMatchObject({ position: 'absolute', right: 0 });
+            // 3f02d57d85b centers the 18 px ink in its 32 px target at the 16 px text inset.
+            expect(selectionAnchorStyle).toMatchObject({ position: 'absolute', right: 9 });
             expect(selectionAnchorStyle).not.toHaveProperty('left');
             expect(selectionAnchorStyle).not.toHaveProperty('marginBottom');
 
