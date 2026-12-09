@@ -108,7 +108,7 @@ function readRuntimePermissionCapability(payload: unknown): ExecutionRunPermissi
     ?? readPermissionCapability(backendPermissions?.capability);
 }
 
-function readProviderSessionId(payload: unknown): SessionId | null {
+export function readProviderSessionId(payload: unknown): SessionId | null {
   return readNonBlankOpaqueIdentifier(readRecord(payload)?.sessionId);
 }
 

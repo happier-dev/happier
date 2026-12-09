@@ -1,4 +1,5 @@
 import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
+import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1, readFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
@@ -92,6 +93,8 @@ export type InFlightSteerController = Readonly<{
    */
   supportsInFlightSteer: () => boolean;
   isProviderNativeCommand?: (prompt: string) => boolean;
+  /** Text the prompt loop answers itself (e.g. the agent's own sign-in commands); it is never steered. */
+  isLocallyAnsweredCommand?: (prompt: string) => boolean;
   readStructuredInputDispatchServices?: () => SessionInputDispatchServices;
   /**
    * Whether the current active turn can safely accept steering right now.
@@ -601,6 +604,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       (steer.canSteerPrompt?.() ?? steer.isTurnInFlight()) &&
       (steer.isProviderInputAdmitted?.() ?? true) &&
       !isNonSteerablePromptPayload(text) &&
+      steer.isLocallyAnsweredCommand?.(text) !== true &&
       (!modelOverride || (modelSelection !== null && steer.isActivePromptModelSelection?.(modelSelection) === true)) &&
       (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
       (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
@@ -677,7 +681,12 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           try {
             if (stopForLostBinding()) return;
             const providerNativeCommand = steer.isProviderNativeCommand?.(text) === true;
-            const services = steer.readStructuredInputDispatchServices?.();
+            const dispatchServices = steer.readStructuredInputDispatchServices?.();
+            const services = {
+              ...dispatchServices,
+              inertHappierText: (text: string) => makeHappierAuthoredPromptTextInertForSession(text,
+                isCurrentBinding(session, messageBindingGeneration) ? session.getMetadataSnapshot?.() : null),
+            };
             const resolvedContext = await resolveSessionInputForProviderDispatch({
               prompt: queuedPrompt, signal: messageBindingAbortSignal, localId, services,
             });

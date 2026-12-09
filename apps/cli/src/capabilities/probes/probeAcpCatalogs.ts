@@ -2,7 +2,8 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { normalizeSessionConfigOptionValue, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, readSessionModeStateFromSessionResponse, resolveSessionModelConfigOption, type SessionConfigOption } from '@/agent/acp/sessionSettings/sessionSettingsState';
+import { normalizeSessionConfigOptionValue, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, readSessionModeStateFromSessionResponse, resolveSessionModelConfigOption, composeDeclaredSelectorModelState, type SessionConfigOption, type SessionModelState } from '@/agent/acp/sessionSettings/sessionSettingsState';
+import { logger } from '@/ui/logger';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { startAcpProbeSession } from './startAcpProbeSession';
 
@@ -37,6 +38,8 @@ type AcpPreflightSessionParams = Readonly<{
   modelConfigOptionId?: string;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
   resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
+  /** Declared by an Agent that reports model-scoped options only for its selected model. */
+  modelScopedOptionsDiscovery?: 'select_each_model';
   selectAuthentication?: (initializeResult: JsonValue) => Readonly<{ methodId: string; metadata?: JsonValue }> | null;
 }>;
 
@@ -208,6 +211,52 @@ export async function probeAcpSessionControlsFromBackend(params: Readonly<{
   };
 }
 
+/**
+ * Reads each listed model's scoped options (such as effort) from an Agent that reports them only
+ * for the selected model: selects every other model once in this temporary Session, then restores
+ * the original selection. A model that cannot be selected keeps no options. Consumes the probe's
+ * existing signal; session controls only, never a turn.
+ */
+async function observeEachModelScopedOptions(params: Readonly<{
+  configOptions: ReadonlyArray<SessionConfigOption>;
+  modelConfigOptionId?: string;
+  hideModeOptions: boolean;
+  signal: AbortSignal;
+  setOption: (id: string, value: string) => Promise<unknown>;
+}>): Promise<SessionModelState['availableModels'] | null> {
+  const selector = resolveSessionModelConfigOption(params.configOptions, params.modelConfigOptionId);
+  const initial = readSessionModelStateFromConfigOptions({ configOptions: params.configOptions }, params.modelConfigOptionId);
+  if (!selector || !initial) return null;
+  const originalModelId = initial.currentModelId;
+  let models = initial.availableModels;
+  let selected = originalModelId;
+  for (const { id } of initial.availableModels) {
+    if (id === originalModelId) continue;
+    params.signal.throwIfAborted();
+    let next: ReadonlyArray<SessionConfigOption> | null;
+    try {
+      next = readSessionConfigOptionsFromSessionResponse(await params.setOption(selector.id, id), params.hideModeOptions);
+      selected = id;
+    } catch (error) {
+      params.signal.throwIfAborted();
+      logger.debug(`[acp-preflight] Could not select ${id} to read its model options`, error);
+      continue;
+    }
+    const modelOptions = next
+      ? readSessionModelStateFromConfigOptions({ configOptions: next }, params.modelConfigOptionId)
+        ?.availableModels.find((model) => model.id === id)?.modelOptions
+      : undefined;
+    if (modelOptions) models = models.map((model) => model.id === id ? { ...model, modelOptions } : model);
+  }
+  if (selected !== originalModelId) {
+    await params.setOption(selector.id, originalModelId).catch((error: unknown) => {
+      params.signal.throwIfAborted();
+      logger.debug(`[acp-preflight] Could not restore the probe Session model ${originalModelId}`, error);
+    });
+  }
+  return models;
+}
+
 /** Session controls require no command update; draft scopes reuse this temporary session. */
 export async function probeAcpSessionControls(params: AcpPreflightSessionParams): Promise<AcpSessionControlsProbeResult> {
   return await withAcpPreflightSession(params, async (session, _readCommands, agentVersion) => {
@@ -216,8 +265,11 @@ export async function probeAcpSessionControls(params: AcpPreflightSessionParams)
     const initialConfigOptions = readSessionConfigOptionsFromSessionResponse(session, hideModeOptions);
     const legacyModelState = readSessionModelStateFromSessionResponse(session);
     const configModelState = readSessionModelStateFromConfigOptions({ configOptions: initialConfigOptions }, params.modelConfigOptionId);
-    let models: unknown = legacyModelState?.availableModels ?? configModelState?.availableModels ?? asRecord(session.models)?.availableModels ?? null;
-    let modelsDerivedFromConfigOptions = legacyModelState === null && configModelState !== null;
+    // As in an opened Session, a declared selector owns membership over legacy models.
+    const declaredSelectorState = params.modelConfigOptionId !== undefined && configModelState
+      ? composeDeclaredSelectorModelState(configModelState, legacyModelState) : null;
+    let models: unknown = declaredSelectorState?.availableModels ?? legacyModelState?.availableModels ?? configModelState?.availableModels ?? asRecord(session.models)?.availableModels ?? null;
+    let modelsDerivedFromConfigOptions = declaredSelectorState !== null || (legacyModelState === null && configModelState !== null);
     const { configOptions, applied, observedAt, refreshError, refreshErrorMessage, failureCause } = await applyStandaloneConfigOptionOverrides({
       ...params, configOptions: initialConfigOptions, hideModeOptions,
       onConfigOptionsAccepted: (next) => {
@@ -237,10 +289,22 @@ export async function probeAcpSessionControls(params: AcpPreflightSessionParams)
     const modelSelector = configOptions ? resolveSessionModelConfigOption(configOptions, params.modelConfigOptionId) : null;
     const modelConfigOptionId = modelSelector?.id;
     const currentModelId = modelSelector?.currentValue ?? legacyModelState?.currentModelId;
+    // Model-scoped options live in config snapshots; legacy model state has none to read.
+    const eachModel = params.modelScopedOptionsDiscovery === 'select_each_model' && configOptions && !refreshError
+      && modelsDerivedFromConfigOptions
+      ? await observeEachModelScopedOptions({ configOptions, modelConfigOptionId: params.modelConfigOptionId, hideModeOptions,
+        signal: params.signal,
+        setOption: async (configId, value) => await params.client.request('session/set_config_option', {
+          sessionId: session.sessionId as string, configId, value,
+        }) })
+      : null;
+    const eachModelState = eachModel && declaredSelectorState && legacyModelState
+      ? composeDeclaredSelectorModelState({ ...declaredSelectorState, availableModels: eachModel }, legacyModelState).availableModels
+      : eachModel;
     return {
       // Config snapshots replace derived models; independently reported legacy
       // models retain authority until a config selector actually owns the fact.
-      models: applied ? models : asRecord(session.models)?.availableModels ?? null,
+      models: eachModelState ?? (applied || declaredSelectorState ? models : asRecord(session.models)?.availableModels ?? null),
       modes: allowedModeIds
         ? readSessionModeStateFromSessionResponse(session, allowedModeIds)?.availableModes ?? []
         : asRecord(session.modes)?.availableModes ?? null,

@@ -5,8 +5,9 @@ export type ProviderResetTiming = Readonly<{
   resetAtMs: number | null;
 }>;
 
+// Human durations and Go's `time.Duration` syntax (`1h33m38.2s`, `250ms`, `1500us`, `2500000ns`).
 const DURATION_PART_PATTERN =
-  /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|sec|s|minutes?|mins?|min|m|hours?|hrs?|hr|h|days?|d)(?=\s|\d|$|[.,;:])/giu;
+  /(\d+(?:\.\d+)?)\s*(milliseconds?|ms|ns|us|\u00b5s|\u03bcs|seconds?|secs?|sec|s|minutes?|mins?|min|m|hours?|hrs?|hr|h|days?|d)(?=\s|\d|$|[.,;:"\]}])/giu;
 
 function normalizeString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -44,6 +45,10 @@ export function parseCompactDurationMs(value: unknown): number | null {
     matched = true;
     const multiplier = unit.startsWith('ms') || unit.startsWith('millisecond')
       ? 1
+      : unit === 'ns'
+        ? 1e-6
+      : unit === 'us' || unit === 'µs' || unit === 'μs'
+        ? 1e-3
       : unit === 's' || unit.startsWith('sec')
         ? 1_000
         : unit === 'm' || unit.startsWith('min')

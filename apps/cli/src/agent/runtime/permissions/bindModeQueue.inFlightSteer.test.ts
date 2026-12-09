@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
+import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { createUnsettledReplaySeedRetirement } from '../replaySeed/unsettledReplaySeedRetirement';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createSessionFollowContextReconciler } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
@@ -87,6 +88,23 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(applyConfigDeltaInFlight).toHaveBeenCalledWith({ permissionMode: 'default' });
     expect(steerText).toHaveBeenCalled();
     expect(queue.size()).toBe(0);
+  });
+  it("queues the agent's own sign-in command for the prompt loop instead of steering it", async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue, spyPush } = createQueue();
+    const steerText = vi.fn(async () => {});
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand('antigravity', text, 'Antigravity') !== null,
+        steerText, registerProviderAcceptedEffect: () => undefined,
+      },
+    });
+    emitUserMessage({ content: { text: '/logout' }, localId: 'logout', meta: {} });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(steerText).not.toHaveBeenCalled();
+    expect(spyPush).toHaveBeenCalledWith(expect.objectContaining({ text: '/logout' }), expect.anything());
   });
   it('retains only content-free facts for the actually invoked steer request', async () => {
     const { session, emitUserMessage } = createSessionHarness();

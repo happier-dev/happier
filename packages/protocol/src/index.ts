@@ -2633,6 +2633,7 @@ export { buildRecoveryCreditConsumeIdempotencyKey } from './connect/recoveryCred
 export {
   hasConnectedServiceQuotaCreditHeadroom,
   isConnectedServiceQuotaCreditMeter,
+  isConnectedServiceQuotaMeterApplicableToModel,
   resolveConnectedServiceQuotaMeterLimitIdentity,
   selectConnectedServiceQuotaMetersForLimitSelection,
   summarizeConnectedServiceQuotaCredits,
@@ -3695,6 +3696,13 @@ export {
   readSessionCapabilityNoticeV1,
   type SessionCapabilityNoticeV1,
 } from './sessions/messages/sessionCapabilityNoticeV1.js';
+export {
+  SESSION_EVENT_ACTION_SIDECAR_KEY,
+  SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+  SessionOpenUrlActionV1Schema,
+  readSessionEventOpenUrlActionV1,
+  type SessionOpenUrlActionV1,
+} from './sessions/messages/sessionEventActionV1.js';
 export {
   ComposerAgentContinuationIntentV1Schema,
   SESSION_AGENT_TRANSITION_CURRENT_VIEW_COMMITTED_CODES_V1,

@@ -217,15 +217,24 @@ function findCompanionOtherChoiceId(
     return matches.length === 1 ? matches[0]!.id : null;
 }
 
+/**
+ * Suffixes naming a choice field's optional free-text companion: `__other` (MCP form producers)
+ * and `_other` (agy 1.5.18 `ask_question` forms: `q1` choice + `q1_other` text).
+ */
+const COMPANION_OTHER_SUFFIXES = ['__other', '_other'] as const;
+
+type CompanionOther = Readonly<{ key: string; record: Readonly<Record<string, unknown>> }>;
+
 function readCompanionOtherProperty(
     properties: Readonly<Record<string, unknown>>,
     id: string,
     property: Readonly<Record<string, unknown>>,
     required: ReadonlySet<string>,
-): Readonly<Record<string, unknown>> | null {
-    if (id.endsWith('__other') || !isChoiceProperty(property)) return null;
-    if (required.has(`${id}__other`)) return null;
-    const candidate = properties[`${id}__other`];
+): CompanionOther | null {
+    if (COMPANION_OTHER_SUFFIXES.some((suffix) => id.endsWith(suffix)) || !isChoiceProperty(property)) return null;
+    const key = COMPANION_OTHER_SUFFIXES.map((suffix) => `${id}${suffix}`).find((candidateKey) => candidateKey in properties);
+    if (!key || required.has(key)) return null;
+    const candidate = properties[key];
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
     const record = candidate as Readonly<Record<string, unknown>>;
     if (record.type !== 'string' || choicesForProperty(record).length > 0) return null;
@@ -238,7 +247,7 @@ function readCompanionOtherProperty(
         return null;
     }
 
-    return record;
+    return { key, record };
 }
 
 function isCompanionOtherKey(
@@ -246,11 +255,13 @@ function isCompanionOtherKey(
     key: string,
     required: ReadonlySet<string>,
 ): boolean {
-    if (!key.endsWith('__other')) return false;
-    const baseId = key.slice(0, -'__other'.length);
-    const baseProperty = properties[baseId];
-    if (!baseProperty || typeof baseProperty !== 'object' || Array.isArray(baseProperty)) return false;
-    return readCompanionOtherProperty(properties, baseId, baseProperty as Readonly<Record<string, unknown>>, required) !== null;
+    return COMPANION_OTHER_SUFFIXES.some((suffix) => {
+        if (!key.endsWith(suffix)) return false;
+        const baseId = key.slice(0, -suffix.length);
+        const baseProperty = properties[baseId];
+        if (!baseProperty || typeof baseProperty !== 'object' || Array.isArray(baseProperty)) return false;
+        return readCompanionOtherProperty(properties, baseId, baseProperty as Readonly<Record<string, unknown>>, required)?.key === key;
+    });
 }
 
 function propertyPrompt(property: Readonly<Record<string, unknown>>): string | undefined {
@@ -261,14 +272,23 @@ function propertyPrompt(property: Readonly<Record<string, unknown>>): string | u
             : undefined;
 }
 
+const INDEXED_QUESTION_ID = /^q\d+$/;
+
+/** Antigravity `ask_question` sends `q1`, `q10`, `q2`… in lexical order; indexed questions are asked in numeric order. */
+function orderIndexedQuestionEntries<T>(entries: Array<[string, T]>): Array<[string, T]> {
+    return entries.every(([id]) => INDEXED_QUESTION_ID.test(id))
+        ? [...entries].sort(([left], [right]) => Number(left.slice(1)) - Number(right.slice(1)))
+        : entries;
+}
+
 export function mcpElicitationFormQuestions(
     schema: McpElicitationFormSchema,
 ): readonly [InteractionTransientAuthorQuestionV1, ...InteractionTransientAuthorQuestionV1[]] | null {
     const required = new Set(schema.required ?? []);
     const properties = schema.properties as Readonly<Record<string, unknown>>;
-    const primaryEntries = Object.entries(properties).filter(
+    const primaryEntries = orderIndexedQuestionEntries(Object.entries(properties).filter(
         ([id]) => !isCompanionOtherKey(properties, id, required),
-    );
+    ));
     const questions = primaryEntries.map(([id, rawProperty]): InteractionTransientAuthorQuestionV1 => {
         const property = rawProperty as Readonly<Record<string, unknown>>;
         const rawPrompt = propertyPrompt(property);
@@ -277,7 +297,7 @@ export function mcpElicitationFormQuestions(
 
         const companionOther = readCompanionOtherProperty(properties, id, property, required);
         const companionOtherChoiceId = companionOther
-            ? findCompanionOtherChoiceId(property, companionOther)
+            ? findCompanionOtherChoiceId(property, companionOther.record)
             : null;
 
         if (property.type === 'array') {
@@ -468,7 +488,7 @@ export function mcpElicitationFormContent(
         const property = rawProperty as Readonly<Record<string, unknown>>;
         const companionOther = readCompanionOtherProperty(properties, id, property, required);
         const companionOtherChoiceId = companionOther
-            ? findCompanionOtherChoiceId(property, companionOther)
+            ? findCompanionOtherChoiceId(property, companionOther.record)
             : null;
 
         if (companionOther && property.type === 'array' && answer.kind === 'multipleChoice') {
@@ -484,7 +504,7 @@ export function mcpElicitationFormContent(
             }
             content[id] = choiceIds;
             if (customValues.length > 0) {
-                content[`${id}__other`] = customValues.join(', ');
+                content[companionOther.key] = customValues.join(', ');
             }
             continue;
         }
@@ -493,7 +513,7 @@ export function mcpElicitationFormContent(
             if (companionOtherChoiceId) {
                 content[id] = companionOtherChoiceId;
             }
-            content[`${id}__other`] = answer.answer.value;
+            content[companionOther.key] = answer.answer.value;
             continue;
         }
 

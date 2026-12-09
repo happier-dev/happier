@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AcpBackend } from '../AcpBackend';
+import { ACP_SESSION_HOLDER_HANDSHAKE } from '../acpSessionHolderHandshake';
 
 function backendWithPeer(input: Readonly<{
   capabilities?: Readonly<{
     listSessions?: boolean;
     closeSession?: boolean;
     deleteSession?: boolean;
+    loadSession?: boolean;
+    resumeSession?: boolean;
   }>;
   peer: Record<string, unknown>;
 }>): AcpBackend {
@@ -17,7 +20,8 @@ function backendWithPeer(input: Readonly<{
   });
   (backend as any).connection = { peer: input.peer };
   (backend as any).negotiatedSessionCapabilities = Object.freeze({
-    loadSession: false,
+    loadSession: input.capabilities?.loadSession === true,
+    resumeSession: input.capabilities?.resumeSession === true,
     listSessions: input.capabilities?.listSessions === true,
     forkSession: false,
     closeSession: input.capabilities?.closeSession === true,
@@ -79,6 +83,52 @@ describe('AcpBackend negotiated session lifecycle', () => {
     // `cwd` filters the Agent's sessions, so a caller that owns no workspace must
     // be able to ask for all of them rather than inherit an unrelated directory.
     expect(listSessions).toHaveBeenLastCalledWith({ cursor: ' cursor\n1 ' });
+  });
+
+  it('keeps only the requested folder when the Agent ignores the listing filter', async () => {
+    // agy 1.5.25 answers every session of every folder, without a cursor, whatever `cwd` says.
+    const listed = [
+      { sessionId: 'here', cwd: '/workspace/project' },
+      { sessionId: 'here-trailing', cwd: '/workspace/project/' },
+      { sessionId: 'elsewhere', cwd: '/workspace/other' },
+      { sessionId: 'sibling', cwd: '/workspace/project2' },
+      { sessionId: 'no-cwd' },
+    ];
+    const listSessions = vi.fn(async () => ({ sessions: listed, nextCursor: null }));
+    const backend = backendWithPeer({ capabilities: { listSessions: true }, peer: { listSessions } });
+
+    const filtered = await backend.listSessions({ cwd: '/workspace/project' });
+    expect(filtered.sessions.map((session) => session.sessionId)).toEqual(['here', 'here-trailing', 'no-cwd']);
+    expect(filtered.nextCursor).toBeNull();
+    const unfiltered = await backend.listSessions({ cwd: null });
+    expect(unfiltered.sessions).toHaveLength(5);
+  });
+
+  it('reopens with session/resume when advertised and with session/load only while history is captured', async () => {
+    const loadSession = vi.fn(async () => ({}));
+    const resumeSession = vi.fn(async () => ({}));
+    const backend = backendWithPeer({
+      capabilities: { loadSession: true, resumeSession: true },
+      peer: { loadSession, resumeSession },
+    });
+    (backend as any).sessionHolderAdoption = null;
+
+    await (backend as any).loadSessionOnCurrentConnection('acp-1', 1_000);
+    expect(resumeSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'acp-1', cwd: '/workspace' }));
+    expect(loadSession).not.toHaveBeenCalled();
+
+    (backend as any).replayCapture = {};
+    await (backend as any).loadSessionOnCurrentConnection('acp-1', 1_000);
+    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(resumeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a held Session reopened with session/resume from the stored handshake', () => {
+    const stored = ACP_SESSION_HOLDER_HANDSHAKE.record('session/resume', { sessionId: 'acp-held' }, { modes: null });
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.requests['session/resume']).toBe('session');
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer('session/resume', { sessionId: 'acp-held' }, stored)).toEqual(stored);
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer('session/load', { sessionId: 'acp-held' }, stored)).toEqual(stored);
+    expect(ACP_SESSION_HOLDER_HANDSHAKE.answer('session/resume', { sessionId: 'other' }, stored)).toBeUndefined();
   });
 
   it.each([

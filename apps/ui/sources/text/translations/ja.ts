@@ -9695,8 +9695,9 @@ localTailscale: {
       },
     },
     startFailure: {
-      sendAgain: '再送信',
       editAndResend: '編集して再送信',
+      continueWithHistory: "履歴を引き継いで続ける",
+      sendAgain: '再送信',
     defaultAccountsUnavailable: "既定のアカウントを読み込めませんでした",
     agentSignInUnavailable: "エージェントのサインインを確認できませんでした",
     phase: {"authentication": "サインインできませんでした", "client_start": "エージェントを起動できませんでした", "thread_open": "会話を開けませんでした", "turn_start": "ターンを開始できませんでした", "turn": "ターンを完了できませんでした", workspace: "ワークスペースを準備できませんでした" },
@@ -11938,6 +11939,9 @@ localTailscale: {
       more: ({ count }: { count: number }) => `+${count} 件`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "ツール",
+      autoApproved: "自動承認",
+      autoReviewAsked: "自動レビューが確認を求めました",
+      autoReviewAskedNoRule: "確認: 一致する自動レビュールールがありません",
       permissionSummary: {
         required: ({ tool }: { tool: string }) => `許可が必要です: ${tool}`,
         requiredWithoutDetails: ({ tool }: { tool: string }) => `許可が必要です: ${tool}（詳細を取得できません）`,

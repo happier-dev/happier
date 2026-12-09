@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { evaluateNativeForkEligibility } from '@happier-dev/agents';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/agents/definitions/agent-capabilities';
 
 import { AGENT_DEFINITION } from './definition.js';
@@ -39,6 +40,8 @@ describe('Antigravity agent definition', () => {
           topology: 'exclusive',
           attachStrategy: 'terminal_host',
         },
+        // agy acp steers a running turn when a second session/prompt arrives.
+        runtimeInput: { inFlightSteerSupported: true, terminalPromptInjectionSupported: false },
         tools: { delivery: 'native_mcp', support: 'experimental' },
       },
       settingsBackendId: 'antigravity',
@@ -66,6 +69,23 @@ describe('Antigravity agent definition', () => {
         loginLaunches: [{ kind: 'primary', target: 'provider_cli', args: ['acp', '--login'] }],
       },
     });
+  });
+
+  it('opens native conversation forks that the live agy handshake decides', () => {
+    // agy 1.5.23 advertises ACP sessionCapabilities.fork; the opened runtime publishes it per Session.
+    const sessions = PLUGIN_MANIFEST.contributes.agents[0]?.capabilities?.sessions ?? null;
+    const published = (conversation: 'supported' | 'unsupported') => ({
+      agentRuntimeCapabilitiesV1: {
+        sessionCapabilities: { sessionFork: { conversation, fromMessage: 'unsupported', protocol: 'acp' } },
+      },
+    });
+    const evaluate = (metadata: unknown, forkPoint: { type: 'latest' } | { type: 'seq'; upToSeqInclusive: number }) =>
+      evaluateNativeForkEligibility({
+        agentId: 'antigravity', metadata, forkPoint, sessionCapabilities: sessions, requireSessionOpen: true,
+      });
+    expect(evaluate(published('supported'), { type: 'latest' })).toEqual({ strategy: 'native' });
+    expect(evaluate(published('unsupported'), { type: 'latest' }).strategy).toBe('replay');
+    expect(evaluate(published('supported'), { type: 'seq', upToSeqInclusive: 3 }).strategy).toBe('replay');
   });
 
   it('keeps model authority with the negotiated ACP session, carrying no CLI-derived fallback', () => {

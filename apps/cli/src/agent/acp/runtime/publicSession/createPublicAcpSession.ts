@@ -1,4 +1,5 @@
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
@@ -51,10 +52,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extname, isAbsolute, join, relative, sep } from 'node:path';
 
 import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
+import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, resolveRecoverableTurnFailureRetryDecision, resolveSessionAgentModeId, type AgentId } from '@happier-dev/agents';
+import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
 import { readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import type { AcpBackend, AcpBackendOptions } from '@/agent/acp/AcpBackend';
+import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from '@/agent/acp/turn/outcome';
 import type {
   AcpPromptSubmissionResult,
   AcpPromptSubmissionSettledResult,
@@ -267,13 +271,26 @@ type ActiveTurn = {
   delivery: 'newTurn' | 'followUp';
   /** Immutable authority from the exact input that opened this turn. */
   causalPermissionAuthority?: AgentSessionSendRequest['causalPermissionAuthority'];
+  /** The user's own Session turn: its requests follow the Session's permission mode as the user changes it. */
+  followsSessionPolicy?: true;
   cancelCause: 'user' | 'hostShutdown' | 'sessionDispose' | 'runtimeRecovery' | null;
   submissionSettled: boolean;
+  /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
+  submissionSettlement?: Promise<void>;
   assistantSegmentText: string;
+  /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
+  assistantTurnText: string;
+  /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
+  failureContinuations: number;
   lastModelOutputText: string;
   providerCheckpoint: JsonValue | null;
   providerCheckpointAmbiguous: boolean;
 };
+/** Provider work begun from a captured turn keeps that turn's admitted policy rather than the live Session mode. */
+function withoutSessionPolicyFollowing(turn: ActiveTurn): Omit<ActiveTurn, 'followsSessionPolicy'> {
+  const { followsSessionPolicy: _followsSessionPolicy, ...rest } = turn;
+  return rest;
+}
 type WithoutEventBase<T> = T extends unknown
   ? Omit<T, 'sequence' | 'sessionId' | 'emittedAtMs'>
   : never;
@@ -803,6 +820,22 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let bufferedMessageFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
   const readBufferedMessageFailure = () => bufferedMessageFailure;
   const emittedToolCalls = new Map<string, Readonly<{ turnId: string; toolName: string }>>();
+  const attributeSubagentToolCall = options.definition?.subagentActivity?.createToolCallAttribution() ?? null;
+  // The transcript identity each generic subagent launch threads its child output under.
+  const subagentLaunchSidechainIds = new Map<string, string>();
+  const resolveSubagentSidechainId = (toolCallId: string, toolName: string, input: JsonValue | undefined): string | null => {
+    if (!attributeSubagentToolCall) return null;
+    let attribution: ReturnType<typeof attributeSubagentToolCall> = null;
+    try {
+      attribution = attributeSubagentToolCall({ toolCallId, toolName, input, providerSessionId });
+    } catch (error) {
+      logger.warn(`[${dependencies.agentId}] Subagent tool attribution failed; keeping the call in the parent thread`, error);
+      return null;
+    }
+    if (!attribution) return null;
+    const launch = attribution.launchToolCallId;
+    return launch ? subagentLaunchSidechainIds.get(launch) ?? launch : attribution.subagentId;
+  };
   let pendingTransportTermination: AcpTransportTermination | null = null;
   let providerSessionId: string | null = null;
   let publishTail: Promise<void> = Promise.resolve();
@@ -917,7 +950,55 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         } };
       }
     }
-    return projectAcpOutputDiagnostic(options.definition?.sessionUpdates, turn.assistantSegmentText);
+    return projectAcpOutputDiagnostic(options.definition?.sessionUpdates, turn.assistantSegmentText,
+      { providerSessionId, turnText: turn.assistantTurnText });
+  };
+  /** The Agent's verdict on a turn it answered (completed or refused): null when the turn succeeded. */
+  const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) =>
+    outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
+      ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(turn) : null;
+  /**
+   * Continue, once, a turn the Agent answered with a failure it marks `turnFailureContinuation`
+   * (transient after the model had answered); the backend keeps the turn open meanwhile. The turn
+   * shows the host retry state. Any other answer settles normally, so a real failure, or a
+   * continuation that fails too, still fails the turn.
+   */
+  /** The verdict a declined continuation reached; the backend settles the turn with that same outcome object. */
+  let answeredVerdict: Readonly<{ turn: ActiveTurn; outcome: AcpTurnOutcome; failure: ReturnType<typeof classifyAnsweredTurnFailure> }> | null = null;
+  const decideFailedTurnContinuation: AcpFailedTurnContinuationDecider = async ({ outcome }) => {
+    const turn = activeTurn;
+    if (!turn || turn.cancelCause || disposed || runtimeEnded) return null;
+    // The answer's output, admitted with its submission, is projected and published in Agent order before it is judged.
+    await turn.submissionSettlement;
+    await drainPendingPublications();
+    if (activeTurn !== turn || turn.cancelCause || disposed || runtimeEnded) return null;
+    const failure = classifyAnsweredTurnFailure(turn, outcome);
+    if (!failure || !isRecord(failure.details) || failure.details.turnFailureContinuation !== true) {
+      answeredVerdict = { turn, outcome, failure };
+      return null;
+    }
+    const decision = resolveRecoverableTurnFailureRetryDecision({
+      attemptCount: turn.failureContinuations,
+      maxRetries: 1,
+      providerWillRetry: false,
+      failureRetryAfterMs: null,
+      failedTurnHadMeaningfulActivity: true,
+      promptMode: 'continue',
+      originalPrompt: '',
+      continuationPrompt: GENERIC_CONTINUATION_RESUME_PROMPT,
+    });
+    if (decision.action !== 'retry') {
+      logger.warn(`[${dependencies.agentId}] Transient turn failure persisted after its continuation; failing the turn`, { code: failure.code });
+      answeredVerdict = { turn, outcome, failure };
+      return null;
+    }
+    turn.failureContinuations += 1;
+    logger.warn(`[${dependencies.agentId}] Continuing the turn after a transient Agent failure`, { code: failure.code });
+    publish({ kind: 'turn-progress', turnId: turn.turnId, retry: { attempt: turn.failureContinuations, reason: 'server_error' } });
+    // The continued answer is judged on its own output.
+    turn.assistantSegmentText = '';
+    turn.lastModelOutputText = '';
+    return decision.prompt;
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
   const publishUsage = (message: Extract<AgentMessage, { type: 'token-count' }>, turnId?: string): void => {
@@ -948,6 +1029,18 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (!turnId) return;
       if (message.callLocalId) emittedToolCalls.delete(message.callLocalId);
       const toolName = origin?.toolName ?? message.toolName ?? '';
+      const subagentSidechainId = resolveSubagentSidechainId(message.callId, toolName, undefined);
+      if (subagentSidechainId) {
+        publish({
+          kind: 'tool-result',
+          turnId,
+          toolCallId: message.callId,
+          output: output.data,
+          ...(message.isError === undefined ? {} : { isError: message.isError }),
+          sidechainId: subagentSidechainId,
+        }, message);
+        return;
+      }
       const sidechainId = dependencies.sidechainSession && 'sessionId' in request
         && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }))
         ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId }).callLocalId
@@ -1003,6 +1096,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
   };
+  // An Execution Run's input is written by Happier or another agent (run instructions, task prompts),
+  // so slash commands quoted in it stay inert for an Agent that runs them anywhere in a prompt. A
+  // Session's input already went through the Session dispatch owner, which never alters typed text.
+  const readProviderInputText = (text: string): string => ('runId' in request
+    ? makeHappierAuthoredPromptTextInert(text, dependencies.agentId as AgentId)
+    : text);
   const emitBackendMessage = async (message: ProjectedBackendMessage, turn: ActiveTurn): Promise<void> => {
     const turnId = turn.turnId;
     switch (message.type) {
@@ -1010,15 +1109,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const text = message.textDelta ?? message.fullText ?? '';
         if (usageLimitDeclaration || options.definition?.sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegmentText += text;
+          turn.assistantTurnText += text;
           turn.lastModelOutputText = text;
         }
         if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
         return;
       }
       case 'tool-call': {
-        turn.assistantSegmentText = '';
-        turn.lastModelOutputText = '';
         const input = AgentRuntimeJsonValueV1Schema.safeParse(message.args);
+        const subagentSidechainId = resolveSubagentSidechainId(
+          message.callId, message.toolName, input.success ? input.data : undefined,
+        );
+        if (!subagentSidechainId) {
+          turn.assistantSegmentText = '';
+          turn.lastModelOutputText = '';
+        }
         if (input.success) {
           const toolName = message.toolName;
           if (message.localId) {
@@ -1026,10 +1131,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             if (origin ? origin.turnId !== turnId : message.lateUpdate) return;
             emittedToolCalls.set(message.localId, { turnId, toolName });
           }
-          const sidechainId = dependencies.sidechainSession && 'sessionId' in request
-            && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }))
+          if (subagentSidechainId) {
+            publish({ kind: 'tool-call', turnId, toolCallId: message.callId, toolName, input: input.data, sidechainId: subagentSidechainId }, message);
+            providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
+            return;
+          }
+          const isSubagentLaunch = isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
+          const sidechainId = dependencies.sidechainSession && 'sessionId' in request && isSubagentLaunch
             ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId }).callLocalId
             : null;
+          if (isSubagentLaunch && attributeSubagentToolCall) subagentLaunchSidechainIds.set(message.callId, sidechainId ?? message.callId);
           publish({
             kind: 'tool-call',
             turnId,
@@ -1196,9 +1307,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const outcome = backend.getLastTurnOutcome();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
-        const failure = !current.cancelCause
-          && (!outcome || outcome.kind === 'completed' || outcome.kind === 'refused')
-          ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(current) : null;
+        const verdict = answeredVerdict?.turn === current && answeredVerdict.outcome === outcome ? answeredVerdict : null;
+        answeredVerdict = null;
+        const failure = current.cancelCause ? null : verdict ? verdict.failure : classifyAnsweredTurnFailure(current, outcome);
         if (failure) {
           publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: failure });
         } else if (outcome?.kind === 'aborted') {
@@ -1290,11 +1401,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     canBegin: () => activeTurn === null,
     flush: drainPendingPublications,
     publish,
-    begin: ({ cause, agentTurnId }) => {
+    readActiveAuthority: () => activeTurn?.causalPermissionAuthority,
+    begin: ({ cause, agentTurnId, inheritedAuthority }) => {
+      // Provider work keeps the policy it was admitted under; only the user's own turn follows the Session mode.
+      const parent = cause ? withoutSessionPolicyFollowing(cause.parent) : undefined;
       const turn: ActiveTurn = {
-        ...cause?.parent, delivery: cause?.parent.delivery ?? 'newTurn',
+        ...(inheritedAuthority ? { causalPermissionAuthority: inheritedAuthority } : {}),
+        ...parent, delivery: cause?.parent.delivery ?? 'newTurn',
         turnId: randomUUID(), cancelCause: null, submissionSettled: true,
-        assistantSegmentText: '', lastModelOutputText: '', providerCheckpoint: null,
+        assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0, lastModelOutputText: '', providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
       activeTurn = turn;
@@ -1326,6 +1441,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     },
     resolveTurnId: () => activeTurn?.turnId ?? null,
     resolveCausalPermissionAuthority: () => activeTurn?.causalPermissionAuthority ?? null,
+    resolveFollowsSessionPolicy: () => activeTurn?.followsSessionPolicy === true,
     preservesProviderApproval: () => {
       if (!permissionSessionModeIds) return false;
       const buildMode = resolveDelegatedBuildMode(currentConfiguration?.permissionIntent.value ?? null);
@@ -1694,8 +1810,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ? { projectPromptStopReason: options.definition.sessionUpdates.projectStopReason }
       : {}),
     ...(options.definition?.sessionUpdates?.projectTerminalEvidence
-      ? { projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) =>
-        projectAcpTerminalEvidence(options.definition?.sessionUpdates, evidence) }
+      ? { projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>) =>
+        projectAcpTerminalEvidence(options.definition?.sessionUpdates, evidence, turn) }
       : {}),
     ...(awaitableAdapter.projectModel
       ? {
@@ -1883,6 +1999,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
   };
 
+  // Only an Agent that projects its own failures can mark one as continuable.
+  if (options.definition?.sessionUpdates?.projectOutputDiagnostic || options.definition?.sessionUpdates?.projectTerminalEvidence) {
+    backend.setFailedTurnContinuation(decideFailedTurnContinuation);
+  }
   backend.onMessage((message) => {
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
@@ -1985,6 +2105,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ));
 
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
+    // Only a declared agent mode overrides the permission mapping; any other id resolves as Build.
+    const agentModeId = resolveSessionAgentModeId(
+      getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId)),
+      nextConfiguration.mode.value,
+    );
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
       return {
         status: 'unsupported',
@@ -2022,9 +2147,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         await backend.setSessionMode(providerSessionId, modeId, {
           ignoreUnavailable: applyOptions?.initial === true || modeId === workflowDefaultMode,
         });
-      } else if (nextConfiguration.mode.value !== null) {
+      } else if (agentModeId !== null) {
         if (modeChanged) {
-          await applyAcpRuntimeSessionMode(controlContext, nextConfiguration.mode.value);
+          await applyAcpRuntimeSessionMode(controlContext, agentModeId);
         }
       } else if (modeChanged || permissionChanged) {
         // Native overrides own the ACP mode until cleared. Null mappings deliberately
@@ -2044,7 +2169,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       }
       if (modeChanged) changed.push('mode');
-      if (permissionChanged && permissionMapping) changed.push('permissionIntent');
+      if (permissionChanged && permissionMapping) {
+        changed.push('permissionIntent');
+        // A permission change applied in the running session is a policy boundary, as a restart was.
+        if (!applyOptions?.initial) providerTurns?.rebaseOnLiveWork();
+      }
       const configOptionsState = backend.getSessionConfigOptionsState();
       const priorModelState = backend.getSessionModelState();
       // ACP configuration is admitted only from the Agent's current advertised
@@ -2287,7 +2416,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           promptContent = await buildAcpPromptContentBlocks({
             cwd: request.cwd,
             sessionId: 'sessionId' in request ? request.sessionId : undefined,
-            text: sendRequest.input.text,
+            text: readProviderInputText(sendRequest.input.text),
             ...(sendRequest.input.structuredInput === undefined
               ? {}
               : { structuredInput: sendRequest.input.structuredInput }),
@@ -2315,6 +2444,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           return {
             status: 'rejected' as const,
             diagnostic: diagnostic('acp_steer_requires_active_turn'),
+            retryable: true,
+          };
+        }
+        // The running prompt is waiting on a permission/question answer (or has not moved on since one);
+        // providers such as agy refuse a steer then, so keep the input pending instead.
+        if (!providerSteer && !backend.isInFlightSteerWindowOpen()) {
+          return {
+            status: 'rejected' as const,
+            diagnostic: diagnostic('acp_steer_unavailable'),
             retryable: true,
           };
         }
@@ -2381,7 +2519,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         promptContent = await buildAcpPromptContentBlocks({
           cwd: request.cwd,
           sessionId: 'sessionId' in request ? request.sessionId : undefined,
-          text: sendRequest.input.text,
+          text: readProviderInputText(sendRequest.input.text),
           ...(sendRequest.input.structuredInput === undefined
             ? {}
             : { structuredInput: sendRequest.input.structuredInput }),
@@ -2427,13 +2565,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ...(sendRequest.causalPermissionAuthority
           ? { causalPermissionAuthority: sendRequest.causalPermissionAuthority }
           : {}),
+        // An Execution Run keeps its own admitted policy; the parent Session's mode never flows into it.
+        ...(executionRunRequest ? {} : { followsSessionPolicy: true as const }),
         cancelCause: null,
         submissionSettled: false,
         assistantSegmentText: '',
+        assistantTurnText: '',
+        failureContinuations: 0,
         lastModelOutputText: '',
         providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
+      let settleSubmission!: () => void;
+      turn.submissionSettlement = new Promise<void>((resolve) => { settleSubmission = resolve; });
       activeTurn = turn;
       bufferedMessages?.dispose();
       bufferedMessages = createPublicAcpPreAcknowledgementBuffer<ProjectedBackendMessage>();
@@ -2444,6 +2588,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           metadata: { promptId: turn.turnId },
         });
       } catch (error) {
+        settleSubmission();
         if (activeTurn === turn) activeTurn = null;
         const admissionFailure = readBufferedMessageFailure();
         bufferedMessages?.dispose();
@@ -2568,9 +2713,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       observeTurnCompletion(turn);
       };
       if (submissionResult.kind === 'submitted_to_transport') {
-        void submissionResult.settlement.then(finalizeSubmission);
+        void submissionResult.settlement.then(finalizeSubmission).finally(settleSubmission);
       } else {
-        await finalizeSubmission(submissionResult);
+        try { await finalizeSubmission(submissionResult); } finally { settleSubmission(); }
       }
       return { status: 'admitted' as const };
     },
@@ -2810,8 +2955,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // host's turn invariant maps it onto the Session turn that runner admitted.
     if (request.kind === 'resume' && backend.hasResumedHeldPrompt() && !activeTurn) {
       const turn: ActiveTurn = { turnId: randomUUID(), delivery: 'newTurn', cancelCause: null,
-        submissionSettled: true, assistantSegmentText: '', lastModelOutputText: '', providerCheckpoint: null,
-        providerCheckpointAmbiguous: false };
+        submissionSettled: true, assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0, lastModelOutputText: '',
+        providerCheckpoint: null, providerCheckpointAmbiguous: false };
       activeTurn = turn;
       publish({ kind: 'turn-start', turnId: turn.turnId, startedBy: 'provider' });
       observeTurnCompletion(turn);

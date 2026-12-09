@@ -21,6 +21,8 @@ import {
   type NewSessionResponse,
   type PromptRequest,
   type PromptResponse,
+  type ResumeSessionRequest,
+  type ResumeSessionResponse,
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
   type SetSessionModeRequest,
@@ -193,6 +195,14 @@ export class AcpAgentPeer {
     this.assertActive();
     return await this.requestWithDiagnostics(
       () => this.context.request(methods.agent.session.load, params),
+    ) ?? {};
+  }
+
+  /** `session/resume`: reopen a session without replaying its history (advertised by `sessionCapabilities.resume`). */
+  async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
+    this.assertActive();
+    return await this.requestWithDiagnostics(
+      () => this.context.request(methods.agent.session.resume, params),
     ) ?? {};
   }
 

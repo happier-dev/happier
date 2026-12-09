@@ -1,6 +1,9 @@
 import { createAntigravityAgentRuntime } from './agent/runtime/factory.js';
+import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from './agent/runtime/preflight.js';
+import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from './agent/runtime/permissionModes.js';
 import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { antigravityConnectedAccountRuntime } from './connectedAccounts/antigravityNativeRuntime.js';
+import { ANTIGRAVITY_USAGE_MODEL_FAMILY_METADATA } from './connectedAccounts/usageModelFamilies.js';
 import { antigravityAccountAuthentication } from './connectedAccounts/account.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -41,13 +44,8 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
       capability: 'process',
       reason: 'Launch the user-installed Antigravity CLI through host-mediated execution.',
       scope: { executables: [{ kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID }],
-        envKeys: ['GEMINI_HOME', GEMINI_API_KEY_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV] },
-    }, {
-      id: 'antigravity-quota', capability: 'network', reason: 'Set up the selected Antigravity project and read its quota.',
-      scope: { targets: [
-        { kind: 'fixedOrigin', origin: 'https://cloudcode-pa.googleapis.com' },
-        { kind: 'fixedOrigin', origin: 'https://daily-cloudcode-pa.googleapis.com' },
-      ], methods: ['GET', 'POST'] },
+        // HOME/USERPROFILE: quota runs top-level agy, which reads its profile only from the home directory.
+        envKeys: ['GEMINI_HOME', GEMINI_API_KEY_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, 'HOME', 'USERPROFILE'] },
     }],
     optional: [],
   },
@@ -57,13 +55,17 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
         title: 'Google Antigravity',
         capabilities: ['usage'],
         ui: { iconResourceId: 'agent-mark' },
-        // Usage and verification lookups read Google's account service; they run only after the
-        // person turns on account status for the agent or adds the account to a pool.
+        // Usage reads reach Google's account service (through the installed CLI); they run only after
+        // the person turns on account status for the agent or adds the account to a pool.
         accountStatusConsent: {
           notice: { key: 'connectedServices.accountStatusConsent.googleAccountServiceNotice',
             fallback: "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion." },
           learnMoreUrl: 'https://antigravity.google/docs/faq',
         },
+        // Google's verification (accounts.google.com/signin/continue?…) and appeal (support.google.com) pages
+        // carry their state in the query (observed in agy failure links).
+        actionUrlOrigins: ['https://accounts.google.com', 'https://support.google.com'],
+        metadata: ANTIGRAVITY_USAGE_MODEL_FAMILY_METADATA,
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'oauth-personal',
@@ -101,7 +103,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
     [ANTIGRAVITY_BACKEND_ID]: {
       declaration: {
         title: 'Antigravity',
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', permissionModeMapping: ANTIGRAVITY_PERMISSION_MODE_MAPPING },
         cli: {
           displayName: 'Antigravity CLI',
           executable: {
@@ -130,6 +132,10 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             },
             guideUrl: 'https://antigravity.google/docs/cli-install',
             docsUrl: 'https://antigravity.google/docs/cli-install',
+            // `agy update` ("Update CLI" in `agy help`, 1.5.18). The official installers place the binary
+            // at ~/.local/bin/agy (install.sh) and %LOCALAPPDATA%\agy\bin\agy.exe (install.ps1); agy's own
+            // background updater runs only from interactive agy, so Happier-only users need this path.
+            nativeUpdate: { args: ['update'], installPaths: ['.local/bin/agy', 'AppData/Local/agy/bin'] },
           },
           auth: {
             support: 'login_terminal',
@@ -159,11 +165,15 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
         }],
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
-            nativeRoots: { user: [['.gemini', 'antigravity-cli', 'skills']], project: [['.gemini', 'skills'], ['.agents', 'skills']] } },
+            // agy reads ~/.gemini skills first, then the portable ~/.agents/skills.
+            nativeRoots: {
+              user: [['.gemini', 'config', 'skills'], ['.gemini', 'antigravity-cli', 'skills'], ['.agents', 'skills']],
+              project: [['.gemini', 'skills'], ['.agents', 'skills'], ['.agent', 'skills']],
+            } },
           surfaces: ['externalSessions'],
           sessions: {
             open: ['create', 'resume'],
-            delivery: ['newTurn'],
+            delivery: ['newTurn', 'steer'],
             cancel: true,
             executionRunContext: { versions: [1] },
           },
@@ -199,6 +209,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
         runtimeApiVersion: 1, externalSessionsExport: 'antigravityExternalSessionsContribution',
       },
       connectedAccountLaunch: antigravityConnectedAccountLaunch,
+      preflightSessionControls: ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS,
       externalSessions: antigravityExternalSessionsContribution,
       externalSessionObservation: antigravityExternalSessionObservationContribution,
     },

@@ -111,6 +111,8 @@ export type AgentAccountUsageMeter = Readonly<{
   providerLimitId?: string;
   windowDurationMs?: number;
   modelId?: string | null;
+  /** Model families whose models share this window; ids from the service's `metadata.usageModelFamilies`. */
+  modelFamilies?: readonly string[];
   isExhausted?: boolean;
   isSoftLimited?: boolean;
   isCapacityLimited?: boolean;

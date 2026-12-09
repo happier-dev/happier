@@ -2906,6 +2906,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1',
     '@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1',
     '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1',
+    '@happier-dev/protocol/sessions/messages/sessionEventActionV1',
     '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1',
     '@happier-dev/protocol/sessions/messages/sessionInputAdmission',
     '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1',

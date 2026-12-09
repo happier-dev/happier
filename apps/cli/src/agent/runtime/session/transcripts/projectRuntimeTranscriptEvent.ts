@@ -13,6 +13,8 @@ import { recordDaemonSkillUse } from '@/daemon/controlClient';
 import type { SkillUsageAccount } from '@/prompts/skills/store/skillUsage';
 import { configuration } from '@/configuration';
 import { isNativeContextOnlyUsageObservation } from '@/usage/nativeAgentUsageObservation';
+import { ACP_USAGE_UPDATE_SOURCE } from '@/agent/acp/usage/buildAcpUsageObservation';
+import { getAgentRuntimeInputCapability, type AgentId } from '@happier-dev/agents';
 import { emitCanonicalTurnDiffTool } from '@/agent/runtime/emitCanonicalTurnDiffTool';
 import type { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
 import type { NormalizedToolChangeResult } from '@/agent/tools/diff/normalizedToolChangeTypes';
@@ -53,8 +55,9 @@ type RuntimeMessageDeltaBridge = Readonly<{
   flushAll: (args: Readonly<{
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
-    selectStream?: (stream: Readonly<{ foregroundTurnId?: string }>) => boolean;
+    selectStream?: (stream: Readonly<{ foregroundTurnId?: string; messageId?: string }>) => boolean;
   }>) => Promise<readonly StreamedTranscriptFlushSummary[]>;
+  hasStream: (streamKey: string) => boolean;
 }>;
 
 type TranscriptMessageCommitResult = Readonly<{
@@ -671,6 +674,17 @@ function assertStreamedTranscriptFlushDurability(
   );
 }
 
+/**
+ * Unnamed output carries no message identity, so its rows end only where the projection closes
+ * them. Named messages keep their own identity across these boundaries.
+ */
+async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, turnId: string): Promise<void> {
+  await bridge.flushAll({
+    reason: 'tool-call-boundary',
+    selectStream: (stream) => stream.foregroundTurnId === turnId && stream.messageId === undefined,
+  });
+}
+
 async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   bridge: RuntimeMessageDeltaBridge;
   reason: 'tool-call-boundary' | 'turn-end' | 'abort';
@@ -765,6 +779,30 @@ async function projectRuntimeTranscriptEventNow(
   return result;
 }
 
+type SteerReplyBoundaryState = {
+  turnId: string;
+  replyStreamingSinceUsageReport: boolean;
+  /** Reply text has streamed in this turn; before that, the reply in progress has not started yet. */
+  replyStarted: boolean;
+  cutPending: boolean;
+};
+const steerReplyBoundaries = new WeakMap<object, SteerReplyBoundaryState>();
+
+/**
+ * An Agent whose steer reply starts after its usage report (`inFlightSteerReplyBoundary: usage_report`)
+ * acknowledges the steered prompt at once but keeps streaming the reply in progress: that reply's
+ * tail stays in its row, and the steer's reply starts a new row after the reply's usage report.
+ */
+function readSteerReplyBoundary(provider: ACPProvider | undefined, session: object, turnId: string): SteerReplyBoundaryState | null {
+  if (!provider || getAgentRuntimeInputCapability(provider as AgentId)?.inFlightSteerReplyBoundary !== 'usage_report') return null;
+  let state = steerReplyBoundaries.get(session);
+  if (!state || state.turnId !== turnId) {
+    state = { turnId, replyStreamingSinceUsageReport: false, replyStarted: false, cutPending: false };
+    steerReplyBoundaries.set(session, state);
+  }
+  return state;
+}
+
 async function projectRuntimeTranscriptEventContent(
   params: AdmittedRuntimeTranscriptProjectionParams,
   cancellationMarker?: Promise<TerminalSourceMessageReceipt>,
@@ -772,6 +810,19 @@ async function projectRuntimeTranscriptEventContent(
   const event = params.event;
   const holderReplay = getHolderReplayCommit(event);
   if (event.kind === 'context-compaction') return projectRuntimeCompactionEvent({ ...params, event });
+  if (event.kind === 'usage-observed' && event.source === ACP_USAGE_UPDATE_SOURCE && event.turnId) {
+    const boundary = readSteerReplyBoundary(params.provider, params.session, event.turnId);
+    if (boundary) {
+      const reportEndsReply = boundary.replyStreamingSinceUsageReport;
+      boundary.replyStreamingSinceUsageReport = false;
+      // A report with no reply text since the last one (turn start, between tool rounds) ends no
+      // reply, so a pending steer cut waits for the report that does.
+      if (boundary.cutPending && reportEndsReply && params.runtimeMessageDeltaBridge) {
+        boundary.cutPending = false;
+        await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
+      }
+    }
+  }
   if (event.kind === 'usage-observed' && isNativeContextOnlyUsageObservation(event)) {
     if (!params.provider || !params.session.enqueueAgentMessageCommitted) {
       return { projected: false, reason: 'unsupported_event' };
@@ -827,6 +878,14 @@ async function projectRuntimeTranscriptEventContent(
   } else if (!sessionScopedTranscript && 'agentTurnId' in event && event.agentTurnId) {
     params.normalizedToolTurnChangeTracker?.observeAgentTurnId(event.agentTurnId);
   }
+  if (event.kind === 'input-accepted' && event.delivery.kind === 'steer' && params.runtimeMessageDeltaBridge) {
+    // The reply to a steered input is a new reply, not a continuation of the row streamed before it.
+    const boundary = readSteerReplyBoundary(params.provider, params.session, event.delivery.turnId);
+    // A reply that has not started yet also comes before the steer's reply.
+    if (boundary && (boundary.replyStreamingSinceUsageReport || !boundary.replyStarted)) boundary.cutPending = true;
+    else await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.delivery.turnId);
+    return { projected: false, reason: 'unsupported_event' };
+  }
   if (event.kind === 'message-delta') {
     const committed = event.messageId && transcriptProjections.get(params.session)?.commits.get(event.messageId);
     if (committed && committed.sidechainId === (event.sidechainId ?? null)
@@ -839,6 +898,19 @@ async function projectRuntimeTranscriptEventContent(
     const deltaText = event.text;
     if (!params.runtimeMessageDeltaBridge) {
       return { projected: false, reason: 'unsupported_event' };
+    }
+    if (event.channel === 'assistant' && !event.messageId && !event.sidechainId && event.turnId && deltaText) {
+      const boundary = readSteerReplyBoundary(params.provider, params.session, event.turnId);
+      if (boundary) {
+        boundary.replyStreamingSinceUsageReport = true;
+        boundary.replyStarted = true;
+      }
+    }
+    if (event.channel === 'reasoning' && !event.messageId && isForegroundTurnRuntimeTranscriptEvent(event)
+      && params.runtimeMessageDeltaBridge.hasStream(buildRuntimeMessageStreamArgs(event, 'assistant').streamKey)) {
+      // Reasoning streamed after visible reply text starts a new model step, so it and the reply
+      // that follows are new rows rather than continuations of the rows streamed before them.
+      await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.turnId);
     }
     const appendDelta = event.channel === 'reasoning'
       ? params.runtimeMessageDeltaBridge.appendThinkingDelta

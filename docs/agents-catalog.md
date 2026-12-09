@@ -857,6 +857,30 @@ What belongs here:
 - built-in generic ACP launcher/runtime metadata
 - resume contract (`resume.vendorResume`, `resume.vendorResumeIdField`)
 - cloud-connect mapping (when applicable): `cloudConnect`
+- prompt slash-command facts: `accountSlashCommands` names the Agent's own sign-in commands, which the
+  host prompt loop (`apps/cli/src/agent/runtime/providerAccountSlashCommands.ts`) answers with a notice
+  and never sends or steers to the Agent (Antigravity: `/login`, `/logout`); `promptSlashCommandsRunAnywhere`
+  lists the built-in commands an Agent runs when found anywhere in a prompt, so `buildProviderPromptWithReplaySeed`
+  applies `makeHappierReplaySlashCommandsInert` (U+2060 after the slash of those quoted commands only; paths
+  such as `/tmp` and other `/word` text keep their bytes), keyed by the Session's current `flavor` plus the commands
+  the live session published (`metadata.slashCommands`). The one owner is
+  `apps/cli/src/agent/runtime/prompt/happierAuthoredPromptText.ts`; it covers every Happier-authored block and
+  never the user's typed text: the replay seed, the in-prompt Session system prompt and agent composition
+  prompt, every block `renderSessionInputContextPromptV1` adds (relayed agent messages, references, follow and
+  worker updates, returned answers) through its `inertHappierText` parameter, and Execution Run input. A plugin
+  declares both in its Agent definition's `core`.
+- in-flight steer reply boundary: `runtimeInput.inFlightSteerReplyBoundary: 'usage_report'` (Antigravity)
+  says the Agent acknowledges the steered prompt at once but keeps streaming the reply in progress until its
+  ACP `usage_update`; the host transcript projection keeps that reply's tail in its row and starts the steer's
+  reply after the usage report. A steer that arrives before the reply starts waits for the usage report that
+  ends that reply, not the empty one agy sends at turn start.
+- tool auto-review: an ACP definition's `sessionUpdates.project` may return
+  `toolMetadata.autoReview` (`{ decision: approved | escalated, mode?, trigger? }`); the host keeps it on the
+  tool call (`_acp.autoReview`) and the UI tool header shows auto-approved or asked (and why).
+- ACP session reopen: the generic ACP backend reopens with `session/resume` (no replay) when the Agent
+  advertises `sessionCapabilities.resume`, and with `session/load` while a caller captures replayed history;
+  the composer re-applies the Session's model, effort and mode after either. `session/list` results are
+  filtered to the requested folder, because an Agent may ignore `cwd`.
 
 What does **not** belong here:
 - app-only visual assets (images/icons)
@@ -1169,6 +1193,15 @@ presenting a static fallback as an applied choice.
 An accepted model snapshot, including an empty catalog, remains authoritative if a later setter
 fails; the existing same-scope cache cannot resurrect earlier choices. Its existing observation
 timestamp records that accepted snapshot, not a separate freshness or ordering guarantee.
+As in an opened Session (`composeDeclaredSelectorModelState`, shared with `AcpBackend`), a declared
+model selector owns preflight model membership; legacy `models` only add controls for the same
+ids. A custom-runtime Agent declares that selector as `catalogs.modelConfigOptionId` on its ACP
+preflight declaration. An Agent that reports model-scoped options only for the selected model
+declares `catalogs.modelScopedOptionsDiscovery: 'select_each_model'`: the models read alone
+(`probeAcpSessionControls`) selects each other listed model once with `session/set_config_option`
+in its temporary Session, records that model's options, then restores the original selection,
+all under the probe's existing signal and never with a turn. A model that cannot be selected keeps
+no options. Antigravity declares both (`packages/plugins/antigravity/src/agent/runtime/preflight.ts`).
 An Agent choosing ACP at runtime can use the optional host
 `probeDeclaredAcpSessionControls` method to consume that same normalized snapshot. Codex uses
 this path for ACP and its native `model/list` reader for App Server; a host without the optional
@@ -2371,8 +2404,7 @@ requires a daemon reload; it does not introduce a GitHub token requirement.
 
 A job installs the Agent CLI, its declared executable managed dependencies, and then checks
 that the CLI runs and reports a version. Progress includes step transitions and transferred
-bytes where the source supplies them; an unknown total stays `null`. Antigravity's CLI and
-managed ACP server are steps of the same job. Vendor-recipe execution requires explicit
+bytes where the source supplies them; an unknown total stays `null`. Vendor-recipe execution requires explicit
 consent, enforced by the canonical install/update path.
 
 Ordinary Session creation checks the chosen Agent after Machine wake and setup,
@@ -2928,13 +2960,22 @@ for that match; generic missing authentication remains distinct.
 
 Antigravity runs one runtime in 0.3 development: Google's `agy acp`. The plugin's
 `resolveAntigravityLaunch` (`packages/plugins/antigravity/src/agent/runtime/factory.ts`) is the
-single launch decision for create, resume and finite Runs. Machine sign-in strips
+single launch decision for create, resume and finite Runs, and for the sessionless ACP preflight
+(`ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS`), whose `prepareLaunchEnvironment` appends the same
+profile flags for a selected Connected Account and whose authentication reuses
+`selectAntigravityAuthentication`. Machine sign-in strips
 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` through the launch environment's unset list and passes a
 user-set `GEMINI_HOME` as `--gemini-dir`, because agy ignores that variable. A selected Connected
 Account (Google OAuth or a Gemini API key) runs `agy acp --gemini-dir <materialized home>
 --app-data-dir antigravity-cli` with the variable set to `1`; the auth selector, which the host
 calls after `initialize` and before any Session exists, refuses such a launch when the
-negotiated `agentInfo.version` is older than 1.5.18 or unknown. Without the variable an empty
+negotiated `agentInfo.version` is older than 1.5.16 (the first release binary containing the
+variable) or unknown; machine sign-in is refused below 1.5.1 (the 1.5.0 ACP server offers
+non-Gemini models only to allowlisted editors; an unknown version is admitted). Every agy floor
+(sessions 1.5.1, the 1.5.15 background-command change, connected accounts 1.5.16, `agy usage`
+1.5.22) lives in `packages/plugins/antigravity/src/agent/install/cliReleases.ts`. The refusal is the host-owned startup code `agent_cli_update_required`,
+which the primary-session classifier reports as a `dependency_failure` issue whose preview is the
+Agent's message (minimum version and `agy update`). Without the variable an empty
 profile silently uses the machine keyring login, and a Windows refresh moves the profile token
 into Credential Manager. API-key launches authenticate explicitly with `gemini-api-key` and
 need a private home (`nativeHome.purposes`), because agy records the method in the profile and a
@@ -2942,9 +2983,93 @@ later OAuth launch of that profile then fails authentication. The materializer w
 native token file `antigravity-cli/antigravity-oauth-token` through the codec shared with
 native-login import, keeping a newer native refresh of the same grant. Shared state links
 `antigravity-cli/{conversations,brain,annotations}`; `antigravity-cli/settings.json` (trusted
-workspaces) is copied. Its output-diagnostic codec marks agy 1.5.18's rendered invalid-API-key
-executor error as a failed turn. Usage-limit, `TOS_VIOLATION` and `VALIDATION_REQUIRED`
-classification await captured native samples.
+workspaces) is copied. agy reports a failed turn as a terminal `⚠ <error>` assistant chunk
+followed by `end_turn`, except an exhausted quota, which ends with the ACP stop reason `refusal`.
+The host gives `sessionUpdates.projectOutputDiagnostic` and `projectTerminalEvidence` the turn's
+native session id (`turn.providerSessionId`), and calls `projectTerminalEvidence` for every completed
+or refused prompt response, with `meta: null` when the response has no `_meta`.
+`agent/runtime/nativeFailures.ts` admits only the terminal chunk (quoted text and the CLI's plugin
+sign-in notice never fail a turn) or a `refusal`, and also reads the error agy recorded for the turn,
+read-only from the conversation's native store (`agent/runtime/turnErrorRecord.ts`:
+`<profile>/antigravity-cli/conversations/<id>.db`, the last error step, type 17, after the latest
+user-input step, type 14, that no planner response, type 15, followed; other bookkeeping steps may
+trail it; observed on 1.5.x). The captured invalid-API-key executor error fails the turn as
+`authentication_required`; the CLI's quota messages, the ErrorInfo reason `QUOTA_EXHAUSTED` (Go-map
+or recorded JSON body, observed), a `RESOURCE_EXHAUSTED` status and a `refusal` as `usage_limit`,
+with the reset resolved by the SDK `parseProviderResetAt` (`quotaResetDelay`, `retryDelay`,
+`quotaResetTimeStamp` or `Resets in`, Go duration syntax) and carried in the diagnostic; the
+empty-prepaid-wallet message as `plan`. Verification (`VALIDATION_REQUIRED`, observed as the bare
+`Verification required`) and the Terms of Service block fail the turn as `authentication_required`;
+the connected-account classifier reports them as `validation` and `account_disabled`, and the
+recorded ErrorInfo `validation_url` or a link agy prints becomes the issue's `open_url` action. Any
+other chunk fails the turn as `unclassified_provider_error`. An upstream 404 (`NOT_FOUND (code
+404)`, one local sample) after the model had already written output in the turn (the SDK output
+projector's `turnText`), typically right after a mid-turn steer, additionally carries
+`details.turnFailureContinuation: true`: the host continues the turn once (see
+`docs/runtime-core.md`); a 404 before any output (unknown or unentitled model) never does. The shared classification sanitizer
+keeps an action link's query only on an HTTPS origin the failing service declares in
+`actionUrlOrigins` on its connected-account descriptor (read from the current contribution
+registry); Antigravity declares `https://accounts.google.com` and `https://support.google.com`. Any
+other query-bearing link is dropped. When a connected Google account's verification has no link,
+the Session factory posts where to verify instead. The plugin makes no Google account-service
+request and declares no `cloudcode-pa.googleapis.com` network access.
+
+Antigravity declares `sessionFork.conversation` (`packages/plugins/antigravity/src/agent/definition.ts`), so the capability projection adds the `fork` open route and a native fork opens the child Session through the shared ACP opener (`createPublicAcpSession` → `AcpBackend.forkSession`) inside the child's own launch, including a Connected Account's materialized profile. Each opened Session publishes the live handshake verdict in `agentRuntimeCapabilitiesV1`; agy 1.5.23 and newer advertise `sessionCapabilities.fork`, older releases publish unsupported and are refused before any `session/fork` request. Forking from a message stays Replay because agy has no exact-turn fork. ACP `session/list` is not declared: the provider-native `antigravityCliPrint` External Sessions source already enumerates and reads the CLI store, and a host-synthesized ACP listing would compete with it.
+
+Read account usage (development): every connected-account service with the `usage` descriptor
+capability, or an `accountStatusConsent` declaration, gets one "Read account usage" switch
+(`packages/protocol/src/connect/connectedAccountUsageReads.ts` owns the value and the writer). The
+value is account setting `connectedServicesAccountUsageReadsByServiceIdV1[qualifiedServiceKey]`
+(a released 0.2 built-in service id key is read as the alias and dropped on the next write), else,
+for a consent service, `connectedAccountStatusEnabledByTargetKey` of an Agent whose declaration uses
+the service (read-only fallback), else the default: on, unless the descriptor declares
+`accountStatusConsent` (a localized notice plus a credential-free HTTPS learn-more link; Antigravity
+declares Google's FAQ, and GitHub declares it for Copilot usage). A consent service makes no
+provider-account read (quota, verification lookup, quota-ranked selection) unless the switch is on
+or the account is a member of one of the service's pools; for a default-on service off stops reads
+for pool members too. Runtime-event quota intake is never gated. The UI writes the switch through
+anchor `agents.accountStatus` (owner binding `connectedServiceUsageReadsStorage`, person-only), one
+row per switch-bearing service the Agent's purposes draw on, with the consent dialog only for
+consent services. `apps/cli/src/daemon/connectedServices/consent/connectedAccountStatusConsent.ts`
+is the one host rule: the quota coordinator consults it before every qualified quota invocation
+(pool membership is re-read on the discovery cadence, and only for a consent service the switch has
+not already consented), settles a pre-switch group probe without a read when the switch is off, and
+parks an idle failing gated account after one failed read until a refresh, reconnect, pool-Session
+use or witnessed reset; spawn materialization stamps
+`accountStatusConsented` on the plugin's `AgentSessionConnectedAccountSelection`. Antigravity quota
+comes from the installed CLI: `agy usage --json` (agy 1.5.22+, no model turn) run through the
+plugin's `antigravity-cli-process` host access with `HOME`/`USERPROFILE` set to a throwaway directory
+holding only the account token at `.gemini/antigravity-cli/antigravity-oauth-token` and
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`; top-level `agy` reads its profile only from the home directory
+(it rejects `--gemini-dir` and ignored `GEMINI_HOME` and `ANTIGRAVITY_GEMINI_DIR` in a local 1.5.18
+probe), and an older or unrecognized `--version` fails the read before any token is written with
+`providerCode: 'agent_cli_update_required'` (`provider_backoff`); agy's `please sign in` refusal is
+an `auth_failure`. Its processes carry `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+(`ANTIGRAVITY_BACKGROUND_PROBE_ENV`; agy ignores `1`) so a background read never starts agy's
+self-updater; sessions keep the user's own update behavior. Happier no longer calls `onboardUser`; `agy` onboards a
+never-used account itself. agy meters each model group apart (Gemini vs "Claude and GPT"): the service
+declaration's `metadata.usageModelFamilies` (`connectedAccounts/usageModelFamilies.ts`: `gemini` ←
+`gemini-*`, `3p` ← `claude-*`/`gpt-*`) names the families, the quota reader sets each limit's
+`modelFamilies` from its bucket id prefix (`gemini-weekly`, `3p-5h`), protocol
+`resolveConnectedAccountUsageModelFamily` maps a model id to its family, and
+`isConnectedServiceQuotaMeterApplicableToModel` is the composer gauge's one meter-to-model
+predicate (exact `modelId`, else declared family, every family while the model's family is
+unknown). Pool candidate projection (`projectConnectedServiceAuthGroupQuotaSnapshot`) still
+matches exact `modelId` only, so family windows count against every model there. The CLIProxyAPI `antigravity-upstream` family is `explicitOptIn`: the
+managed runtime configures it only while an account is bound to it.
+
+agy subagents outlive the turn that launched them. The per-Session
+`createAntigravitySubagentWork` (`packages/plugins/antigravity/src/agent/runtime/subagents/`) keeps
+a live work hand-off (`invoke_subagent`, `swarm add`, `send_message`, a worker-mentioning `post_message`) `in_progress` (agy completes it as soon as the subagent
+exists), so the background continuation retains it past the foreground turn like a background
+command. The continuation reads agy's records only while a launch is held (on calls, usage reports,
+mirrored inbox messages, finished calls, config updates, or work resuming outside a turn). Right after the host registers it, the continuation publishes the cards of subagents agy still records at work (a restart or session load) and finishes, so the host retains them as background calls until agy's records settle them, keeps its stall and
+settle timers open while a subagent works, and publishes each launch's terminal update through the
+turn that owns the Session; an abandoned turn stops following its launches. The SDK
+`AgentAcpProviderTurnSource.readExecutedModelId` lets a source name the model its native records
+say ran; the host uses it as the usage observation's `modelId` only when the ACP usage report or
+prompt response names none, and Antigravity reads the newest `PLANNER_RESPONSE.model` of the
+Session's `logs/transcript.jsonl`.
 
 Native agy advertises family models in its `model` config option and effort in
 `thought_level`. The definition declares `modelConfigOptionId: 'model'`, so the host projects

@@ -349,7 +349,7 @@ function writePublicComposerAgent(dir: string): string {
             ok(request.id, {
               protocolVersion: 1,
               ...(scenario.startsWith('agy-api-key-') ? {
-                agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.17' : '1.5.18' },
+                agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.11' : '1.5.18' },
               } : {}),
               agentCapabilities: scenario.startsWith('declared-steer')
                 ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
@@ -814,6 +814,23 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'terminal-evidence-meta') {
               update(sessionId, 'Quota exceeded');
               ok(request.id, { stopReason: 'refusal', _meta: { 'vendor.example/errorMessage': { code: 14001, cycleEnd: '2026-12-01T00:00:00Z' } } });
+            } else if (scenario === 'terminal-refusal-bare') {
+              update(sessionId, 'Quota exceeded');
+              ok(request.id, { stopReason: 'refusal' });
+            } else if (scenario === 'terminal-output-failure') {
+              update(sessionId, 'Provider failure');
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario.startsWith('transient-failure-')) {
+              // The Agent answers, then a transient failure ends the prompt; a continuation answers it.
+              globalThis.transientPrompts = (globalThis.transientPrompts ?? 0) + 1;
+              const text = request.params.prompt?.find((block) => block?.type === 'text')?.text;
+              if (globalThis.transientPrompts === 1 || scenario === 'transient-failure-repeated') {
+                update(sessionId, 'first part');
+                update(sessionId, '\\n⚠ transient\\n');
+              } else {
+                update(sessionId, '[' + text + ']');
+              }
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'terminal-evidence-error') {
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: 'Internal error',
                 data: { 'vendor.example/errorKind': 'quota_exhausted', 'vendor.example/retryAfterSeconds': 120 } } });
@@ -981,7 +998,9 @@ function writePublicComposerAgent(dir: string): string {
               } else {
                 successorPrompt = request.id;
                 if (cancelledPrompt !== null) {
-                  ok(cancelledPrompt, { stopReason: 'end_turn' });
+                  ok(cancelledPrompt, { stopReason: 'end_turn', _meta: {
+                    usage: { inputTokens: 22040, outputTokens: 41, totalTokens: 22081 },
+                  } });
                   cancelledPrompt = null;
                   send({
                     jsonrpc: '2.0',
@@ -1677,9 +1696,14 @@ describe('createPublicAcpSession', () => {
     await withTempDir('happier-antigravity-old-peer-', async dir => {
       const fixture = createFixture(dir, 'agy-api-key-old-peer');
       const launch = resolveAntigravityLaunch({ launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-key', GEMINI_HOME: dir }, unset: [] } });
-      await expect(createPublicAcpSession({ kind: 'create', sessionId: 'old-antigravity-peer', cwd: dir }, {
+      const error = await createPublicAcpSession({ kind: 'create', sessionId: 'old-antigravity-peer', cwd: dir }, {
         ...fixture.options, definition: launch.options.definition,
-      }, fixture.dependencies)).rejects.toMatchObject({ code: 'antigravity_cli_update_required' });
+      }, fixture.dependencies).then(() => null, (failure: unknown) => failure);
+      expect(error).toMatchObject({ code: 'agent_cli_update_required' });
+      expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start' })).toMatchObject({
+        source: 'dependency_failure', code: 'agent_cli_update_required',
+        sanitizedPreview: expect.stringMatching(/1\.5\.16 or newer.*found 1\.5\.11.*`agy update`/u),
+      });
     });
   });
 
@@ -1869,6 +1893,103 @@ describe('createPublicAcpSession', () => {
           ? { kind: 'prompt_response', stopReason: 'refusal', meta: { 'vendor.example/errorMessage': { code: 14001, cycleEnd: '2026-12-01T00:00:00Z' } } }
           : expect.objectContaining({ kind: 'request_error', code: -32603,
             data: { 'vendor.example/errorKind': 'quota_exhausted', 'vendor.example/retryAfterSeconds': 120 } }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('gives the Agent a refusal without `_meta` and the native session id of the turn it projects', async () => {
+    await withTempDir('happier-public-terminal-refusal-', async dir => {
+      const fixture = createFixture(dir, 'terminal-refusal-bare');
+      const seen: unknown[] = [];
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectOutputDiagnostic: (text: string, turn?: Readonly<{ providerSessionId: string | null }>) => {
+          seen.push({ output: text.length > 0, turn });
+          return null;
+        },
+        projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>) => {
+          seen.push({ evidence, turn });
+          return evidence.kind === 'prompt_response' && evidence.stopReason === 'refusal'
+            ? { code: 'provider_usage_limit', severity: 'error' as const, message: 'Quota exhausted',
+              details: { v: 1, source: 'usage_limit', usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null,
+                quotaScope: 'account', recoverability: 'wait', limitCategory: 'usage_limit' } } }
+            : null;
+        },
+      } };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'terminal-refusal', cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['refusal-input'], input: { text: 'go' }, delivery: { kind: 'newTurn', turnId: 'refusal-turn' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'refusal outcome' });
+        expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({ diagnostic: { code: 'provider_usage_limit' } });
+        const providerSessionId = session.getProviderSessionId?.() ?? null;
+        expect(providerSessionId).toEqual(expect.any(String));
+        expect(seen).toContainEqual({ evidence: { kind: 'prompt_response', stopReason: 'refusal', meta: null }, turn: { providerSessionId } });
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('gives the output projection the native session id of the turn it projects', async () => {
+    await withTempDir('happier-public-output-turn-', async dir => {
+      const fixture = createFixture(dir, 'terminal-output-failure');
+      const turns: unknown[] = [];
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectOutputDiagnostic: (_text: string, turn?: Readonly<{ providerSessionId: string | null }>) => {
+          turns.push(turn);
+          return { code: 'acp_turn_failed', severity: 'error' as const, message: 'Provider failure' };
+        },
+      } };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'output-turn', cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['output-input'], input: { text: 'go' }, delivery: { kind: 'newTurn', turnId: 'output-turn' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'output outcome' });
+        expect(turns).toEqual([{ providerSessionId: expect.any(String), turnText: 'Provider failure' }]);
+        expect(turns[0]).toEqual({ providerSessionId: session.getProviderSessionId?.(), turnText: 'Provider failure' });
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it.each(['continued', 'repeated'] as const)('continues a turn once after a transient failure the Agent marks continuable (%s)', async (mode) => {
+    await withTempDir('happier-public-transient-continuation-', async dir => {
+      const fixture = createFixture(dir, `transient-failure-${mode}`);
+      const projected: string[] = [];
+      const definition = { mcp: { policy: 'pass_through' as const }, sessionUpdates: {
+        project: () => null,
+        projectOutputDiagnostic: (text: string, turn?: Readonly<{ providerSessionId: string | null; turnText?: string }>) => {
+          projected.push(turn?.turnText ?? '');
+          return /⚠ transient\s*$/u.test(text)
+            ? { code: 'acp_turn_failed', severity: 'error' as const, message: 'transient', details: {
+              turnFailureContinuation: (turn?.turnText ?? '').startsWith('first part') } }
+            : null;
+        },
+      } };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: `transient-${mode}`, cwd: dir },
+        { ...fixture.options, definition }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['transient-input'], input: { text: 'go' }, delivery: { kind: 'newTurn', turnId: 'transient-turn' } });
+        await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'transient outcome' });
+        expect(events.filter(event => event.kind === 'turn-progress' && event.retry))
+          .toEqual([expect.objectContaining({ retry: { attempt: 1, reason: 'server_error' } })]);
+        const text = events.flatMap(event => event.kind === 'message-delta' ? [event.text] : []).join('');
+        if (mode === 'continued') {
+          expect(text).toContain('[Continue where you left off]');
+          expect(events.some(event => event.kind === 'turn-complete')).toBe(true);
+          expect(events.some(event => event.kind === 'turn-failed')).toBe(false);
+        } else {
+          // A continuation that fails the same way fails the turn; Happier never continues twice.
+          expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({ diagnostic: { code: 'acp_turn_failed' } });
+        }
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });
@@ -4213,6 +4334,47 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('applies only declared agent modes over the Antigravity permission mapping', async () => {
+    await withTempDir('happier-public-acp-agent-modes-', async (dir) => {
+      const fixture = createFixture(dir, 'configuration-update');
+      // A raw approval mode persisted as a mode override by an earlier build resumes under permissions.
+      let configuration: NonNullable<AgentSessionOpenRequest['configuration']> = {
+        mode: { value: 'accept-edits', updatedAtMs: 10 },
+        model: { value: null, updatedAtMs: 10 },
+        permissionIntent: { value: 'safe-yolo', updatedAtMs: 10 },
+        options: {},
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-agent-modes', cwd: dir, configuration }, {
+        ...fixture.options,
+        definition: { mcp: { policy: 'drop' }, permissionModeMapping: { default: null, 'read-only': 'ask', 'safe-yolo': 'smart', plan: 'plan' } },
+      }, { ...fixture.dependencies, agentId: 'antigravity' });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch((event) => { events.push(event); });
+      let sequence = 0;
+      const expectProviderMode = async (selectedMode: string) => {
+        events.length = 0;
+        const turnId = `turn-agent-modes-${++sequence}`;
+        await session.send({ inputIds: [`input-agent-modes-${sequence}`], input: { text: 'report configuration' },
+          delivery: { kind: 'newTurn', turnId } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+          text: JSON.stringify({ selectedMode, selectedModel: null, selectedOptions: {} }) }));
+      };
+      try {
+        await expectProviderMode('smart');
+        configuration = { ...configuration, mode: { value: 'plan', updatedAtMs: 20 } };
+        await session.updateConfiguration?.(configuration);
+        await expectProviderMode('plan');
+        configuration = { ...configuration, mode: { value: 'auto', updatedAtMs: 30 } };
+        await session.updateConfiguration?.(configuration);
+        await expectProviderMode('smart');
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
   it.each(['create', 'resume'] as const)('preserves explicit native mode precedence through %s, permission changes, and clear', async (kind) => {
     await withTempDir('happier-public-acp-mode-precedence-', async (dir) => {
       const fixture = createFixture(dir, 'configuration-update-clear-retry');
@@ -4483,6 +4645,7 @@ describe('createPublicAcpSession', () => {
               kind: 'admittedSessionInputV1',
               admittedPermissionCeiling: 'read-only',
             },
+            followsSessionPolicy: true,
           },
         }));
         expect(events).toContainEqual(expect.objectContaining({
@@ -5077,6 +5240,7 @@ describe('createPublicAcpSession', () => {
               kind: 'admittedSessionInputV1',
               admittedPermissionCeiling: 'read-only',
             },
+            followsSessionPolicy: true,
           },
         }));
         await waitForCondition(
@@ -5198,6 +5362,37 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('keeps a steer pending while the running prompt waits on a provider permission answer', async () => {
+    await withTempDir('happier-public-acp-steer-during-permission-', async (dir) => {
+      const fixture = createFixture(dir, 'permission');
+      let answerApproval!: () => void;
+      const approvalAnswered = new Promise<void>((resolve) => { answerApproval = resolve; });
+      const approve = fixture.requestInteraction.getMockImplementation()!;
+      fixture.requestInteraction.mockImplementationOnce(async (...args) => {
+        await approvalAnswered;
+        return await approve(...args);
+      });
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-steer-permission', cwd: dir },
+        fixture.options, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch((event) => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['primary'], input: { text: 'run pwd' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
+        await waitForCondition(() => fixture.requestInteraction.mock.calls.length === 1,
+          { timeoutMs: 5_000, intervalMs: 10, label: 'provider permission request' });
+        await expect(session.send({ inputIds: ['steer'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' } }))
+          .resolves.toMatchObject({ status: 'rejected', retryable: true, diagnostic: { code: 'acp_steer_unavailable' } });
+        answerApproval();
+        await collectUntil(events, 'turn-complete');
+        expect(events.some((event) => event.kind === 'input-accepted' && event.inputIds[0] === 'steer')).toBe(false);
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
   it('preserves active input permission authority when steer projection refuses before write', async () => {
     await withTempDir('happier-public-acp-unrepresentable-steer-', async dir => {
       const fixture = createFixture(dir, 'permission-after-steer');
@@ -5214,6 +5409,7 @@ describe('createPublicAcpSession', () => {
         await session.requestExtension('acme/probe_permission', { sessionId: session.getProviderSessionId() });
         expect(fixture.requestInteraction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ permissionContext: {
           turnId: 'turn-primary', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+          followsSessionPolicy: true,
         } }));
       } finally { await session.dispose(); }
     });
@@ -6048,6 +6244,7 @@ describe('createPublicAcpSession', () => {
 
         expect(oldResponseObservedForTurn).toBe('turn-cancel-successor-second');
         expect(staleEvidenceAccepted).toBe(false);
+        expect(events.filter(event => event.kind === 'usage-observed')).toEqual([]);
         expect(events.some((event) => (
           event.kind === 'turn-complete'
           && event.turnId === 'turn-cancel-successor-second'

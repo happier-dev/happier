@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveConnectedAccountAuthenticationModeMachineRequirement, PluginConnectedAccountAuthenticationModeV2Schema, PluginConnectedAccountConfigurationFieldV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
+import { resolveConnectedAccountAuthenticationModeMachineRequirement, resolveConnectedAccountUsageModelFamily, PluginConnectedAccountAuthenticationModeV2Schema, PluginConnectedAccountConfigurationFieldV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { ConnectedAccountUiProjectionEntryV1Schema, projectConnectedAccountDescriptorV1 } from './connectedAccountUiProjectionV1.js';
 
 it('preserves an explicitly declared API-key mode through the public catalog descriptor without inferring other manual modes', () => {
@@ -506,4 +506,18 @@ it('admits an explicit access-only projection for OAuth and imported native subs
     const parsed = PluginConnectedAccountAuthenticationModeV2Schema.parse({ ...mode, accessOnlyExport });
     expect(parsed).toMatchObject({ accessOnlyExport });
   }
+});
+
+describe('connected-account usage model families', () => {
+  const metadata = { usageModelFamilies: [
+    { id: 'gemini', modelIdPrefixes: ['gemini-'] },
+    { id: '3p', modelIdPrefixes: ['claude-', 'gpt-'] },
+  ] };
+
+  it('maps a model onto the declared family whose windows it shares', () => {
+    expect(resolveConnectedAccountUsageModelFamily(metadata, 'gemini-pro-orchestrator-neon')).toBe('gemini');
+    expect(resolveConnectedAccountUsageModelFamily(metadata, 'claude-sonnet-5-5-low')).toBe('3p');
+    expect(resolveConnectedAccountUsageModelFamily(metadata, 'default')).toBeNull();
+    expect(resolveConnectedAccountUsageModelFamily(undefined, 'gemini-4-neon')).toBeNull();
+  });
 });

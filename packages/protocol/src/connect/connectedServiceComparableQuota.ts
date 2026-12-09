@@ -145,15 +145,12 @@ function resolveComparableFamily(meter: ConnectedServiceQuotaMeterV1): Connected
     const categoryRaw = readConnectedServiceQuotaMeterLimitCategory(meter) ?? 'usage_limit';
     if (categoryRaw !== 'usage_limit' && categoryRaw !== 'rate_limit') return null;
 
+    // Model families are not a comparability boundary: account views keep every family's windows,
+    // and the composer gauge narrows to the active model's family before this grouping.
     const unit = typeof meter.unit === 'string' && meter.unit.trim().length > 0 ? meter.unit.trim() : 'unknown';
-    const familyId = readMetadataString(meter, 'quotaFamily')
-        ?? readMetadataString(meter, 'limitFamily')
-        ?? readMetadataString(meter, 'family')
-        ?? readMetadataString(meter, 'providerLimitFamily')
-        ?? '';
     return {
         category: categoryRaw,
-        key: `${categoryRaw}:${unit}:${familyId}`,
+        key: `${categoryRaw}:${unit}`,
     };
 }
 

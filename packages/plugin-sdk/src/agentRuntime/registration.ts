@@ -777,6 +777,14 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     authenticationMethodId?: string;
     /** Reuse the native Session mode policy when inspecting a temporary ACP Session. */
     resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
+    /**
+     * `select_each_model`: the Agent reports model-scoped options (such as effort) only for the
+     * selected model, so the models preflight selects each listed model in its temporary Session,
+     * records that model's options and restores the original selection. Session controls only; no turn.
+     */
+    modelScopedOptionsDiscovery?: 'select_each_model';
+    /** The model selector the Agent's opened Sessions declare (`AgentAcpRuntimeOptions.definition.modelConfigOptionId`). */
+    modelConfigOptionId?: string;
     /** Provider-owned selection from the native handshake and host-selected probe facts. */
     selectAuthentication?(input: Readonly<{
       initializeResult: JsonValue;

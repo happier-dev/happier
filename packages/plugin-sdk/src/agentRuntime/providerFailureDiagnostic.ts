@@ -46,3 +46,22 @@ export function buildAgentProviderLimitDiagnostic(input: AgentProviderLimitDiagn
     },
   };
 }
+
+/**
+ * The Agent proved that the native conversation a resume asked for no longer exists (its own
+ * not-found refusal). The host reads the closed missing-state code: the Session cannot resume it,
+ * retrying asks for the same conversation, and the person can continue with the Session's history.
+ */
+export function buildAgentResumeStateMissingDiagnostic(input: Readonly<{ providerErrorCode: number | string | null }>): PluginDiagnosticData {
+  const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+  return {
+    code,
+    severity: 'error',
+    details: {
+      v: 1,
+      source: 'agent_session_error',
+      failureCause: { code, phase: 'thread_open', failureReason: 'unknown', retryable: false,
+        ...(input.providerErrorCode === null ? {} : { providerErrorCode: input.providerErrorCode }) },
+    },
+  };
+}

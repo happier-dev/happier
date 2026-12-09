@@ -128,6 +128,7 @@ import {
   readSessionModeStateFromSessionResponse,
   readSessionModelStateFromSessionResponse,
   readSessionModelStateFromConfigOptions,
+  composeDeclaredSelectorModelState,
   resolveSessionModelConfigOption,
 } from './sessionSettings/sessionSettingsState';
 import { createAcpClientHandlers } from './createAcpClientHandlers';
@@ -144,9 +145,10 @@ import type {
   AcpExtensionRegistration,
 } from './connection/types';
 import { handleAcpSessionNotification, isPromptTurnSessionUpdate } from './updates/handleSessionNotification';
-import type { AcpTurnOutcome } from './turn/outcome';
+import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './turn/outcome';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason, type AcpPromptStopReasonProjector } from './turn/completion';
 import { abortPendingAcpPermissionRequests } from './permissions/permissionFinalization';
+import { resolveCanonicalAbsolutePathComparisonIdentity } from '@happier-dev/cli-common/path';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import {
   readAdvertisedAuthMethodIds,
@@ -289,6 +291,8 @@ export type AcpSetModelResponseProjector = (input: Readonly<{
 
 export type AcpNegotiatedSessionCapabilities = Readonly<{
   loadSession: boolean;
+  /** `sessionCapabilities.resume`: reopen a session without replaying its history. */
+  resumeSession: boolean;
   listSessions: boolean;
   forkSession: boolean;
   closeSession: boolean;
@@ -477,6 +481,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private negotiatedAgentVersion: string | undefined;
   private negotiatedSessionCapabilities: AcpNegotiatedSessionCapabilities = Object.freeze({
     loadSession: false,
+    resumeSession: false,
     listSessions: false,
     forkSession: false,
     closeSession: false,
@@ -629,6 +634,25 @@ export class AcpBackend implements CatalogAcpBackend {
   private prePromptResponseUpdateGuard: 'none' | 'completed' | 'terminal' = 'none';
   private dropPromptTurnUpdatesUntilPromptResponse = false;
   private pendingPromptResponseTurnGeneration: number | null = null;
+  /**
+   * Steering prompts sent with session/prompt that have not answered yet, for one turn generation.
+   * Agents that steer by superseding (agy acp) answer the earlier prompt with a stop reason as soon
+   * as the steer arrives and keep working; the turn ends when the newest outstanding prompt answers.
+   */
+  private outstandingSteerPrompts: Readonly<{ generation: number; count: number }> | null = null;
+  /** Turn generation whose primary prompt a steer superseded; that steer's response now ends the turn. */
+  private steerSupersededTurnGeneration: number | null = null;
+  private failedTurnContinuation: AcpFailedTurnContinuationDecider | null = null;
+  /** The answered turn whose continuation is in flight, settled on its answer if the Agent refuses the continuation. */
+  private continuedTurn: Readonly<{ generation: number; outcome: AcpTurnOutcome }> | null = null;
+  /** Provider permission/question requests Happier has not answered yet. */
+  private unansweredProviderInputRequestCount = 0;
+  /**
+   * Turn generation whose steering waits for the provider's next session update: after Happier answers
+   * a provider permission/question, or after the provider rejected a steer, the running prompt may
+   * still be blocked on that answer and agents such as agy refuse a steer prompt meanwhile.
+   */
+  private inFlightSteerHeldTurnGeneration: number | null = null;
   private rawPromptRequest: Promise<unknown> | null = null;
   private providerTurnSourceEnv: Readonly<NodeJS.ProcessEnv> = {};
   private rawPromptRequestTurnGeneration: number | null = null;
@@ -1244,7 +1268,7 @@ export class AcpBackend implements CatalogAcpBackend {
     stream = ndJsonStream;
       }
 
-    const clientHandlers = createAcpClientHandlers({
+    const providerClientHandlers = createAcpClientHandlers({
       onSessionUpdate: (notification) => {
         const record = getHolderReplayRecord(notification);
         if (journalOwnedNotifications.has(notification)) {
@@ -1287,7 +1311,7 @@ export class AcpBackend implements CatalogAcpBackend {
         return {
           scope,
           isCurrent,
-          ...(admitted && this.providerTurns?.hasUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
+          ...(admitted && this.requiresExplicitApprovalForUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
           cancel: async (failure) => {
             if (scope !== 'turn' || !isCurrent() || !ownsTurn()) return;
             // Check ownership before atomically failing and cancelling this exact prompt.
@@ -1319,6 +1343,17 @@ export class AcpBackend implements CatalogAcpBackend {
         };
       },
     });
+    const answerElicitation = providerClientHandlers.createElicitation;
+    const clientHandlers: typeof providerClientHandlers = {
+      ...providerClientHandlers,
+      // A running prompt waiting on these answers cannot take a steer; hold steering until it moves on.
+      requestPermission: (request) => this.answerProviderInputRequest(
+        async () => await providerClientHandlers.requestPermission(request),
+      ),
+      ...(answerElicitation
+        ? { createElicitation: (request) => this.answerProviderInputRequest(async () => await answerElicitation(request)) }
+        : {}),
+    };
 
     const fsEnabled = this.options.fsEnabled ?? isAcpFsEnabled();
     if (fsEnabled) {
@@ -1339,7 +1374,7 @@ export class AcpBackend implements CatalogAcpBackend {
                 }
               };
               assertCurrent();
-              return { assertCurrent, ...(this.providerTurns?.hasUnattributedWork()
+              return { assertCurrent, ...(this.requiresExplicitApprovalForUnattributedWork()
                 ? { requireExplicitApproval: true as const } : {}) };
             }
             return undefined;
@@ -1447,6 +1482,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.acceptsImageInput = promptCapabilities?.image === true;
     this.negotiatedSessionCapabilities = Object.freeze({
       loadSession: agentCapabilities?.loadSession === true,
+      resumeSession: asRecord(sessionCapabilities?.resume) !== null,
       listSessions: asRecord(sessionCapabilities?.list) !== null,
       forkSession: asRecord(sessionCapabilities?.fork) !== null,
       closeSession: asRecord(sessionCapabilities?.close) !== null,
@@ -1799,7 +1835,19 @@ export class AcpBackend implements CatalogAcpBackend {
       ...(cwd === null ? {} : { cwd }),
       ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
     };
-    return await peer.listSessions(request);
+    const response = await peer.listSessions(request);
+    // `cwd` is a filter the Agent may ignore (agy 1.5.25 answers every session of every folder,
+    // without a cursor), so a session that reports another folder is dropped here. One that reports
+    // no folder is kept: the Agent did not say it belongs elsewhere.
+    const requestedFolder = typeof cwd === 'string' ? resolveCanonicalAbsolutePathComparisonIdentity(cwd) : null;
+    if (!requestedFolder || !Array.isArray(response?.sessions)) return response;
+    return {
+      ...response,
+      sessions: response.sessions.filter((session) => {
+        const listedCwd = typeof session?.cwd === 'string' && session.cwd.trim() ? session.cwd : null;
+        return !listedCwd || resolveCanonicalAbsolutePathComparisonIdentity(listedCwd) === requestedFolder;
+      }),
+    };
   }
 
   async closeSession(sessionId: SessionId): Promise<void> {
@@ -1922,7 +1970,11 @@ export class AcpBackend implements CatalogAcpBackend {
     // An adopted held Agent's open Session is answered from the stored handshake
     // (`ACP_SESSION_HOLDER_HANDSHAKE`): the Agent itself is never asked to load it.
     const reentersHeldSession = this.sessionHolderAdoption ? await this.sessionHolderAdoption.adopted : false;
-    if (!this.negotiatedSessionCapabilities.loadSession && !reentersHeldSession) {
+    // Happier keeps its own transcript, so a session is reopened with `session/resume` (no history
+    // replay) when the Agent advertises it, and with `session/load` while a caller captures the
+    // replayed history. The Agent restores neither model nor mode here; the caller re-applies them.
+    const resume = this.negotiatedSessionCapabilities.resumeSession && !this.replayCapture;
+    if (!resume && !this.negotiatedSessionCapabilities.loadSession && !reentersHeldSession) {
       throw new Error(
         `${this.transport.agentName} did not negotiate ACP session/load support during initialize`,
       );
@@ -1933,9 +1985,9 @@ export class AcpBackend implements CatalogAcpBackend {
       mcpServers: this.buildAcpMcpServersForSessionRequest(),
     };
 
-    logger.debug(`[AcpBackend] Loading session: ${sessionId}`);
+    logger.debug(`[AcpBackend] ${resume ? 'Resuming' : 'Loading'} session: ${sessionId}`);
 
-    // `session/load` may have mutated provider session state as soon as the
+    // `session/load` (like `session/resume`) may have mutated provider session state as soon as the
     // request is emitted, exactly like `session/new`. A timeout, disconnect,
     // or transport failure is ambiguous and must not replay the load. Only a
     // definite named MCP startup rejection permits one changed request. Callers
@@ -1947,7 +1999,9 @@ export class AcpBackend implements CatalogAcpBackend {
       mcpServers: request.mcpServers,
       continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
       start: mcpServers => Promise.race([
-        connection.peer.loadSession({ ...request, mcpServers }).then((response) => {
+        (resume
+          ? connection.peer.resumeSession({ ...request, mcpServers })
+          : connection.peer.loadSession({ ...request, mcpServers })).then((response: unknown) => {
           if (timeoutHandle) {
             clearTimeout(timeoutHandle);
             timeoutHandle = null;
@@ -1995,6 +2049,16 @@ export class AcpBackend implements CatalogAcpBackend {
         this.idleTimeout.unref?.();
       },
     };
+  }
+
+  /** Provider-owned records name the executed model; a failing reader only leaves usage without one. */
+  private readProviderExecutedModelId(): string | null {
+    try {
+      return this.providerTurns?.readExecutedModelId() ?? null;
+    } catch (error) {
+      logger.debug('[AcpBackend] Provider executed-model read failed', error);
+      return null;
+    }
   }
 
   private activeToolCallIds(): Set<string> {
@@ -2092,6 +2156,8 @@ export class AcpBackend implements CatalogAcpBackend {
       return notification;
     })();
     if (!filteredNotification) return;
+    // The provider moved on after the answer or rejection that held steering.
+    this.inFlightSteerHeldTurnGeneration = null;
 
     const replay = getHolderReplayRange(params);
     const emit = (message: AgentMessage) => this.emit(carryHolderReplayRange(params, message));
@@ -2141,6 +2207,7 @@ export class AcpBackend implements CatalogAcpBackend {
       },
       getToolCallCountSincePrompt: () => this.toolCallCountSincePrompt,
       emit,
+      readExecutedModelId: () => this.readProviderExecutedModelId(),
       sessionModeState: this.sessionModeState,
       disableSessionModeUpdates: this.options.disableSessionModeUpdates,
       ...(this.options.resolveSessionModeIds ? {
@@ -2235,14 +2302,7 @@ export class AcpBackend implements CatalogAcpBackend {
       ? readSessionModelStateFromConfigOptions(sessionResponse, this.options.modelConfigOptionId)
       : null;
     let rawState = standardState ?? readSessionModelStateFromConfigOptions(sessionResponse, this.options.modelConfigOptionId);
-    if (selectorState) {
-      // The declared selector owns membership and current selection. Legacy
-      // models may still contribute controls for the same advertised identities.
-      const standardModels = new Map(standardState?.availableModels.map(model => [model.id, model]));
-      rawState = { ...selectorState, availableModels: selectorState.availableModels.map(model => ({
-        ...standardModels.get(model.id), ...model,
-      })) };
-    }
+    if (selectorState) rawState = composeDeclaredSelectorModelState(selectorState, standardState);
     if (!rawState) return;
     const state = this.options.sessionModelAdapter?.projectModelState?.({
       normalizedModelState: rawState,
@@ -2512,6 +2572,15 @@ export class AcpBackend implements CatalogAcpBackend {
     }, options);
   }
 
+  /**
+   * Native work the provider source cannot attribute may belong to the active turn or to resumed background work, so it
+   * keeps the active turn's authority only when all of them were admitted under it; anything else needs an explicit decision.
+   */
+  private requiresExplicitApprovalForUnattributedWork(): boolean {
+    return this.providerTurns?.hasUnattributedWork() === true
+      && this.options.providerTurnLifecycle?.sharesUnattributedPolicy?.() !== true;
+  }
+
   /** Close the current generation and its pending permissions before resolving the public composer's completion waiter. */
   private finalizeTurnOutcome(outcome: AcpTurnOutcome, retainToolCallIds?: readonly string[]): void {
     if (this.providerTurns && !this.providerTurns.isActive()) {
@@ -2647,13 +2716,19 @@ export class AcpBackend implements CatalogAcpBackend {
     if (turnGeneration !== this.turnGeneration) return true;
     if (this.closedTurnGeneration === turnGeneration) return true;
 
+    const stopReason = readPromptStopReason(promptResponse);
+    if (stopReason !== null && this.countOutstandingSteerPrompts(turnGeneration) > 0) {
+      // A newer steering prompt superseded this one; the turn (and its pending prompt response)
+      // continues until that steering prompt answers.
+      this.steerSupersededTurnGeneration = turnGeneration;
+      return true;
+    }
     if (this.pendingPromptResponseTurnGeneration === turnGeneration) {
       this.pendingPromptResponseTurnGeneration = null;
     }
     if (this.prePromptResponseUpdateGuard === 'terminal') {
       this.dropPromptTurnUpdatesUntilPromptResponse = false;
     }
-    const stopReason = readPromptStopReason(promptResponse);
     if (stopReason === null) {
       const shouldReplayDeferredIdle =
         this.idleStatusDeferredUntilPromptResponse &&
@@ -2675,14 +2750,108 @@ export class AcpBackend implements CatalogAcpBackend {
       }
     }
     if ((outcome.kind === 'refused' || outcome.kind === 'completed') && this.options.projectTerminalEvidence) {
+      // A stop reason alone can be the Agent's failure evidence (e.g. a quota refusal without `_meta`).
       const meta = AgentRuntimeJsonValueV1Schema.safeParse(asRecord(promptResponse)?._meta);
-      const diagnostic = meta.success && meta.data !== null
-        ? this.options.projectTerminalEvidence({ kind: 'prompt_response', stopReason, meta: meta.data })
-        : null;
+      const diagnostic = this.options.projectTerminalEvidence(
+        { kind: 'prompt_response', stopReason, meta: meta.success ? meta.data : null },
+        { providerSessionId: this.acpSessionId },
+      );
       if (diagnostic) outcome.diagnostic = diagnostic;
+    }
+    if (this.failedTurnContinuation && (outcome.kind === 'completed' || outcome.kind === 'refused') && !this.providerTurns?.isActive()) {
+      void this.continueAnsweredTurn(outcome, turnGeneration, this.failedTurnContinuation);
+      return true;
     }
     this.finalizeTurnOutcome(outcome);
     return true;
+  }
+
+  /**
+   * The Session decides whether a turn the Agent answered continues with one more prompt to the same
+   * session (a transient Agent failure after the model had already answered). The turn stays open
+   * while the decision runs and while the continuation is answered, like an outstanding steer; the
+   * continuation's own answer is decided again, so the decider owns the budget.
+   */
+  setFailedTurnContinuation(decide: AcpFailedTurnContinuationDecider): void {
+    this.failedTurnContinuation = decide;
+  }
+
+  /** Whether this turn generation still waits on its answer, with nothing else having settled it. */
+  private isTurnGenerationAwaitingAnswer(turnGeneration: number): boolean {
+    return !this.disposed
+      && turnGeneration === this.turnGeneration
+      && this.closedTurnGeneration !== turnGeneration
+      && this.waitingForResponse;
+  }
+
+  /**
+   * Ask the Session whether an answered turn continues; send its continuation within the same turn
+   * generation (the in-flight steer path) or settle the turn on the answer it already has. A
+   * continuation the Agent refuses settles the turn on that answer, so the failure still surfaces.
+   */
+  private async continueAnsweredTurn(
+    outcome: AcpTurnOutcome,
+    turnGeneration: number,
+    decide: AcpFailedTurnContinuationDecider,
+  ): Promise<void> {
+    let prompt: string | null = null;
+    try {
+      prompt = await decide({ outcome });
+    } catch (error) {
+      logger.warn('[AcpBackend] Failed-turn continuation decision failed; settling the turn', error);
+    }
+    if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return;
+    if (!prompt || !this.acpSessionId) {
+      this.finalizeTurnOutcome(outcome);
+      return;
+    }
+    this.continuedTurn = { generation: turnGeneration, outcome };
+    try {
+      await this.sendSteerPrompt(this.acpSessionId, prompt);
+    } catch (error) {
+      this.settleRefusedContinuation(turnGeneration, error);
+    }
+  }
+
+  /**
+   * A refused prompt in a continued turn with no other prompt left to answer it settles the turn on
+   * the answer it continued; while a steer is still outstanding, that steer's answer settles it.
+   */
+  private settleRefusedContinuation(turnGeneration: number, error: unknown): boolean {
+    const continued = this.continuedTurn;
+    if (continued?.generation !== turnGeneration || this.countOutstandingSteerPrompts(turnGeneration) > 0
+      || !this.isTurnGenerationAwaitingAnswer(turnGeneration)) return false;
+    this.continuedTurn = null;
+    logger.warn('[AcpBackend] Agent refused the failed-turn continuation; settling the turn', error);
+    this.finalizeTurnOutcome(continued.outcome);
+    return true;
+  }
+
+  /** Whether a steer prompt can reach the running turn now, rather than waiting on a provider input request. */
+  isInFlightSteerWindowOpen(): boolean {
+    return this.unansweredProviderInputRequestCount === 0
+      && this.inFlightSteerHeldTurnGeneration !== this.turnGeneration;
+  }
+
+  /** Count a provider permission/question while Happier answers it, then hold steering until the provider moves on. */
+  private async answerProviderInputRequest<T>(answer: () => Promise<T>): Promise<T> {
+    const turnGeneration = this.turnGeneration;
+    this.unansweredProviderInputRequestCount += 1;
+    try {
+      return await answer();
+    } finally {
+      this.unansweredProviderInputRequestCount -= 1;
+      this.inFlightSteerHeldTurnGeneration = turnGeneration;
+    }
+  }
+
+  private countOutstandingSteerPrompts(turnGeneration: number): number {
+    return this.outstandingSteerPrompts?.generation === turnGeneration ? this.outstandingSteerPrompts.count : 0;
+  }
+
+  private adjustOutstandingSteerPrompts(turnGeneration: number, delta: 1 | -1): void {
+    const count = Math.max(0, this.countOutstandingSteerPrompts(turnGeneration) + delta);
+    this.outstandingSteerPrompts = count > 0 ? { generation: turnGeneration, count } : null;
   }
 
   private bumpResponseCompletionTimeout(): void {
@@ -2921,6 +3090,7 @@ export class AcpBackend implements CatalogAcpBackend {
         const observation = await buildAcpPromptUsageObservation({
           provider: this.options.agentName,
           promptResponse,
+          executedModelId: this.readProviderExecutedModelId(),
           ...(this.options.projectPromptUsage
             ? { projectUsage: input => this.options.projectPromptUsage!({ ...input, ...completionContext }) }
             : {}),
@@ -3158,7 +3328,9 @@ export class AcpBackend implements CatalogAcpBackend {
     const turnGeneration = this.turnGeneration;
     const transportWriteReceipt = this.createAcpPromptTransportWriteReceipt(promptRequest.sessionId);
     const transportWriteSentinel = Symbol('acp-steer-transport-write');
-    const promptPromise = this.connection.peer.prompt(promptRequest);
+    this.adjustOutstandingSteerPrompts(turnGeneration, 1);
+    const promptPromise = this.connection.peer.prompt(promptRequest)
+      .finally(() => this.adjustOutstandingSteerPrompts(turnGeneration, -1));
     let outcome: unknown;
     try {
       outcome = await Promise.race([
@@ -3171,16 +3343,30 @@ export class AcpBackend implements CatalogAcpBackend {
       transportWriteReceipt.cancel();
       throw error;
     }
+    // An open provider continuation owns its turn's completion; a steer answered while it is
+    // active must not close that generation behind the continuation source.
+    const handleSteerResponse = async (response: unknown) => {
+      if (this.providerTurns?.isActive()) return;
+      await this.handlePromptResponseForTurn(response, turnGeneration);
+    };
     if (outcome !== transportWriteSentinel) {
       transportWriteReceipt.cancel();
-      await this.handlePromptResponseForTurn(outcome, turnGeneration);
+      await handleSteerResponse(outcome);
       return;
     }
     void promptPromise.then(
       async (response) => {
-        await this.handlePromptResponseForTurn(response, turnGeneration);
+        await handleSteerResponse(response);
       },
       (error: unknown) => {
+        // A JSON-RPC error answering a steer that has not superseded the running prompt refuses only
+        // that steer: the running prompt keeps its turn, tool calls and permissions.
+        if (error instanceof RequestError && this.steerSupersededTurnGeneration !== turnGeneration) {
+          if (this.settleRefusedContinuation(turnGeneration, error)) return;
+          logger.debug('[AcpBackend] Provider rejected an in-flight steer; the running turn continues');
+          if (turnGeneration === this.turnGeneration) this.inFlightSteerHeldTurnGeneration = turnGeneration;
+          return;
+        }
         if (this.disposed || !this.waitingForResponse) return;
         const normalizedError = error instanceof Error ? error : new Error(String(error));
         this.failPendingResponseWait(normalizedError);
@@ -3495,10 +3681,17 @@ export class AcpBackend implements CatalogAcpBackend {
     }
   }
 
-  /** Apply foreground idle heuristics only when no provider continuation owns completion and its prompt response has settled. */
+  /**
+   * Apply foreground idle heuristics only when no provider continuation owns completion and every
+   * session/prompt of the turn (primary and steers) has answered: a steer's own response ends the turn.
+   */
   private emitIdleStatus(): void {
     if (this.providerTurns?.isActive()) return;
-    if (this.waitingForResponse && this.pendingPromptResponseTurnGeneration === this.turnGeneration) {
+    if (
+      this.waitingForResponse
+      && (this.pendingPromptResponseTurnGeneration === this.turnGeneration
+        || this.countOutstandingSteerPrompts(this.turnGeneration) > 0)
+    ) {
       this.idleStatusDeferredUntilPromptResponse = true;
       logger.debug('[AcpBackend] Deferring idle status until prompt response arrives');
       return;

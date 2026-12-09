@@ -13,5 +13,10 @@ export const ANTIGRAVITY_NATIVE_TOKEN_FILE = `${ANTIGRAVITY_APP_DATA_DIR}/antigr
  * Manager, so Connected Account launches set it and machine launches strip it.
  */
 export const ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE';
-/** First agy release that honours the file-token-storage switch. */
-export const ANTIGRAVITY_CONNECTED_MIN_VERSION = '1.5.18';
+/**
+ * Every agy process Happier starts on its own (version and usage probes) carries this, so a
+ * background check never starts agy's self-updater and changes the user's install. agy honors only
+ * the string `true`. Sessions keep the user's own update behavior: Happier does not own the agy
+ * install and offers `agy update` explicitly.
+ */
+export const ANTIGRAVITY_BACKGROUND_PROBE_ENV: Readonly<Record<string, string>> = { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };

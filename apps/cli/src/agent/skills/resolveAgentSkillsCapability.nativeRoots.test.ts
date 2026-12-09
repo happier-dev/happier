@@ -21,7 +21,7 @@ const cases = [
   { manifest: qwen, delivery: 'session_dir', roots: ['.qwen/skills', '.agents/skills'], project: ['.qwen/skills', '.agents/skills'] },
   { manifest: codebuddy, delivery: 'session_dir', roots: ['.codebuddy/skills'], project: ['.codebuddy/skills'] },
   { manifest: devin, delivery: 'session_dir', roots: ['.config/devin/skills', '.agents/skills'], project: ['.devin/skills', '.agents/skills', '.windsurf/skills'] },
-  { manifest: antigravity, delivery: 'none', roots: ['.gemini/antigravity-cli/skills'], project: ['.gemini/skills', '.agents/skills'] },
+  { manifest: antigravity, delivery: 'none', roots: ['.gemini/config/skills', '.gemini/antigravity-cli/skills', '.agents/skills'], project: ['.gemini/skills', '.agents/skills', '.agent/skills'] },
   { manifest: kiro, delivery: 'none', roots: ['.kiro/skills'], project: ['.kiro/skills'] },
   { manifest: kimi, delivery: 'none', roots: ['.config/agents/skills', '.agents/skills', '.kimi/skills', '.claude/skills', '.codex/skills'], project: ['.agents/skills', '.kimi/skills', '.claude/skills', '.codex/skills'] },
   { manifest: fx, delivery: 'none', roots: ['.fx/skills', '.config/opencode/skills', '.codex/skills', '.claude/skills', '.agents/skills', '.claw/skills'], project: ['.fx/skills', 'skills', '.opencode/skills', '.codex/skills', '.claude/skills', '.agents/skills', '.claw/skills'] },

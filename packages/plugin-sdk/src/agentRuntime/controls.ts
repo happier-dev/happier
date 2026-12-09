@@ -11,6 +11,7 @@ import type { JsonValue } from '../identity.js';
 import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type { AgentRuntimeContext, AgentSessionHostServices, AgentSessionModel, AgentSessionRuntimeContext, AgentTranscriptIdentityCodec, TerminalHostKind, TerminalHostPreference } from './context.js';
 import type {
+  AgentLaunchEnvironment,
   AgentSessionConnectedAccountSelection,
   AgentSessionConfigurationSnapshot,
   AgentSessionCompactionCapability,
@@ -249,6 +250,27 @@ export interface AgentSessionRuntimeFactory {
   readonly continuation?: AgentSessionContinuationControl;
   /** Capability-gated detached execution; Session V1 remains unchanged. */
   readonly executionRunContextV1?: AgentSessionExecutionRunRuntimeFactoryV1;
+  /**
+   * The Agent's part of a one-off helper Run's isolation (retention `ephemeral`, e.g. a commit
+   * message). Called before the Run opens with the launch environment it will open with. `refused`
+   * fails the Run when the Agent cannot keep it isolated (for example user automation it cannot
+   * switch off); `admitted` may add launch environment and a `discard` the host calls once the Run
+   * ended with the native sessions it opened.
+   */
+  readonly ephemeralRunIsolation?: Readonly<{
+    prepare(request: Readonly<{
+      runId: string;
+      cwd: string;
+      launchEnvironment: AgentLaunchEnvironment;
+    }>): Promise<
+      | Readonly<{ status: 'refused'; diagnostic: PluginDiagnosticData }>
+      | Readonly<{
+          status: 'admitted';
+          environment?: Readonly<Record<string, string>>;
+          discard?(input: Readonly<{ providerSessionIds: readonly string[] }>): Promise<void>;
+        }>
+    >;
+  }>;
   open(
     request: AgentSessionOpenRequest,
     context: AgentSessionRuntimeContext,

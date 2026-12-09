@@ -60,11 +60,32 @@ function timingFromTimestamp(value: unknown, nowMs: number): ProviderResetTiming
   return retryAfterMs === null ? null : { retryAfterMs, resetAtMs };
 }
 
+function timingFromEpochMilliseconds(value: unknown, nowMs: number): ProviderResetTiming | null {
+  if (typeof value !== 'number') return null;
+  const resetAtMs = normalizeNonNegativeSafeMilliseconds(value);
+  const normalizedNowMs = normalizeNonNegativeSafeMilliseconds(nowMs);
+  if (resetAtMs === null || normalizedNowMs === null) return null;
+  const retryAfterMs = normalizeNonNegativeSafeMilliseconds(Math.max(0, resetAtMs - normalizedNowMs));
+  return retryAfterMs === null ? null : { retryAfterMs, resetAtMs };
+}
+
 function extractResetDelayText(value: unknown): string | null {
   const text = normalizeString(value);
   if (!text) return null;
-  const match = /\b(?:reset|resets|retry|try again)\s+(?:after|in)\s+([0-9][0-9a-zA-Z.\s]*)/iu.exec(text);
+  // "Try again in ~42 min" (approximate count) and "Server requested 18000s retry delay".
+  const match = /\b(?:reset|resets|retry|try again)\s+(?:after|in)\s+~?\s*([0-9][0-9a-zA-Z.\s]*)/iu.exec(text)
+    ?? /\b([0-9][0-9.]*\s*(?:ms|s|sec|seconds?|m|min|minutes?|h|hours?))\s+retry\s+delay\b/iu.exec(text);
   return match?.[1]?.trim() ?? null;
+}
+
+// google.rpc.ErrorInfo / RetryInfo fields inside error text, in the Go-map rendering
+// (`quotaResetDelay:4m42s`) or the HTTP JSON body (`"quotaResetDelay": "4m42s"`).
+const EMBEDDED_DELAY_FIELD = /\b(?:quotaResetDelay|retryDelay)"?\s*:\s*"?([^\s\]",}]+)/u;
+const EMBEDDED_TIMESTAMP_FIELD = /\bquotaResetTime[Ss]tamp"?\s*:\s*"?([^\s\]",}]+)/u;
+
+function timingFromEmbeddedFields(text: string, nowMs: number): ProviderResetTiming | null {
+  return timingFromDuration(EMBEDDED_DELAY_FIELD.exec(text)?.[1], nowMs)
+    ?? timingFromTimestamp(EMBEDDED_TIMESTAMP_FIELD.exec(text)?.[1], nowMs);
 }
 
 function collectStringCandidates(value: unknown, output: string[]): void {
@@ -93,7 +114,8 @@ export function parseProviderResetAt(input: Readonly<{
   const body = isRecord(input.body) ? input.body : null;
   const retryAfterMs = readCaseInsensitive(headers, 'retry-after-ms')
     ?? body?.['retry-after-ms']
-    ?? body?.retryAfterMs;
+    ?? body?.retryAfterMs
+    ?? body?.retry_after_ms;
   const retryAfterMsTiming = timingFromMilliseconds(retryAfterMs) ?? timingFromDuration(retryAfterMs, input.nowMs);
   if (retryAfterMsTiming) return retryAfterMsTiming;
 
@@ -102,6 +124,11 @@ export function parseProviderResetAt(input: Readonly<{
   });
   if (retryAfter.retryAfterMs !== null || retryAfter.resetAtMs !== null) return retryAfter;
 
+  for (const value of [body?.retryAfterSeconds, body?.retry_after_seconds]) {
+    const timing = timingFromSeconds(value, input.nowMs);
+    if (timing) return timing;
+  }
+
   for (const value of [
     readCaseInsensitive(headers, 'x-ratelimit-reset-after'),
     body?.quotaResetDelay,
@@ -109,6 +136,12 @@ export function parseProviderResetAt(input: Readonly<{
     body?.retry_delay,
   ]) {
     const timing = timingFromDuration(value, input.nowMs) ?? timingFromSeconds(value, input.nowMs);
+    if (timing) return timing;
+  }
+
+  // Keys named in milliseconds are epoch milliseconds, never subject to the seconds/ms heuristic.
+  for (const value of [body?.resetsAtMs, body?.resetAtMs]) {
+    const timing = timingFromEpochMilliseconds(value, input.nowMs);
     if (timing) return timing;
   }
 
@@ -132,6 +165,8 @@ export function parseProviderResetAt(input: Readonly<{
   const textCandidates: string[] = [];
   collectStringCandidates(input.body, textCandidates);
   for (const candidate of textCandidates) {
+    const embeddedTiming = timingFromEmbeddedFields(candidate, input.nowMs);
+    if (embeddedTiming) return embeddedTiming;
     for (const parseTextEvidence of input.textEvidenceParsers ?? []) {
       const textEvidenceTiming = parseTextEvidence(candidate, { nowMs: input.nowMs });
       if (textEvidenceTiming) return textEvidenceTiming;

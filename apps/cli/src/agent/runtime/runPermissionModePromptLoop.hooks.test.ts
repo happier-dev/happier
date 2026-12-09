@@ -193,6 +193,7 @@ it('collects observable runtime input while initial checkpoint retention is pend
 async function runSingleSpecialCommand(params: Readonly<{
   text: string;
   localId: string;
+  agentMessageType?: string;
   nextOnReady?: () => Pick<PermissionModeQueuedPrompt, 'text' | 'localId'> | undefined;
   promptContext?: Pick<PermissionModeQueuedPrompt, 'structuredInput' | 'attachments' | 'inputContextBlock'>;
   metadata?: Partial<Metadata>;
@@ -253,7 +254,7 @@ async function runSingleSpecialCommand(params: Readonly<{
 
   await runPermissionModePromptLoop({
     providerName: 'Test Provider',
-    agentMessageType: 'qwen',
+    agentMessageType: params.agentMessageType ?? 'qwen',
     explicitPermissionMode: undefined,
     session,
     messageQueue: queue,
@@ -1374,6 +1375,19 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       userMessageSeq: null,
     });
     expect(result.confirmUserMessageLocallyConsumed).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the agent's own sign-in command with a notice instead of sending it", async () => {
+    const localId = 'local-logout';
+
+    const result = await runSingleSpecialCommand({ text: '/logout', localId, agentMessageType: 'antigravity' });
+
+    expect(result.runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    expect(result.enqueueAgentMessageCommitted).toHaveBeenCalledTimes(1);
+    expect(result.enqueueAgentMessageCommitted.mock.calls[0]?.[1]).toMatchObject({ type: 'message', message: expect.stringContaining('/logout') });
+    expect(result.observeProviderInputSettlement).toHaveBeenCalledWith({ kind: 'accepted', localId, userMessageSeq: null });
+    expect(result.confirmUserMessageLocallyConsumed).toHaveBeenCalledTimes(1);
+    expect(result.readSendReadyCount()).toBe(1);
   });
 
   it('settles a successful local compact command as accepted with its exact opaque local id', async () => {

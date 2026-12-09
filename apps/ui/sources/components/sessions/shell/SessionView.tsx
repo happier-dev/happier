@@ -165,6 +165,7 @@ import { createSessionCompanionPanePresentation } from "@/components/sessions/co
 import type { PaneMainColumnState } from "@/components/appShell/panes/mainColumn/usePaneMainColumn";
 import { ComposerAuxiliaryFrame } from "./view/ComposerAuxiliaryFrame";
 import { SessionStartFailureBanner } from "@/components/sessions/startFailure/SessionStartFailureBanner";
+import { useSessionReplayForkLauncher } from "@/components/sessions/model/useSessionReplayForkLauncher";
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -2511,6 +2512,12 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         transcriptMessageSendToSessionTemplate,
         transcriptSelectionRoleLabels,
     ]);
+    // A start failure whose Agent conversation is gone continues with this Session's history through Replay.
+    const startFailureContinuesWithHistory = hasWriteAccess && startFailureNotice?.continuesWithHistory === true;
+    const openStartFailureReplayFork = useSessionReplayForkLauncher({
+        sessionId, session, serverId: sessionRouteServerId ?? null, machineId: machineId ?? null,
+        enabled: startFailureContinuesWithHistory, executionRunsEnabled, router,
+    });
 
       const showRecoveredHistory = embedded === null && session.historicalContentReadOnly === true;
       const canContinueRecoveredHistory = session.access?.capabilities.submitAgentInput === true;
@@ -2567,6 +2574,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
       const startFailureBanner = startFailureNotice
           ? <SessionStartFailureBanner notice={startFailureNotice} retry={startFailureRetry}
               {...(startFailureSignInRoute ? { signIn: () => router.push(startFailureSignInRoute as never) } : {})}
+              {...(startFailureContinuesWithHistory ? { continueWithHistory: openStartFailureReplayFork } : {})}
               {...(startFailureProviderRecovery ? { reviewConnection: () => {
                   fireAndForget(dispatchProviderRecoveryAction({ router, recovery: {
                       ...startFailureProviderRecovery,

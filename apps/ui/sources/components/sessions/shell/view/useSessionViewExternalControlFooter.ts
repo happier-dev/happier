@@ -7,7 +7,7 @@ import type { resolveExternalSessionIdentityPresentation } from '@/components/se
 import type { resolveExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 import { useExternalSessionContinueInNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import { useExternalSessionMaterialize } from '@/components/sessions/model/useExternalSessionMaterialize';
-import { useExternalSessionReplayForkLauncher } from '@/components/sessions/model/useExternalSessionReplayForkLauncher';
+import { useSessionReplayForkLauncher } from '@/components/sessions/model/useSessionReplayForkLauncher';
 import type { useExternalSessionRuntime } from '@/components/sessions/model/useExternalSessionRuntime';
 import type { useExternalSessionTakeover } from '@/components/sessions/model/useExternalSessionTakeover';
 import type { readExternalSessionOperationPresentationFromMetadata } from '@/components/sessions/transcript/items/externalSessionOperationMetadata';
@@ -21,7 +21,7 @@ import {
 } from './resolveSessionViewExternalControlFooter';
 
 type ReplayForkLauncherParams = Parameters<
-  typeof useExternalSessionReplayForkLauncher
+  typeof useSessionReplayForkLauncher
 >[0];
 
 /**
@@ -89,7 +89,7 @@ export function useSessionViewExternalControlFooter(
   const requestExternalSessionMaterialize = useEventCallback(() =>
     externalSessionMaterialize.requestMaterialize(),
   );
-  const openExternalSessionReplayFork = useExternalSessionReplayForkLauncher({
+  const openExternalSessionReplayFork = useSessionReplayForkLauncher({
     sessionId,
     session,
     serverId:

@@ -14,9 +14,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
-import { ANTIGRAVITY_PLUGIN } from '@happier-dev/plugins-antigravity';
-import { resolveInstallablesRegistry, type InstallableDependencyDescriptor } from '@happier-dev/protocol/installables';
-import { createStablePluginManagedDependenciesHost } from '@/plugins/runtime/invocation/services/managedDependencies';
 import { CURSOR_PLUGIN } from '@happier-dev/plugins-cursor';
 import { OH_MY_PI_PLUGIN } from '@happier-dev/plugins-ohmypi';
 import { GEMINI_PLUGIN } from '@happier-dev/plugins-gemini';
@@ -24,9 +21,9 @@ import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugin
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/opencode/src/agent/preflight/models';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 import { KIMI_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/kimi/src/agent/acp/preflight';
+import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/antigravity/src/agent/runtime/preflight';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
-import { projectManifestAgentAcpCatalogPreflight } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
@@ -42,6 +39,11 @@ import { probeAgentModesBestEffort } from './agentModesProbe';
 import { probeAgentConfigOptionsBestEffort } from './agentConfigOptionsProbe';
 
 const commands = [{ name: 'review', description: 'Review the project', input: { hint: 'target' } }];
+const ANTIGRAVITY_FIXTURE_THOUGHT_LEVELS: Readonly<Record<string, readonly string[]>> = {
+  'gemini-pro': ['low', 'high'],
+  'gemini-flash': ['minimal', 'low', 'medium', 'high'],
+  'claude-sonnet': [],
+};
 
 it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex ACP native model catalog (%s) without probing app-server or waiting for commands', async scenario => {
   await withTempDir('codex-acp-native-models-', async dir => {
@@ -68,7 +70,7 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow', agentVersion?: string) {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'antigravityModels', agentVersion?: string) {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
@@ -85,6 +87,16 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
     const publish = (sessionId, availableCommands) => send({ method: 'session/update', params: {
       sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands },
     } });
+    // Native agy shape: family models in \`model\`, \`thought_level\` only for the selected family.
+    const antigravityThoughtLevels = ${JSON.stringify(ANTIGRAVITY_FIXTURE_THOUGHT_LEVELS)};
+    let antigravityModel = 'gemini-pro';
+    const antigravityConfigOptions = () => [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: antigravityModel,
+        options: Object.keys(antigravityThoughtLevels).map(value => ({ value, name: value })) },
+      ...(antigravityThoughtLevels[antigravityModel].length > 0 ? [{ id: 'thought_level', name: 'Thinking', category: 'thought_level',
+        type: 'select', currentValue: antigravityThoughtLevels[antigravityModel][0],
+        options: antigravityThoughtLevels[antigravityModel].map(value => ({ value, name: value })) }] : []),
+    ];
     let buffer = '';
     process.stdin.on('data', chunk => {
       buffer += chunk;
@@ -132,6 +144,11 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
           } : scenario === 'controlsWithoutCatalog' ? {
             models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected native model' }] },
             modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: 'Native planning mode' }] },
+          } : scenario === 'antigravityModels' ? {
+            // agy 1.5.25 (observed 2026-12-07) also reports its flat effort-suffixed legacy list.
+            models: { currentModelId: 'gemini-pro-low', availableModels: Object.entries(antigravityThoughtLevels)
+              .flatMap(([family, levels]) => levels.length > 0 ? levels.map(level => ({ modelId: family + '-' + level, name: family + ' ' + level })) : [{ modelId: family, name: family }]) },
+            configOptions: antigravityConfigOptions(),
           } : scenario === 'kimiWorkflow' ? {
             modes: { currentModeId: 'default', availableModes: [
               { id: 'default', name: 'Default' }, { id: 'yolo', name: 'YOLO' }, { id: 'plan', name: 'Plan' },
@@ -149,6 +166,10 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
           } : {}) } });
           if (scenario === 'after') setTimeout(() => { publish('different-session', []); publish('native-session', ${JSON.stringify(commands)}); }, 100);
           if (scenario === 'exit') setTimeout(() => process.exit(7), 25);
+        }
+        else if (request.method === 'session/set_config_option' && scenario === 'antigravityModels') {
+          if (request.params.configId === 'model') antigravityModel = request.params.value;
+          send({ id: request.id, result: { configOptions: antigravityConfigOptions() } });
         }
         else if (request.method === 'session/set_config_option' && scenario.startsWith('scope')) {
           // Synthetic neighboring ACP contracts: explicit withdrawal, independent
@@ -325,104 +346,6 @@ describe('Cursor daemon-selected preflight ACP launch', () => {
 });
 
 
-describe('Antigravity declared ready native ACP catalog', () => {
-  it('uses the native managed grant and rejects absent grants and unavailable dependencies', async () => {
-    const plugin = await createPluginTestkit({ manifest: ANTIGRAVITY_PLUGIN.manifest, module: { activate: ANTIGRAVITY_PLUGIN.activate } });
-    try {
-      const declaration = PluginManifestV2Schema.parse(ANTIGRAVITY_PLUGIN.manifest).contributes?.agents?.find((agent) => agent.id === 'antigravity');
-      const preflight = declaration ? projectManifestAgentAcpCatalogPreflight(declaration, ANTIGRAVITY_PLUGIN.manifest.id)?.contribution : undefined;
-      expect(preflight).toBeDefined();
-      await withTempDir('antigravity-preflight-catalog-', async (dir) => {
-        const fixture = writeFixture(dir, 'antigravity');
-        const dependency: InstallableDependencyDescriptor = {
-          id: 'agy-acp-server', key: 'agy-acp-server', kind: 'dep', capabilityId: 'dep.agy-acp-server',
-          version: 'fixture', capabilityGates: [], permissionGates: [], redaction: 'none', hidden: false,
-          display: { name: 'Native ACP fixture' }, description: 'Fixture native executable',
-          source: { kind: 'github_release_binary', repo: 'fixture/transport' },
-          binary: { commands: ['agy-acp-server'], systemFirst: true, managedFallback: true },
-          defaultPolicy: { autoInstallWhenNeeded: true, autoUpdateMode: 'notify' },
-          consent: { install: 'not_required', update: 'not_required' }, stability: { experimental: false, supported: true },
-        };
-        let ready = true;
-        let installations = 0;
-        const host = createStablePluginManagedDependenciesHost({
-          installablesRegistry: resolveInstallablesRegistry({ externalPlugins: [{
-            owner: { provenance: 'external_plugin', ownerId: 'fixture', pluginId: 'happier.agent.antigravity' }, descriptor: dependency,
-          }] }),
-          getSettings: () => ({ machineId: 'fixture-machine' }),
-          // This fixture controls the native executable/install OS boundary, retaining the real managed resolver.
-          resolveAdapter: async () => ({ key: dependency.key, capabilityId: dependency.capabilityId,
-            detectLaunchResolution: async () => ({ availability: ready ? { ok: true } : { ok: false, errorMessage: 'Native dependency unavailable' }, canAutoInstall: true, canBackgroundAutoUpdate: false }),
-            resolveLaunchCommand: async () => ready ? { ok: true, command: process.execPath, args: [fixture.script], source: 'managed' } : { ok: false, errorMessage: 'Native dependency unavailable', canAutoInstall: true },
-            installOrUpgrade: async () => { installations += 1; return { ok: true, logPath: null }; },
-            runBackgroundAutoUpdateCheck: async () => {},
-          }),
-          removeManagedInstall: async () => {},
-        });
-        const ref = { kind: 'managedDependency' as const, id: 'agy-acp-server' };
-        const project = (granted: boolean) => projectAgentPreflightSessionControlsCatalogEntry({
-          agentId: 'antigravity', preflightSessionControls: preflight!, systemTools: [],
-          managedExecutableRefs: granted ? [ref] : [],
-          resolveReadyManagedExecutable: (executable) => host.resolveExecutable(executable, 'happier.agent.antigravity', { requireReady: true }),
-          retirementSignal: new AbortController().signal, isCurrent: () => true,
-        });
-        const adapter = await project(true).getPreflightSessionControlsProbeAdapter?.();
-        await expect(adapter?.probeCatalogsRaw?.({ cwd: dir, timeoutMs: 10_000 })).resolves.toEqual({ commands, skills: null });
-        expect(readFileSync(fixture.evidencePath, 'utf8')).not.toContain('"method":"authenticate"');
-        writeFixture(dir, 'controlsWithoutCatalog');
-        expect(await adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 })).toMatchObject([
-          { id: 'default' }, { id: 'selected-model', name: 'Selected native model' },
-        ]);
-        expect(await adapter?.probeModesRaw?.({ cwd: dir, timeoutMs: 10_000 })).toEqual([
-          { id: 'plan', name: 'Plan', description: 'Native planning mode' },
-        ]);
-        const catalogEntry = { id: 'antigravity', cliSubcommand: 'antigravity', vendorResumeSupport: 'unsupported', ...project(true) } as const;
-        const modelDiscovery = await probeAgentModelsBestEffort({
-          agentId: 'antigravity', catalogEntry, cwd: dir, timeoutMs: 10_000, bypassCache: true,
-        });
-        expect(modelDiscovery).toMatchObject({ source: 'dynamic', availableModels: [
-          { id: 'default' }, { id: 'selected-model', name: 'Selected native model' },
-        ] });
-        const modeDiscovery = await probeAgentModesBestEffort({
-          agentId: 'antigravity', catalogEntry, cwd: dir, timeoutMs: 10_000,
-        });
-        expect.soft(modeDiscovery).toMatchObject({ source: 'dynamic', availableModes: [
-          { id: 'plan', name: 'Plan' },
-        ] });
-        writeFixture(dir, 'configControls');
-        expect(await adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 })).toMatchObject([
-          { id: 'default' }, { id: 'config-model', name: 'Config native model' },
-        ]);
-        expect(await adapter?.probeModesRaw?.({ cwd: dir, timeoutMs: 10_000 })).toEqual([
-          { id: 'plan', name: 'Plan', description: 'Configuration planning mode' },
-        ]);
-        expect(await adapter?.probeConfigOptionsRaw?.({ cwd: dir, timeoutMs: 10_000 })).toMatchObject({ modelConfigOptionId: 'model', configOptions: [
-          { id: 'model', currentValue: 'config-model' }, { id: 'mode', currentValue: 'plan' },
-        ] });
-        const configDiscovery = await probeAgentConfigOptionsBestEffort({
-          agentId: 'antigravity', catalogEntry, cwd: dir, timeoutMs: 10_000,
-        });
-        expect.soft(configDiscovery).toMatchObject({ source: 'dynamic', configOptions: [
-          { id: 'model', currentValue: 'config-model' }, { id: 'mode', currentValue: 'plan' },
-        ] });
-        const discoveryEvidence = readFileSync(fixture.evidencePath, 'utf8');
-        expect(discoveryEvidence).toContain('"method":"session/close"');
-        expect(discoveryEvidence).not.toContain('"method":"authenticate"');
-        expect(discoveryEvidence).not.toContain('session/prompt');
-        const denied = await project(false).getPreflightSessionControlsProbeAdapter?.();
-        await expect(denied?.probeCatalogsRaw?.({ cwd: dir, timeoutMs: 10_000 })).rejects.toThrow();
-        expect(await denied?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 })).toBeNull();
-        expect(await denied?.probeModesRaw?.({ cwd: dir, timeoutMs: 10_000 })).toBeNull();
-        writeFixture(dir, 'authRequired');
-        await expect(adapter?.probeCatalogsRaw?.({ cwd: dir, timeoutMs: 10_000 })).rejects.toThrow(/Authentication required/);
-        expect(readFileSync(fixture.evidencePath, 'utf8')).not.toContain('"method":"authenticate"');
-        ready = false;
-        await expect(adapter?.probeCatalogsRaw?.({ cwd: dir, timeoutMs: 10_000 })).rejects.toMatchObject({ code: 'plugin_managed_dependency_executable_unavailable' });
-        expect(installations).toBe(0);
-      });
-    } finally { await plugin.dispose(); }
-  });
-});
 
 
 
@@ -495,6 +418,43 @@ describe('admitted declarative ACP catalog producer', () => {
       ]));
       expect(Array.isArray(result) && result.find((model) => model.name === 'Other native model')).not.toHaveProperty('modelOptions');
       expect(readFileSync(fixture.evidencePath, 'utf8')).toContain('"method":"session/close"');
+    });
+  });
+
+  it('discovers Antigravity effort levels for every native model in its preflight Session and restores the selection', async () => {
+    await withTempDir('antigravity-acp-model-effort-', async (dir) => {
+      const fixture = writeFixture(dir, 'antigravityModels');
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const executable = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'agy.cmd' : 'agy',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${fixture.script}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture.script)} "$@"\n`,
+      });
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'antigravity', preflightSessionControls: ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS,
+        systemTools: [{ id: 'antigravity-cli', title: 'Antigravity CLI', executableNames: [executable] }],
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      const result = await adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 });
+      const effortOf = (id: string) => (Array.isArray(result) ? result : []).find((model) => model.id === id)?.modelOptions
+        ?.find((option: { id: string }) => option.id === 'thought_level')?.options?.map((choice: { value: string }) => choice.value);
+      // The declared `model` selector owns membership, as in the opened Session.
+      expect((Array.isArray(result) ? result : []).map((model) => model.id)).toEqual(['default', 'gemini-pro', 'gemini-flash', 'claude-sonnet']);
+      expect(effortOf('gemini-pro')).toEqual(['low', 'high']);
+      expect(effortOf('gemini-flash')).toEqual(['minimal', 'low', 'medium', 'high']);
+      expect(effortOf('claude-sonnet')).toBeUndefined();
+      const requests = readFileSync(fixture.evidencePath, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { method: string; params?: { value?: unknown } });
+      expect(requests.filter((request) => request.method === 'session/set_config_option').map((request) => request.params?.value))
+        .toEqual(['gemini-flash', 'claude-sonnet', 'gemini-pro']);
+      expect(requests.map((request) => request.method)).toContain('session/close');
+      expect(requests.map((request) => request.method)).not.toContain('session/prompt');
+
+      // Only the models read pays for the selection cycle.
+      await adapter?.probeModesRaw?.({ cwd: dir, timeoutMs: 10_000 });
+      expect(readFileSync(fixture.evidencePath, 'utf8').trim().split('\n')
+        .filter((line) => line.includes('session/set_config_option'))).toHaveLength(3);
     });
   });
 

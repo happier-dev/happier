@@ -538,6 +538,29 @@ export function resolveConnectedAccountPlanLabel(
 }
 
 
+/**
+ * The usage-window family a model belongs to, from the declaration's
+ * `metadata.usageModelFamilies` (`[{ id, modelIdPrefixes }]`): the first family with a matching
+ * id prefix. Null when the service declares none or the model matches none, so every family's
+ * windows apply. Quota meters name the same ids in `modelFamilies`.
+ */
+export function resolveConnectedAccountUsageModelFamily(
+  metadata: PluginConnectedAccountDescriptorContributionV2['metadata'],
+  modelId: string | null | undefined,
+): string | null {
+  const model = modelId?.trim().toLowerCase();
+  const families = metadata?.usageModelFamilies;
+  if (!model || !Array.isArray(families)) return null;
+  for (const family of families) {
+    if (!family || typeof family !== 'object' || Array.isArray(family)) continue;
+    const { id, modelIdPrefixes } = family as Record<string, unknown>;
+    if (typeof id === 'string' && Array.isArray(modelIdPrefixes)
+      && modelIdPrefixes.some(prefix => typeof prefix === 'string' && prefix && model.startsWith(prefix))) return id;
+  }
+  return null;
+}
+
+
 /** Mode-local requirements take precedence over a service's portable Account artifact. */
 export function resolveConnectedAccountAuthenticationModeMachineRequirement(
   mode: PluginConnectedAccountAuthenticationModeV2 | undefined,

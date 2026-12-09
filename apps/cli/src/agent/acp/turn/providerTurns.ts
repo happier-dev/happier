@@ -12,6 +12,8 @@ export type AcpProviderTurnLifecycle = Readonly<{
   registerContinuation(input: Readonly<{ id: string; parentToolCallId: string }>): boolean;
   beginContinuation(input: Parameters<AgentAcpProviderTurnSourceHost['beginContinuation']>[0]): boolean;
   releaseToolCalls(toolCallIds: readonly string[]): void;
+  /** Whether work the source cannot attribute was admitted under the same authority as the active turn. */
+  sharesUnattributedPolicy?(): boolean;
   foregroundActive?(): boolean;
   flush?(): Promise<void>;
   dispose(): void;
@@ -58,6 +60,8 @@ export class AcpProviderTurns {
   }
 
   hasUnattributedWork(): boolean { return this.source?.hasUnattributedWork?.() === true; }
+
+  readExecutedModelId(): string | null { return this.source?.readExecutedModelId?.() ?? null; }
 
   onForegroundTurnFinished(outcome: AgentAcpCompletionEvidenceOutcome): readonly string[] | undefined {
     return this.source?.onForegroundTurnFinished?.(outcome);

@@ -40,6 +40,8 @@ export type AgentAcpProviderTurnSource = Readonly<{
   claimLiveUpdate?(update: Readonly<Record<string, unknown>>, context: Readonly<{ foregroundActive: boolean }>): boolean | Promise<boolean>;
   /** This peer has produced autonomous work without attributing subsequent requests to inputs. */
   hasUnattributedWork?(): boolean;
+  /** The model the provider's own records say ran the latest turn, for usage reports that name none. */
+  readExecutedModelId?(): string | null;
   /** Active tool calls witnessed on a completed foreground turn that the peer will finish asynchronously. */
   onForegroundTurnFinished?(outcome: AgentAcpCompletionEvidenceOutcome): readonly string[];
   catchUp(input?: Readonly<{

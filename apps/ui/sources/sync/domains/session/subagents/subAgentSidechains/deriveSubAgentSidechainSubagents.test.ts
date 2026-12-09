@@ -88,3 +88,15 @@ it.each(['stopped', 'cancelled', 'aborted', 'interrupted', 'killed', 'canceled']
     const message = subAgentToolMessage({ state: 'error', result: JSON.stringify({ tool_use_result: JSON.stringify({ status, result: 'Agent ended' }) }) });
     expect(deriveSingle([message]).status).toBe('cancelled');
 });
+
+describe('deriveSubAgentSidechainSubagents — model attribution', () => {
+    it('names the model a finished subagent ran on when its result reports one', () => {
+        const message = subAgentToolMessage({ name: 'SubAgent', state: 'completed', result: { status: 'completed', content: 'Done.', model: 'child-model' } });
+        expect(deriveSingle([message]).display.subtitle).toBe('child-model');
+    });
+
+    it('claims no model when the result names none', () => {
+        const message = subAgentToolMessage({ name: 'SubAgent', state: 'completed', result: { status: 'completed', content: 'Done.' } });
+        expect(deriveSingle([message]).display.subtitle).toBeUndefined();
+    });
+});

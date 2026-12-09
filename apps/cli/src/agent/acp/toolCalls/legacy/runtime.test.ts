@@ -74,6 +74,19 @@ describe('LegacyAcpToolRuntime', () => {
         });
     });
 
+    it('keeps a projected auto-review verdict on the tool call across later updates', () => {
+        const { runtime, messages } = createFixture();
+        runtime.handleRawUpdate({ sessionUpdate: 'tool_call', toolCallId: 'reviewed-call', title: 'echo', kind: 'execute' });
+        runtime.handleRawUpdate({
+            sessionUpdate: 'tool_call_update', toolCallId: 'reviewed-call', status: 'pending',
+            toolMetadata: { autoReview: { decision: 'escalated', mode: 'accept-edits', trigger: 'default_fallback' } },
+        });
+        runtime.handleRawUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'reviewed-call', status: 'in_progress' });
+        expect(messages.filter((message) => message.type === 'tool-call').at(-1)).toMatchObject({
+            args: { _acp: { autoReview: { decision: 'escalated', mode: 'accept-edits', trigger: 'default_fallback' } } },
+        });
+    });
+
     it('notifies the terminal-result observer only when the accumulator owns result publication', () => {
         const { runtime, onPublishedTerminalResult } = createFixture();
         const completed = {

@@ -1,5 +1,7 @@
 import type { AgentAcpModelControls } from '@happier-dev/plugin-sdk/agents/runtime';
 
+/** Native `session/new` configOptions id of the family model selector. */
+export const ANTIGRAVITY_MODEL_CONFIG_ID = 'model';
 /** Native `session/new` configOptions id for reasoning effort. */
 export const ANTIGRAVITY_EFFORT_CONFIG_ID = 'thought_level';
 const RETIRED_EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/u;

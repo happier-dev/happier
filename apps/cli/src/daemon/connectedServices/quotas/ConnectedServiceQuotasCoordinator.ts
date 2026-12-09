@@ -404,6 +404,7 @@ export function buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota
       providerLimitId: limit.providerLimitId ?? limit.id,
       ...(limit.windowDurationMs === undefined ? {} : { windowDurationMs: limit.windowDurationMs }),
       ...(limit.modelId === undefined ? {} : { modelId: limit.modelId }),
+      ...(limit.modelFamilies?.length ? { modelFamilies: [...limit.modelFamilies] } : {}),
       unit: limit.unit ?? 'unknown' as const,
       utilizationPct: usedPct,
       resetsAt,

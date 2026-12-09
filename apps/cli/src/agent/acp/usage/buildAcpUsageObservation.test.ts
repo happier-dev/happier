@@ -18,6 +18,18 @@ it('keeps partial ACP counters through telemetry into the runtime without synthe
     .toMatchObject({ tokens: { input: 8, output: 2, cacheRead: null, cacheWrite: null, reasoning: null, total: null } });
 });
 
+it('names the model the provider says executed when the usage report itself names none', async () => {
+  const update = { inputTokens: 8, outputTokens: 2 };
+  expect(buildAcpUsageUpdateObservation({ provider: 'fixture', update, executedModelId: 'executed-model' }))
+    .toMatchObject({ modelId: 'executed-model' });
+  expect(buildAcpUsageUpdateObservation({ provider: 'fixture', update: { ...update, modelId: 'reported-model' }, executedModelId: 'executed-model' }))
+    .toMatchObject({ modelId: 'reported-model' });
+  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: { usage: update }, executedModelId: 'executed-model' }))
+    .toMatchObject({ modelId: 'executed-model' });
+  expect(await buildAcpPromptUsageObservation({ provider: 'fixture', promptResponse: { modelId: 'response-model', usage: update }, executedModelId: 'executed-model' }))
+    .toMatchObject({ modelId: 'response-model' });
+});
+
 describe('buildAcpPromptUsageObservation', () => {
   it('preserves witnessed FX counter overlap through the real producer and runtime carrier', async () => {
     const observation = await buildAcpPromptUsageObservation({ provider: 'fx',

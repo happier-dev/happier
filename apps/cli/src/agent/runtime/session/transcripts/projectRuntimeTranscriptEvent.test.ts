@@ -606,6 +606,108 @@ describe('projectRuntimeTranscriptEvent', () => {
     bridge.clear();
   });
 
+  it('starts a new unnamed assistant row for the reply to a steered input and keeps named messages whole', async () => {
+    const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const stored = new Map<string, CommittedAgentMessageBody>();
+    const session = { sessionId: 'session-1',
+      enqueueAgentMessageCommitted: async (_provider: unknown, body: CommittedAgentMessageBody, opts: { localId: string }) => {
+        stored.set(opts.localId, body);
+        return { persisted: true, delivered: false };
+      },
+    };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'agent', createSessionForStream: () => session });
+    const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'agent',
+      runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, turnId: 'turn-1', ...event }) });
+    await project({ kind: 'message-delta', channel: 'assistant', text: 'Want me to add it?' });
+    await project({ kind: 'message-delta', channel: 'assistant', messageId: 'named', text: 'Named draft' });
+    await projectRuntimeTranscriptEvent({ session, provider: 'agent', runtimeMessageDeltaBridge: bridge,
+      event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, kind: 'input-accepted',
+        inputIds: ['steer-1'], delivery: { kind: 'steer', turnId: 'turn-1' } }) });
+    await project({ kind: 'message-delta', channel: 'assistant', text: 'Today there is no button.' });
+    await project({ kind: 'message-delta', channel: 'assistant', messageId: 'named', text: ' continues' });
+    await project({ kind: 'turn-complete' });
+    expect([...stored.values()]).toEqual(expect.arrayContaining([
+      { type: 'message', message: 'Want me to add it?' },
+      { type: 'message', message: 'Today there is no button.' },
+      { type: 'message', message: 'Named draft continues' },
+    ]));
+    expect(stored.size).toBe(3);
+    bridge.clear();
+  });
+
+  it.each([
+    ['keeps the rest of a streaming reply in its row until the agent reports its usage', 'streaming', ['one two three', 'BANANA']],
+    ['starts the steer reply at once when the reply in progress already reported its usage', 'reported', ['Done.', 'Sure.']],
+    ['keeps a reply that had not started yet in its own row when the steer arrives before it', 'not_started', ['one\ntwo', 'CHERRY']],
+  ] as const)('%s', async (_name, mode, rows) => {
+    // agy (inFlightSteerReplyBoundary: usage_report) acknowledges the first prompt as soon as a steer
+    // arrives but keeps streaming that reply; its usage_update closes it.
+    const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const stored = new Map<string, CommittedAgentMessageBody>();
+    const session = { sessionId: 'session-1',
+      enqueueAgentMessageCommitted: async (_provider: unknown, body: CommittedAgentMessageBody, opts: { localId: string }) => {
+        stored.set(opts.localId, body);
+        return { persisted: true, delivered: false };
+      },
+    };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'antigravity', createSessionForStream: () => session });
+    const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'antigravity',
+      runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, ...event }) });
+    const usage = (id: string) => project({ kind: 'usage-observed', turnId: 'turn-1', observationId: id, source: 'acp-usage-update',
+      scope: 'session_cumulative', tokens: { input: 1, output: 1, reasoning: null, cacheRead: null, cacheWrite: null, total: 2 } });
+    if (mode === 'not_started') {
+      await project({ kind: 'input-accepted', inputIds: ['steer-1'], delivery: { kind: 'steer', turnId: 'turn-1' } });
+      // agy reports usage at turn start, before any reply text; that report ends no reply.
+      await usage('usage-0');
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'one\ntwo' });
+      await usage('usage-1');
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'CHERRY' });
+    } else if (mode === 'streaming') {
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'one two' });
+      await project({ kind: 'input-accepted', inputIds: ['steer-1'], delivery: { kind: 'steer', turnId: 'turn-1' } });
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: ' three' });
+      await usage('usage-1');
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'BANANA' });
+    } else {
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'Done.' });
+      await usage('usage-1');
+      await project({ kind: 'input-accepted', inputIds: ['steer-1'], delivery: { kind: 'steer', turnId: 'turn-1' } });
+      await project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text: 'Sure.' });
+    }
+    await project({ kind: 'turn-complete', turnId: 'turn-1' });
+    expect([...stored.values()].filter((body) => body.type === 'message')).toEqual(rows.map((message) => ({ type: 'message', message })));
+    bridge.clear();
+  });
+
+  it('starts new unnamed rows when the agent reasons again after replying in one turn', async () => {
+    const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const stored = new Map<string, CommittedAgentMessageBody>();
+    const session = { sessionId: 'session-1',
+      enqueueAgentMessageCommitted: async (_provider: unknown, body: CommittedAgentMessageBody, opts: { localId: string }) => {
+        stored.set(opts.localId, body);
+        return { persisted: true, delivered: false };
+      },
+    };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'agent', createSessionForStream: () => session });
+    const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'agent',
+      runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, turnId: 'turn-1', ...event }) });
+    await project({ kind: 'message-delta', channel: 'reasoning', text: 'Plan the audit.' });
+    await project({ kind: 'message-delta', channel: 'assistant', text: 'Launched four audits.' });
+    await project({ kind: 'message-delta', channel: 'reasoning', text: 'One audit finished.' });
+    await project({ kind: 'message-delta', channel: 'assistant', text: 'Release audit is complete.' });
+    await project({ kind: 'turn-complete' });
+    expect([...stored.values()]).toEqual([
+      { type: 'thinking', text: 'Plan the audit.' },
+      { type: 'message', message: 'Launched four audits.' },
+      { type: 'thinking', text: 'One audit finished.' },
+      { type: 'message', message: 'Release audit is complete.' },
+    ]);
+    bridge.clear();
+  });
+
   it('commits peer-delivered agent text with its sender beside the message, outside any stream segment', async () => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
@@ -689,10 +791,15 @@ describe('projectRuntimeTranscriptEvent', () => {
     const bridge = createKeyedStreamedTranscriptBridge({ provider: 'agent', createSessionForStream: () => session });
     const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'agent',
       runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, turnId: 'turn-1', ...event }) });
+    const otherChannel = channel === 'assistant' ? 'reasoning' : 'assistant';
+    const draftType = channel === 'assistant' ? 'message' : 'thinking';
+    // Other-channel output stays open beside the draft. Reasoning after reply text starts a new
+    // step, so it precedes an assistant draft rather than splitting it.
+    if (channel === 'assistant') await project({ kind: 'message-delta', channel: otherChannel, text: 'Other channel' });
     await project({ kind: 'message-delta', channel, text: 'Draft' });
-    await vi.waitFor(() => expect(stored.size).toBe(1));
-    const checkpointLocalId = [...stored.keys()][0]!;
-    await project({ kind: 'message-delta', channel: channel === 'assistant' ? 'reasoning' : 'assistant', text: 'Other channel' });
+    await vi.waitFor(() => expect([...stored.values()].some(({ body }) => body.type === draftType)).toBe(true));
+    const checkpointLocalId = [...stored.entries()].find(([, { body }]) => body.type === draftType)![0];
+    if (channel === 'reasoning') await project({ kind: 'message-delta', channel: otherChannel, text: 'Other channel' });
     await project({ kind: 'transcript-message-committed', role: channel, messageId: 'native-fact', text: 'Authoritative' });
     await project({ kind: 'turn-complete' });
     expect(stored.size).toBe(2);

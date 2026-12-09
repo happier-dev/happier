@@ -11,7 +11,7 @@ import type {
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ConnectedAccountUiNegotiation } from './resolveConnectedAccountUiNegotiation';
-import { isAccountDirectConnectedAccountModeV1, resolveConnectedAccountPlanLabel } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { isAccountDirectConnectedAccountModeV1, resolveConnectedAccountPlanLabel, resolveConnectedAccountUsageModelFamily } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { readBundledAccountNativeLoginConstraints } from './bundledAccountNativeLoginConstraints';
@@ -622,6 +622,19 @@ export function getConnectedAccountAuthentication(
   return entry?.projectedDescriptor?.authentication
     ?? BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[`${service.pluginId}/${service.localId}`]?.descriptor.authentication
     ?? null;
+}
+
+/** The usage-window family a model belongs to for a legacy-keyed quota snapshot's service. */
+export function resolveConnectedServiceUsageModelFamily(
+  serviceId: string | null | undefined,
+  modelId: string | null | undefined,
+): string | null {
+  const service = serviceId ? getLegacyConnectedServiceRegistryEntry(serviceId).service : null;
+  if (!service) return null;
+  return resolveConnectedAccountUsageModelFamily(
+    BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[buildQualifiedPluginContributionKey(service)]?.descriptor.metadata,
+    modelId,
+  );
 }
 
 /** Retained quota reads consume the same plugin-owned labels as fresh observations. */

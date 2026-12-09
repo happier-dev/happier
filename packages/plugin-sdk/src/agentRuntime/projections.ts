@@ -498,6 +498,11 @@ export {
   type AgentStartupFailureCode,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 export { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+export {
+  SESSION_EVENT_ACTION_SIDECAR_KEY,
+  SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+  type SessionOpenUrlActionV1,
+} from '@happier-dev/protocol/sessions/messages/sessionEventActionV1';
 export { isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 export type { AgentAcpHistorySession } from './acp.js';

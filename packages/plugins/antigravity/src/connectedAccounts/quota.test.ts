@@ -1,92 +1,114 @@
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { readAntigravityQuota } from './quota.js';
+import { QuotaFetchError, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+
+import { createAntigravityQuotaReader } from './quota.js';
 
 type Context = Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
-function context(request: Context['services']['http']['request'], projectId?: string): Context {
-  const values = new Map([['accessToken', 'selected-access'], ...(projectId ? [['projectId', projectId] as [string, string]] : [])]);
+type RunRequest = Parameters<Context['services']['exec']['run']>[0];
+type Run = Readonly<{ args: readonly string[]; env: Readonly<Record<string, string>>; cwd: string; tokenFile: string | null }>;
+
+const USAGE = {
+  status: 'SUCCESS',
+  command: { name: 'usage', data: { groups: [
+    { name: 'Gemini', buckets: [
+      { id: 'gemini-weekly', name: 'Weekly', window: 'weekly', remaining_fraction: 0.4, reset_time: '2026-12-01T00:00:00Z' },
+      { id: 'gemini-5h', name: '5 hours', window: '5h', remaining_fraction: 0, reset_time: '1970-01-01T00:00:00Z' },
+    ] },
+    { name: 'Other', description: 'Other models', buckets: [{ id: 'other', name: 'Other', window: 'weekly', remaining_fraction: 1, disabled: true }] },
+  ] } },
+};
+
+function processResult(stdout: string, exitCode = 0, stderr = '') {
+  return { termination: { observed: { kind: 'exit' as const, exitCode }, requestedBy: { kind: 'none' as const } },
+    stdout: new TextEncoder().encode(stdout), stderr: new TextEncoder().encode(stderr), stdoutTruncated: false, stderrTruncated: false };
+}
+
+// The installed agy process and the host credential store are the genuine boundaries.
+function context(input: Readonly<{ version?: string; usage?: unknown; usageExitCode?: number; usageStderr?: string }> = {}) {
+  const runs: Run[] = [];
+  const requestedKeys: string[] = [];
+  const values = new Map([['accessToken', 'selected-access'], ['refreshToken', 'selected-refresh'], ['expiresAtMs', '1900000000000']]);
   const account = { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'selected-account' };
-  // Credential and HTTP services are genuine host boundaries; internal quota parsing stays real.
-  return { account, credentials: { async get(key: string) { return values.get(key) ?? null; } }, signal: new AbortController().signal,
+  const run = async (request: RunRequest) => {
+    const env = request.env ?? {};
+    const tokenPath = join(env.HOME ?? '', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+    const tokenFile = await readFile(tokenPath, 'utf8').catch(() => null);
+    runs.push({ args: request.args ?? [], env, cwd: String(request.cwd), tokenFile });
+    expect(request.executable).toEqual({ kind: 'systemTool', id: 'antigravity-cli' });
+    if (request.args?.[0] === '--version') return processResult(`${input.version ?? '1.5.22'}\n`);
+    if (request.args?.[0] !== 'usage') return processResult('', 2, `unexpected argument "${request.args?.[0]}"`);
+    return processResult(input.usageStderr ? '' : JSON.stringify(input.usage ?? USAGE), input.usageExitCode ?? 0, input.usageStderr);
+  };
+  const value = { account, credentials: { async get(key: string) { requestedKeys.push(key); return values.get(key) ?? null; } }, signal: new AbortController().signal,
     configuration: { target: { kind: 'account', account, modeId: 'oauth-personal' }, revision: 'config-1', values: {}, async getSecret() { return null; } },
-    services: { http: { request } },
-  } as Context;
+    services: {
+      exec: { run },
+      http: { async request() { throw new Error('Antigravity quota must not call Google directly'); } },
+    },
+  } as unknown as Context;
+  return { context: value, runs, requestedKeys };
 }
-function response(status: number, body: unknown) {
-  return { status, finalUrl: 'https://cloudcode-pa.googleapis.com', headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
-}
-// ACP 1.3.0 requires its product identity even when the OAuth token is valid.
-function unsupportedClientResponse(headers: Readonly<Record<string, string>> | undefined) {
-  if (new Headers(headers).get('user-agent')?.startsWith('antigravity/')) return null;
-  return response(200, {
-    allowedTiers: [{ id: 'standard-tier', userDefinedCloudaicompanionProject: true }],
-    ineligibleTiers: [{ reasonCode: 'UNSUPPORTED_CLIENT' }],
-  });
-}
-// Antigravity ACP 1.3.0 onboard.py and bundled CCPA discovery schema; synthetic response evidence.
-describe('Antigravity qualified quota', () => {
-  it('reads wrapped summaries and project objects while preserving provider windows', async () => {
-    const quota = await readAntigravityQuota(context(async request => response(200, request.url.endsWith(':loadCodeAssist')
-      ? { currentTier: { id: 'free' }, cloudaicompanionProject: { id: 'project' } }
-      : { quotaSummary: { groups: [{ displayName: 'Provider group', buckets: [{ bucketId: 'window', window: 'weekly', remainingFraction: 0.4 }] }] } })));
-    expect(quota.limits[0]).toMatchObject({ providerLimitId: 'window', scope: 'weekly', windowDurationMs: 604800000, remainingPct: 40 });
-  });
-  it('preserves exact model versions when the provider only returns per-model quota', async () => {
-    const requests: string[] = [];
-    const quota = await readAntigravityQuota(context(async request => {
-      requests.push(request.url);
-      const unsupported = unsupportedClientResponse(request.headers);
-      if (unsupported) return unsupported;
-      return response(200, request.url.endsWith(':loadCodeAssist') ? { currentTier: { id: 'free' }, cloudaicompanionProject: 'project' }
-        : request.url.endsWith(':retrieveUserQuotaSummary') ? { groups: [] }
-        : { buckets: [{ modelId: 'gemini-2.5-flash', remainingFraction: 0.2 }, { modelId: 'gemini-3-flash', tokenType: 'REQUESTS', remainingFraction: 0.8, remainingAmount: '80' }, { modelId: 'gemini-3-flash', tokenType: 'WTUS', remainingFraction: 0.4, remainingAmount: '40' }] });
-    }));
-    expect(requests.at(-1)).toBe('https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota');
+
+describe('Antigravity quota from the installed agy', () => {
+  it('runs agy usage as the account in a throwaway profile and maps its buckets', async () => {
+    const { context: ctx, runs, requestedKeys } = context();
+    const quota = await createAntigravityQuotaReader()(ctx);
+    // A usage read needs only the fresh access token; the refresh token never leaves custody.
+    expect(requestedKeys).not.toContain('refreshToken');
+    expect(runs.map(run => run.args)).toEqual([['--version'], ['usage', '--json']]);
+    const usage = runs[1]!;
+    // A background read never starts agy's self-updater (agy honors only "true").
+    expect(usage.env).toEqual({ HOME: usage.cwd, USERPROFILE: usage.cwd, GEMINI_HOME: join(usage.cwd, '.gemini'),
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
+    expect(runs[0]!.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true');
+    // Only this account's token is in the profile agy reads, and the profile is gone afterwards.
+    expect(JSON.parse(usage.tokenFile ?? '{}')).toMatchObject({ token: { access_token: 'selected-access', refresh_token: '' } });
+    await expect(stat(usage.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(quota.limits).toMatchObject([
-      { id: 'model:gemini-2.5-flash', modelId: 'gemini-2.5-flash', remainingPct: 20, scope: 'model' },
-      { id: 'model:["gemini-3-flash","REQUESTS"]', modelId: 'gemini-3-flash', remainingPct: 80, scope: 'model', unit: 'requests' },
-      { id: 'model:["gemini-3-flash","WTUS"]', modelId: 'gemini-3-flash', remainingPct: 40, scope: 'model', unit: 'unknown', label: 'gemini-3-flash · WTUS' },
+      { id: 'gemini-weekly', label: 'Gemini · Weekly', scope: 'weekly', windowDurationMs: 604_800_000, remainingPct: 40,
+        resetsAtMs: Date.parse('2026-12-01T00:00:00Z'), status: 'ok', isExhausted: false },
+      // agy reports an unset reset as the Unix epoch: no reset time, not a reset in the past.
+      { id: 'gemini-5h', scope: 'five_hour', windowDurationMs: 18_000_000, remainingPct: 0, resetsAtMs: null, isExhausted: true },
+      { id: 'other', status: 'unavailable', isExhausted: false, details: { code: 'provider_disabled', note: 'Other models' } },
     ]);
+    // A group's windows apply to its models only; the bucket id names the group. Unknown ids stay account-wide.
+    expect(quota.limits.map(limit => limit.modelFamilies)).toEqual([['gemini'], ['gemini'], undefined]);
   });
 
-  it.each([false, true])('uses selected bearer/project and returned tier endpoint (GCP terms: %s)', async usesGcpTos => {
-    const requests: Array<{ url: string; headers?: Readonly<Record<string, string>>; body?: Uint8Array }> = [];
-    const quota = await readAntigravityQuota(context(async request => {
-      requests.push(request);
-      const unsupported = unsupportedClientResponse(request.headers);
-      if (unsupported) return unsupported;
-      return response(200, request.url.endsWith(':loadCodeAssist')
-        ? { currentTier: { id: 'tier' }, paidTier: { usesGcpTos }, cloudaicompanionProject: 'provider-project' }
-        : { groups: [{ displayName: 'Provider group', buckets: [
-            { bucketId: 'window', window: 'provider-period', remainingAmount: '50', remainingFraction: 0.25, resetTime: '2026-10-09T12:00:00Z' },
-            { bucketId: 'disabled', remainingFraction: 0, disabled: true },
-            { bucketId: 'unknown' },
-          ] }] });
-    }, 'selected-project'));
-    expect(requests.map(request => request.url)).toEqual(['https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
-      `https://${usesGcpTos ? 'cloudcode-pa' : 'daily-cloudcode-pa'}.googleapis.com/v1internal:retrieveUserQuotaSummary`]);
-    expect(requests.every(request => request.headers?.Authorization === 'Bearer selected-access')).toBe(true);
-    expect(JSON.parse(new TextDecoder().decode(requests[1]?.body))).toEqual({ project: 'selected-project' });
-    expect(quota.limits).toMatchObject([
-      { id: 'window', label: 'Provider group · provider-period', used: 150, limit: 200, remaining: 50, remainingPct: 25,
-        utilizationPct: 75, resetsAtMs: Date.parse('2026-10-09T12:00:00Z'), status: 'ok', details: { rawScope: 'provider-period' } },
-      { id: 'disabled', isExhausted: false, status: 'unavailable', details: { code: 'provider_disabled' } },
-      { id: 'unknown', status: 'unavailable' },
-    ]);
+  it('admits the agy version once per reader', async () => {
+    const reader = createAntigravityQuotaReader();
+    const first = context();
+    await reader(first.context);
+    const second = context();
+    await reader(second.context);
+    expect(second.runs.map(run => run.args[0])).toEqual(['usage']);
   });
-  it('preserves deprecated exhausted buckets without manufacturing capacity and refuses missing entitlement', async () => {
-    const quota = await readAntigravityQuota(context(async request => response(200, request.url.endsWith(':loadCodeAssist')
-      ? { currentTier: { id: 'tier' }, cloudaicompanionProject: 'project' }
-      : { buckets: [{ bucketId: 'empty', remainingFraction: 0, remainingAmount: '0' }] })));
-    expect(quota.limits[0]).toMatchObject({ id: 'empty', remaining: 0, limit: null, isExhausted: true });
-    const requests: string[] = [];
-    await expect(readAntigravityQuota(context(async request => { requests.push(request.url); return response(200, {}); }))).rejects.toHaveProperty('quotaFetchErrorCode', 'malformed');
-    expect(requests).toHaveLength(1);
+
+  it.each(['1.5.15', '1.5.21', 'agy development build'])('asks for an agy update without running usage on %s', async (version) => {
+    // Before 1.5.22 there is no `agy usage`; before 1.5.16 a read would also use the machine login.
+    const { context: ctx, runs } = context({ version });
+    const error = await createAntigravityQuotaReader()(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(QuotaFetchError);
+    expect(error).toMatchObject({ quotaFetchErrorCode: 'provider_backoff', providerCode: 'agent_cli_update_required' });
+    expect(runs.map(run => run.args[0])).toEqual(['--version']);
   });
-  it('reports upstream and malformed successes as errors', async () => {
-    for (const status of [200, 503]) {
-      await expect(readAntigravityQuota(context(async request => request.url.endsWith(':loadCodeAssist')
-        ? response(200, { currentTier: {}, cloudaicompanionProject: 'project' }) : response(status, {})))).rejects.toHaveProperty('quotaFetchErrorCode');
-    }
+
+  it('reports an account agy says is signed out as an auth failure', async () => {
+    const { context: ctx } = context({ usageExitCode: 1, usageStderr: 'Error: please sign in to continue' });
+    const error = await createAntigravityQuotaReader()(ctx).catch((caught: unknown) => caught);
+    expect(QuotaFetchError.readCode(error)).toBe('auth_failure');
+  });
+
+  it.each([
+    ['a failed command', { status: 'ERROR' }, 0, 'provider_backoff'],
+    ['a nonzero exit', USAGE, 1, 'provider_backoff'],
+    ['output without groups', { status: 'SUCCESS', command: { name: 'usage', data: {} } }, 0, 'malformed'],
+    ['a bucket above one', { status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ name: 'G', buckets: [{ id: 'b', remaining_fraction: 2 }] }] } } }, 0, 'malformed'],
+  ] as const)('reports %s as a typed failure without inventing quota', async (_name, usage, usageExitCode, code) => {
+    const { context: ctx } = context({ usage, usageExitCode });
+    const error = await createAntigravityQuotaReader()(ctx).catch((caught: unknown) => caught);
+    expect(QuotaFetchError.readCode(error)).toBe(code);
   });
 });

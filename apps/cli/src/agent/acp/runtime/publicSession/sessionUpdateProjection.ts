@@ -29,8 +29,10 @@ export function projectAcpSessionUpdate(
   }
 }
 
-export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text: string) {
-  const projected = codec?.projectOutputDiagnostic?.(text);
+type TurnContext = Readonly<{ providerSessionId: string | null; turnText?: string }>;
+
+export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text: string, turn: TurnContext) {
+  const projected = codec?.projectOutputDiagnostic?.(text, turn);
   if (!projected) return null;
   const parsed = AgentRuntimeDiagnosticDataV1Schema.safeParse(projected);
   if (!parsed.success) {
@@ -46,10 +48,11 @@ export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text:
 export function projectAcpTerminalEvidence(
   codec: UpdateCodec | undefined,
   evidence: Parameters<NonNullable<UpdateCodec['projectTerminalEvidence']>>[0],
+  turn?: TurnContext,
 ) {
   let projected: unknown;
   try {
-    projected = codec?.projectTerminalEvidence?.(evidence);
+    projected = codec?.projectTerminalEvidence?.(evidence, turn);
   } catch {
     logger.debug('[ACP] Native terminal evidence projection failed');
     return null;

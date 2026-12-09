@@ -3,7 +3,6 @@ import { parseConnectedAccountTokenEndpointFailure, type ConnectedAccountAuthent
 import type { readAgyNativeCredential } from './nativeCredentials.js';
 import { decodeAgyNativeCliCredential, encodeAgyNativeCliCredential } from './nativeTokenFile.js';
 import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../agent/install/cliRuntime.js';
-import { discoverAntigravityProject } from './projectDiscovery.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 export const ANTIGRAVITY_CREDENTIAL_ENV_KEY = 'GOOGLE_ANTIGRAVITY_CREDENTIAL';
@@ -173,10 +172,8 @@ export function createAntigravityConnectedAccountRuntime(readNativeCredential?: 
       const tokens = { ...result.tokens, providerAccountId: account.providerAccountId, providerEmail: account.providerEmail };
       const outcome = connected(tokens, context.attempt);
       if (outcome.status !== 'connected') return outcome;
-      const project = await discoverAntigravityProject(tokens.accessToken, context, options?.signal ?? context.signal);
-      if (project.status !== 'success') return project;
+      // agy onboards a never-used account on its own first run; Happier calls no Code Assist endpoint here.
       await writeTokens(context.attemptCredentials, tokens, options);
-      await context.attemptCredentials.set('projectId', project.projectId, options);
       return outcome;
     },
     async cancel() {},

@@ -1,107 +1,136 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
 import { QuotaFetchError, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { ANTIGRAVITY_CONTROL_PLANE_USER_AGENT, readAntigravityProjectId } from './client.js';
 
-type Context = Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
-type Limit = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>['limits'][number];
+import {
+  ANTIGRAVITY_BACKGROUND_PROBE_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE,
+} from '../agent/install/cliRuntime.js';
+import { isAntigravityCliAtLeast } from '../agent/install/cliReleases.js';
+import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../agent/systemTool.js';
+import { encodeAgyNativeCliCredential } from './nativeTokenFile.js';
+import { readAntigravityBucketModelFamily } from './usageModelFamilies.js';
+
+type QuotaReader = NonNullable<ConnectedAccountRuntime['quota']>;
+type Context = Parameters<QuotaReader>[0];
+type Limit = Awaited<ReturnType<QuotaReader>>['limits'][number];
+type ProcessResult = Awaited<ReturnType<Context['services']['exec']['run']>>;
+
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 function text(value: unknown): string | null { return typeof value === 'string' && value.trim() ? value.trim() : null; }
-function number(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
-  return Number.isFinite(n) && n >= 0 ? n : null;
+function fraction(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
-function malformed(): never { throw new QuotaFetchError('antigravity_quota_malformed', { quotaFetchErrorCode: 'malformed' }); }
-async function request(context: Context, accessToken: string, endpoint: string, method: string, body: unknown): Promise<unknown> {
-  let response: Awaited<ReturnType<Context['services']['http']['request']>>;
-  try {
-    response = await context.services.http.request({ url: `${endpoint}/v1internal:${method}`, method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'User-Agent': ANTIGRAVITY_CONTROL_PLANE_USER_AGENT },
-      body: new TextEncoder().encode(JSON.stringify(body)), redirect: 'error' }, { signal: context.signal });
-  } catch (error) {
-    if (context.signal.aborted) throw error;
-    throw new QuotaFetchError('antigravity_quota_network_failed', { quotaFetchErrorCode: 'network' });
-  }
-  if (response.status < 200 || response.status >= 300) {
-    const retryAfter = response.headers['retry-after'];
-    const seconds = retryAfter ? Number(retryAfter) : Number.NaN;
-    throw new QuotaFetchError(`antigravity_quota_${method}_failed`, { status: response.status,
-      quotaFetchErrorCode: response.status === 401 ? 'auth_failure' : 'provider_backoff',
-      retryAfterMs: Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null });
-  }
-  try { return JSON.parse(new TextDecoder().decode(response.body)) as unknown; }
-  catch { return malformed(); }
+/** `reason` names the failed check so the refresh log shows why (fixed codes only, never values). */
+function fail(reason: string, code: 'malformed' | 'provider_backoff' = 'malformed'): never {
+  throw new QuotaFetchError(`antigravity_${reason}`, { quotaFetchErrorCode: code });
 }
-function limit(value: unknown, groupName: string | null, modelId?: string): Limit {
+
+/** One `agy usage` bucket. agy reports an unset reset as the Unix epoch, which is not a reset time. */
+function limit(value: unknown, groupName: string | null, groupDescription: string | null): Limit {
   const bucket = object(value);
-  const id = text(bucket?.bucketId);
-  if (!bucket || !id) return malformed();
-  const fraction = number(bucket.remainingFraction);
-  if (fraction !== null && fraction > 1) return malformed();
-  const remaining = number(bucket.remainingAmount);
-  const capacity = remaining !== null && fraction !== null && fraction > 0 ? remaining / fraction : null;
-  const resetText = text(bucket.resetTime);
+  const id = text(bucket?.id);
+  if (!bucket || !id) return fail('usage_malformed:bucket_without_id');
+  const remaining = fraction(bucket.remaining_fraction);
+  if (remaining !== null && remaining > 1) return fail('usage_malformed:remaining_fraction_above_one');
+  const resetText = text(bucket.reset_time);
   const reset = resetText ? Date.parse(resetText) : Number.NaN;
   const window = text(bucket.window);
   const disabled = bucket.disabled === true;
   const windowDurationMs = window === 'weekly' ? 604_800_000 : window === '5h' ? 18_000_000 : null;
-  return { id, providerLimitId: id,
-    ...(modelId ? { modelId, limitScope: 'model' as const } : { limitScope: 'account' as const }),
-    scope: modelId ? 'model' : window === 'weekly' ? 'weekly' : window === '5h' ? 'five_hour' : 'unknown',
+  const note = text(bucket.description) ?? groupDescription;
+  const modelFamily = readAntigravityBucketModelFamily(id);
+  return { id, providerLimitId: id, limitScope: 'account',
+    // Models in one group share its windows; the bucket id names the group, not the display name.
+    ...(modelFamily ? { modelFamilies: [modelFamily] } : {}),
+    scope: window === 'weekly' ? 'weekly' : window === '5h' ? 'five_hour' : 'unknown',
     ...(windowDurationMs ? { windowDurationMs } : {}),
-    confidence: fraction === null && remaining === null ? 'unknown' : 'exact',
-    label: [text(bucket.displayName) ?? groupName ?? id, window].filter(Boolean).join(' · '),
-    used: capacity !== null && remaining !== null ? Math.max(0, capacity - remaining) : null,
-    limit: capacity, remaining, remainingPct: fraction === null ? null : fraction * 100,
-    utilizationPct: fraction === null ? null : (1 - fraction) * 100,
-    isExhausted: !disabled && (fraction === 0 || remaining === 0),
-    unit: modelId ? text(bucket.tokenType) === 'REQUESTS' ? 'requests' : 'unknown'
-      : remaining === null ? 'unknown' : 'count',
-    resetsAtMs: Number.isFinite(reset) && reset >= 0 ? reset : null,
-    status: disabled || (fraction === null && remaining === null) ? 'unavailable' : 'ok',
+    confidence: remaining === null ? 'unknown' : 'exact',
+    label: [groupName, text(bucket.name) ?? id].filter(Boolean).join(' · '),
+    used: null, limit: null, remaining: null,
+    remainingPct: remaining === null ? null : remaining * 100,
+    utilizationPct: remaining === null ? null : (1 - remaining) * 100,
+    isExhausted: !disabled && remaining === 0,
+    unit: 'unknown',
+    resetsAtMs: Number.isFinite(reset) && reset > 0 ? reset : null,
+    status: disabled || remaining === null ? 'unavailable' : 'ok',
     details: { ...(disabled ? { code: 'provider_disabled' } : {}), ...(window ? { rawScope: window } : {}),
-      ...(text(bucket.description) ? { note: text(bucket.description) } : {}) } };
+      ...(note ? { note } : {}) } };
 }
-/** Quota-only reads of the ACP 1.3.0 entitlement and bundled CCPA summary contract. */
-export const readAntigravityQuota: NonNullable<ConnectedAccountRuntime['quota']> = async context => {
-  const accessToken = text(await context.credentials.get('accessToken'));
-  if (!accessToken) throw new QuotaFetchError('missing_antigravity_access_token', { quotaFetchErrorCode: 'missing_auth' });
-  const explicitProject = text(await context.credentials.get('projectId'));
-  const load = object(await request(context, accessToken, 'https://cloudcode-pa.googleapis.com', 'loadCodeAssist',
-    { metadata: { ideType: 'ANTIGRAVITY' }, ...(explicitProject ? { cloudaicompanionProject: explicitProject } : {}) }));
-  const project = explicitProject ?? readAntigravityProjectId(load?.cloudaicompanionProject);
-  if (!project || !object(load?.currentTier)) return malformed();
-  // Entitlement reads never invoke onboarding or change the user's billing choice.
-  const endpoint = object(load?.paidTier)?.usesGcpTos === true ? 'https://cloudcode-pa.googleapis.com' : 'https://daily-cloudcode-pa.googleapis.com';
-  const response = object(await request(context, accessToken, endpoint, 'retrieveUserQuotaSummary', { project }));
-  const summary = object(response?.quotaSummary) ?? response;
-  let limits: Limit[];
-  if (Array.isArray(summary?.groups)) {
-    limits = summary.groups.flatMap(value => {
-      const group = object(value);
-      if (!group || (group.buckets !== undefined && !Array.isArray(group.buckets))) return malformed();
-      return Array.isArray(group.buckets) ? group.buckets.map(bucket => limit(bucket, text(group.displayName))) : [];
-    });
-  } else if (Array.isArray(summary?.buckets)) {
-    // Deprecated buckets remain an explicit provider-contract response shape.
-    limits = summary.buckets.map(bucket => limit(bucket, null));
-  } else return malformed();
-  // Empty summaries can expose exact model meters through the provider quota endpoint.
-  // Preserve identities: a quota for one model version is never another model's allowance.
-  if (limits.length === 0) {
-    const quota = object(await request(context, accessToken, endpoint, 'retrieveUserQuota', { project }));
-    if (!Array.isArray(quota?.buckets)) return malformed();
-    limits = quota.buckets.map(value => {
-      const bucket = object(value);
-      const modelId = text(bucket?.modelId);
-      if (!bucket || !modelId) return malformed();
-      const tokenType = text(bucket.tokenType);
-      const quotaType = tokenType === 'TOKEN_TYPE_UNSPECIFIED' ? null : tokenType;
-      const bucketId = quotaType ? `model:${JSON.stringify([modelId, quotaType])}` : `model:${modelId}`;
-      const displayName = [modelId, quotaType === 'REQUESTS' ? 'Requests' : quotaType].filter(Boolean).join(' · ');
-      return limit({ ...bucket, bucketId, displayName }, null, modelId);
-    });
+
+function exitCode(result: ProcessResult): number | null {
+  return result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : null;
+}
+
+/** `agy usage --json` (agy 1.5.22+, no model turn): `{status, command: {name, data: {groups}}}`. */
+function parseUsage(result: ProcessResult): Limit[] {
+  if (exitCode(result) !== 0 && /please sign in/iu.test(new TextDecoder().decode(result.stderr))) {
+    // agy refused the account's token; the host's auth-failure path takes over.
+    throw new QuotaFetchError('antigravity_usage_signed_out', { quotaFetchErrorCode: 'auth_failure' });
   }
-  return { observedAtMs: Date.now(), planLabel: text(object(load?.paidTier)?.name) ?? text(object(load?.currentTier)?.name), limits };
-};
+  let output: Record<string, unknown> | null;
+  try { output = object(JSON.parse(new TextDecoder().decode(result.stdout))); }
+  catch { return exitCode(result) === 0 ? fail('usage_malformed:not_json') : fail('usage_unavailable:command_failed', 'provider_backoff'); }
+  if (exitCode(result) !== 0 || output?.status !== 'SUCCESS') return fail('usage_unavailable:command_failed', 'provider_backoff');
+  const groups = object(object(output.command)?.data)?.groups;
+  if (!Array.isArray(groups)) return fail('usage_malformed:without_groups');
+  return groups.flatMap(value => {
+    const group = object(value);
+    if (!group || (group.buckets !== undefined && !Array.isArray(group.buckets))) return fail('usage_malformed:group_shape');
+    return Array.isArray(group.buckets) ? group.buckets.map(bucket => limit(bucket, text(group.name), text(group.description))) : [];
+  });
+}
+
+/**
+ * Antigravity quota comes from the installed agy itself, run as the account: `agy usage --json` in a
+ * throwaway profile holding only the account's token, with file-only token storage so the machine
+ * login is never read. Top-level agy reads its profile from the home directory (`<home>/.gemini`; it
+ * takes no `--gemini-dir` and ignores GEMINI_HOME), so the throwaway directory is the process home.
+ * Happier itself makes no request to Google here; agy onboards a never-used account on its own first
+ * run. Releases before `agy usage` get an actionable `agent_cli_update_required` outcome.
+ */
+export function createAntigravityQuotaReader(): QuotaReader {
+  // `usageCommand` also implies file token storage, so a read can never reach the machine keyring login.
+  let versionAdmitted = false;
+  return async (context, options) => {
+    const signal = options?.signal ?? context.signal;
+    const accessToken = text(await context.credentials.get('accessToken', { signal }));
+    // A usage read needs only the fresh access token; agy 1.5.18 accepts an empty refresh token,
+    // so the refresh token never leaves credential custody for the throwaway profile.
+    if (!accessToken) {
+      throw new QuotaFetchError('missing_antigravity_oauth_credentials', { quotaFetchErrorCode: 'missing_auth' });
+    }
+    const expiry = Number(await context.credentials.get('expiresAtMs', { signal }));
+    const email = text(await context.credentials.get('providerEmail', { signal }));
+    const home = await createHappierTempDir({ purpose: 'happier-agy-usage' });
+    try {
+      const geminiDir = join(home, '.gemini');
+      const env = { HOME: home, USERPROFILE: home, GEMINI_HOME: geminiDir, [ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV]: '1',
+        ...ANTIGRAVITY_BACKGROUND_PROBE_ENV };
+      const run = (args: readonly string[]) => context.services.exec.run({
+        executable: { kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID }, args, env, cwd: home,
+      }, { signal });
+      if (!versionAdmitted) {
+        const version = await run(['--version']);
+        const reported = exitCode(version) === 0 ? new TextDecoder().decode(version.stdout).trim() : null;
+        if (!isAntigravityCliAtLeast(reported, 'usageCommand')) {
+          throw new QuotaFetchError('antigravity_cli_update_required', {
+            quotaFetchErrorCode: 'provider_backoff', providerCode: 'agent_cli_update_required' });
+        }
+        versionAdmitted = true;
+      }
+      const tokenFile = join(geminiDir, ANTIGRAVITY_NATIVE_TOKEN_FILE);
+      await mkdir(dirname(tokenFile), { recursive: true, mode: 0o700 });
+      await writeFile(tokenFile, encodeAgyNativeCliCredential({ accessToken, refreshToken: '',
+        expiresAt: Number.isFinite(expiry) && expiry > 0 ? expiry : null, email, nowMs: Date.now() }), { mode: 0o600 });
+      const limits = parseUsage(await run(['usage', '--json']));
+      return { observedAtMs: Date.now(), planLabel: null, limits };
+    } finally {
+      await removeHappierTempDirAsync(home);
+    }
+  };
+}
+
+export const readAntigravityQuota: QuotaReader = createAntigravityQuotaReader();

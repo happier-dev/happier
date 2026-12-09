@@ -893,7 +893,7 @@ function resolveExecutionProfileReference(
     }));
 }
 
-function buildLaunchEnvironment(
+export function buildLaunchEnvironment(
     options: CreateCliExecutionRunBackendParams,
 ): AgentLaunchEnvironment {
     return resolveNativeAgentLaunchEnvironment({

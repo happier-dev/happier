@@ -20,6 +20,17 @@ function readSubAgentDisplayTitle(toolMessage: ToolCallMessage): string {
 }
 
 /**
+ * The model the subagent ran on, when its result names it. Read from the result, never the launch
+ * input: the input carries what was requested (an alias, or "inherit"), the result what ran.
+ */
+function readSubAgentResultModel(toolMessage: ToolCallMessage): string | null {
+    const result = toolMessage.tool.result;
+    return result && typeof result === 'object' && !Array.isArray(result)
+        ? readNonEmptyString((result as Record<string, unknown>).model)
+        : null;
+}
+
+/**
  * The agent's state, which is not always the launching call's state.
  *
  * The generic sub-agent tool launches ASYNCHRONOUSLY: the call returns within milliseconds carrying
@@ -80,12 +91,14 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const startedAtMs = readToolCallStartedAtMs(toolMessage);
         const updatedAtMs = readToolCallObservedAtMs(toolMessage);
         const finishedAtMs = readToolCallFinishedAtMs(toolMessage);
+        const model = readSubAgentResultModel(toolMessage);
         subagents.set(id, { message: toolMessage, subagent: {
             id,
             kind: 'subagent_sidechain',
             status: deriveSubAgentStatus(toolMessage),
             display: {
                 title: readSubAgentDisplayTitle(toolMessage),
+                ...(model ? { subtitle: model } : {}),
                 ...(providerLabel ? { providerLabel } : {}),
             },
             transcript: {

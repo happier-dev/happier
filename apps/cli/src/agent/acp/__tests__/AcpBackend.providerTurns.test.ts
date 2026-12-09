@@ -97,6 +97,45 @@ describe('ACP provider continuation source', () => {
   });
 });
 
+it('leaves an open provider continuation to its source when a steer prompt answers with a stop reason', async () => {
+  await withTempDir('provider-turns-steer-', async directory => {
+    let host: AgentAcpProviderTurnSourceHost | undefined;
+    const tasks = new Set<string>();
+    const events: AgentMessage[] = [];
+    const backend = createAcpBackend({
+      agentName: 'fixture', cwd: directory, command: process.execPath, args: [writeProviderTurnAgent(directory)],
+      providerTurnSource: async value => { host = value; return { catchUp: async () => {}, dispose() {} }; },
+      providerTurnLifecycle: {
+        registerContinuation: ({ id }) => { tasks.add(id); return true; },
+        beginContinuation: ({ id }) => tasks.delete(id),
+        releaseToolCalls() {},
+        dispose() { tasks.clear(); },
+      },
+    });
+    backend.onMessage(event => { events.push(event); });
+    try {
+      await backend.startSession();
+      await backend.sendPrompt('owned', 'first');
+      await backend.waitForResponseComplete();
+      expect(host!.registerContinuation({ id: 'task', parentToolCallId: '0:background' })).toBe(true);
+      const sink = host!.beginContinuation({ id: 'task', turnId: '1' });
+      expect(sink).not.toBeNull();
+      events.length = 0;
+      let settled = false;
+      const completion = backend.waitForResponseComplete().finally(() => { settled = true; });
+      // The fixture answers every session/prompt with end_turn at once.
+      await backend.sendSteerPrompt('owned', 'steer');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(settled).toBe(false);
+      await sink!.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CONTINUATION' } });
+      expect(events.some(event => event.type === 'model-output' && event.textDelta === 'CONTINUATION')).toBe(true);
+      await sink!.finish({ kind: 'completed' });
+      await completion;
+      expect(backend.getLastTurnOutcome()).toMatchObject({ kind: 'completed' });
+    } finally { await backend.dispose(); }
+  });
+}, 20_000);
+
 it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held at %s before a successor can lend authority', async boundary => {
   await withTempDir('provider-fs-lifetime-', async directory => {
     const { promises: fs } = await import('node:fs');

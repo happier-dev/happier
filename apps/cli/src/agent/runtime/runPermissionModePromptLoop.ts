@@ -1,4 +1,5 @@
 import { readQueuedPromptDeliveryIdentity, hasQueuedPromptDeliveryIdentity, confirmLocallyConsumedPrompt, observeLocalSpecialCommandSettlement } from './permissions/localSpecialCommandSettlement';
+import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import type { ManualCompactionQueue } from './queueSpecialCommands';
 import { randomUUID } from 'node:crypto';
 
@@ -21,6 +22,7 @@ import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverCo
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
+import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { isDefaultWriteLikeToolName } from '@/agent/permissions/writeLikeToolNameHeuristics';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -417,18 +419,24 @@ async function observePreTurnFailureSettlement(params: Readonly<{
   }));
 }
 
-function isLocalSpecialCommandPrompt(message: PermissionModeQueuedPrompt, mode?: QueuedPermissionModeMessage['mode']): boolean {
+function isLocalSpecialCommandPrompt(
+  message: PermissionModeQueuedPrompt,
+  mode: QueuedPermissionModeMessage['mode'] | undefined,
+  agentMessageType: ACPProvider,
+): boolean {
   if (mode?.providerPromptAlreadyResolved === true) return false;
-  return parseSpecialCommand(message.text).type !== null;
+  return parseSpecialCommand(message.text).type !== null
+    || describeProviderAccountSlashCommand(agentMessageType, message.text, '') !== null;
 }
 
 function isQueuedPromptAlreadyLocallyConsumed(
   session: ApiSessionClient,
   message: PermissionModeQueuedPrompt,
-  mode?: QueuedPermissionModeMessage['mode'],
+  mode: QueuedPermissionModeMessage['mode'] | undefined,
+  agentMessageType: ACPProvider,
 ): boolean {
   if (message.hostContextOnly) return false;
-  if (!isLocalSpecialCommandPrompt(message, mode)) return false;
+  if (!isLocalSpecialCommandPrompt(message, mode, agentMessageType)) return false;
   const hasUserMessageLocalConsumption = session.hasUserMessageLocalConsumption;
   if (typeof hasUserMessageLocalConsumption !== 'function') return false;
   const identity = readQueuedPromptDeliveryIdentity(message);
@@ -1036,7 +1044,7 @@ export async function runPermissionModePromptLoop(opts: {
             await overrideSync.flushPendingAfterStart();
           }
           opts.messageQueue.discardMatching((queuedMessage, queuedMode) =>
-            isQueuedPromptAlreadyLocallyConsumed(opts.session, queuedMessage, queuedMode),
+            isQueuedPromptAlreadyLocallyConsumed(opts.session, queuedMessage, queuedMode, opts.agentMessageType),
           );
         },
         beforePendingMaterialize: opts.beforePendingMaterialize,
@@ -1130,7 +1138,7 @@ export async function runPermissionModePromptLoop(opts: {
       localIds: normalizePermissionModeQueuedPromptLocalIds(message.message),
     });
 
-    if (isQueuedPromptAlreadyLocallyConsumed(opts.session, message.message, message.mode)) {
+    if (isQueuedPromptAlreadyLocallyConsumed(opts.session, message.message, message.mode, opts.agentMessageType)) {
       continue;
     }
 
@@ -1227,6 +1235,23 @@ export async function runPermissionModePromptLoop(opts: {
     const special = providerPromptAlreadyResolved
       ? { type: null } as const
       : parseSpecialCommand(message.message.text);
+    const accountCommandNotice = providerPromptAlreadyResolved
+      ? null
+      : describeProviderAccountSlashCommand(opts.agentMessageType, message.message.text, opts.providerName);
+    if (accountCommandNotice) {
+      opts.session.markPendingProviderInputDispatched(normalizePermissionModeQueuedPromptLocalIds(message.message));
+      await publishPromptLoopStatus(opts, accountCommandNotice).catch((error: unknown) => {
+        logger.debug('[PermissionModePromptLoop] Could not publish the account command notice', error);
+      });
+      observeLocalSpecialCommandSettlement({
+        session: opts.session,
+        message: message.message,
+        outcome: { kind: 'accepted' },
+      });
+      confirmLocallyConsumedPrompt(opts.session, message.message);
+      await opts.sendReady();
+      continue;
+    }
     if (special.type === 'clear') {
       opts.session.markPendingProviderInputDispatched(normalizePermissionModeQueuedPromptLocalIds(message.message));
       opts.messageBuffer.addMessage(`Resetting ${opts.providerName} session…`, 'status');
@@ -1511,6 +1536,7 @@ export async function runPermissionModePromptLoop(opts: {
           : null;
         const referenceServices = {
           sessionId: opts.session.sessionId,
+          inertHappierText: (text: string) => makeHappierAuthoredPromptTextInertForSession(text, opts.session.getMetadataSnapshot()),
           uploadWorkspace: opts.uploadWorkspace,
           materializeDiscussionAttachmentsForDispatch: (input: Parameters<ApiSessionClient['materializeDiscussionAttachmentsForDispatch']>[0]) =>
             opts.session.materializeDiscussionAttachmentsForDispatch(input),
@@ -1643,6 +1669,10 @@ export async function runPermissionModePromptLoop(opts: {
           && marker.id === nativeMarker.id && marker.revision === nativeMarker.revision);
         const shouldApplyFreshSessionSystemPrompt = resolveSessionPlan && !deliveredNatively
           && (pendingFreshSessionSystemPrompt || planChanged || lostNativePlan);
+        // Happier's own instructions keep quoted slash commands inert for an Agent that runs them
+        // anywhere in a prompt; the user's message (inside the seed resolution) keeps its bytes.
+        const inertHappierText = (text: string): string =>
+          makeHappierAuthoredPromptTextInertForSession(text, opts.session.getMetadataSnapshot());
         const providerPrompt = [
           shouldApplyFreshSessionSystemPrompt && effectiveAppendSystemPrompt.length > 0
             ? [
@@ -1650,10 +1680,10 @@ export async function runPermissionModePromptLoop(opts: {
                   && planDeliveryState?.startupInstructionsSupported === true)) && !canReopenForNativePlan
                   ? 'These instructions supersede the Happier startup instructions and any earlier Happier session plan.'
                   : '',
-                effectiveAppendSystemPrompt,
+                inertHappierText(effectiveAppendSystemPrompt),
               ].filter(Boolean).join('\n\n')
             : '',
-          effectiveAgentCompositionPrompt,
+          effectiveAgentCompositionPrompt ? inertHappierText(effectiveAgentCompositionPrompt) : '',
           seedResolution.providerPrompt,
         ].filter((part) => part.length > 0).join('\n\n');
         const transformedDispatchPrompt = providerNativeCommand

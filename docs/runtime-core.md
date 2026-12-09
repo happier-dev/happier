@@ -158,6 +158,22 @@ cause to the Session issue and Pending input settlement. Preparing input before
 dispatch does not turn an identified native configuration refusal into a
 document or Home dependency failure.
 
+A turn failure an Agent marks `details.turnFailureContinuation: true` (from
+`projectOutputDiagnostic`, which also receives the whole turn's output as
+`turnText`, or `projectTerminalEvidence`) is transient after the model had
+already answered. `createPublicAcpSession` registers
+`AcpBackend.setFailedTurnContinuation` for Agents that project their own failures;
+the backend keeps an answered turn open while the Session waits for the prompt
+submission and drains the answer's output, classifies it once through the same
+path as turn completion, and asks the shared
+`resolveRecoverableTurnFailureRetryDecision` (`@happier-dev/agents`, budget one
+per turn, prompt `GENERIC_CONTINUATION_RESUME_PROMPT`). A continuation publishes
+`turn-progress` with `retry: { attempt, reason: 'server_error' }` (the UI's
+localized retry state), logs, and is sent through the in-flight steer path; the
+continuation's answer settles the turn, so a second failure or any other
+failure fails it as usual, and a continuation the Agent refuses settles the turn
+on the original failure.
+
 Unclassified typed native turn errors retain `failureCause.phase: turn`,
 `failureReason: unclassified_provider_error` and their diagnostic code through
 the shared Session classifier. An explicit native cause or known startup phase
@@ -1245,6 +1261,18 @@ ephemeral and resumable retention. Retention determines recovery after settlemen
 not whether a running conversation accepts another turn. Session-owned Runs
 forward their foreground native tool calls and results through the existing
 Run transcript publisher, which owns sidechain identity and publication custody.
+
+An ephemeral Run's isolation has one owner: the plugin-engine isolation bundle in
+the execution-run bridge (`runtime/create.ts`) plus the Agent's optional
+`sessions.ephemeralRunIsolation` facet, which the engine runtime core applies to
+every Run it creates (`withAgentEphemeralRunIsolation` in
+`bridges/executionRun/runtime/isolation.ts`). The facet sees the Run's launch
+environment before it opens and may refuse it (the Run fails with the diagnostic
+code), add launch environment, or return a `discard` that receives the native
+session ids the Run opened (from `provider_session_id` messages and
+`readProviderSessionId`) after disposal. Antigravity refuses while the profile's
+global hooks or MCP servers configure anything and deletes the helper
+conversation. Runs with other retention never reach the facet.
 
 In 0.3 development source, Pending-target reconciliation uses that live interaction
 for both request/response and streaming Runs, including before the first input.
@@ -2522,7 +2550,10 @@ private exit capture; the existing ceiling/Activity owner consumes it before
 remainder retirement and records positively witnessed kernel OOM kills. A signal
 alone supplies no OOM attribution. The existing accepted-runner marker retains
 the launch unit across daemon reattachment. This adds one small native wrapper
-per scoped Session and no polling, OOM policy or collection change. macOS and
+per scoped Session and no polling or collection change. Jobs-slice Session scopes
+set `OOMPolicy=continue`, so a kernel OOM kill of one process inside the scope, such
+as a tool command, fails only that process instead of stopping the runner and its
+agent; the exit capture still records the witnessed kill when the runner exits. macOS and
 Windows retain their existing behavior without Linux OOM attribution. These are
 development-source contracts, not certification of the composed loaded daemon.
 
@@ -5692,7 +5723,11 @@ created vendor Docker resources in place.
 
 An ACP runtime definition can supply `sessionUpdates.projectTerminalEvidence`.
 The host calls it on request errors before stripping native error data and on
-terminal prompt responses carrying metadata. The Agent interprets its own
+every completed or refused prompt response, with its stop reason and `_meta`
+(null when absent), so a stop reason alone can be evidence (Antigravity's quota
+`refusal`). Both this hook and `projectOutputDiagnostic` receive the turn's native
+session id (`turn.providerSessionId`) for an Agent whose own store records the
+failure. The Agent interprets its own
 native fields, and the host validates and publishes the resulting diagnostic
 through the existing startup or turn outcome. Returning null keeps the default
 host diagnosis. This optional in-process SDK hook adds no wire field or stored

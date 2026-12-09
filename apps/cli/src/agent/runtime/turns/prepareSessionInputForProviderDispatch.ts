@@ -64,6 +64,8 @@ export function projectSessionComposerAttachmentDispatchInput(
 
 export type SessionInputDispatchServices = Readonly<{
   sessionId?: string;
+  /** The Session's transform for Happier-authored prompt text (slash commands kept inert); never applied to the user's text. */
+  inertHappierText?: (text: string) => string;
   uploadWorkspace?: string;
   reconcileSessionInputForProviderDispatch?: SessionClientInteractionApi['reconcileSessionInputForProviderDispatch'];
   materializeDiscussionAttachmentsForDispatch?: (input: DiscussionAttachmentDispatchInput) => Promise<DiscussionAttachmentDispatchResult>;
@@ -171,6 +173,7 @@ export type SessionInputProviderPromptInput = Readonly<{
   transformedUserText: string;
   providerNativeCommand: boolean;
   resolvedContext: StructuredInputProviderDispatchContext;
+  inertHappierText?: (text: string) => string;
 }>;
 
 /** The actual required frame, shared by replay fitting and final provider dispatch. */
@@ -189,6 +192,7 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
       ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,
         text: projectSessionInputReferencesV1({ text: input.transformedUserText, references: context.promptContext.references }).text }] : [])],
     transformedUserText: input.prompt.returnedAnswer ? '' : input.transformedUserText,
+    ...(input.inertHappierText ? { inertHappierText: input.inertHappierText } : {}),
     ...(input.providerNativeCommand ? { userTextPlacement: 'beforeContext' as const }
       : input.prompt.discussionAddressing ? { userTextPlacement: 'alreadyRendered' as const } : {}),
   });
@@ -219,7 +223,8 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   let finalPrompt = '';
   const context = input.resolvedContext ?? await resolveSessionInputForProviderDispatch(input);
   const renderBasePrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {}) =>
-    renderSessionInputProviderPrompt({ ...input, resolvedContext: context }, optionalContext);
+    renderSessionInputProviderPrompt({ ...input, resolvedContext: context,
+      ...(services?.inertHappierText ? { inertHappierText: services.inertHappierText } : {}) }, optionalContext);
   const requiredPrompt = renderBasePrompt();
   finalPrompt = requiredPrompt;
   const renderPrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {},

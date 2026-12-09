@@ -2141,3 +2141,17 @@ export function buildHappierReplayPromptFromDialog(params: Readonly<{
     + [...rangeLines, ...finalTail.map((entry) => entry.line)].join('\n')
     + layout.suffix;
 }
+
+/**
+ * Keeps slash commands quoted in replayed history from reading as commands to an agent that runs a
+ * known command found anywhere in a prompt: a word joiner (U+2060) after the slash leaves the text
+ * readable but no longer a command token. Only the agent's own `commands` change, when they open the
+ * text or follow whitespace or an escaped newline; paths and other `/word` text keep their exact bytes.
+ * Applied to replay seed text only, never to the user's message.
+ */
+export function makeHappierReplaySlashCommandsInert(seedText: string, commands: ReadonlyArray<string>): string {
+  if (commands.length === 0) return seedText;
+  const names = [...commands].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const command = new RegExp(`(?<=^|\\s|\\\\n)\\/(?=(?:${names.join('|')})(?:\\s|\\\\n|$))`, 'gu');
+  return seedText.replace(command, '/\u2060');
+}

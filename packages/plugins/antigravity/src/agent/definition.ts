@@ -24,7 +24,10 @@ export const AGENT_DEFINITION = Object.freeze({
     sessionStorage: { direct: false, persisted: true },
     sessionCapabilities: {
       sessionListing: 'unsupported',
-      sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      // agy 1.5.23 advertises ACP sessionCapabilities.fork. Declaring it lets a child Session open as a
+      // native fork in its own materialized runtime; each opened runtime publishes the live handshake
+      // verdict, and older agy releases are refused before any session/fork request.
+      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'unsupported' },
       usageLimitRecovery: { checkNow: 'supported' },
     },
@@ -34,6 +37,22 @@ export const AGENT_DEFINITION = Object.freeze({
       topology: 'exclusive',
       attachStrategy: 'terminal_host',
     },
+    // agy acp steers a running turn when another session/prompt arrives (CLI 1.5.0 notes; verified on 1.5.18).
+    // agy 1.5.25 answers the first prompt with end_turn milliseconds after a steer arrives, but keeps
+    // streaming that reply, then sends its usage_update; the steer's reply follows.
+    runtimeInput: { inFlightSteerSupported: true, terminalPromptInjectionSupported: false, inFlightSteerReplyBoundary: 'usage_report' },
+    // agy runs a known slash command found anywhere in a prompt, not only a leading one. Built-in
+    // commands named in the agy 1.x changelog (agy has no machine-readable command listing offline).
+    promptSlashCommandsRunAnywhere: [
+      'add-dir', 'agents', 'artifact', 'browser', 'btw', 'changelog', 'clear', 'codesearch', 'compact',
+      'config', 'context', 'copy', 'credits', 'diff', 'effort', 'fast', 'fork', 'goal',
+      'help', 'hooks', 'keybindings', 'learn', 'login', 'logout', 'mcp', 'model', 'new',
+      'open', 'permissions', 'plan', 'planning', 'plugin', 'plugins', 'projects', 'quota', 'record',
+      'remote-control', 'rename', 'resume', 'rewind', 'search', 'settings', 'skills', 'swarm', 'tasks',
+      'teamwork', 'teamwork-preview', 'theme', 'thinking', 'title', 'usage', 'voice',
+    ],
+    // agy 1.5.x `/logout` deletes the signed-in token and `/login` starts a new Google sign-in.
+    accountSlashCommands: ['/login', '/logout'],
     // Keep Happier-provided MCP tools experimental until an authenticated
     // Antigravity Session exercises them end to end.
     tools: { delivery: 'native_mcp', support: 'experimental' },

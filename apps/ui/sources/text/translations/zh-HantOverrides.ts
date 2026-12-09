@@ -7810,8 +7810,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
           },
           startFailure: {
-            sendAgain: '重新傳送',
             editAndResend: '編輯並重新傳送',
+            continueWithHistory: "帶著歷史記錄繼續",
+            sendAgain: '重新傳送',
             defaultAccountsUnavailable: '無法載入預設帳戶',
             agentSignInUnavailable: '無法確定代理程式登入狀態',
             phase: { authentication: '無法登入', client_start: '無法啟動代理程式', thread_open: '無法開啟對話', turn_start: '無法開始本輪', turn: '無法完成本輪' , workspace: "無法準備工作區" },
@@ -9453,6 +9454,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             more: ({ count }: { count: number }) => `+${count} 更多`,
             elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
             unknownToolTitle: '工具',
+            autoApproved: "已自動核准",
+            autoReviewAsked: "自動審查請求確認",
+            autoReviewAskedNoRule: "請求確認：沒有符合的自動審查規則",
             permissionSummary: {
                 required: ({ tool }: { tool: string }) => `需要權限：${tool}`,
                 requiredWithoutDetails: ({ tool }: { tool: string }) => `需要權限：${tool}（無法取得詳細資料）`,

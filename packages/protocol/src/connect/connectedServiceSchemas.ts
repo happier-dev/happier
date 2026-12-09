@@ -484,6 +484,12 @@ export const ConnectedServiceQuotaMeterV1Schema = lazyZodSchema(() => z.object({
     providerLimitId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     windowDurationMs: z.optional(z.number().check(z.int(), z.positive())),
     modelId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+    /**
+     * Model families whose models share this window (an Antigravity usage group). Absent: the window
+     * applies to every model the account runs, unless `modelId` names one model. Family ids come from
+     * the service declaration's `metadata.usageModelFamilies`.
+     */
+    modelFamilies: z.optional(z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1))),
     isExhausted: z.optional(z.boolean()),
     isSoftLimited: z.optional(z.boolean()),
     isCapacityLimited: z.optional(z.boolean()),

@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type {
   AgentAcpRuntimeOptions, AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1, AgentLaunchEnvironment,
@@ -7,6 +10,8 @@ import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { antigravityConnectedAccountLaunch } from '../connectedServices/continuity.js';
+import { resolvePermissionMode } from '../../../../../../apps/cli/src/agent/acp/runtime/publicSession/permissionMode';
 
 let host: PluginTestkit;
 let runtime: AgentRuntime;
@@ -68,8 +73,13 @@ it('runs machine sign-in on native agy with the keyring selection intact for cre
   for (const { launchEnvironment, options } of opened) {
     expect(options.transport).toEqual({ kind: 'stdio', executable: { kind: 'systemTool', id: 'antigravity-cli' }, args: ['acp'] });
     expect(launchEnvironment).toEqual({ values: { OTHER: 'kept' }, unset: ['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] });
-    // Machine sign-in never authenticates explicitly and has no version floor.
+    // Machine sign-in never authenticates explicitly; its only floor is agy acp serving every client.
     expect(selectMethod(options, '1.5.15')).toBeNull();
+    expect(selectMethod(options, '1.5.1')).toBeNull();
+    expect(selectMethod(options, null)).toBeNull();
+    // agy acp 1.5.0 offers models other than Gemini only to a fixed list of editors.
+    expect(() => selectMethod(options, '1.5.0')).toThrow(expect.objectContaining({ code: 'agent_cli_update_required',
+      message: expect.stringMatching(/1\.5\.1 or newer.*found 1\.5\.0.*`agy update`/u) }));
   }
   expect(opened[0]!.options.providerTurnSource).toEqual(expect.any(Function));
   expect(JSON.stringify(opened.map(entry => entry.options))).not.toMatch(/managedDependency|agy-acp-server|oauth-personal/u);
@@ -82,7 +92,7 @@ it('passes a user GEMINI_HOME to native agy as its profile directory', async () 
   });
 });
 
-it('isolates a connected Google account in its materialized profile and requires agy 1.5.18 before any Session', async () => {
+it('isolates a connected Google account in its materialized profile and requires agy 1.5.16 before any Session', async () => {
   const opened = await openAll({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' },
     { GEMINI_HOME: '/user/custom-gemini' });
   for (const { launchEnvironment, options } of opened) {
@@ -91,11 +101,14 @@ it('isolates a connected Google account in its materialized profile and requires
     });
     expect(launchEnvironment?.values.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');
     expect(launchEnvironment?.unset).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
-    expect(selectMethod(options, '1.5.18')).toBeNull();
+    expect(selectMethod(options, '1.5.16')).toBeNull();
     expect(selectMethod(options, '1.6.0-beta.1')).toBeNull();
     for (const version of ['1.5.15', null]) {
-      expect(() => selectMethod(options, version)).toThrow(expect.objectContaining({ code: 'antigravity_cli_update_required' }));
+      expect(() => selectMethod(options, version)).toThrow(expect.objectContaining({ code: 'agent_cli_update_required' }));
     }
+    expect(() => selectMethod(options, '1.5.11')).toThrow(expect.objectContaining({
+      message: expect.stringMatching(/1\.5\.16 or newer.*found 1\.5\.11.*`agy update`/u),
+    }));
   }
 });
 
@@ -103,7 +116,7 @@ it('authenticates Gemini API-key accounts explicitly inside a private profile an
   const opened = await openAll({ GEMINI_API_KEY: 'fake-selected-key', GEMINI_HOME: '/accounts/key/gemini-home' });
   for (const { launchEnvironment, options } of opened) {
     expect(selectMethod(options, '1.5.18')).toEqual({ methodId: 'gemini-api-key' });
-    expect(() => selectMethod(options, '1.5.15')).toThrow(expect.objectContaining({ code: 'antigravity_cli_update_required' }));
+    expect(() => selectMethod(options, '1.5.15')).toThrow(expect.objectContaining({ code: 'agent_cli_update_required' }));
     expect(launchEnvironment?.values).toMatchObject({ GEMINI_API_KEY: 'fake-selected-key', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' });
     expect(options.transport).toMatchObject({ args: ['acp', '--gemini-dir', '/accounts/key/gemini-home', '--app-data-dir', 'antigravity-cli'] });
   }
@@ -127,39 +140,261 @@ it('classifies the native invalid API-key refusal and selects models from the na
   expect(options.definition?.auth).not.toHaveProperty('setupFailure');
 });
 
-/**
- * agy acp printed only "Verification required" (observed). The link comes from the account's Code Assist
- * entitlement, read with the token agy itself used. The host native-home, transcript and Google HTTP
- * services are the boundaries; the projection, token codec and entitlement reader stay real.
- */
-async function openConnectedSession(loadCodeAssist: Record<string, unknown>, consent: Readonly<{ accountStatusConsented?: true }> = { accountStatusConsented: true }) {
-  const { encodeAgyNativeCliCredential } = await import('../../connectedAccounts/nativeTokenFile.js');
-  const { ANTIGRAVITY_NATIVE_TOKEN_FILE } = await import('../install/cliRuntime.js');
-  const requests: Array<{ url: string; headers?: Readonly<Record<string, string>> }> = [];
+it.each([
+  ['agent executor error: You have exhausted your quota on this model.', 'usage_limit', 'You have exhausted your quota on this model.'],
+  // Observed live (agy acp, 2026-11-27).
+  ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.', 'usage_limit', 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.'],
+  ['agent executor error: generating and executing: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []', 'usage_limit', 'Resource has been exhausted.'],
+  // Observed live (agy acp, 2026-11-27, new account): the whole reply was "\n⚠ Verification required\n".
+  ['Verification required', 'authentication_required', 'Verification required'],
+  ["Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", 'plan', "Your organization's prepaid balance is insufficient. Contact your administrator to add funds."],
+  // agy 1.5.18 binary literals (research-closed-source-agent-limits.md Agent 8 §1); their ⚠ rendering is inferred.
+  ['Your AI credits balance is too low to continue.', 'usage_limit', 'Your AI credits balance is too low to continue.'],
+  ['Our servers are experiencing high traffic right now, please try again in a minute.', 'capacity', 'Our servers are experiencing high traffic right now, please try again in a minute.'],
+  ['The model API is currently overloaded and may experience intermittent errors.', 'capacity', 'The model API is currently overloaded and may experience intermittent errors.'],
+  ['Sign-in update needed', 'authentication_required', 'Sign-in update needed'],
+  ['Eligibility check failed: rpc error. Please log out (/logout) and log back in (/login).', 'authentication_required', 'Eligibility check failed: rpc error. Please log out (/logout) and log back in (/login).'],
+  ['agent executor error: oauth2: token expired and refresh token is not set', 'authentication_required', 'agent executor error: oauth2: token expired and refresh token is not set'],
+  ['Sign in once with the Antigravity CLI on this machine (agy), or configure GEMINI_API_KEY or Application Default Credentials, then try again.', 'authentication_required', 'Sign in once with the Antigravity CLI on this machine (agy), or configure GEMINI_API_KEY or Application Default Credentials, then try again.'],
+])('classifies the native terminal failure %j', async (failure, failureReason, message) => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
+  expect(project?.(`I will check.\n⚠ ${failure}\n`)).toMatchObject({
+    code: 'acp_turn_failed', message, details: { failureCause: { phase: 'turn', failureReason } },
+  });
+  expect(project?.(`The CLI said: ${failure}`)).toBeNull();
+  expect(project?.(`⚠ ${failure}\nHere is how to fix it.`)).toBeNull();
+});
+
+// agy 1.5.18 `agy acp` advertises default, accept-edits and plan; auto only on eligible accounts (probed 2026-11-26).
+const AGY_MODES = ['default', 'accept-edits', 'plan'].map(id => ({ id, name: id }));
+it.each([
+  ['default', false, null],
+  ['read-only', false, 'default'],
+  ['safe-yolo', false, 'accept-edits'],
+  ['safe-yolo', true, 'auto'],
+  ['yolo', false, 'accept-edits'],
+  ['yolo', true, 'auto'],
+  ['plan', false, 'plan'],
+] as const)('maps the %s permission intent to an advertised agy mode (auto advertised: %s) for every launch', async (intent, withAuto, expected) => {
+  const availableModes = withAuto ? [...AGY_MODES, { id: 'auto', name: 'auto' }] : AGY_MODES;
+  for (const { options } of await openAll({})) {
+    const mapping = options.definition?.permissionModeMapping;
+    expect(resolvePermissionMode(mapping?.[intent], { currentModeId: 'default', availableModes })).toBe(expected);
+  }
+  // The manifest declaration is what the UI reads to describe the effective permission mode.
+  expect(PLUGIN_MANIFEST.contributes.agents[0]?.runtime).toMatchObject({ permissionModeMapping: (await openAll({}))[0]?.options.definition?.permissionModeMapping });
+});
+
+it.each([
+  ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h2m3s.', 'usage_limit', 'usage_limit', 3_723_000],
+  ['Verification required', 'validation', 'validation_failed', null],
+  ['Your account is blocked due to a Terms of Service violation.', 'account_disabled', 'disabled', null],
+  ["Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", 'plan', 'plan_invalid', null],
+  ['agent executor error: generating and executing: Error 400, Message: API key not valid., Status: INVALID_ARGUMENT, Details: [reason:API_KEY_INVALID]', 'auth_expired', 'auth_invalid', null],
+  ['Your AI credits balance is too low to continue.', 'usage_limit', 'usage_limit', null],
+  ['Our servers are experiencing high traffic right now, please try again in a minute.', 'capacity', 'capacity', null],
+  ['Sign-in update needed', 'auth_expired', 'auth_invalid', null],
+])('classifies the projected failure %j for the selected account', async (failure, kind, limitCategory, resetsInMs) => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(`\n⚠ ${failure}\n`);
+  const before = Date.now();
+  const classification = antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
+    target: { agentId: 'antigravity' }, error: diagnostic,
+    selection: { kind: 'group', serviceId: 'happier.agent.antigravity/antigravity-account', groupId: 'agy', activeProfileId: 'work' },
+  });
+  expect(classification).toMatchObject({ kind, limitCategory, serviceId: 'happier.agent.antigravity/antigravity-account', source: 'stable_provider_message' });
+  if (resetsInMs === null) expect(classification?.resetsAtMs).toBeNull();
+  else expect(classification?.resetsAtMs).toBeGreaterThanOrEqual(before + resetsInMs);
+  expect(antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
+    target: { agentId: 'antigravity' }, error: { code: 'acp_turn_failed', message: failure },
+    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
+  })).toBeNull();
+});
+
+it.each([
+  ['Your AI credits balance is too low to continue.', 'account'],
+  ['Our servers are experiencing high traffic right now, please try again in a minute.', 'provider'],
+])('scopes the projected failure %j', async (failure, quotaScope) => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(`\n⚠ ${failure}\n`);
+  expect(antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
+    target: { agentId: 'antigravity' }, error: diagnostic,
+    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
+  })).toMatchObject({ quotaScope });
+});
+
+it('carries the verification link agy prints as the classification action', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const link = 'https://accounts.google.com/signin/continue?sarp=1&plt=abc';
+  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
+    `\n⚠ Verification required. Please complete verification in your browser to continue. ${link}\n`);
+  expect(antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
+    target: { agentId: 'antigravity' }, error: diagnostic,
+    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
+  })).toMatchObject({ kind: 'validation', action: { kind: 'open_url', labelKey: 'verify_account', url: link } });
+});
+
+it('offers only a Google account link agy prints as an action, since model output can imitate the failure line', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
+    '\n⚠ Verify your account to continue. https://accounts.google.com.example.net/verify?x=1\n');
+  const classification = antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
+    target: { agentId: 'antigravity' }, error: diagnostic,
+    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
+  });
+  expect(classification).toMatchObject({ kind: 'validation' });
+  expect(classification).not.toHaveProperty('action');
+});
+
+const SERVICE = 'happier.agent.antigravity/antigravity-account';
+function classify(diagnostic: unknown) {
+  return antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
+    target: { agentId: 'antigravity' }, error: diagnostic, selection: { serviceId: SERVICE } });
+}
+
+it('fails the turn as an unclassified provider error for any other terminal failure record', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n');
+  expect(diagnostic).toMatchObject({ code: 'acp_turn_failed', message: 'Agent execution terminated due to error.',
+    details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error' } } });
+  expect(classify(diagnostic)).toBeNull();
+  // A CLI notice sharing the rendering ends a finished turn (changelog literal).
+  expect(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('Done.\n⚠ The Linear plugin needs you to sign in. Open /plugin to sign in.\n')).toBeNull();
+});
+
+it('reads the quota reset from the Go-map details of the failure record', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const before = Date.now();
+  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
+    '\n⚠ agent executor error: Error 429, Message: Individual quota reached., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo metadata:map[quotaResetDelay:4m42.5s] reason:QUOTA_EXHAUSTED]]\n');
+  const classification = classify(diagnostic);
+  expect(classification).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', retryAfterMs: 282_500 });
+  expect(classification?.resetsAtMs).toBeGreaterThanOrEqual(before + 282_500);
+});
+
+it('fails a refused turn as a usage limit: agy maps only an exhausted quota to refusal', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const project = options.definition?.sessionUpdates?.projectTerminalEvidence;
+  const diagnostic = project?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, { providerSessionId: null });
+  expect(diagnostic).toMatchObject({ details: { failureCause: { phase: 'turn', failureReason: 'usage_limit' } } });
+  expect(classify(diagnostic)).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' });
+  expect(project?.({ kind: 'prompt_response', stopReason: 'end_turn', meta: null }, { providerSessionId: null })).toBeNull();
+});
+
+it('reports a resumed conversation agy no longer has as the missing native state, and nothing else', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const project = options.definition?.sessionUpdates?.projectTerminalEvidence;
+  // Observed (agy 1.5.25 `session/load` of an unknown id, raw ACP, 2026-12-07).
+  const missing = project?.({ kind: 'request_error', code: -32002, message: 'Session not found: 7d0c1b5e-0000-4000-8000-000000000000', data: null });
+  expect(missing).toMatchObject({ code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', details: {
+    source: 'agent_session_error',
+    failureCause: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', phase: 'thread_open', providerErrorCode: -32002, retryable: false },
+  } });
+  // Observed for `session/resume` of the same id; it asks for a retry and proves nothing about the conversation.
+  expect(project?.({ kind: 'request_error', code: -32603, message: 'Failed to read session x; retry, or load it with session/load', data: null })).toBeNull();
+  expect(project?.({ kind: 'request_error', code: -32000, message: 'Authentication required', data: null })).toBeNull();
+});
+
+// Shapes observed in local agy 1.5.x conversation stores (values replaced).
+const RECORDED_QUOTA_ERROR = `Individual quota reached. Resets in 1h33m38s.\u0001RESOURCE_EXHAUSTED (code 429): Individual quota reached.
+{ "error": { "code": 429, "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+  "metadata": { "quotaResetDelay": "4m42.5s", "quotaResetTimeStamp": "2026-11-29T21:45:20Z" }, "reason": "QUOTA_EXHAUSTED" }],
+  "status": "RESOURCE_EXHAUSTED" } }`;
+const RECORDED_VERIFY_URL = 'https://accounts.google.com/signin/continue?sarp=1&continue=private-value';
+const RECORDED_VERIFICATION_ERROR = `Verification Required\u0001PERMISSION_DENIED (code 403): Verify your account to continue.
+{ "error": { "code": 403, "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "metadata": {
+  "validation_learn_more_url": "https://support.google.com/learn-more",
+  "validation_url": "https://accounts.google.com/signin/continue?sarp=1\\u0026continue=private-value" },
+  "reason": "VALIDATION_REQUIRED" }], "status": "PERMISSION_DENIED" } }`;
+const ERROR_STEP = 17;
+
+/** A conversation in the profile's native store: table `steps`, the failed turn's error as its last step. */
+async function withConversationStore<T>(steps: ReadonlyArray<readonly [number, string]>, run: (geminiHome: string) => Promise<T>): Promise<T> {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { openSqliteDatabaseSync } = await import('@happier-dev/plugin-sdk/fs');
+  const geminiHome = await mkdtemp(join(tmpdir(), 'agy-conversations-'));
+  try {
+    await mkdir(join(geminiHome, 'antigravity-cli', 'conversations'), { recursive: true });
+    const db = openSqliteDatabaseSync(join(geminiHome, 'antigravity-cli', 'conversations', 'native-session.db'));
+    db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)');
+    steps.forEach(([type, payload], idx) => {
+      db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)').run(idx, type, new TextEncoder().encode(`\u0008\u0012${payload}`));
+    });
+    db.close();
+    return await run(geminiHome);
+  } finally {
+    await rm(geminiHome, { recursive: true, force: true });
+  }
+}
+
+it('classifies the error agy recorded for the failed turn in the profile conversation store', async () => {
+  await withConversationStore([[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]], async (geminiHome) => {
+    const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
+    const updates = options.definition?.sessionUpdates;
+    const before = Date.now();
+    const fromChunk = classify(updates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', { providerSessionId: 'native-session' }));
+    expect(fromChunk).toMatchObject({ kind: 'usage_limit', retryAfterMs: 282_500 });
+    expect(fromChunk?.resetsAtMs).toBeGreaterThanOrEqual(before + 282_500);
+    expect(classify(updates?.projectTerminalEvidence?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, { providerSessionId: 'native-session' })))
+      .toMatchObject({ kind: 'usage_limit', retryAfterMs: 282_500 });
+  });
+});
+
+it('offers the verification link agy recorded with the failed turn, and ignores an earlier turn\'s error', async () => {
+  await withConversationStore([[14, 'user input'], [ERROR_STEP, RECORDED_VERIFICATION_ERROR]], async (geminiHome) => {
+    const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
+    expect(classify(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Verification required\n', { providerSessionId: 'native-session' })))
+      .toMatchObject({ kind: 'validation', action: { kind: 'open_url', labelKey: 'verify_account', url: RECORDED_VERIFY_URL } });
+  });
+  await withConversationStore([[ERROR_STEP, RECORDED_VERIFICATION_ERROR], [14, 'user input'], [15, 'answer']], async (geminiHome) => {
+    const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
+    expect(classify(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', { providerSessionId: 'native-session' })))
+      .toBeNull();
+  });
+});
+
+// Recorded on agy 1.5.x (one local sample): the error step of a turn that ended on an upstream 404.
+const RECORDED_NOT_FOUND_ERROR = 'Agent execution terminated due to error.\u0012NOT_FOUND (code 404): Requested entity was not found.';
+const TERMINATED_CHUNK = '\n⚠ Agent execution terminated due to error.\n';
+
+it('marks an upstream 404 after the model answered as continuable, and only that', async () => {
+  const project = async (steps: ReadonlyArray<readonly [number, string]>, turnText: string) => withConversationStore(steps, async (geminiHome) => {
+    const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
+    return options.definition?.sessionUpdates?.projectOutputDiagnostic?.(TERMINATED_CHUNK, { providerSessionId: 'native-session', turnText }) as
+      { details?: Record<string, unknown> } | null | undefined;
+  });
+  // After a mid-turn steer; agy may append a bookkeeping step after the error (observed: type 101).
+  const afterSteer = await project([[14, 'user input'], [15, 'partial answer'], [14, 'steer'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR], [101, 'trailing']],
+    `Here is the first part.${TERMINATED_CHUNK}`);
+  expect(afterSteer?.details).toMatchObject({ turnFailureContinuation: true, failureCause: { failureReason: 'unclassified_provider_error' } });
+  // Before the model answered: an unknown or unentitled model, never continued.
+  expect((await project([[14, 'user input'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR]], TERMINATED_CHUNK))?.details)
+    .not.toHaveProperty('turnFailureContinuation');
+  // Any other failure after the model answered fails the turn as before.
+  expect((await project([[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]], `Here is the first part.${TERMINATED_CHUNK}`))?.details)
+    .not.toHaveProperty('turnFailureContinuation');
+});
+
+/** A connected Google account; the host transcript and HTTP services are the boundaries. */
+async function openConnectedSession() {
+  const requests: string[] = [];
   const messages: string[] = [];
-  const warnings: string[] = [];
-  let published!: () => void;
-  const publication = new Promise<void>(resolve => { published = resolve; });
   let options: AgentAcpRuntimeOptions | undefined;
-  const token = encodeAgyNativeCliCredential({ accessToken: 'fake-materialized-access', refreshToken: 'fake-refresh',
-    expiresAt: Date.now() + 3_600_000, email: null, nowMs: Date.now() });
   const context = {
     signal: new AbortController().signal,
     services: {
       exec: { readEnvironment: () => ({}) },
-      logger: { warn(message: string, fields?: Record<string, unknown>) { warnings.push(`${message} ${JSON.stringify(fields ?? {})}`); published(); } },
-      http: { async request(request: { url: string; headers?: Readonly<Record<string, string>> }) {
-        requests.push(request);
-        return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(loadCodeAssist)) };
-      } },
+      logger: { warn() {} },
+      http: { async request(request: { url: string }) { requests.push(request.url); throw new Error('unexpected request'); } },
     },
     session: { id: 'fake-session', services: {
-      nativeHome: { async readFiles(ids: readonly string[]) { return ids.includes(ANTIGRAVITY_NATIVE_TOKEN_FILE) ? { [ANTIGRAVITY_NATIVE_TOKEN_FILE]: token } : {}; } },
       transcripts: { async publishSessionEvent(raw: unknown) {
         const event = TranscriptRawAgentEventV1Schema.parse(raw);
         if (event.type !== 'message') throw new Error('Expected a Session notice');
         messages.push(event.message);
-        published();
         return { status: 'accepted' };
       } },
     } },
@@ -170,48 +405,67 @@ async function openConnectedSession(loadCodeAssist: Record<string, unknown>, con
   } as unknown as AgentSessionRuntimeContext;
   await runtime.sessions!.open({ kind: 'create', sessionId: 'fake-session', cwd: '/fake-workspace',
     launchEnvironment: { values: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }, unset: [] },
-    // The host computes consent (account-status setting or pool) once per selected account.
-    connectedAccounts: [{ purpose: 'model_upstream', ...consent,
+    connectedAccounts: [{ purpose: 'model_upstream',
       account: { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'fake-account' } }] }, context);
-  return { project: options!.definition!.sessionUpdates!.projectOutputDiagnostic!, requests, messages, warnings, publication };
+  return { project: options!.definition!.sessionUpdates!.projectOutputDiagnostic!, requests, messages };
 }
 
-it('shows the entitlement verification link when agy prints none', async () => {
-  const link = 'https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https://developers.google.com/gemini-code-assist/auth&plt=fake';
-  const session = await openConnectedSession({ ineligibleTiers: [
-    { reasonCode: 'VALIDATION_REQUIRED', reasonMessage: 'Verify your account to continue.', validationUrl: link },
-  ] });
-  expect(session.project('\n⚠ Verification required\n')).toMatchObject({ message: 'Verification required' });
-  await session.publication;
-  expect(session.requests).toEqual([expect.objectContaining({ url: 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
-    headers: expect.objectContaining({ Authorization: 'Bearer fake-materialized-access' }) })]);
-  expect(session.messages).toEqual([expect.stringMatching(/verify this Antigravity account/u)]);
-  expect(session.messages[0]!.endsWith(link)).toBe(true);
-});
-
-it('never shows a verification link outside https Google pages, and skips the lookup when agy printed one', async () => {
-  const foreign = await openConnectedSession({ ineligibleTiers: [
-    { reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://accounts.google.com.example.net/verify?x=1' },
-  ] });
-  foreign.project('\n⚠ Verification required\n');
-  await foreign.publication;
-  expect(foreign.messages).toEqual([]);
-  expect(foreign.warnings).toEqual([expect.stringContaining('validation_url_not_usable')]);
-
-  const printed = await openConnectedSession({ ineligibleTiers: [] });
-  printed.project('\n⚠ Verification required. Please complete verification in your browser to continue. https://accounts.google.com/signin/continue?plt=x\n');
-  printed.project('\n⚠ Individual quota reached. Resets in 1h.\n');
+it('tells a connected account without a verification link where to verify, without any request to Google', async () => {
+  const session = await openConnectedSession();
+  expect(session.project('\n⚠ Verification required\n', { providerSessionId: null })).toMatchObject({ message: 'Verification required' });
+  await expect.poll(() => session.messages).toEqual([expect.stringMatching(/verify this Antigravity account/u)]);
+  expect(session.messages[0]).not.toMatch(/https?:/u);
+  session.project('\n⚠ Verification required. Please complete verification in your browser to continue. https://accounts.google.com/signin/continue?plt=x\n', { providerSessionId: null });
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(printed.requests).toEqual([]);
+  expect(session.messages).toHaveLength(1);
+  expect(session.requests).toEqual([]);
 });
 
-it('without consent makes no Google lookup and tells the person where to verify', async () => {
-  const session = await openConnectedSession({ ineligibleTiers: [
-    { reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://accounts.google.com/signin/continue?plt=fake' },
-  ] }, {});
-  session.project('\n⚠ Verification required\n');
-  await session.publication;
-  expect(session.requests).toEqual([]);
-  expect(session.messages).toEqual(['Google needs to verify this Antigravity account before it can be used. '
-    + 'Sign in with this account in the Antigravity app or `agy` to complete verification, then resend your message.']);
+it('isolates an ephemeral helper Run: refuses it while global hooks or MCP servers are configured and discards its conversation', async () => {
+  const isolation = runtime.sessions?.ephemeralRunIsolation;
+  if (!isolation) throw new Error('Ephemeral Run isolation unavailable');
+  const profile = await mkdtemp(join(tmpdir(), 'agy-ephemeral-'));
+  try {
+    const store = join(profile, 'antigravity-cli');
+    const request = { runId: 'run-helper', cwd: '/fake-workspace', launchEnvironment: { values: { GEMINI_HOME: profile }, unset: [] } };
+    await mkdir(join(profile, 'config'), { recursive: true });
+    // agy writes a 0-byte mcp_config.json before any server exists; empty maps configure nothing.
+    await writeFile(join(profile, 'config', 'mcp_config.json'), '');
+    await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ hooks: {} }));
+    const admitted = await isolation.prepare(request);
+    if (admitted.status !== 'admitted') throw new Error('expected an admitted Run');
+
+    const id = '0b6f3f4e-5a51-4c8e-9a7a-3c1d2e4f5a6b';
+    await mkdir(join(store, 'conversations'), { recursive: true });
+    await mkdir(join(store, 'brain', id), { recursive: true });
+    await mkdir(join(store, 'annotations'), { recursive: true });
+    for (const name of [`${id}.db`, `${id}.db-wal`, `${id}.db-shm`, 'kept.db']) await writeFile(join(store, 'conversations', name), 'x');
+    await writeFile(join(store, 'annotations', `${id}.pbtxt`), 'title');
+    await admitted.discard?.({ providerSessionIds: [id, '../escape'] });
+    expect(await readdir(join(store, 'conversations'))).toEqual(['kept.db']);
+    expect(await readdir(join(store, 'brain'))).toEqual([]);
+    expect(await readdir(join(store, 'annotations'))).toEqual([]);
+
+    await writeFile(join(profile, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }));
+    await expect(isolation.prepare(request)).resolves.toMatchObject({
+      status: 'refused', diagnostic: { code: 'antigravity_user_automation_configured' } });
+    await writeFile(join(profile, 'config', 'mcp_config.json'), '');
+    await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'audit' }] }));
+    await expect(isolation.prepare(request)).resolves.toMatchObject({ status: 'refused' });
+  } finally {
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+it('projects the native auto-review verdict on a pending tool update as tool metadata', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const project = options.definition?.sessionUpdates?.project;
+  // Captured from agy 1.5.25 in accept-edits: the verdict rides only on the pending update's `_meta`.
+  expect(project?.({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'pending',
+    _meta: { antigravity: { autoReview: { decision: 'escalated', mode: 'accept-edits', trigger: { type: 'default_fallback' } } } } }))
+    .toEqual({ toolMetadata: { autoReview: { decision: 'escalated', mode: 'accept-edits', trigger: 'default_fallback' } } });
+  expect(project?.({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'pending',
+    _meta: { antigravity: { autoReview: { decision: 'approved', mode: 'accept-edits' } } } }))
+    .toEqual({ toolMetadata: { autoReview: { decision: 'approved', mode: 'accept-edits' } } });
+  expect(project?.({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'in_progress' })).toBeNull();
 });

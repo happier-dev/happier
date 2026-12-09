@@ -36,7 +36,8 @@ describe('Antigravity plugin activation', () => {
       // preflight control or CLI session command competes with it.
       expect(registration?.factory).toEqual(expect.any(Function));
       expect(registration?.daemonSpawnHooks).toBeUndefined();
-      expect(registration?.preflightSessionControls).toBeUndefined();
+      // Sessionless model discovery opens its own temporary `agy acp` Session.
+      expect(registration?.preflightSessionControls?.catalogs).toMatchObject({ kind: 'acp', command: { toolId: 'antigravity-cli', args: ['acp'] } });
       expect(registration?.cliSessionCommand).toBeUndefined();
       expect(fixture.registration('hooks', 'resolve-prerequisites')).toBeUndefined();
 

@@ -33,25 +33,31 @@ describe('Antigravity plugin manifest', () => {
           capability: 'process',
           scope: {
             executables: [{ kind: 'systemTool', id: 'antigravity-cli' }],
-            envKeys: ['GEMINI_HOME', 'GEMINI_API_KEY', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'],
+            envKeys: ['GEMINI_HOME', 'GEMINI_API_KEY', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE', 'HOME', 'USERPROFILE'],
           },
         })]),
         optional: [],
       },
     });
+    // Account usage reads are consent-gated; the plugin itself never calls Google's internal account service.
+    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(({ id }) => id === 'antigravity-account')?.accountStatusConsent)
+      .toMatchObject({ learnMoreUrl: 'https://antigravity.google/docs/faq' });
+    expect(JSON.stringify(PLUGIN_MANIFEST.hostAccess)).not.toContain('cloudcode-pa.googleapis.com');
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activation');
     const [agent, ...others] = PLUGIN_MANIFEST.contributes.agents;
     expect(others).toEqual([]);
     expect(agent).toMatchObject({
       id: 'antigravity',
       title: 'Antigravity',
-      runtime: { kind: 'custom' },
+      runtime: { kind: 'custom', permissionModeMapping: {
+        default: null, 'read-only': 'default', 'safe-yolo': ['auto', 'accept-edits'], yolo: ['auto', 'accept-edits'], plan: 'plan',
+      } },
       primary: 'sessions',
       connectedAccounts: [
         { purpose: 'model_upstream', service: 'antigravity-account', required: false, materializationKinds: ['files', 'environment'], credentialKinds: ['oauth'] },
         { purpose: 'gemini-api-key', required: false, materializationKinds: ['environment'], credentialKinds: ['token'] },
       ],
-      capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, executionRunContext: { versions: [1] } } },
+      capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'steer'], cancel: true, executionRunContext: { versions: [1] } } },
       surfaces: { externalSession: { externalLinkedTakeover: { writerSafety: 'unsupported' },
         sources: [expect.objectContaining({ sourceKind: 'antigravityCliPrint', contentSearch: true })] } },
     });

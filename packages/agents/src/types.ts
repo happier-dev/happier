@@ -143,6 +143,12 @@ export type AgentLocalControlConfig = Readonly<{
 export type AgentRuntimeInputConfig = Readonly<{
     inFlightSteerSupported: boolean;
     terminalPromptInjectionSupported: boolean;
+    /**
+     * Where the reply to an in-flight steer starts. Default (`steer`): as soon as the steer is accepted.
+     * `usage_report`: the Agent answers the steered prompt at once but keeps streaming the reply in
+     * progress, then reports that reply's usage; the steer's reply starts after that report.
+     */
+    inFlightSteerReplyBoundary?: 'steer' | 'usage_report';
 }>;
 
 export type AgentToolsConfig = Readonly<{
@@ -162,6 +168,18 @@ export type AgentCoreRuntimeControlSurface = Readonly<{
     handoff: AgentHandoffConfig;
     localControl?: AgentLocalControlConfig | null;
     runtimeInput?: AgentRuntimeInputConfig | null;
+    /**
+     * Built-in slash commands (names without the slash) the agent runs when found anywhere in a prompt,
+     * not only when they open it. Replayed history keeps these quoted commands inert; paths and other
+     * `/word` text keep their exact bytes. Absent: only a command that opens the prompt runs.
+     */
+    promptSlashCommandsRunAnywhere?: ReadonlyArray<string>;
+    /**
+     * The agent's own sign-in slash commands (e.g. `/logout`). Typed in a Happier session they would
+     * change the agent's credentials underneath Happier's account state, so Happier answers them with
+     * a notice instead of forwarding them; sign-in is managed through Happier's connected accounts.
+     */
+    accountSlashCommands?: ReadonlyArray<string>;
     tools: AgentToolsConfig;
     /** Prompted JSON output accepted by the host's strict structured profiles. */
     structuredOutput?: Readonly<{ formats: readonly ['json'] }>;

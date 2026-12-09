@@ -237,8 +237,9 @@ export type AgentAcpUsageLimitDiagnosticDefinition = Readonly<{
 
 /**
  * Native terminal evidence the ACP host would otherwise discard: a JSON-RPC request error before
- * the peer strips its `data`, or a prompt response's `_meta` when the turn ends (completed or
- * refused). The projection is pure and returns only bounded facts; nothing else of the payload is kept.
+ * the peer strips its `data`, or a prompt response's stop reason and `_meta` (null when absent) when
+ * the turn ends (completed or refused). The projection returns only bounded facts; nothing else of
+ * the payload is kept.
  */
 export type AgentAcpTerminalEvidence =
   | Readonly<{ kind: 'request_error'; code: number | string | null; message: string; data: JsonValue | null }>
@@ -276,19 +277,50 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   /** Exact provider-declared quota diagnostics carried as ordinary ACP assistant output. */
   usageLimitDiagnostic?: AgentAcpUsageLimitDiagnosticDefinition;
   toolNameResolver?: AgentAcpToolNameResolver;
+  /** Native subagents whose tool activity the Agent streams into the parent Session. */
+  subagentActivity?: Readonly<{
+    /**
+     * Called once per opened Session. The attribution sees every tool call and result; it returns the
+     * subagent owning a call (and the parent call that launched it, when known), or null for the
+     * parent's own calls. Attributed activity becomes that subagent's sidechain and never splits the
+     * parent's reply; its native call ids must be unique across the parent and every subagent.
+     */
+    createToolCallAttribution(): (call: Readonly<{
+      toolCallId: string;
+      toolName: string;
+      input: JsonValue | undefined;
+      providerSessionId: string | null;
+    }>) => Readonly<{ subagentId: string; launchToolCallId: string | null }> | null;
+  }>;
   sanitizeToolUpdateContent?: AgentAcpToolUpdateContentSanitizer;
   toolUpdates?: AgentAcpToolUpdatePolicy;
   /** Native metadata codec only; the host retains tool accumulation and lifecycle ownership. */
   sessionUpdates?: Readonly<{
-    /** Interpret an exact native diagnostic emitted as assistant text, once at terminal completion. */
-    projectOutputDiagnostic?(text: string): PluginDiagnosticData | null;
-    /** Interpret native terminal evidence (request error data, prompt response `_meta`); null keeps the host default. */
-    projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null;
+    /**
+     * Interpret an exact native diagnostic emitted as assistant text, once at terminal completion.
+     * `providerSessionId` names the native session, for an Agent whose own store records the failure;
+     * `turnText` is the whole turn's assistant output, across steers and tool calls. A failure whose
+     * `details.turnFailureContinuation` is `true` is transient after the model had already answered:
+     * the host continues the turn once with a continuation prompt (showing its retry state) instead of
+     * failing it, and fails it normally if the continuation fails too.
+     */
+    projectOutputDiagnostic?(text: string, turn?: Readonly<{ providerSessionId: string | null; turnText?: string }>): PluginDiagnosticData | null;
+    /**
+     * Interpret native terminal evidence (request error data, a prompt response's stop reason and
+     * `_meta`); null keeps the host default. `providerSessionId` as for `projectOutputDiagnostic`.
+     */
+    projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>): PluginDiagnosticData | null;
     /** Translate an Agent extension to ACP v1; null leaves an unknown reason unclassified. */
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
     project(update: JsonValue): Readonly<{
       toolMetadata?: Readonly<{
         internal?: boolean;
+        /**
+         * The Agent's own automatic review of this tool call: approved without asking, or escalated to
+         * the user, with the review mode and the reason (`trigger`) when it names one. The host keeps it
+         * on the tool call across later updates.
+         */
+        autoReview?: Readonly<{ decision: 'approved' | 'escalated'; mode?: string; trigger?: string }>;
         mcp?: Readonly<{ server: string; tool: string }>;
       }>;
       diagnostic?: PluginDiagnosticData;

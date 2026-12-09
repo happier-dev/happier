@@ -11,6 +11,7 @@ import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/c
 import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress, readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
+import { isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 
 import { getAgentCore, resolveAgentIdFromFlavor } from '@happier-dev/agents';
@@ -28,6 +29,7 @@ import { resolveQuotaGaugeWindowModes, type ConnectedServiceQuotaGaugeWindowMode
 import { projectConnectedServiceQuotaSnapshotForLimitSelection } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
 import { readQuotaResetOffers } from './connectedServiceQuotaResetOffers';
 import { readConnectedServiceQuotaObservation } from './presentConnectedServiceQuotaFreshness';
+import { resolveConnectedServiceUsageModelFamily } from './connectedServiceRegistry';
 export type { ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
 export { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 
@@ -298,12 +300,16 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     if (_params.quotaLimitSelection === null) return null;
     const selectedSnapshot = projectConnectedServiceQuotaSnapshotForLimitSelection(_params.snapshot, _params.quotaLimitSelection);
     if (!selectedSnapshot) return null;
-    const activeModelId = _params.activeModelId?.trim();
+    // Account windows remain account facts. A model reading is eligible only for its exact active
+    // identity, a model-family window only for its declared families.
+    const activeModelId = _params.activeModelId?.trim() || null;
+    const activeModel = {
+        modelId: activeModelId,
+        modelFamily: resolveConnectedServiceUsageModelFamily(selectedSnapshot.serviceId, activeModelId),
+    };
     const snapshot = _params.activeModelId === undefined ? selectedSnapshot : {
         ...selectedSnapshot,
-        meters: selectedSnapshot.meters.filter(meter => meter.modelId
-            ? meter.modelId === activeModelId
-            : meter.scope !== 'model' && meter.limitScope !== 'model'),
+        meters: selectedSnapshot.meters.filter(meter => isConnectedServiceQuotaMeterApplicableToModel(meter, activeModel)),
     };
     const params = { ..._params, snapshot };
 

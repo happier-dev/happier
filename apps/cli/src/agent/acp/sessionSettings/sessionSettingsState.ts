@@ -301,6 +301,20 @@ export function resolveSessionModelConfigOption(
   return categorized.length === 1 ? modelSelector(categorized[0]) : null;
 }
 
+/**
+ * A declared model selector owns membership and current selection. Legacy `models` may still
+ * contribute controls for the same advertised identities. One rule for opened Sessions and preflight.
+ */
+export function composeDeclaredSelectorModelState(
+  selectorState: SessionModelState,
+  standardState: SessionModelState | null,
+): SessionModelState {
+  const standardModels = new Map(standardState?.availableModels.map((model) => [model.id, model]));
+  return { ...selectorState, availableModels: selectorState.availableModels.map((model) => ({
+    ...standardModels.get(model.id), ...model,
+  })) };
+}
+
 export function readSessionModelStateFromConfigOptions(
   sessionResponse: unknown,
   modelConfigOptionId?: string,

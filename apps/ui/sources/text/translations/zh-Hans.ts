@@ -9073,8 +9073,9 @@ export const zhHans: TranslationStructure = {
       },
     },
     startFailure: {
-      sendAgain: '重新发送',
       editAndResend: '编辑并重新发送',
+      continueWithHistory: "带着历史记录继续",
+      sendAgain: '重新发送',
     defaultAccountsUnavailable: "无法加载默认账户",
     agentSignInUnavailable: "无法确定智能体登录状态",
     phase: {"authentication": "无法登录", "client_start": "无法启动智能体", "thread_open": "无法打开对话", "turn_start": "无法开始本轮", "turn": "无法完成本轮", workspace: "无法准备工作区" },
@@ -11288,6 +11289,9 @@ export const zhHans: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} 更多`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "工具",
+      autoApproved: "已自动批准",
+      autoReviewAsked: "自动审查请求确认",
+      autoReviewAskedNoRule: "请求确认：没有匹配的自动审查规则",
       permissionSummary: {
         required: ({ tool }: { tool: string }) => `需要权限：${tool}`,
         requiredWithoutDetails: ({ tool }: { tool: string }) => `需要权限：${tool}（详情不可用）`,

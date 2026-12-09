@@ -25,11 +25,31 @@ const notice = {
     code: 'native_agent_privileged_effect_authority_unavailable',
     message: 'Runner daemon authority is unavailable. Check the target Machine, then retry the Session.',
     retryable: true,
+    continuesWithHistory: false,
     issue: SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
         code: 'native_agent_privileged_effect_authority_unavailable', source: 'dependency_failure' }),
 };
 
 describe('SessionStartFailureBanner', () => {
+    it('offers to continue with history when the resume proved the native conversation is gone', async () => {
+        // The closed startup cause the host publishes when the Agent no longer has the conversation it resumes.
+        const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+        const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code, source: 'agent_session_error',
+            failureCause: { code, phase: 'thread_open', failureReason: 'unknown', retryable: false } });
+        const gone = resolveSessionStartFailureNotice({ issue, sessionActive: false });
+        expect(gone).not.toBeNull();
+        const continueWithHistory = vi.fn();
+        const screen = await renderScreen(<SessionStartFailureBanner notice={gone!}
+            retry={{ run: vi.fn(), busy: false }} continueWithHistory={continueWithHistory} />);
+        const action = screen.findByTestId('session-start-failure-continue-with-history');
+        expect(action?.props.accessibilityLabel).toBe(t('session.startFailure.continueWithHistory'));
+        await pressTestInstanceAsync(action);
+        expect(continueWithHistory).toHaveBeenCalledOnce();
+        // Retrying would ask the Agent for the same missing conversation again.
+        expect(screen.findByTestId('session-start-failure-retry')).toBeNull();
+    });
+
     it('names the failed connection and opens its review instead of retrying a rejected credential', async () => {
         const failed = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
             code: 'invalid_api_key', source: 'auth_error', agentId: 'pi',
@@ -99,7 +119,7 @@ describe('SessionStartFailureBanner', () => {
     it('opens plugin recovery for a disabled Agent while its Machine is unavailable', async () => {
         const managePlugin = vi.fn();
         const screen = await renderScreen(<SessionStartFailureBanner
-            notice={{ code: 'plugin_disabled', message: 'This Agent plugin is disabled.', retryable: false,
+            notice={{ code: 'plugin_disabled', message: 'This Agent plugin is disabled.', retryable: false, continuesWithHistory: false,
                 issue: { ...notice.issue, code: 'plugin_disabled' } }}
             retry={null}
             managePlugin={managePlugin}

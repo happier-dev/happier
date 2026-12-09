@@ -108,10 +108,23 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             }
           ]
         }
+      },
+      "nativeUpdate": {
+        "args": [
+          "update"
+        ],
+        "installPaths": [
+          ".local/bin/agy",
+          "AppData/Local/agy/bin"
+        ]
       }
     }
   },
   "core": {
+    "accountSlashCommands": [
+      "/login",
+      "/logout"
+    ],
     "backendDefinition": false,
     "cliSubcommand": "antigravity",
     "cloudConnect": null,
@@ -129,13 +142,72 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "supported": true,
       "topology": "exclusive"
     },
+    "promptSlashCommandsRunAnywhere": [
+      "add-dir",
+      "agents",
+      "artifact",
+      "browser",
+      "btw",
+      "changelog",
+      "clear",
+      "codesearch",
+      "compact",
+      "config",
+      "context",
+      "copy",
+      "credits",
+      "diff",
+      "effort",
+      "fast",
+      "fork",
+      "goal",
+      "help",
+      "hooks",
+      "keybindings",
+      "learn",
+      "login",
+      "logout",
+      "mcp",
+      "model",
+      "new",
+      "open",
+      "permissions",
+      "plan",
+      "planning",
+      "plugin",
+      "plugins",
+      "projects",
+      "quota",
+      "record",
+      "remote-control",
+      "rename",
+      "resume",
+      "rewind",
+      "search",
+      "settings",
+      "skills",
+      "swarm",
+      "tasks",
+      "teamwork",
+      "teamwork-preview",
+      "theme",
+      "thinking",
+      "title",
+      "usage",
+      "voice"
+    ],
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "antigravitySessionId"
     },
+    "runtimeInput": {
+      "inFlightSteerReplyBoundary": "usage_report",
+      "inFlightSteerSupported": true,
+      "terminalPromptInjectionSupported": false
+    },
     "sessionCapabilities": {
       "sessionFork": {
-        "conversation": "unsupported",
+        "conversation": "supported",
         "fromMessage": "unsupported"
       },
       "sessionListing": "unsupported",
@@ -163,12 +235,25 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           [
             ".agents",
             "skills"
+          ],
+          [
+            ".agent",
+            "skills"
           ]
         ],
         "user": [
           [
             ".gemini",
+            "config",
+            "skills"
+          ],
+          [
+            ".gemini",
             "antigravity-cli",
+            "skills"
+          ],
+          [
+            ".agents",
             "skills"
           ]
         ]

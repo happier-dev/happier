@@ -89,6 +89,7 @@ export {
   getAgentRuntimeInputCapability,
   supportsAgentInFlightSteer,
   supportsAgentTerminalPromptInjection,
+  resolveAgentPromptSlashCommandsRunAnywhere,
 } from './runtimeInput.js';
 export {
   isConnectedServiceUsageProviderCompatible,
@@ -459,6 +460,7 @@ export {
 export {
   buildHappierReplayPromptFromDialog,
   fitHappierReplaySeedWithinTotalBudget,
+  makeHappierReplaySlashCommandsInert,
   measureHappierReplayDialogLineChars,
   planHappierReplayTranscriptCharBudget,
   type HappierReplayContinuity,

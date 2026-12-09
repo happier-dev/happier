@@ -22,6 +22,8 @@ export {
   SessionGoalControlFailureV1Schema,
 } from '../../agentRuntime/projections.js';
 export type { AgentStartupFailureCode } from '../../agentRuntime/projections.js';
+export { SESSION_EVENT_ACTION_SIDECAR_KEY, SESSION_OPEN_URL_ACTION_LABEL_KEYS } from '../../agentRuntime/projections.js';
+export type { SessionOpenUrlActionV1 } from '../../agentRuntime/projections.js';
 export type {
   McpToolIdentityV1,
   ResolvedUsageModelPrice,
@@ -73,7 +75,7 @@ export type { AgentAcpRequestExtension } from '../../agentRuntime/projections.js
 export type { AgentAcpRuntimeComposer } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpTerminalEvidence } from '../../agentRuntime/projections.js';
-export { buildAgentProviderLimitDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
+export { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
 export type { AgentAcpUsageLimitDiagnosticDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeExtensions } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeOptions } from '../../agentRuntime/projections.js';

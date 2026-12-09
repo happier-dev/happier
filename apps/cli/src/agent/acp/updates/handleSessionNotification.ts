@@ -81,6 +81,8 @@ export async function handleAcpSessionNotification(params: Readonly<{
   setToolCallCountSincePrompt: (count: number) => void;
   getToolCallCountSincePrompt?: () => number;
   emit: (message: AgentMessage) => void;
+  /** The model the provider's records say ran, for usage reports that name none. */
+  readExecutedModelId?: () => string | null;
   sessionModeState: SessionModeState | null;
   disableSessionModeUpdates?: boolean;
   observeRestrictedSessionMode?: (modeId: string) => void;
@@ -247,12 +249,11 @@ export async function handleAcpSessionNotification(params: Readonly<{
       const projectedModelId = modelId
         ? params.projectModelId?.({ modelId, modelState: sessionModelState }) ?? modelId
         : null;
-      if (projectedModelId && projectedModelId === sessionModelState?.currentModelId) return;
+      if (projectedModelId && projectedModelId === sessionModelState?.currentModelId
+        && sessionModelState.currentModelEvidence !== 'request_ack') return;
       if (projectedModelId && sessionModelState) {
-        sessionModelState = {
-          ...sessionModelState,
-          currentModelId: projectedModelId,
-        };
+        const { currentModelEvidence: _previousEvidence, ...catalog } = sessionModelState;
+        sessionModelState = { ...catalog, currentModelId: projectedModelId };
         params.setSessionModelState(sessionModelState);
       }
       params.emit({
@@ -296,6 +297,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
       const observation = buildAcpUsageUpdateObservation({
         provider: params.agentName,
         update,
+        executedModelId: params.readExecutedModelId?.() ?? null,
       });
       const telemetry = observation ? buildTokenCountAgentMessageFromUsageObservation(observation) : null;
       if (telemetry) {

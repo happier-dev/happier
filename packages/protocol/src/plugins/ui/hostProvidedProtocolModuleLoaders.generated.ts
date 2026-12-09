@@ -2907,6 +2907,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1': () => require('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1'),
     '@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1': () => require('@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1'),
     '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1': () => require('@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1'),
+    '@happier-dev/protocol/sessions/messages/sessionEventActionV1': () => require('@happier-dev/protocol/sessions/messages/sessionEventActionV1'),
     '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1': () => require('@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1'),
     '@happier-dev/protocol/sessions/messages/sessionInputAdmission': () => require('@happier-dev/protocol/sessions/messages/sessionInputAdmission'),
     '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1': () => require('@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1'),

@@ -67,6 +67,14 @@ export function readRawAcpToolObservationPatch(
             metadata.mcp = Object.freeze({ server: mcp.server, tool: mcp.tool });
         }
         if (typeof update.toolMetadata.internal === 'boolean') metadata.internal = update.toolMetadata.internal;
+        const autoReview = update.toolMetadata.autoReview;
+        if (isRecord(autoReview) && (autoReview.decision === 'approved' || autoReview.decision === 'escalated')) {
+            metadata.autoReview = Object.freeze({
+                decision: autoReview.decision,
+                ...(typeof autoReview.mode === 'string' && autoReview.mode ? { mode: autoReview.mode } : {}),
+                ...(typeof autoReview.trigger === 'string' && autoReview.trigger ? { trigger: autoReview.trigger } : {}),
+            });
+        }
         if (Object.keys(metadata).length > 0) patch.toolMetadata = Object.freeze(metadata);
     }
     copyNullableString(update, patch, 'title');

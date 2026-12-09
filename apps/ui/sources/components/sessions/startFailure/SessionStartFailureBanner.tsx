@@ -18,6 +18,11 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
     reviewConnection?: () => void;
     /** Opens the Agent's own sign-in for a refused connected account (`createSessionAgentSignInRoute`). */
     signIn?: () => void;
+    /**
+     * Continues in a Replay fork of this Session, offered when the issue's `action` says the Agent's
+     * own conversation is gone; retrying would ask for the same missing conversation again.
+     */
+    continueWithHistory?: () => void;
 }>) {
     const { notice } = props;
     const retry = notice.retryable ? props.retry : null;
@@ -52,6 +57,13 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
                         actionLabel: t('settingsPlugins.managePlugin'),
                         actionAccessibilityLabel: t('settingsPlugins.managePlugin'),
                         onActionPress: props.managePlugin,
+                    }
+                    : props.continueWithHistory && notice.continuesWithHistory
+                    ? {
+                        actionTestID: 'session-start-failure-continue-with-history',
+                        actionLabel: t('session.startFailure.continueWithHistory'),
+                        actionAccessibilityLabel: t('session.startFailure.continueWithHistory'),
+                        onActionPress: props.continueWithHistory,
                     }
                     : props.chooseModel
                     ? {

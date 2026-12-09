@@ -1461,10 +1461,13 @@
 | `./agents/runtime` | `RuntimeDescriptorV1` | type | daemon |
 | `./agents/runtime` | `RuntimeOutboundTranscriptToolNormalizationV1` | type | daemon |
 | `./agents/runtime` | `RuntimeOutboundTranscriptUsageObservationV1` | type | daemon |
+| `./agents/runtime` | `SESSION_EVENT_ACTION_SIDECAR_KEY` | value | daemon |
+| `./agents/runtime` | `SESSION_OPEN_URL_ACTION_LABEL_KEYS` | value | daemon |
 | `./agents/runtime` | `SessionContextUsageSnapshotV1` | type | any |
 | `./agents/runtime` | `SessionContextUsageSnapshotV1Schema` | value | daemon |
 | `./agents/runtime` | `SessionGoalControlFailureV1` | type | any |
 | `./agents/runtime` | `SessionGoalControlFailureV1Schema` | value | daemon |
+| `./agents/runtime` | `SessionOpenUrlActionV1` | type | daemon |
 | `./agents/runtime` | `ShellCommandDialect` | type | daemon |
 | `./agents/runtime` | `SkillCatalogItemV1` | type | daemon |
 | `./agents/runtime` | `SkillCatalogItemV1Schema` | value | any |
@@ -1514,6 +1517,7 @@
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
 | `./agents/runtime` | `buildAgentProviderLimitDiagnostic` | value | any |
+| `./agents/runtime` | `buildAgentResumeStateMissingDiagnostic` | value | any |
 | `./agents/runtime` | `buildOpenCodeStyleMcpPermissionEntries` | value | any |
 | `./agents/runtime` | `buildShellCommand` | value | daemon |
 | `./agents/runtime` | `buildUsageObservationEffect` | value | daemon |
@@ -1844,6 +1848,7 @@
 | `./connected-accounts` | `requireOauthCredentialRecordWithExpiry` | value | daemon |
 | `./connected-accounts` | `requireTokenCredentialRecord` | value | daemon |
 | `./connected-accounts` | `resolveConnectedAccountPlanLabel` | value | any |
+| `./connected-accounts` | `resolveConnectedAccountUsageModelFamily` | value | any |
 | `./connected-accounts` | `resolveConnectedServiceQuotaMeterLabel` | value | any |
 | `./connected-accounts` | `sameQualifiedConnectedAccountRef` | value | any |
 | `./connected-accounts` | `unsupportedAccountUsage` | value | any |

@@ -299,8 +299,14 @@ account, and choose an account or pool for Antigravity. Gemini credentials are
 separate; connecting the same Google identity to both requires separate sign-ins.
 
 Selected-account launches run the same `agy acp` as machine sign-in, in a private
-profile that holds only that account's token, while inheriting the configured
-skills, hooks, MCP settings and trusted workspaces. They need `agy` 1.5.18 or newer.
+profile that holds only that account's token, while inheriting the machine profile's
+global Antigravity setup: rules (`AGENTS.md` and `GEMINI.md`, at the top of `~/.gemini` or
+in `~/.gemini/config`, plus `config/rules`), skills, subagents, plugins, the `skills.json`,
+`rules.json`, `agents.json` and `plugins.json` manifests, plugin enablement
+(`config/config.json`), hooks, MCP servers and trusted workspaces. Linked files fall back to
+copies where the system cannot create a link, such as file links on Windows without
+Developer Mode; the account's own project settings (`config/projects`) stay private. They
+need `agy` 1.5.16 or newer.
 The default shared-state policy links only the `agy` conversation, artifact and
 title directories, so switching between accounts or back to the machine's sign-in
 can use the same history. Choosing isolated state, or being unable to establish
@@ -314,12 +320,44 @@ copies of the same conversation are preserved as separate files. Antigravity
 continues to load the native shared copy under the original conversation ID; the
 imported `.happier-import-*` copy is not automatically merged or selected.
 
-Each `agy acp` process needs its own restart to consume changed credentials. Account
-usage comes from Google's selected-account quota response; the context indicator
-uses ACP turn usage. These are different measurements. Sign-in, refresh, quota
-attribution and A→B→A resume still require authenticated validation, including
-native Windows and macOS isolation checks. The integration uses Antigravity's own
-OAuth client and Google's internal quota API, which Google can change or block.
+Each `agy acp` process needs its own restart to use another account. A refreshed
+token for the account a session already uses does not restart it: `agy` keeps that
+token current itself. When a turn fails because the account's quota is used up, a
+pool moves the session to its next eligible account; a pending Google verification
+or a blocked account is reported on that account instead.
+
+By default Happier makes no requests to Google's account service for an
+Antigravity account: no usage reads, no account setup and no verification lookup.
+Two separate choices allow them, and either one is enough:
+
+- **Read account usage** for the Antigravity service in the Antigravity agent's
+  settings (off by default) covers its connected accounts, in a pool or not.
+- Adding an account to a pool covers that account, and also lets the pool pick
+  accounts by remaining quota and switch between them.
+
+Turning the setting on, or creating a pool, first asks you to confirm: "Reads usage
+from Google's account service. Google doesn't officially support third-party
+access to these services; enabling this is at your discretion." Choose Continue to
+go ahead, Cancel to leave the setting off or the pool uncreated, or Learn more to
+open Google's FAQ before deciding. Usage is read by
+running `agy usage --json` (`agy` 1.5.22 or newer) as the account in a temporary profile; `agy` sets up a
+never-used account itself on its first run. Antigravity meters Gemini models and
+Claude/GPT models separately; the session's usage gauge shows only the limits of
+the group the session's model belongs to, while account pages and automatic pool
+switching still count both groups. When `agy` reports a pending
+verification, the failed turn offers Google's verification link if `agy` printed it
+or recorded it with the turn in its local conversation store; otherwise the
+session asks you to sign in with the account in the Antigravity app or `agy` to
+complete verification. Happier never asks Google for the link. The link appears
+as a **Verify account** button, and links in other session notices open when
+tapped. Usage limits and reset times come from the same failure evidence, and any
+other failure `agy` reports fails the turn as a provider error instead of
+showing up as a reply. The context indicator uses ACP
+turn usage, a different measurement. The integration uses Antigravity's own OAuth client, which
+Google can change or block.
+
+The gateway's **Antigravity account or pool** slot is off until you choose an
+account or pool for it, and choosing one asks for the same confirmation.
 
 [Google's FAQ](https://www.antigravity.google/docs/faq/) says third-party access
 can lead to account suspension or termination, and consumer-plan account rotation

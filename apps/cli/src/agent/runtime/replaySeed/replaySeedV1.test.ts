@@ -8,6 +8,23 @@ import {
 } from './replaySeedV1';
 
 describe('replaySeedV1', () => {
+  it('keeps slash commands quoted in replayed history inert for an agent that runs commands anywhere in a prompt', () => {
+    const replaySeedV1 = {
+      v: 1,
+      seedText: 'User: Reply with: Goals /goal Agent teams /teamwork\\n/plan it, see /tmp/a.txt then cd /tmp and run /deploy',
+      sourceSessionId: 'parent',
+      sourceCutoffSeqInclusive: 3,
+      createdAtMs: 123,
+    };
+    const antigravity = buildProviderPromptWithReplaySeed({ metadata: { flavor: 'antigravity', replaySeedV1 }, userText: '/plan next', allowSeed: true });
+    // Only the agent's own commands change; a one-segment path or an unknown word keeps its exact bytes.
+    expect(antigravity.seedText).toBe('User: Reply with: Goals /\u2060goal Agent teams /\u2060teamwork\\n/\u2060plan it, see /tmp/a.txt then cd /tmp and run /deploy');
+    expect(antigravity.providerPrompt).toBe(`${antigravity.seedText}\n\n/plan next`);
+
+    const claude = buildProviderPromptWithReplaySeed({ metadata: { flavor: 'claude', replaySeedV1 }, userText: 'hi', allowSeed: true });
+    expect(claude.seedText).toBe(replaySeedV1.seedText);
+  });
+
   it('builds a provider prompt by prefixing the seed and marks it consumable', () => {
     const metadata = {
       replaySeedV1: {

@@ -1043,6 +1043,10 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
     });
     const resolveModelConfigOptionId = async (): Promise<string | undefined> => {
         if (params.modelConfigOptionId !== undefined) return params.modelConfigOptionId;
+        const declaredCatalogs = contribution.catalogs;
+        if (declaredCatalogs && 'kind' in declaredCatalogs && declaredCatalogs.kind === 'acp' && declaredCatalogs.modelConfigOptionId !== undefined) {
+            return declaredCatalogs.modelConfigOptionId;
+        }
         const { getAgentModelConfig } = await import('@happier-dev/agents');
         return getAgentModelConfig(params.agentId)?.acpModelConfigOptionId ?? undefined;
     };
@@ -1557,7 +1561,11 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 probeModelsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
                     const modelConfigOptionId = await resolveModelConfigOptionId();
                     const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
-                    const controls = await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls);
+                    // Only the models read selects each model; modes and configuration need the initial snapshot.
+                    const controls = await withDeclaredAcpPreflight(context, acpDeclaration, async (inspectParams) => await probeAcpSessionControls({
+                        ...inspectParams,
+                        ...(acpDeclaration.modelScopedOptionsDiscovery ? { modelScopedOptionsDiscovery: acpDeclaration.modelScopedOptionsDiscovery } : {}),
+                    }));
                     const availableModels = normalizeAcpModelsSnapshot(controls.models, controls.configOptions, modelConfigOptionId)
                         ?? (Array.isArray(controls.models) && controls.models.length === 0 ? [] : null);
                     return controls.refreshError ? { availableModels: availableModels ?? [], refreshError: true, source: availableModels === null ? 'unavailable' : 'dynamic',

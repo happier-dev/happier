@@ -136,7 +136,24 @@ it('prepares selected Antigravity account homes and preserves copied config and 
     await writeFile(join(nativeRoot, 'config', 'skills', 'SKILL.md'), 'native skill');
     await writeFile(join(nativeRoot, 'antigravity-cli', 'settings.json'), '{"trustedWorkspaces":[]}');
     await writeFile(join(nativeRoot, 'antigravity-cli', 'antigravity-oauth-token'), 'native credential');
+    // Every global rule, customization manifest, plugin, subagent and plugin-enablement file agy reads.
+    const globalCustomizations = [
+      'AGENTS.md', 'GEMINI.md', 'config/AGENTS.md', 'config/GEMINI.md', 'config/rules/style.md',
+      'config/skills.json', 'config/rules.json', 'config/agents.json', 'config/plugins.json',
+      'config/plugins/tools/plugin.json', 'config/agents/reviewer.md', 'config/config.json',
+    ];
+    for (const file of globalCustomizations) {
+      await mkdir(join(nativeRoot, file, '..'), { recursive: true });
+      await writeFile(join(nativeRoot, file), `global ${file}`);
+    }
+    // The account's own project record stays private.
+    await mkdir(join(nativeRoot, 'config', 'projects'), { recursive: true });
+    await writeFile(join(nativeRoot, 'config', 'projects', 'default-cli-project.json'), '{}');
     const first = await launch('launch-a');
+    for (const file of globalCustomizations) {
+      expect(await readFile(join(first!.targetMaterializedRoot!, file), 'utf8')).toBe(`global ${file}`);
+    }
+    expect(existsSync(join(first!.targetMaterializedRoot!, 'config', 'projects', 'default-cli-project.json'))).toBe(false);
     expect(await readChild(first)).toEqual({ fileTokens: '1', google: 'user-google', cache: 'user-cache' });
     expect(await readFile(join(first!.targetMaterializedRoot!, 'antigravity-cli', 'settings.json'), 'utf8')).toBe('{"trustedWorkspaces":[]}');
     const accountAHome = join(resolveConnectedServiceHomeDir({ activeServerDir: join(root, 'server'),

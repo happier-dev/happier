@@ -9,6 +9,11 @@ export type SessionStartFailureNotice = Readonly<{
     /** The localized cause and recovery step for the closed startup failure. */
     message: string;
     retryable: boolean;
+    /**
+     * The native conversation the Session resumes is gone, so retrying cannot succeed; the history it
+     * still has continues in a new Session through Replay.
+     */
+    continuesWithHistory: boolean;
     title?: string;
     providerRecovery?: ProviderConnectionReviewRecovery;
     /** The stored issue the notice states; its raw cause stays one press away under the notice. */
@@ -50,6 +55,7 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
         retryable: issue.failureCause?.retryable !== false && !providerFailure
             && issue.code !== 'codex_refresh_free_auth_unsupported' && issue.code !== 'plugin_disabled'
             && issue.failureCause?.failureReason !== 'model_selection_required',
+        continuesWithHistory: issue.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING',
         issue,
     };
 }

@@ -10281,8 +10281,9 @@ const enSession = {
     },
   },
   startFailure: {
-    sendAgain: 'Send again',
     editAndResend: 'Edit and resend',
+    continueWithHistory: "Continue with history",
+    sendAgain: 'Send again',
     defaultAccountsUnavailable: "Couldn’t load default accounts",
     agentSignInUnavailable: "Couldn’t resolve agent sign-in",
     phase: {"authentication": "Couldn’t sign in", "client_start": "Couldn’t start the agent", "thread_open": "Couldn’t open the conversation", "turn_start": "Couldn’t start the turn", "turn": "Couldn’t complete the turn", workspace: "Couldn’t prepare the workspace" },
@@ -12768,6 +12769,9 @@ const enTools = {
     more: ({ count }: { count: number }) => `+${count} more`,
     elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
     unknownToolTitle: 'Tool',
+    autoApproved: "auto-approved",
+    autoReviewAsked: "auto-review asked you",
+    autoReviewAskedNoRule: "asked you: no auto-review rule matched",
     permissionSummary: {
       required: ({ tool }: { tool: string }) => `Permission required: ${tool}`,
       requiredWithoutDetails: ({ tool }: { tool: string }) => `Permission required: ${tool} (details unavailable)`,

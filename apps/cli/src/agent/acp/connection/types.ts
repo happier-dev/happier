@@ -130,4 +130,7 @@ export type AcpClientConnectionOptions = Readonly<{
 }>;
 
 /** Returns a validated, redacted diagnostic or null; never throws. */
-export type AcpTerminalEvidenceProjector = (evidence: AgentAcpTerminalEvidence) => PluginDiagnosticData | null;
+export type AcpTerminalEvidenceProjector = (
+  evidence: AgentAcpTerminalEvidence,
+  turn?: Readonly<{ providerSessionId: string | null }>,
+) => PluginDiagnosticData | null;

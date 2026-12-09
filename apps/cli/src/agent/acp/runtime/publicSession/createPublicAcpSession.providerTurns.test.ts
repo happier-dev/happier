@@ -214,7 +214,7 @@ it('settles a background tool on its originating turn during a provider continua
   }, {}, { settleToolDuringPrompt: false }, { onForegroundTurnFinished: () => ['0:background'] });
 });
 
-it('routes autonomous live updates through the admitted provider turn and presents approval only for that request', async () => {
+it('routes autonomous live updates through the admitted provider turn under the one authority all background work shares', async () => {
   let deliver: ((update: Readonly<Record<string, unknown>>) => Promise<void>) | undefined;
   await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
     const sink = host.beginContinuation({ id: 'task', turnId: '1' });
@@ -224,13 +224,11 @@ it('routes autonomous live updates through the admitted provider turn and presen
     await expect.poll(() => events.some(event => event.kind === 'message-delta' && event.text === 'LATE_FOREGROUND')).toBe(true);
     await expect(runtime.requestExtension('test/permission', { toolCallId: '1:late', reusable: true }))
       .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
-    expect(requestInteraction).toHaveBeenCalledWith(expect.objectContaining({ allowSessionPersistence: false,
-      nativeChoices: expect.objectContaining({ choices: [
-        expect.objectContaining({ id: 'allow', scope: 'once' }), expect.objectContaining({ id: 'deny', scope: 'once' }),
-      ] }),
-    }), expect.objectContaining({ permissionContext: expect.objectContaining({
-      causalPermissionAuthority: null, requireExplicitApproval: true,
-    }) }));
+    expect(requestInteraction).toHaveBeenCalledWith(expect.objectContaining({ allowSessionPersistence: true }),
+      expect.objectContaining({ permissionContext: expect.objectContaining({
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      }) }));
+    expect(requestInteraction.mock.calls[0]?.[1]?.permissionContext).not.toHaveProperty('requireExplicitApproval');
     await sink.finish({ kind: 'completed' });
   }, {}, undefined, {
     hasUnattributedWork: () => true,
@@ -239,6 +237,28 @@ it('routes autonomous live updates through the admitted provider turn and presen
       void deliver(update);
       return true;
     },
+  });
+});
+
+it('lets the user\'s own turn follow the session mode while provider continuations keep their admitted policy', async () => {
+  await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
+    await runtime.send({ inputIds: ['input-held'], input: { text: 'HOLD_TURN' }, delivery: { kind: 'newTurn', turnId: 'held' },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+    await expect(runtime.requestExtension('test/permission', { toolCallId: '1:foreground' }))
+      .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(requestInteraction.mock.calls[0]?.[1]?.permissionContext).toMatchObject({ followsSessionPolicy: true });
+    await runtime.requestExtension('test/end-turn', {});
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'held')).toBe(true);
+
+    const sink = host.beginContinuation({ id: 'task', turnId: '2' });
+    if (!sink) throw new Error('Missing provider continuation');
+    await expect(runtime.requestExtension('test/permission', { toolCallId: '2:background' }))
+      .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(requestInteraction.mock.calls[1]?.[1]?.permissionContext).toMatchObject({
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+    });
+    expect(requestInteraction.mock.calls[1]?.[1]?.permissionContext).not.toHaveProperty('followsSessionPolicy');
+    await sink.finish({ kind: 'completed' });
   });
 });
 
@@ -296,6 +316,38 @@ it('keeps an Antigravity permission request open after its foreground turn ends'
     approve!();
     await expect(permission).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
   }, {}, { pendingPermissionOnHeldPrompt: true }, { source: createAntigravityBackgroundContinuation() });
+});
+
+it('keeps the shared background authority for native work the provider resumes with no attributable task', async () => {
+  await withPublicContinuation(async ({ runtime, host, requestInteraction }) => {
+    const sink = host.beginContinuation({ turnId: 'unattributed-1' });
+    if (!sink) throw new Error('Missing provider continuation');
+    await expect(runtime.requestExtension('test/permission', { toolCallId: 'unattributed:execute', reusable: true }))
+      .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(requestInteraction).toHaveBeenCalledWith(expect.objectContaining({ allowSessionPersistence: true }),
+      expect.objectContaining({ permissionContext: expect.objectContaining({
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      }) }));
+    await sink.finish({ kind: 'completed' });
+  }, {}, undefined, { hasUnattributedWork: () => true });
+});
+
+it('asks explicitly for unattributed native work once background tasks were admitted under different authorities', async () => {
+  await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
+    await runtime.send({ inputIds: ['input-later'], input: { text: 'second' }, delivery: { kind: 'newTurn', turnId: 'later' },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'later')).toBe(true);
+    expect(host.registerContinuation({ id: 'later-task', parentToolCallId: '1:background' })).toBe(true);
+    const sink = host.beginContinuation({ turnId: 'unattributed-2' });
+    if (!sink) throw new Error('Missing provider continuation');
+    await expect(runtime.requestExtension('test/permission', { toolCallId: 'unattributed:execute', reusable: true }))
+      .resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    expect(requestInteraction).toHaveBeenCalledWith(expect.objectContaining({ allowSessionPersistence: false }),
+      expect.objectContaining({ permissionContext: expect.objectContaining({
+        causalPermissionAuthority: null, requireExplicitApproval: true,
+      }) }));
+    await sink.finish({ kind: 'completed' });
+  }, {}, undefined, { hasUnattributedWork: () => true });
 });
 
 it('projects an Antigravity background failure and resumed output through the same ACP lifecycle', async () => {

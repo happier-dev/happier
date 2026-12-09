@@ -1,9 +1,13 @@
-import { isNewerVersion, readNonBlankOpaqueIdentifier } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpCompletionEvidenceOutcome,
   AgentAcpProviderTurnSink,
   AgentAcpProviderTurnSourceFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { isAntigravityCliAtLeast, readAntigravityCliVersion } from '../install/cliReleases.js';
+import { createAntigravityTranscriptModelReader } from './subagents/brainRecords.js';
+import type { AntigravitySubagentWork } from './subagents/subagentWork.js';
 
 type Update = Readonly<Record<string, unknown>>;
 type ToolState = Readonly<{ status: unknown; kind: unknown; canDetach: boolean }>;
@@ -51,21 +55,39 @@ function timer(ms: number, callback: () => void): ReturnType<typeof setTimeout> 
   return scheduled;
 }
 
-/** Agy resumes generation on the same connection after a background command finishes. ACP supplies no terminal frame for it. */
+/** The session's native records: the profile agy keeps them in and the owner of its subagent state. */
+export type AntigravityNativeSessionRecords = Readonly<{ profileDir: string; subagents: AntigravitySubagentWork }>;
+
+/**
+ * Agy resumes generation on the same connection after a background command finishes. ACP supplies no terminal frame for it.
+ * With the session's records, a subagent launch stays open past its turn until agy's records say the subagent stopped,
+ * and the model agy's transcript names for the latest step is the executed model.
+ */
 export function createAntigravityBackgroundContinuation(
   { settleMs = 2_000, stallMs = 5 * 60_000 } = {},
+  records: AntigravityNativeSessionRecords | null = null,
 ): AgentAcpProviderTurnSourceFactory {
   return async host => {
-    const legacyWaitCanDetach = isNewerVersion(host.agentVersion?.split(/[-+]/u, 1)[0] ?? null, '1.5.15');
+    const subagents = records?.subagents ?? null;
+    subagents?.attach(host.sessionId, records!.profileDir);
+    const executedModel = records ? createAntigravityTranscriptModelReader(records.profileDir, host.sessionId) : null;
+    const revise = (update: Update): Update => subagents?.reviseToolUpdate(update) ?? update;
+    const hasWorkingSubagents = () => subagents?.hasWorkingSubagents() === true;
+    const legacyWaitCanDetach = readAntigravityCliVersion(host.agentVersion) !== null
+      && !isAntigravityCliAtLeast(host.agentVersion, 'awaitsNonDaemonCommands');
     const foreground: ToolCalls = new Map();
     const background = new Set<string>();
     const pendingWitnesses = new Map<string, boolean>();
     const pending: Update[] = [];
+    /** Pending launch terminals read from agy's records rather than streamed by agy. */
+    const recorded = new WeakSet<Update>();
     let observedBackground = false;
     let open: Continuation | null = null;
     let sequence = 0;
     let delivery = Promise.resolve();
     let stopped = false;
+    /** Cards an earlier process left open are republished in a continuation of their own, which ends once delivered. */
+    let finishAfterResumedCards = false;
 
     const current = () => !stopped && !host.signal.aborted;
     const enqueue = (work: () => Promise<void>) => {
@@ -122,12 +144,30 @@ export function createAntigravityBackgroundContinuation(
     function armStall(turn: Continuation): void {
       clearTimeout(turn.stall);
       turn.stall = timer(stallMs, () => {
-        if (hasBlockingCalls(turn.tools)) armStall(turn);
+        if (hasBlockingCalls(turn.tools) || hasWorkingSubagents()) armStall(turn);
         else finish(turn, { kind: 'failed', message: 'Antigravity continuation stopped reporting progress' });
       });
     }
 
-    function deliver(turn: Continuation, update: Update): void {
+    function armSettle(turn: Continuation): void {
+      if (hasBlockingCalls(turn.tools) || hasWorkingSubagents() || turn.settle || turn.pendingFinish) return;
+      turn.settle = timer(settleMs, () => finish(turn, { kind: 'completed' }));
+    }
+
+    /** A launch's terminal update read from agy's records: it closes the call without being agy progress. */
+    function deliverRecorded(turn: Continuation, update: Update): void {
+      const id = toolId(update);
+      if (id && background.has(id)) background.delete(id);
+      else if (id) observeCall(turn.tools, id, update, legacyWaitCanDetach);
+      // agy is between steps when it last spoke, or has not resumed in this continuation at all (no stall timer yet).
+      const agentIdle = turn.sawAssistantOutput || !turn.stall;
+      armStall(turn);
+      enqueue(() => turn.sink.update(update));
+      if (agentIdle) armSettle(turn);
+    }
+
+    function deliver(turn: Continuation, rawUpdate: Update): void {
+      const update = revise(rawUpdate);
       const id = toolId(update);
       if (id && background.has(id)) {
         if (isTerminal(update.status)) background.delete(id);
@@ -135,9 +175,7 @@ export function createAntigravityBackgroundContinuation(
         observeCall(turn.tools, id, update, legacyWaitCanDetach);
       }
       if (update.sessionUpdate === 'usage_update') {
-        if (turn.sawAssistantOutput && !hasBlockingCalls(turn.tools) && !turn.settle && !turn.pendingFinish) {
-          turn.settle = timer(settleMs, () => finish(turn, { kind: 'completed' }));
-        }
+        if (turn.sawAssistantOutput) armSettle(turn);
       } else {
         turn.pendingFinish = null;
         clearTimeout(turn.settle);
@@ -163,10 +201,18 @@ export function createAntigravityBackgroundContinuation(
       if (!sink) return;
       sequence += 1;
       open = { sink, tools: new Map(), sawAssistantOutput: false, pendingFinish: null };
-      for (const update of pending.splice(0)) deliver(open, update);
+      for (const update of pending.splice(0)) {
+        if (recorded.has(update)) deliverRecorded(open, update);
+        else deliver(open, update);
+      }
+      if (finishAfterResumedCards) {
+        finishAfterResumedCards = false;
+        finish(open, { kind: 'completed' });
+      }
     }
 
-    function observeForeground(update: Update): void {
+    function observeForeground(rawUpdate: Update): void {
+      const update = revise(rawUpdate);
       const id = toolId(update);
       if (!id) return;
       if (background.has(id)) {
@@ -176,11 +222,78 @@ export function createAntigravityBackgroundContinuation(
       }
     }
 
+    /**
+     * Whether agy's records may have changed what this update's arrival makes visible: a step boundary
+     * (a call, a usage report, a mirrored inbox message, a finished call) or work resuming outside any turn.
+     */
+    function shouldReadRecords(update: Update, foregroundActive: boolean): boolean {
+      if (!subagents?.needsRecordsRead()) return false;
+      const kind = update.sessionUpdate;
+      // A reloaded agy records that its restart stopped every subagent when the session is next configured or prompted.
+      if (kind === 'usage_update' || kind === 'tool_call' || kind === 'user_message_chunk' || kind === 'config_option_update') return true;
+      if (kind === 'tool_call_update' && isTerminal(update.status)) return true;
+      return !foregroundActive && !open && progressUpdates.has(kind);
+    }
+
+    /** Publish the terminal updates of launches whose subagents all stopped, through the turn that now owns the session. */
+    function publishStoppedSubagents(foregroundActive: boolean): Promise<void> | null {
+      const settled = subagents?.reconcile() ?? [];
+      if (!settled.length) return null;
+      if (open && !open.pendingFinish) {
+        for (const update of settled) deliverRecorded(open, update);
+        return null;
+      }
+      if (foregroundActive) {
+        for (const update of settled) observeForeground(update);
+        return host.releaseClaimedUpdates(settled);
+      }
+      for (const update of settled) recorded.add(update);
+      pending.push(...settled);
+      admit();
+      return null;
+    }
+
+    /**
+     * Reopen the cards of subagents an earlier process held open and agy's records show still at work. Runs once the
+     * host has registered this source, so the continuation that republishes them can be admitted.
+     */
+    function publishResumedSubagents(): void {
+      const resumed = current() ? subagents?.resumeRecordedWork() ?? [] : [];
+      if (!resumed.length) return;
+      pending.push(...resumed);
+      finishAfterResumedCards = true;
+      admit();
+    }
+    const resumeTimer = subagents ? timer(0, publishResumedSubagents) : undefined;
+
     async function releaseToForeground(): Promise<void> {
       if (!pending.length) return;
       const updates = pending.splice(0);
+      finishAfterResumedCards = false;
       for (const update of updates) observeForeground(update);
       await host.releaseClaimedUpdates(updates);
+    }
+
+    function claim(update: Update, foregroundActive: boolean): boolean | Promise<boolean> {
+      if (foregroundActive) {
+        const release = pending.length ? releaseToForeground() : null;
+        observeForeground(update);
+        return release ? release.then(() => false) : false;
+      }
+      const kind = update.sessionUpdate;
+      if (kind !== 'usage_update' && !progressUpdates.has(kind)) return false;
+      if (open) {
+        deliver(open, update);
+        return true;
+      }
+      const id = toolId(update);
+      const settlesBackground = id !== null && background.has(id) && isTerminal(revise(update).status);
+      const beginsWork = observedBackground
+        && (kind === 'tool_call' || kind === 'agent_message_chunk' || kind === 'agent_thought_chunk');
+      if (!settlesBackground && !beginsWork && !pending.length) return false;
+      pending.push(update);
+      admit();
+      return true;
     }
 
     return {
@@ -199,30 +312,25 @@ export function createAntigravityBackgroundContinuation(
       },
       claimLiveUpdate(update, { foregroundActive }) {
         if (!current()) return false;
-        if (foregroundActive) {
-          const release = pending.length ? releaseToForeground() : null;
-          observeForeground(update);
-          return release ? release.then(() => false) : false;
-        }
-        const kind = update.sessionUpdate;
-        if (kind !== 'usage_update' && !progressUpdates.has(kind)) return false;
-        if (open) {
-          deliver(open, update);
-          return true;
-        }
-        const id = toolId(update);
-        const settlesBackground = id !== null && background.has(id) && isTerminal(update.status);
-        const beginsWork = observedBackground
-          && (kind === 'tool_call' || kind === 'agent_message_chunk' || kind === 'agent_thought_chunk');
-        if (!settlesBackground && !beginsWork && !pending.length) return false;
-        pending.push(update);
-        admit();
-        return true;
+        subagents?.observeLiveUpdate(update);
+        const published = shouldReadRecords(update, foregroundActive) ? publishStoppedSubagents(foregroundActive) : null;
+        const claimed = claim(update, foregroundActive);
+        return published ? published.then(() => claimed) : claimed;
       },
       hasUnattributedWork: () => observedBackground,
-      onForegroundTurnFinished: outcome => stageWitnesses(foreground, outcome.kind === 'completed'),
+      readExecutedModelId: () => executedModel?.read() ?? null,
+      onForegroundTurnFinished: outcome => {
+        const completed = outcome.kind === 'completed';
+        // A launch whose turn was abandoned is no longer followed; it keeps the state agy reported.
+        if (!completed) subagents?.release([...foreground.keys()]);
+        const retained = stageWitnesses(foreground, completed);
+        // Subagents that stopped during the turn close their launches once the retained calls are registered.
+        if (completed && subagents?.needsRecordsRead()) void publishStoppedSubagents(false);
+        return retained;
+      },
       dispose() {
         stopped = true;
+        clearTimeout(resumeTimer);
         if (open) {
           clearTimeout(open.settle);
           clearTimeout(open.stall);

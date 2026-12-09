@@ -11,6 +11,7 @@ import { resolveAskUserQuestionAnsweredByLabel } from '@/components/tools/render
 import { resolveToolDisplayTitle } from '@happier-dev/session-core/tools';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
 import { resolveToolWorkKind } from './toolWorkKind';
+import { resolveToolAutoReviewStatusText } from './resolveToolAutoReviewStatusText';
 
 let cachedKnownToolKeys: string[] | null = null;
 function readKnownToolKeys(): string[] {
@@ -106,7 +107,7 @@ export function resolveToolHeaderTextPresentation(params: {
             usedInferenceFallback: false,
             title: formatMCPTitle(tool.name, tool.permission?.mcpTool, tool.input),
             subtitle: formatMCPToolSubtitle(tool.name, tool.input),
-            statusText: null,
+            statusText: resolveToolAutoReviewStatusText(tool.input),
             answeredBy,
             answeredByLabel,
         };
@@ -130,6 +131,7 @@ export function resolveToolHeaderTextPresentation(params: {
             statusText = extracted;
         }
     }
+    statusText ??= resolveToolAutoReviewStatusText(tool.input);
 
     const knownTitle = knownTool?.title
         ? typeof knownTool.title === 'function' ? knownTool.title({ tool, metadata }) : knownTool.title

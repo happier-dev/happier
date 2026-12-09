@@ -167,6 +167,42 @@ describe('mcpElicitationForm', () => {
     });
   });
 
+  it('collapses Antigravity _other companion fields into the choice question they answer', () => {
+    // Recorded from `agy acp` 1.5.18 (`ask_question`, two questions) with form elicitation advertised.
+    const schema = parseAcpElicitationFormSchema({
+      type: 'object',
+      properties: {
+        q1: {
+          type: 'array',
+          title: 'Which fruits do you like?',
+          items: { anyOf: [{ const: '1', title: '(Recommended) apple' }, { const: '2', title: 'banana' }] },
+        },
+        q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Which fruits do you like?' },
+        q2: { type: 'string', title: 'Pick a size', oneOf: [{ const: '1', title: '(Recommended) small' }, { const: '2', title: 'large' }] },
+        q2_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Pick a size' },
+      },
+    });
+
+    expect(mcpElicitationFormQuestions(schema)?.map((question) => ({ id: question.id, allowCustom: 'allowCustom' in question ? question.allowCustom : undefined })))
+      .toEqual([{ id: 'q1', allowCustom: true }, { id: 'q2', allowCustom: true }]);
+    expect(mcpElicitationFormContent(schema, {
+      q1: { kind: 'multipleChoice', answers: [{ kind: 'choice', choiceId: '2' }, { kind: 'custom', value: 'kiwi' }] },
+      q2: { kind: 'singleChoice', answer: { kind: 'custom', value: 'medium' } },
+    })).toEqual({ q1: ['2'], q1_other: 'kiwi', q2_other: 'medium' });
+  });
+
+  it('asks Antigravity ask_question fields in numeric order although agy sends their keys lexically', () => {
+    const properties: Record<string, unknown> = {};
+    for (const n of [1, 10, 11, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      properties[`q${n}`] = { type: 'string', title: `Question ${n}?`, oneOf: [{ const: '1', title: 'yes' }, { const: '2', title: 'no' }] };
+      properties[`q${n}_other`] = { type: 'string', title: 'Other' };
+    }
+    const schema = parseAcpElicitationFormSchema({ type: 'object', properties });
+
+    expect(mcpElicitationFormQuestions(schema)?.map((question) => question.id))
+      .toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9', 'q10', 'q11']);
+  });
+
   it('matches lower-case choice IDs for "other" companion fields and retains the choice ID', () => {
     const schema = parseMcpElicitationFormSchema({
       type: 'object',

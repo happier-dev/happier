@@ -511,4 +511,19 @@ describe('session input prompt context V1', () => {
       expect(rendered.indexOf(markers[index - 1]!)).toBeLessThan(rendered.indexOf(markers[index]!));
     }
   });
+
+  it('passes every block Happier adds through the inert-text transform, but never the user\'s own text', () => {
+    const inert = (text: string) => text.replaceAll('/goal', '/\u2060goal');
+    const relayed = renderSessionInputContextPromptV1({
+      inputProvenance: { v: 1, kind: 'happierSession', sourceSessionId: 'sender', via: 'action' },
+      transformedUserText: 'Run /goal now', inertHappierText: inert,
+    });
+    expect(relayed).toContain('/\u2060goal');
+    expect(relayed).not.toMatch(/\/goal/u);
+    const typed = renderSessionInputContextPromptV1({
+      provenanceBlock: '<context>see /goal</context>', transformedUserText: 'please /goal it', inertHappierText: inert,
+    });
+    expect(typed).toContain('<context>see /\u2060goal</context>');
+    expect(typed.endsWith('please /goal it')).toBe(true);
+  });
 });

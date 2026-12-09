@@ -130,6 +130,7 @@ import {
   type PromptLoopCheckpointLifecycle,
   type PromptLoopResetReason,
 } from '@/agent/runtime/runPermissionModePromptLoop';
+import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { resolvePermissionModeSeedForAgentStart } from '@/settings/permissions/permissionModeSeed';
 import {
@@ -2453,6 +2454,8 @@ async function runHostedSessionRuntime(
     readArmedModelSelection: () => modelTransitionCoordinator?.readArmedSelection() ?? null,
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
     isProviderNativeCommand: (prompt) => runtimeForInFlightSteer?.isProviderNativeCommand?.(prompt) === true,
+    isLocallyAnsweredCommand: (prompt) =>
+      describeProviderAccountSlashCommand(config.agentMessageType, prompt, config.providerName) !== null,
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     canSteerPrompt: () => (
       runtimeForInFlightSteer?.canSteerPrompt?.()

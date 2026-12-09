@@ -70,31 +70,27 @@ describe('Antigravity qualified Connected Account', () => {
     await expect(accountRuntime.materialize(request, readContext() as Parameters<typeof accountRuntime.materialize>[1]))
       .rejects.toMatchObject({ code: 'plugin_connected_account_credentials_unavailable' });
   });
-  it('discovers and retains the fresh OAuth project before materializing an access-only native bundle', async () => {
+  it('connects an OAuth account without calling Google Code Assist (no entitlement read, no onboarding)', async () => {
     const accountRuntime = await runtime();
     const mode = accountRuntime.authentication.modes['oauth-personal'];
     if (!mode || mode.kind !== 'oauthAuthorizationCode') throw new Error('Expected OAuth');
     const attempted = store();
-    const requests: Array<{ url: string; body?: Uint8Array; headers?: Readonly<Record<string, string>> }> = [];
-    const context = { attempt: { kind: 'connect', attemptId: 'project-connect' }, service, attemptCredentials: attempted, signal: new AbortController().signal,
-      services: { http: { async request(request: typeof requests[number]) {
-        requests.push(request);
+    const requests: string[] = [];
+    const context = { attempt: { kind: 'connect', attemptId: 'fresh-connect' }, service, attemptCredentials: attempted, signal: new AbortController().signal,
+      services: { http: { async request(request: { url: string }) {
+        requests.push(request.url);
         if (request.url.includes('/userinfo')) return response(200, { sub: 'selected-account' });
-        if (request.url.includes(':loadCodeAssist')) return response(200, { currentTier: { id: 'free-tier' }, paidTier: { id: 'free-tier' }, cloudaicompanionProject: 'fresh-project' });
         return response(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 3600 });
       } } },
     } as Parameters<typeof mode.complete>[1];
     await expect(mode.complete({ callbackUrl, code: 'code', state: 'state', pkceVerifier: 'verifier' }, context)).resolves.toMatchObject({ status: 'connected' });
-    expect(attempted.values.get('projectId')).toBe('fresh-project');
-    const discovery = requests.find(request => request.url.includes(':loadCodeAssist'));
-    expect(discovery?.headers?.Authorization).toBe('Bearer fresh-access');
-    expect(JSON.parse(new TextDecoder().decode(discovery?.body))).toEqual({ metadata: { ideType: 'ANTIGRAVITY' } });
-    const bundle = await accountRuntime.materialize({ kind: 'environment', keys: ['GOOGLE_ANTIGRAVITY_CREDENTIAL'] }, readContext(attempted) as Parameters<typeof accountRuntime.materialize>[1]);
-    expect(bundle.kind).toBe('environment');
-    if (bundle.kind !== 'environment') throw new Error('Expected native bundle');
-    expect(JSON.parse(bundle.env.GOOGLE_ANTIGRAVITY_CREDENTIAL)).toEqual({ access: 'fresh-access', expires: Number(attempted.values.get('expiresAtMs')), projectId: 'fresh-project' });
-    expect(JSON.stringify(bundle)).not.toContain('fresh-refresh');
-    expect(requests.filter(request => request.url.includes('/token'))).toHaveLength(1);
+    // agy onboards a never-used account on its own first run; Happier only exchanges the code and reads the identity.
+    expect(requests.filter(url => url.includes('cloudcode-pa'))).toEqual([]);
+    expect(attempted.values.get('accessToken')).toBe('fresh-access');
+    expect(attempted.values.has('projectId')).toBe(false);
+    const bundle = await accountRuntime.materialize({ kind: 'files', fileIds: ['antigravity-cli/antigravity-oauth-token'] }, readContext(attempted) as Parameters<typeof accountRuntime.materialize>[1]);
+    if (bundle.kind !== 'files') throw new Error('Expected native token file');
+    expect(decodeAgyNativeCliCredential(bundle.files['antigravity-cli/antigravity-oauth-token'])).toMatchObject({ accessToken: 'fresh-access', refreshToken: 'fresh-refresh' });
   });
 
   it('materializes gateway headers with retained project and actual credential expiry', async () => {
@@ -110,68 +106,6 @@ describe('Antigravity qualified Connected Account', () => {
     });
     await expect(accountRuntime.materialize({ kind: 'httpHeaders', origin: 'https://daily-cloudcode-pa.googleapis.com', headerNames: ['x-unrelated'] },
       readContext(credentials) as Parameters<typeof accountRuntime.materialize>[1])).rejects.toThrow();
-  });
-
-  it.each(['complete', 'cancel', 'failed'] as const)('settles asynchronous onboarding as %s before staging credentials', async outcome => {
-    const accountRuntime = await runtime();
-    const mode = accountRuntime.authentication.modes['oauth-personal'];
-    if (!mode || mode.kind !== 'oauthAuthorizationCode') throw new Error('Expected OAuth');
-    const attempted = store();
-    const controller = new AbortController();
-    const requests: string[] = [];
-    let provisioned = false;
-    const context = { attempt: { kind: 'connect', attemptId: 'project-onboard' }, service, attemptCredentials: attempted, signal: controller.signal,
-      services: { http: { async request(request: { url: string; body?: Uint8Array }) {
-        requests.push(request.url);
-        if (request.url.includes('/userinfo')) return response(200, { sub: 'selected-account' });
-        if (request.url.includes(':loadCodeAssist')) return response(200, provisioned
-          ? { currentTier: { id: 'free-tier' }, paidTier: { id: 'free-tier' }, cloudaicompanionProject: 'onboarded-project' }
-          : { allowedTiers: [{ id: 'free-tier' }] });
-        if (request.url.includes(':onboardUser')) {
-          expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({ tierId: 'free-tier', metadata: { ideType: 'ANTIGRAVITY' } });
-          if (outcome === 'cancel') controller.abort();
-          return response(200, { name: 'operations/synthetic-onboarding', done: false });
-        }
-        if (request.url.endsWith('/operations/synthetic-onboarding')) {
-          provisioned = true;
-          return response(200, outcome === 'failed' ? { done: true, error: { code: 7, message: 'private vendor response' } }
-            : { done: true, response: { '@type': 'type.googleapis.com/OnboardUserResponse' } });
-        }
-        return response(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh' });
-      } } },
-    } as Parameters<typeof mode.complete>[1];
-    const operation = mode.complete({ callbackUrl, code: 'code', state: 'state', pkceVerifier: 'verifier' }, context);
-    if (outcome === 'cancel') await expect(operation).rejects.toMatchObject({ name: 'AbortError' });
-    else if (outcome === 'failed') {
-      const result = await operation;
-      expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'antigravity_project_onboarding_failed' } });
-      expect(JSON.stringify(result)).not.toContain('private vendor response');
-    } else {
-      await expect(operation).resolves.toMatchObject({ status: 'connected' });
-      expect(attempted.values.get('projectId')).toBe('onboarded-project');
-    }
-    expect(requests.filter(url => url.endsWith('/operations/synthetic-onboarding'))).toHaveLength(outcome === 'cancel' ? 0 : 1);
-    if (outcome !== 'complete') expect(attempted.values.size).toBe(0);
-  });
-
-  it.each([403, 503, 'missing'] as const)('does not claim fresh OAuth readiness when project discovery returns %s', async failure => {
-    const accountRuntime = await runtime();
-    const mode = accountRuntime.authentication.modes['oauth-personal'];
-    if (!mode || mode.kind !== 'oauthAuthorizationCode') throw new Error('Expected OAuth');
-    const attempted = store();
-    const context = { attempt: { kind: 'connect', attemptId: 'project-failure' }, service, attemptCredentials: attempted, signal: new AbortController().signal,
-      services: { http: { async request(request: { url: string }) {
-        if (request.url.includes('/userinfo')) return response(200, { sub: 'selected-account' });
-        if (request.url.includes(':loadCodeAssist')) return failure === 'missing'
-          ? response(200, { currentTier: { id: 'free-tier' }, paidTier: { id: 'free-tier' } }) : response(failure, { error: 'private vendor response' });
-        return response(200, { access_token: 'fresh-access', refresh_token: 'fresh-refresh' });
-      } } },
-    } as Parameters<typeof mode.complete>[1];
-    const result = await mode.complete({ callbackUrl, code: 'code', state: 'state', pkceVerifier: 'verifier' }, context);
-    expect(result).toMatchObject({ status: failure === 403 ? 'rejected' : 'outcomeUnknown', diagnostic: { code: failure === 'missing' ? 'antigravity_project_missing' : 'antigravity_project_http_failed' } });
-    if (failure !== 'missing') expect(result).toMatchObject({ diagnostic: { details: { httpStatus: failure } } });
-    expect(attempted.values.size).toBe(0);
-    expect(JSON.stringify(result)).not.toContain('private vendor response');
   });
 
   it('connects with the Antigravity issuing client, registered callback and selected-token identity', async () => {
@@ -341,18 +275,23 @@ describe('Antigravity qualified Connected Account', () => {
     expect(credentials.values.get('refreshToken')).toBe('old-refresh');
   });
 
-  it('reads quota through the registered selected-account runtime', async () => {
+  it('reads quota through the installed agy, never through Google directly', async () => {
     const accountRuntime = await runtime();
     if (!accountRuntime.quota) throw new Error('Antigravity quota is unavailable');
-    const credentials = store(new Map([['accessToken', 'selected-access'], ['projectId', 'selected-project']]));
-    const context = { ...readContext(credentials), services: { http: { async request(request: { url: string; headers?: Readonly<Record<string, string>>; body?: Uint8Array }) {
-      expect(request.headers?.Authorization).toBe('Bearer selected-access');
-      if (request.url.endsWith(':loadCodeAssist')) return response(200, { currentTier: { id: 'tier' }, paidTier: { usesGcpTos: false }, cloudaicompanionProject: 'provider-project' }, request.url);
-      expect(request.url).toBe('https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary');
-      expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({ project: 'selected-project' });
-      return response(200, { groups: [{ displayName: 'Provider group', buckets: [{ bucketId: 'period', window: 'provider-period', remainingFraction: 0.25 }] }] }, request.url);
-    } } } } as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
-    await expect(accountRuntime.quota(context)).resolves.toMatchObject({ limits: [{ id: 'period', label: 'Provider group · provider-period', remainingPct: 25, limit: null }] });
+    const credentials = store(new Map([['accessToken', 'selected-access'], ['refreshToken', 'selected-refresh']]));
+    const args: string[][] = [];
+    const output = (stdout: string) => ({ termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
+      stdout: new TextEncoder().encode(stdout), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false });
+    const context = { ...readContext(credentials), services: {
+      http: { async request() { throw new Error('Unexpected Google request'); } },
+      exec: { async run(request: { args?: readonly string[] }) {
+        args.push([...(request.args ?? [])]);
+        return output(request.args?.[0] === '--version' ? '1.5.22' : JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: {
+          groups: [{ name: 'Provider group', buckets: [{ id: 'period', name: 'Weekly', window: 'weekly', remaining_fraction: 0.25 }] }] } } }));
+      } },
+    } } as unknown as Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
+    await expect(accountRuntime.quota(context)).resolves.toMatchObject({ limits: [{ id: 'period', label: 'Provider group · Weekly', remainingPct: 25, limit: null }] });
+    expect(args.at(-1)).toEqual(['usage', '--json']);
   });
 
   it('materializes the native agy token file through the shared codec and keeps a newer native refresh of the same grant', async () => {

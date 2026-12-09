@@ -284,6 +284,21 @@ describe('computeConnectedServiceQuotaGaugeViewModel', () => {
             .toEqual(['gemini-5h', '3p-5h']);
     });
 
+    it('shows only the shared windows of the active model family', () => {
+        const usage = { ...snapshot([
+            meter({ meterId: 'gemini-weekly', providerLimitId: 'gemini-weekly', modelFamilies: ['gemini'], utilizationPct: 10, label: 'Gemini Models · Weekly' }),
+            meter({ meterId: '3p-weekly', providerLimitId: '3p-weekly', modelFamilies: ['3p'], utilizationPct: 70, label: 'Claude and GPT models · Weekly' }),
+        ]), serviceId: 'antigravity' as const };
+        const params = { snapshot: usage, windowMode: 'most_constrained' as const, activeModelId: 'claude-opus-5-5', nowMs: 2000, formatter };
+        const rowsFor = (activeModelId: string | null) => computeConnectedServiceQuotaGaugeViewModel({ ...params, activeModelId })
+            ?.allMeterRows.map(row => row.meterId);
+        expect(rowsFor('claude-opus-5-5')).toEqual(['3p-weekly']);
+        expect(rowsFor('gemini-4-neon')).toEqual(['gemini-weekly']);
+        // A model outside every declared group still sees every group's windows.
+        expect(rowsFor('default')).toEqual(['gemini-weekly', '3p-weekly']);
+        expect(rowsFor(null)).toEqual(['gemini-weekly', '3p-weekly']);
+    });
+
     it('uses readable stored window labels for composer rows and rings without changing raw snapshots', () => {
         const ids = ['five_hour', 'seven_day', 'seven_day_all', 'seven_day_fable', 'spend', 'future_api_window', 'base_model_inference:primary'];
         const usage = snapshot(ids.map((meterId) => meter({ meterId, label: meterId, utilizationPct: 20 })));

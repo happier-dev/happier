@@ -36,25 +36,32 @@ function normalizeAcpUsageUpdateCost(raw: unknown): unknown {
     };
 }
 
+/** The usage source of an ACP `usage_update`: the Agent's own report closing a reply's usage. */
+export const ACP_USAGE_UPDATE_SOURCE = 'acp-usage-update';
+
 /**
  * Normalize ACP usage without inventing inference identity. Cumulative updates
  * keep their stream key; keyless deltas defer to the publishing event's identity.
+ * `executedModelId` is the model the provider's own records say ran, used only
+ * when the usage report names none.
  */
 export function buildAcpUsageUpdateObservation(params: Readonly<{
     provider: string;
     update: unknown;
+    executedModelId?: string | null;
 }>): UsageObservation | null {
     const record = asRecord(params.update);
     if (!record) return null;
     return extractUsageObservationFromTokenCountMessage({
         provider: params.provider,
-        defaultSource: 'acp-usage-update',
+        defaultSource: ACP_USAGE_UPDATE_SOURCE,
         defaultScope: 'session_cumulative',
         body: {
             ...record,
             ...(record.cost !== undefined ? { cost: normalizeAcpUsageUpdateCost(record.cost) } : {}),
-            key: record.key ?? (record.scope === 'turn_delta' ? null : 'acp-usage-update'),
-            source: 'acp-usage-update',
+            key: record.key ?? (record.scope === 'turn_delta' ? null : ACP_USAGE_UPDATE_SOURCE),
+            modelId: record.modelId ?? record.model ?? params.executedModelId ?? undefined,
+            source: ACP_USAGE_UPDATE_SOURCE,
         },
     });
 }
@@ -83,6 +90,8 @@ export function buildAcpSessionUpdateUsageObservation(params: Readonly<{
 export async function buildAcpPromptUsageObservation(params: Readonly<{
     provider: string;
     promptResponse: unknown;
+    /** The model the provider's own records say ran, used only when neither the response nor its usage names one. */
+    executedModelId?: string | null;
     projectUsage?: (input: Readonly<{
         usage: unknown;
         promptResponse: unknown;
@@ -103,7 +112,8 @@ export async function buildAcpPromptUsageObservation(params: Readonly<{
         body: {
             ...projectedUsage,
             key: 'acp-prompt-usage',
-            modelId: promptResponse.modelId ?? promptResponse.model ?? projectedUsage.modelId ?? projectedUsage.model,
+            modelId: promptResponse.modelId ?? promptResponse.model ?? projectedUsage.modelId ?? projectedUsage.model
+                ?? params.executedModelId ?? undefined,
             source: 'acp-prompt-usage',
             scope: 'turn_delta',
         },

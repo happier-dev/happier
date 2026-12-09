@@ -87,6 +87,7 @@ import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcrip
 import { logger } from '@/ui/logger';
 import type { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
 import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/executionRun/hostRuntime/cleanup';
+import { withAgentEphemeralRunIsolation } from '@/agent/runtime/bridges/executionRun/runtime/isolation';
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { readAgentRuntimeMaxInputUnicodeCharacters } from '@/capabilities/probes/agentRuntimeInputCapacity';
 
@@ -1226,7 +1227,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             : executionRunRuntime);
                     },
                 });
-                return { runtimeCore };
+                return { runtimeCore: withAgentEphemeralRunIsolation(runtimeCore, nativeAgentRuntime) };
             }
         }
 
