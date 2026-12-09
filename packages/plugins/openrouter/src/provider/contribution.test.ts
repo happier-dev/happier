@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol';
+import {
+  resolveEffectiveProviderEndpointV1,
+  resolveProviderBindingCompatibilityWithFingerprintV1,
+} from '@happier-dev/protocol';
 
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
@@ -49,6 +52,41 @@ describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
         template,
         connection: { endpointOverrides: [{ endpointTemplateId: template.id, publicHeaders }] },
       }).publicHeaders).toEqual(publicHeaders);
+    },
+  );
+
+  it.each(PLUGIN_MANIFEST.contributes.providers[0].endpointTemplates)(
+    'keeps dedicated batch model IDs out of $protocol Session bindings',
+    (template) => {
+      const provider = PLUGIN_MANIFEST.contributes.providers[0];
+      const resolve = (id: string) => resolveProviderBindingCompatibilityWithFingerprintV1({
+        agentTargetKey: 'backend:fixture:built_in',
+        adapterVersion: 1,
+        endpoints: provider.endpointTemplates,
+        credential: provider.credential,
+        agent: {
+          acceptsProtocols: [template.protocol],
+          required: { streaming: true },
+          credentialSupport: {
+            supportsNoAuth: false,
+            apiKeyTransports: [{ protocol: template.protocol, destination: {
+              kind: 'httpHeader', names: ['authorization'], formats: ['bearer'],
+            } }],
+          },
+          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+          materialization: 'engineConfig',
+          applyPolicy: 'restart_session',
+          supportsFreeformModelIds: true,
+        },
+        model: { id, name: id },
+      }).result;
+
+      expect(resolve('qwen/qwen3.8-27b:batch')).toMatchObject({
+        status: 'incompatible', reasons: ['no_compatible_protocol'],
+      });
+      for (const id of ['qwen/qwen3.8-27b', 'qwen/qwen3.8-27b:nitro', '@preset/support-replies']) {
+        expect(resolve(id)).toMatchObject({ selectedProtocol: template.protocol });
+      }
     },
   );
 });

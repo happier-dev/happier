@@ -5,6 +5,10 @@ const responseCacheHeaderHints = {
   'x-openrouter-cache-ttl': 'Optional OpenRouter response cache lifetime in seconds.',
 };
 
+// The catalog retains :batch choices for the Batch API. Those IDs do not
+// accept requests on the synchronous Chat, Responses or Messages routes.
+const synchronousModelIdPattern = '^(?!.*:batch$).+$';
+
 export const OPENROUTER_PROVIDER_CONTRIBUTION = {
   v: 1,
   id: 'openrouter',
@@ -16,6 +20,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       id: 'openrouter-openai-chat',
       protocol: 'openai-chat',
       baseUrl: 'https://openrouter.ai/api/v1',
+      modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
         streaming: 'supported',
@@ -28,6 +33,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       id: 'openrouter-openai-responses',
       protocol: 'openai-responses',
       baseUrl: 'https://openrouter.ai/api/v1',
+      modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
         streaming: 'supported',
@@ -40,6 +46,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
       id: 'openrouter-anthropic',
       protocol: 'anthropic',
       baseUrl: 'https://openrouter.ai/api',
+      modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,
       capabilities: {
         streaming: 'supported',
