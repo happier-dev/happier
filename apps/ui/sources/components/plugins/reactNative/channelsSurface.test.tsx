@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { actionInputOptionValueKey } from '@happier-dev/plugin-sdk/actions';
 import {
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
@@ -1045,20 +1046,6 @@ function findFieldMenu(node: ReactTestRenderer, testID: string) {
   ));
   if (!menu) throw new Error(`Expected a field menu for ${testID}.`);
   return menu;
-}
-
-function chooseFieldMenuOption(node: ReactTestRenderer, testID: string, label: string): void {
-  const menu = findFieldMenu(node, testID);
-  const item = (menu.props.items as ReadonlyArray<{ id: string; label: string }>).find((candidate) => candidate.label === label);
-  if (!item) throw new Error(`Expected a ${label} option in ${testID}.`);
-  menu.props.onSelect(item.id);
-}
-
-/** The option a closed single-choice field Select currently states. */
-function fieldMenuValue(node: ReactTestRenderer, testID: string): string | undefined {
-  const menu = findFieldMenu(node, testID);
-  const selectedId = (menu.props.radioGroups as ReadonlyArray<{ selectedId: string | null }> | undefined)?.[0]?.selectedId;
-  return (menu.props.items as ReadonlyArray<{ id: string; label: string }>).find((candidate) => candidate.id === selectedId)?.label;
 }
 
 function findTextFieldByTestId(node: ReactTestRenderer, testID: string) {
@@ -3507,10 +3494,17 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     expect(findByTestId(renderer, 'channels-provider-setup-connection-form')).not.toHaveLength(0);
     expect(findByTestId(renderer, 'channels-provider-setup-transport-durablePush')).toHaveLength(0);
+    const transportFieldId = 'channels-provider-setup-transport';
+    const transportOptionId = actionInputOptionValueKey('checkpointedPull');
     await act(async () => {
-      chooseFieldMenuOption(renderer!, 'channels-provider-setup-transport', 'Keeps up after reconnecting');
+      findFieldMenu(renderer!, transportFieldId).props.onOpenChange(true);
     });
-    expect(fieldMenuValue(renderer, 'channels-provider-setup-transport')).toBe('Keeps up after reconnecting');
+    const transportMenu = findFieldMenu(renderer, transportFieldId);
+    expect(transportMenu.props.items).toContainEqual(expect.objectContaining({ id: transportOptionId, disabled: false }));
+    await act(async () => {
+      transportMenu.props.onSelect(transportOptionId);
+    });
+    expect(findFieldMenu(renderer, transportFieldId).props.radioGroups[0].selectedId).toBe(transportOptionId);
     const readsBeforeCreate = host.readResource.mock.calls.length;
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-provider-setup-create').props.onPress();
