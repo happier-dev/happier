@@ -1,6 +1,8 @@
 const CLAUDE_PASTED_TEXT_MARKER = /\[\s*Pasted text(?:\s*#\s*\d+)?\s*\+\s*([0-9][0-9,._\s]*)\s+lines?\s*\]/i;
 const CLAUDE_PASTED_TEXT_MARKER_ONLY = /^\s*\[\s*Pasted text(?:\s*#\s*\d+)?\s*\+\s*([0-9][0-9,._\s]*)\s+lines?\s*\]\s*$/i;
 const CLAUDE_PASTED_TEXT_MARKER_WITHOUT_COUNT_ONLY = /^\s*\[\s*Pasted text(?:\s*#\s*\d+)?\s*\]\s*$/i;
+const CLAUDE_IMAGE_MARKER = /\[Image\s*#\d+\]/gu;
+const CLAUDE_IMAGE_MARKER_PREFIX = /^(?:\[Image\s*#\d+\]\s*)+/u;
 const CLAUDE_PASTE_BLOCKS = /\[[^\]]+\]/g;
 
 export function countPromptNewlines(value: string): number {
@@ -29,22 +31,30 @@ export function parseExactClaudePastedTextMarkerLineCount(text: string): number 
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+export function isClaudeImageMarkerSequence(text: string): boolean {
+  const parsed = readClaudeImageMarkerPrefix(text);
+  return parsed.count > 0 && parsed.text.length === 0;
+}
+
+export function readClaudeImageMarkerPrefix(composer: string): Readonly<{ count: number; text: string }> {
+  const prefix = CLAUDE_IMAGE_MARKER_PREFIX.exec(composer)?.[0] ?? '';
+  return {
+    count: [...prefix.matchAll(CLAUDE_IMAGE_MARKER)].length,
+    text: composer.slice(prefix.length),
+  };
+}
+
 /**
- * Whether the whole composer contains only Claude's collapsed-paste markers. Claude omits the
- * line count for sufficiently large single-line pastes (`[Pasted text #1]`), so submission
- * verification cannot rely exclusively on the count-bearing representation. Chunked transport
- * writes produce adjacent blocks; non-marker text must still fail verification.
- *
- * Count-free markers carry no prompt identity and must therefore remain scoped to an active
- * write/submit verification attempt. Durable draft ownership continues to use the line-count
- * parser above.
+ * During an active paste, Claude can render a collapsed text block alongside native images.
+ * Require a text block (with or without a line count) and account for the entire composer.
+ * These markers do not identify a historical draft. Its ownership uses the line-count parser.
  */
-export function isExactClaudePastedTextMarker(text: string): boolean {
+export function isClaudeCollapsedPasteComposer(text: string): boolean {
   const blocks = text.match(CLAUDE_PASTE_BLOCKS);
-  return blocks !== null
-    && text.replace(CLAUDE_PASTE_BLOCKS, '').trim().length === 0
-    && blocks.every(block => parseExactClaudePastedTextMarkerLineCount(block) !== null
-      || CLAUDE_PASTED_TEXT_MARKER_WITHOUT_COUNT_ONLY.test(block));
+  if (!blocks || text.replace(CLAUDE_PASTE_BLOCKS, '').trim().length !== 0) return false;
+  const textBlocks = blocks.filter(block => !isClaudeImageMarkerSequence(block));
+  return textBlocks.length > 0 && textBlocks.every(block => parseExactClaudePastedTextMarkerLineCount(block) !== null
+    || CLAUDE_PASTED_TEXT_MARKER_WITHOUT_COUNT_ONLY.test(block));
 }
 
 export function pastedTextLineCountMatchesPrompt(params: Readonly<{

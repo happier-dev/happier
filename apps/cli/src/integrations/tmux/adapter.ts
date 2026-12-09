@@ -14,6 +14,7 @@ import {
   resolveTerminalPromptSubmissionFailure,
   type TerminalPromptSubmitVerificationPolicy,
 } from '../terminalHost/promptSubmitVerification';
+import { submitTerminalPromptImages } from '../terminalHost/promptImageStaging';
 
 import { captureTerminalInputState } from '../terminalHost/inputStability';
 import { createTmuxTerminalControlPort } from './control';
@@ -194,6 +195,24 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
     }
   }
 
+  function createControlPort(handle: TerminalHostHandle) {
+    const handleTmux = tmuxForHandle(handle);
+    return createTmuxTerminalControlPort({
+      chunkSize: resolveTmuxSendKeysChunkSize(environment),
+      target: targetFromHandle(handle),
+      executor: (args, options) => handleTmux.executeTmuxCommand(
+        [...args],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
+      ),
+      nowMs: now,
+    });
+  }
+
   return {
     kind: 'tmux',
     interruptSendsEscape: true,
@@ -278,6 +297,11 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
         }
       }
 
+      if (input.images?.length) {
+        return submitTerminalPromptImages({
+          input, handle, port: createControlPort(handle), codec: params?.promptSubmitVerification?.imageStaging, now,
+        });
+      }
       const typed = await pasteTextViaTmuxBuffer({
         target: targetFromHandle(handle),
         text: input.text,
@@ -338,23 +362,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
     },
     evaluateLiveness,
     captureInputState,
-    createControlPort(handle) {
-      const handleTmux = tmuxForHandle(handle);
-      return createTmuxTerminalControlPort({
-        chunkSize: resolveTmuxSendKeysChunkSize(environment),
-        target: targetFromHandle(handle),
-        executor: (args, options) => handleTmux.executeTmuxCommand(
-          [...args],
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
-        ),
-        nowMs: now,
-      });
-    },
+    createControlPort,
     async dispose(handle): Promise<void> {
       const handleTmux = tmuxForHandle(handle);
       if (handle.attachMetadata.topology === 'exclusive') {

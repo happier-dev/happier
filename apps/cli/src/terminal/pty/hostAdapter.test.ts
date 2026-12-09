@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeTerminalPasteInput } from '@happier-dev/protocol';
@@ -364,6 +366,62 @@ describe('createPtyTerminalHostAdapter', () => {
       '\u001b[A',
       '\u001b[B',
     ]);
+  });
+
+  it('stages private image bytes through the PTY before text and submits once', async () => {
+    const prompt = 'Describe the picture';
+    const bytes = Buffer.from('verified image bytes');
+    let stagedPath: string | undefined;
+    let stagedBytes: Buffer | undefined;
+    const paint = (process: FakePtyProcess, draft: string) => process.emitData(`\u001b[2J\u001b[H${draft}`);
+    const fake = createFakeProviderWithProcess(() => new FakePtyProcess((process, data) => {
+      if (data === '\r') {
+        paint(process, 'empty');
+        return;
+      }
+      if (data === encodeTerminalPasteInput(prompt, true)) {
+        paint(process, 'image and text');
+        return;
+      }
+      stagedPath = /"([^"]+)"/u.exec(data)?.[1];
+      if (stagedPath) stagedBytes = readFileSync(stagedPath);
+      paint(process, 'image');
+    }));
+    const adapter = createPtyTerminalHostAdapter({
+      ptyProvider: fake.provider,
+      promptSubmitVerification: {
+        shouldVerifyAfterSubmit: () => true,
+        verifyAfterSubmit: () => false,
+        imageStaging: {
+          formatPaths: paths => paths.map(path => `"${path}"`).join(' '),
+          readComposer: ({ promptText, screenText }) => screenText === 'empty' ? 'empty'
+            : screenText === (promptText ? 'image and text' : 'image') ? 'matches' : 'pending',
+        },
+      },
+    });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'image-prompt', workingDirectory: '/repo', spawnArgv: ['agent'], spawnEnv: {}, isolatedEnv: true,
+    });
+    const process = fake.processes[0]!;
+    paint(process, 'empty');
+    try {
+      await expect(adapter.injectUserPrompt(handle, {
+        text: prompt, multiline: false,
+        images: [{ base64: bytes.toString('base64'), mimeType: 'image/png' }],
+        origin: { kind: 'ui_pending', nonce: 'image' },
+        scheduling: {},
+      })).resolves.toMatchObject({ status: 'injected' });
+      expect(stagedBytes).toEqual(bytes);
+      expect(stagedPath).toMatch(/\.png$/u);
+      expect(() => readFileSync(stagedPath!)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+      expect(process.writes).toEqual([
+        encodeTerminalPasteInput(`"${stagedPath}"`, true),
+        encodeTerminalPasteInput(prompt, true),
+        '\r',
+      ]);
+    } finally {
+      await adapter.dispose(handle);
+    }
   });
 
   it('waits for a multiline prompt to reach the PTY composer before submitting it', async () => {

@@ -12,6 +12,9 @@ export type TerminalPromptSubmitVerificationPolicy = AgentTerminalPromptSubmitVe
 
 export type TerminalPromptSubmitCommandResult = 'success' | 'timeout' | 'failed';
 
+type TerminalPromptStagingOperationInput = Readonly<{ remainingTimeoutMs?: number | undefined }>;
+type TerminalPromptStageWriter = (input: TerminalPromptStagingOperationInput) => Promise<TerminalPromptSubmitCommandResult | void>;
+
 export type TerminalPromptSubmissionResult =
   | Readonly<{ success: true }>
   | Readonly<{
@@ -62,6 +65,11 @@ function normalizeSubmitResult(result: TerminalPromptSubmitCommandResult | void)
 
 export async function runTerminalPromptSubmission(params: Readonly<{
   promptText: string;
+  imageStaging?: Readonly<{
+    pasteImages: TerminalPromptStageWriter;
+    verifyImages: (input: TerminalPromptStagingOperationInput) => Promise<boolean>;
+    pasteText?: TerminalPromptStageWriter;
+  }>;
   verifyStagedBeforeSubmit?: ((params: Readonly<{ promptText: string; remainingTimeoutMs?: number | undefined }>) => Promise<boolean>) | undefined;
   submitEnter: (params: Readonly<{ remainingTimeoutMs?: number | undefined }>) => Promise<TerminalPromptSubmitCommandResult | void>;
   verifyAfterSubmit?: ((params: Readonly<{ promptText: string; remainingTimeoutMs?: number | undefined }>) => Promise<boolean>) | undefined;
@@ -104,7 +112,9 @@ export async function runTerminalPromptSubmission(params: Readonly<{
     await (params.wait ?? defaultWait)(postSubmitSettleMs);
   };
 
-  if (params.verifyStagedBeforeSubmit) {
+  const waitForStaging = async (
+    verify: NonNullable<typeof params.verifyStagedBeforeSubmit>,
+  ): Promise<TerminalPromptSubmissionResult | null> => {
     const stagingPollIntervalMs = Math.max(
       1,
       Math.trunc(params.stagingPollIntervalMs ?? DEFAULT_PRE_SUBMIT_POLL_MS),
@@ -114,7 +124,7 @@ export async function runTerminalPromptSubmission(params: Readonly<{
       if (settled) return settled;
       const remainingTimeoutMs = remainingOperationTimeoutMs();
       try {
-        if (await params.verifyStagedBeforeSubmit({
+        if (await verify({
           promptText: params.promptText,
           remainingTimeoutMs: remainingTimeoutMs === 0 ? undefined : remainingTimeoutMs,
         })) {
@@ -122,7 +132,7 @@ export async function runTerminalPromptSubmission(params: Readonly<{
           // observable at the boundary, let the adapter apply its normal bounded Enter/capture
           // timeout instead of passing an already exhausted staging budget.
           stagingWasProvenAtDeadline = remainingTimeoutMs === 0;
-          break;
+          return null;
         }
       } catch {
         const settled = settledResult();
@@ -157,6 +167,41 @@ export async function runTerminalPromptSubmission(params: Readonly<{
       }
       await (params.wait ?? defaultWait)(Math.min(stagingPollIntervalMs, remainingTimeoutMs ?? stagingPollIntervalMs));
     }
+  };
+
+  const writeStage = async (write: TerminalPromptStageWriter): Promise<TerminalPromptSubmissionResult | null> => {
+    const settled = settledResult();
+    if (settled) return settled;
+    let status: TerminalPromptSubmitCommandResult;
+    const remainingTimeoutMs = remainingOperationTimeoutMs();
+    try {
+      status = remainingTimeoutMs === 0 ? 'timeout' : normalizeSubmitResult(await write({ remainingTimeoutMs }));
+    } catch {
+      status = 'failed';
+    }
+    if (status === 'success') return null;
+    return settledResult() ?? {
+      success: false,
+      reason: status === 'timeout' ? 'timeout' : 'verification_failed',
+      phase: 'after_write_before_enter',
+      duplicateRisk: 'possible',
+      submitMayHaveReachedPane: false,
+    };
+  };
+
+  if (params.imageStaging) {
+    const imageWrite = await writeStage(params.imageStaging.pasteImages);
+    if (imageWrite) return imageWrite;
+    const imageReceipt = await waitForStaging(params.imageStaging.verifyImages);
+    if (imageReceipt) return imageReceipt;
+    if (params.imageStaging.pasteText) {
+      const textWrite = await writeStage(params.imageStaging.pasteText);
+      if (textWrite) return textWrite;
+    }
+  }
+  if (params.verifyStagedBeforeSubmit) {
+    const staged = await waitForStaging(params.verifyStagedBeforeSubmit);
+    if (staged) return staged;
   }
 
   const verifyStillPending = async (): Promise<boolean | null> => {

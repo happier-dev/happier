@@ -14,6 +14,8 @@ export type TerminalInjectionDuplicateRisk = 'none' | 'possible' | 'likely';
 export type TerminalPromptInput = Readonly<{
     text: string;
     multiline: boolean;
+    /** Verified Session attachments for the terminal host to materialize and stage. */
+    images?: readonly Readonly<{ mimeType: string; base64: string }>[];
     /** Session-owned cancellation; terminal commands retain their own bounded timeout. */
     signal?: AbortSignal;
     /** Reads canonical delivery custody without adding a second acceptance owner. */

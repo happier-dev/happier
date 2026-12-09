@@ -145,6 +145,7 @@ export type ClaudeRuntimePromptSubmissionOutcome =
 
 export type ClaudeRuntimePromptSendMeta = Readonly<{
   structuredInput?: unknown;
+  terminalImages?: import('@happier-dev/plugin-sdk/agents/runtime').TerminalPromptInput['images'];
   outputSchema?: Parameters<AgentSessionRuntime['send']>[0]['input']['outputSchema'];
   localId?: string | null;
   localIds?: readonly string[];

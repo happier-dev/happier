@@ -215,7 +215,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
     expectTypeOf<NonNullable<AgentRuntimeRegistrationOptions['terminalPromptSubmitVerification']>>()
       .toEqualTypeOf<AgentTerminalPromptSubmitVerificationPolicyV1>();
     expectTypeOf<keyof AgentTerminalPromptSubmitVerificationPolicyV1>().toEqualTypeOf<
-      'shouldVerifyAfterSubmit' | 'verifyBeforeSubmitStaging' | 'verifyAfterSubmit'
+      'imageStaging' | 'shouldVerifyAfterSubmit' | 'verifyBeforeSubmitStaging' | 'verifyAfterSubmit'
     >();
     expectTypeOf<AgentTerminalPromptSubmitVerificationPolicyV1>()
       .not.toHaveProperty('terminal');

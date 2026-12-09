@@ -3,6 +3,17 @@ import { describe, expect, it } from 'vitest';
 import { createClaudePromptSubmitVerificationPolicy } from './promptSubmitVerification.js';
 
 describe('Claude unified terminal prompt submit verification', () => {
+  it('distinguishes an empty composer, owned image paste, and a foreign draft', () => {
+    const policy = createClaudePromptSubmitVerificationPolicy().imageStaging;
+    const capture = (draft: string) => ['────────────────────────', `❯ ${draft}`, '────────────────────────'].join('\n');
+    expect(policy.readComposer({ screenText: capture(''), imageCount: 0, promptText: '' })).toBe('empty');
+    expect(policy.readComposer({ screenText: capture('[Image #1][Image #2]'), imageCount: 2, promptText: '' })).toBe('matches');
+    expect(policy.readComposer({ screenText: capture('[Image #1]'), imageCount: 2, promptText: '' })).toBe('pending');
+    expect(policy.readComposer({ screenText: capture('[Image #1][Image #2]Identify the color'), imageCount: 2, promptText: 'Identify the color' })).toBe('matches');
+    expect(policy.readComposer({ screenText: capture('[Image #1][Image #2]a different draft'), imageCount: 2, promptText: 'Identify the color' })).toBe('foreign');
+    expect(policy.readComposer({ screenText: capture('[Image #1]'), imageCount: 0, promptText: '' })).toBe('foreign');
+  });
+
   it.each([
     ['1.1.5 は配布済み', '────────────────────', '────────────────────'],
     ['21.2 installed', '────────────────────', '────────────────────'],
@@ -84,6 +95,25 @@ describe('Claude unified terminal prompt submit verification', () => {
       promptText: prompt,
       screenText: '❯ [Pasted text #1 +40 lines]',
     })).toBe(true);
+  });
+
+  it('recognizes a native attachment paste as staged while protecting other drafts', () => {
+    const policy = createClaudePromptSubmitVerificationPolicy();
+    const promptText = Array.from({ length: 15 }, (_, index) => `Prompt line ${index + 1}`).join('\n');
+    const images = '[Image #10][Image #11]';
+    const markers = `${images}[Pasted text #12 +8 lines]`;
+    const screen = (composer: string) => [
+      '─'.repeat(80),
+      `❯\u00a0${composer}`,
+      '─'.repeat(80),
+      '  ⏵⏵ bypass permissions on',
+    ].join('\n');
+
+    expect(policy.verifyBeforeSubmitStaging({ promptText, screenText: screen(markers) })).toBe(true);
+    expect(policy.verifyAfterSubmit({ promptText, screenText: screen(markers) })).toBe(true);
+    for (const otherDraft of [images, `${markers} unrelated draft`, '[Image #x][Pasted text #12 +8 lines]']) {
+      expect(policy.verifyAfterSubmit({ promptText, screenText: screen(otherDraft) })).toBe(false);
+    }
   });
 
   it('uses the canonical composer marker despite new footer content and presentation-only line counts', () => {

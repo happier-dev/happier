@@ -1,15 +1,12 @@
-import { isExactClaudePastedTextMarker } from './pastedTextMarker.js';
+import type { AgentTerminalPromptSubmitVerificationPolicyV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { isClaudeCollapsedPasteComposer, readClaudeImageMarkerPrefix } from './pastedTextMarker.js';
 import { isClaudeUnifiedComposerTextMatch } from './promptIdentity.js';
 import { parseClaudeScreenState } from './screenState.js';
 import { classifyClaudeOwnComposerDraft } from './ownComposerDraftClassification.js';
 
 function normalizeNewlines(value: string): string {
   return value.replace(/\r\n?/g, '\n');
-}
-
-function isCollapsedPastedTextComposer(composerContent: string | null): boolean {
-  return composerContent !== null
-    && isExactClaudePastedTextMarker(composerContent);
 }
 
 function isPromptInComposer(params: Readonly<{ promptText: string; screenText: string; beforeSubmit?: boolean }>): boolean {
@@ -19,7 +16,7 @@ function isPromptInComposer(params: Readonly<{ promptText: string; screenText: s
   // During this authorized paste, Claude may expose fewer than 256 characters
   // in a small viewport (observed with 2.1.280). Historical draft ownership
   // keeps its stronger threshold; submission must not depend on window size.
-  const matches = (composerText: string) => isCollapsedPastedTextComposer(composerText)
+  const matches = (composerText: string) => isClaudeCollapsedPasteComposer(composerText)
     || isClaudeUnifiedComposerTextMatch({
       promptText,
       composerText,
@@ -36,7 +33,31 @@ function isPromptInComposer(params: Readonly<{ promptText: string; screenText: s
 }
 
 export function createClaudePromptSubmitVerificationPolicy() {
+  const imageStaging: NonNullable<AgentTerminalPromptSubmitVerificationPolicyV1['imageStaging']> = {
+    formatPaths: (paths) => paths.map(path => `"${path}"`).join(' '),
+    readComposer({ imageCount, promptText, screenText }) {
+      const screen = parseClaudeScreenState(screenText);
+      const composer = screen.composerContent ?? '';
+      const { count, text } = readClaudeImageMarkerPrefix(composer);
+      const match = count === imageCount && (promptText.trim().length === 0
+        ? !text.trim()
+        : isClaudeCollapsedPasteComposer(text) || isClaudeUnifiedComposerTextMatch({
+          promptText, composerText: text, allowShortVisibleWindow: true,
+        }));
+      const classification = classifyClaudeOwnComposerDraft({
+        screen,
+        rawText: screenText,
+        ownComposerTexts: { matches: () => match },
+      });
+      if (classification === 'empty') return 'empty';
+      if (classification === 'own' && match) return 'matches';
+      if (classification !== 'foreign' && (classification !== 'capture_style_unavailable' || count === 0)) return 'pending';
+      if (count < imageCount && !text.trim()) return 'pending';
+      return 'foreign';
+    },
+  };
   return {
+    imageStaging,
     shouldVerifyAfterSubmit(promptText: string) {
       return normalizeNewlines(promptText).trim().length > 0;
     },

@@ -587,6 +587,7 @@ export type ClaudeUnifiedTerminalNativeRuntime = ClaudeRuntimeTurnOperations & R
 }>;
 
 type ClaudeUnifiedPromptDeliveryMeta = Readonly<{
+  terminalImages?: TerminalPromptInput['images'];
   localId?: string | null;
   localIds?: readonly string[];
   userMessageSeq?: number | null;
@@ -3698,8 +3699,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     meta?: ClaudeUnifiedPromptDeliveryMeta,
   ): Promise<void> {
     assertExplicitResumeIdentityDidNotFail();
-    const text = readPromptText(prompt);
-    if (!text) return;
+    const text = readPromptText(prompt) ?? '';
+    if (!text && !meta?.terminalImages?.length) return;
     if (state.disposed) {
       throw new Error('claude_unified_steer_vetoed: runtime_disposed');
     }
@@ -3726,6 +3727,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     state.promptNonce += 1;
     const input = createClaudeUnifiedPromptInput({
       text,
+      images: meta?.terminalImages,
       sessionId: params.happierSessionId,
       nonce: state.promptNonce,
       isSteer: true,
@@ -3840,6 +3842,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       const input = createClaudeUnifiedPromptInput({
         text: prompt,
+        images: meta?.terminalImages,
         sessionId: params.happierSessionId,
         nonce: state.promptNonce,
         isSteer: false,

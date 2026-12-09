@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/agents';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import type { TerminalPromptSubmitVerificationPolicy } from '../terminalHost/promptSubmitVerification';
+import { submitTerminalPromptImages } from '../terminalHost/promptImageStaging';
 
 import {
   defaultZellijActions,
@@ -457,6 +458,19 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     });
   }
 
+  function createControlPort(handle: TerminalHostHandle) {
+    return createZellijTerminalControlPort({
+      actions,
+      zellijBinary: params.zellijBinary,
+      env: baseEnv(params.socketDir, handle.sessionName),
+      sessionName: handle.sessionName,
+      ...(handle.paneId !== undefined ? { paneId: handle.paneId } : {}),
+      chunkSize: writeChunkSize,
+      timeoutMs: actionTimeoutMs,
+      nowMs: now,
+    });
+  }
+
   return {
     kind: 'zellij',
     interruptSendsEscape: true,
@@ -609,6 +623,11 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
           observedAt: now(),
         });
       }
+      if (input.images?.length) {
+        return submitTerminalPromptImages({
+          input, handle, port: createControlPort({ ...handle, paneId }), codec: params.promptSubmitVerification?.imageStaging, now,
+        });
+      }
       try {
         await actions.pasteText({
           zellijBinary: params.zellijBinary,
@@ -716,18 +735,7 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     },
     evaluateLiveness,
     captureInputState,
-    createControlPort(handle) {
-      return createZellijTerminalControlPort({
-        actions,
-        zellijBinary: params.zellijBinary,
-        env: baseEnv(params.socketDir, handle.sessionName),
-        sessionName: handle.sessionName,
-        ...(handle.paneId !== undefined ? { paneId: handle.paneId } : {}),
-        chunkSize: writeChunkSize,
-        timeoutMs: actionTimeoutMs,
-        nowMs: now,
-      });
-    },
+    createControlPort,
     async dispose(handle): Promise<void> {
       if (!handle.paneId) return;
       let paneId = handle.paneId;

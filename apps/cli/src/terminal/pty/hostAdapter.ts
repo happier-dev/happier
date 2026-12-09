@@ -14,6 +14,7 @@ import {
 } from '@happier-dev/agents';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import { encodeTerminalPasteInput } from '@happier-dev/protocol/terminal/inputEncoding';
+import { submitTerminalPromptImages } from '@/integrations/terminalHost/promptImageStaging';
 
 import {
   createTerminalHostDeadline,
@@ -359,6 +360,11 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
             ...handleFields(handle),
           };
         }
+      }
+      if (input.images?.length) {
+        return submitTerminalPromptImages({
+          input, handle, port: createControlPort(handle), codec: promptSubmitVerification?.imageStaging, now,
+        });
       }
       const shouldVerifyPrompt = promptSubmitVerification?.shouldVerifyAfterSubmit(input.text) === true;
       if (!shouldVerifyPrompt) {

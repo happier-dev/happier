@@ -626,7 +626,19 @@ export function projectAgentTerminalPromptSubmitVerificationCatalogEntry(params:
     terminalPromptSubmitVerification: AgentTerminalPromptSubmitVerificationPolicyV1;
     isCurrent(): boolean;
 }>): Pick<ResolvedCatalogEntry, 'getTerminalPromptSubmitVerificationPolicy'> {
+    const imageStaging = params.terminalPromptSubmitVerification.imageStaging;
     const policy = Object.freeze({
+        ...(imageStaging ? {
+            imageStaging: Object.freeze({
+                formatPaths(paths: readonly string[]) {
+                    if (!params.isCurrent()) throw new Error('Terminal image policy is no longer current');
+                    return imageStaging.formatPaths(paths);
+                },
+                readComposer: (input: Parameters<typeof imageStaging.readComposer>[0]) => params.isCurrent()
+                    ? imageStaging.readComposer(input)
+                    : 'foreign' as const,
+            }),
+        } : {}),
         shouldVerifyAfterSubmit: (promptText: string) => params.isCurrent()
             && params.terminalPromptSubmitVerification.shouldVerifyAfterSubmit(promptText),
         ...(params.terminalPromptSubmitVerification.verifyBeforeSubmitStaging

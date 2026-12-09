@@ -5,6 +5,50 @@ import {
 } from './promptSubmitVerification';
 
 describe('runTerminalPromptSubmission', () => {
+  it('pastes the image batch and observes its markers before text and one Enter', async () => {
+    const writes: string[] = [];
+    let imageMarkerVisible = false;
+    const stage = {
+      pasteImages: async () => { writes.push('images'); },
+      verifyImages: async () => imageMarkerVisible,
+      pasteText: async () => { writes.push('text'); },
+    };
+
+    await expect(runTerminalPromptSubmission({
+      promptText: 'describe the images',
+      imageStaging: stage,
+      signal: new AbortController().signal,
+      wait: async () => {
+        expect(writes).toEqual(['images']);
+        imageMarkerVisible = true;
+      },
+      verifyStagedBeforeSubmit: async () => writes.at(-1) === 'text',
+      submitEnter: async () => { writes.push('Enter'); },
+    })).resolves.toEqual({ success: true });
+    expect(writes).toEqual(['images', 'text', 'Enter']);
+  });
+
+  it('keeps a changed terminal draft in place when image staging loses ownership', async () => {
+    const writes: string[] = [];
+    const stage = {
+      pasteImages: async () => { writes.push('images'); },
+      verifyImages: async () => { throw new Error('foreign composer draft'); },
+      pasteText: async () => { writes.push('text'); },
+    };
+
+    await expect(runTerminalPromptSubmission({
+      promptText: 'describe the images',
+      imageStaging: stage,
+      submitEnter: async () => { writes.push('Enter'); },
+    })).resolves.toMatchObject({
+      success: false,
+      reason: 'verification_failed',
+      phase: 'after_write_before_enter',
+      submitMayHaveReachedPane: false,
+    });
+    expect(writes).toEqual(['images']);
+  });
+
   it('waits for provider redraw beyond the write budget until the session ends', async () => {
     const lifetime = new AbortController();
     let elapsedMs = 0;

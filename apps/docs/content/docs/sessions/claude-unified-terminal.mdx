@@ -19,6 +19,8 @@ Selection happens when the provider session starts, and it is pinned for the lif
 
 The terminal you attach to is the Claude Code run the app is driving, and you can type in it. Happier reads the composer before every write so an app message never lands on top of what you are typing — see [The draft guard](#the-draft-guard) below. For how `happier attach` works in general, see [Attach to a running session](/sessions/attach-to-session).
 
+In unreleased 0.3 development, attach a screenshot or image in the Happier composer to send it with your message to Claude. The same draft guard applies to image messages.
+
 ## Steering and interrupting, per runtime
 
 [Steering & interrupting](/sessions/steering) describes the two busy-send behaviors Happier offers — **Steer** and **Interrupt** — without saying what happens underneath. Underneath, the Claude runtimes differ.

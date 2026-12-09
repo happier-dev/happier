@@ -163,6 +163,42 @@ const context = {
 } as unknown as AgentSessionRuntimeContext;
 
 describe('createClaudeNativeRuntime', () => {
+  it('passes verified attachment bytes to the Unified Terminal and refuses unavailable bytes before launch', async () => {
+    const native = createNativeOperations('terminal-attachments');
+    const sendProviderTurnPrompt = vi.fn(native.runtime.sendProviderTurnPrompt);
+    const beginProviderTurn = vi.fn(native.runtime.beginProviderTurn);
+    const inputFiles = {
+      readVerifiedImage: async ({ id }: { id: string }) => id === 'screenshot'
+        ? { url: 'data:image/png;base64,cGl4ZWxz', mimeType: 'image/png' } : null,
+    };
+    const session = createClaudeNativeSessionRuntimeFromOperations({
+      ...native.runtime, promptCustody: 'unified_terminal', beginProviderTurn, sendProviderTurnPrompt,
+      setOnPromptAcceptedByProvider() {},
+      setOnPromptTerminallyRejectedBeforeProvider() {},
+      setOnPromptDeliveryOutcome() {},
+    }, { kind: 'create', sessionId: 'terminal-attachments', cwd: '/repo' }, {
+      ...context,
+      session: { ...context.session, services: { ...context.session.services, inputFiles } },
+    });
+    const send = (id: string) => session.send({
+      inputIds: [id],
+      input: { text: 'Describe the picture.', structuredInput: { v: 1, imageInputs: [{
+        id, kind: 'localImage', path: '.happier/uploads/picture.png', mimeType: 'image/png',
+        sha256: 'a'.repeat(64), sizeBytes: 6, provenance: { kind: 'sessionAttachmentUpload' },
+      }] } },
+      delivery: { kind: 'newTurn', turnId: id },
+    });
+    try {
+      await expect(send('missing')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'browser_media_unavailable' } });
+      expect(beginProviderTurn).not.toHaveBeenCalled();
+      expect(sendProviderTurnPrompt).not.toHaveBeenCalled();
+      await send('screenshot');
+      expect(sendProviderTurnPrompt).toHaveBeenCalledWith('Describe the picture.', expect.objectContaining({
+        terminalImages: [{ mimeType: 'image/png', base64: 'cGl4ZWxz' }],
+      }));
+    } finally { await session.dispose(); }
+  });
+
   it('resolves the installed binary once for the launch controls of a native fork', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-claude-fork-probe-'));
     const executablePath = join(directory, 'claude');

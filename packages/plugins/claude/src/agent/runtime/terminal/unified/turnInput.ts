@@ -41,6 +41,7 @@ function normalizeSeqList(values: readonly unknown[] | null | undefined): number
 
 export function createClaudeUnifiedPromptInput(params: Readonly<{
   text: string;
+  images?: TerminalPromptInput['images'];
   sessionId: string;
   nonce: number;
   isSteer: boolean;
@@ -60,6 +61,7 @@ export function createClaudeUnifiedPromptInput(params: Readonly<{
   return {
     text: params.text,
     multiline: params.text.includes('\n'),
+    ...(params.images?.length ? { images: params.images } : {}),
     origin: {
       kind: params.isSteer ? 'ui_immediate' : 'ui_pending',
       nonce: `${params.sessionId}:${params.nonce}`,

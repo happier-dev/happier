@@ -17,7 +17,7 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { compareVersions, createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { compareVersions, createExecutionRunHostBackendFromConversationRuntime, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -44,6 +44,7 @@ import type {
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import type {
+  ClaudeRuntimePromptSendMeta,
   ClaudeRuntimePromptSubmissionOutcome,
   ClaudeRuntimeTurnOperations,
 } from './providerOperations.js';
@@ -443,19 +444,36 @@ function sendFailure(
   };
 }
 
-function acceptsClaudeImageInput(operations: ClaudeNativeSessionOperations): boolean {
-  return operations.promptCustody !== 'unified_terminal';
+function acceptsClaudeImageInput(
+  operations: ClaudeNativeSessionOperations,
+  inputFiles: AgentSessionRuntimeContext['session']['services']['inputFiles'],
+): boolean {
+  return operations.promptCustody !== 'unified_terminal' || inputFiles !== undefined;
 }
 
 async function submitClaudeProviderInput(
   operations: ClaudeNativeSessionOperations,
   request: Parameters<AgentSessionRuntime['send']>[0],
+  inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'],
+  options?: Parameters<AgentSessionRuntime['send']>[1],
 ): Promise<ClaudeRuntimePromptSubmissionOutcome> {
   const structuredInput = request.input.structuredInput;
   const structured = structuredInput && typeof structuredInput === 'object' && !Array.isArray(structuredInput)
     ? structuredInput as Readonly<Record<string, unknown>> : null;
-  if (!acceptsClaudeImageInput(operations) && Array.isArray(structured?.imageInputs) && structured.imageInputs.length > 0) {
-    return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', reason: 'The terminal text transport cannot deliver image content.' };
+  let terminalImages: ClaudeRuntimePromptSendMeta['terminalImages'];
+  if (operations.promptCustody === 'unified_terminal') {
+    const references = readAgentInputImageReferences(structuredInput);
+    if (references?.length && !acceptsClaudeImageInput(operations, inputFiles)) {
+      return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', reason: 'The terminal image service is unavailable.' };
+    }
+    if (references?.length && /^\s*[!/]/u.test(request.input.text)) {
+      return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', retryable: false, reason: 'Claude terminal commands cannot send image attachments.' };
+    }
+    const verifiedImages = references && await resolveVerifiedAgentInputImages(references, inputFiles, options);
+    if (!verifiedImages) {
+      return { kind: 'rejected_before_effect', code: 'browser_media_unavailable', reason: 'Claude could not read the verified image attachments.' };
+    }
+    terminalImages = verifiedImages.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
   }
   const skillReferences: Readonly<{ name: string; path: string }>[] = [];
   for (const value of Array.isArray(structured?.skillMentions) ? structured.skillMentions : []) {
@@ -474,6 +492,7 @@ async function submitClaudeProviderInput(
     localId: request.inputIds[0] ?? null,
     localIds: [...request.inputIds],
     ...(structuredInput === undefined ? {} : { structuredInput }),
+    ...(terminalImages?.length ? { terminalImages } : {}),
     ...(request.input.outputSchema === undefined ? {} : { outputSchema: request.input.outputSchema }),
   };
   if (request.delivery.kind === 'steer') {
@@ -810,7 +829,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           .overrides.sessionCapabilities,
       },
       ...(unifiedPromptAcceptanceOperations ? { localControl: { supported: false } } : {}),
-      backend: { session: { media: { acceptsImageInput: { supported: acceptsClaudeImageInput(operations) } } } },
+      backend: { session: { media: { acceptsImageInput: { supported: acceptsClaudeImageInput(operations, context.session.services.inputFiles) } } } },
     },
     ...(operations.prepareTerminalPresentation ? {
       async prepareTerminalPresentation(presentationRequest: Parameters<NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>>[0]) {
@@ -837,7 +856,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     async connectedServiceApplicationSettled() {
       await operations.connectedServiceApplicationSettled?.();
     },
-    async send(nativeRequest) {
+    async send(nativeRequest, options) {
       if (disposed) return sendFailure('unavailable', 'Claude runtime is disposed.');
       bufferedEvents = createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
         turnId: nativeRequest.delivery.turnId,
@@ -866,7 +885,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         return replay;
       };
       try {
-        submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest);
+        submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, context.session.services.inputFiles, options);
       } catch (error) {
         const replay = releaseBufferedEvents();
         if (terminalPromptDelivery?.decision) {

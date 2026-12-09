@@ -817,6 +817,14 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
  * submission, retry, lifecycle, cancellation, and cleanup.
  */
 export type AgentTerminalPromptSubmitVerificationPolicyV1 = Readonly<{
+  imageStaging?: Readonly<{
+    formatPaths(paths: readonly string[]): string;
+    readComposer(input: Readonly<{
+      promptText: string;
+      imageCount: number;
+      screenText: string;
+    }>): 'empty' | 'matches' | 'pending' | 'foreign';
+  }>;
   shouldVerifyAfterSubmit(promptText: string): boolean;
   verifyBeforeSubmitStaging?(input: Readonly<{
     promptText: string;

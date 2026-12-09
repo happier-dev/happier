@@ -17,6 +17,7 @@ import {
   runTerminalPromptSubmission,
   type TerminalPromptSubmitVerificationPolicy,
 } from '@/integrations/terminalHost/promptSubmitVerification';
+import { submitTerminalPromptImages } from '@/integrations/terminalHost/promptImageStaging';
 import { createTerminalHostDeadline, remainingTerminalHostDeadlineMs } from '@/integrations/terminalHost/deadline';
 import { captureTerminalInputState } from '@/integrations/terminalHost/inputStability';
 import { delay } from '@/utils/time';
@@ -273,6 +274,11 @@ export function createHerdrTerminalHostAdapter(params: Readonly<{
       if (!pane) return failedInjection(handle, 'pane_dead', 'liveness', 'none');
       if (input.scheduling.deferredUntilQuietMs && !(await captureInputState(handle)).stable) {
         return { status: 'deferred', reason: 'user_typing', recoverable: true, observedAt: Date.now(), retryAfterMs: input.scheduling.deferredUntilQuietMs };
+      }
+      if (input.images?.length) {
+        return submitTerminalPromptImages({
+          input, handle, port: createControlPort(handle), codec: params.promptSubmitVerification?.imageStaging,
+        });
       }
       try {
         await clientFor(handle).sendText(pane.paneId, input.text);
