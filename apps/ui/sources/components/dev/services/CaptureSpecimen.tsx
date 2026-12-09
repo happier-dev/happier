@@ -123,7 +123,7 @@ export function CaptureSpecimen(props: Readonly<{ state: CaptureSpecimenState; v
           inventoryState={INVENTORY}
           machine={MACHINE}
           viewTabs={viewTabs}
-          viewBody={
+          viewBody={(openApp) => (
             <LocalServiceCaptureView
               lifetime={LIFETIME}
               worktree={WORKTREE}
@@ -131,9 +131,10 @@ export function CaptureSpecimen(props: Readonly<{ state: CaptureSpecimenState; v
               active
               machineName={MACHINE.name}
               onShowServers={() => {}}
+              openApp={openApp}
               testID="capture-specimen"
             />
-          }
+          )}
           testID="capture-specimen-page"
         />
       </TelemetryCaptureFixtureProvider>

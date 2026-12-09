@@ -158,6 +158,12 @@ export function LocalServiceCaptureView(
     status?.kind === 'ready' ? status.status.enabled !== false : null;
   // The trace the person opened beside Traces; the first one is shown until they pick (`CaptureTraces` detail).
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
+  // The trace a Logs line belongs to replaces the lines until the person goes back to them.
+  const [logTrace, setLogTrace] = React.useState<Readonly<{ reads: TelemetryCaptureReads; request: DatabaseCaptureSummaryV1 }> | null>(null);
+  const openedLogTrace = view === 'logs' && logTrace?.reads === reads ? logTrace.request : null;
+  const openLogTrace = React.useCallback((request: DatabaseCaptureSummaryV1) => {
+    if (reads) setLogTrace({ reads, request });
+  }, [reads]);
   const { endpoint, filters: endpointFilter, open: openEndpoint, close: closeEndpoint } = useTelemetryCaptureEndpointSelection(reads, view === 'endpoints');
   const logFilters = useTelemetryCaptureLogFilters(reads);
   const { state, more, refresh } = useTelemetryCaptureList(
@@ -301,7 +307,7 @@ export function LocalServiceCaptureView(
   // request (lab dbCapture-tracep), nor to a capture that did not answer.
   const [detailIsPage, setDetailIsPage] = React.useState(false);
   const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'off'
-    && !((view === 'traces' || endpoint) && detailIsPage);
+    && !((view === 'traces' || endpoint) && detailIsPage) && openedLogTrace === null;
   const windowBar = (
     <View style={styles.bar}>
       <Text
@@ -427,6 +433,7 @@ export function LocalServiceCaptureView(
         loading={state.reading}
         locale={locale}
         readBody={readLogBody}
+        onOpenTrace={openLogTrace}
         more={
           data.nextCursor ? { onPress: more, busy: state.loadingMore } : null
         }
@@ -514,10 +521,15 @@ export function LocalServiceCaptureView(
         {endpoint && !detailIsPage ? <TextLinkButton testID="telemetry.capture.endpoint.back"
           label={t('deploymentTelemetry.tabs.endpoints')} tone="quiet" size="meta"
           onPress={() => { closeEndpoint(); setOpenTraceId(null); }} /> : null}
-        {view === 'logs' && bodyKind === 'list' ? <SelectionListFilterChips placement="inline"
+        {view === 'logs' && bodyKind === 'list' && openedLogTrace === null ? <SelectionListFilterChips placement="inline"
           filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>
-      <CoreCollectionScope>{body}</CoreCollectionScope>
+      <CoreCollectionScope>
+        {openedLogTrace && reads ? (
+          <TelemetryRequestDetail key={openedLogTrace.id} reads={reads} lifetime={lifetime} active={active} request={openedLogTrace}
+            locale={locale} onBack={() => setLogTrace(null)} backLabel={t('deploymentTelemetry.tabs.logs')} />
+        ) : body}
+      </CoreCollectionScope>
       </SectionLeadingColumnProvider>
     </View>
   );

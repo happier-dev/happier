@@ -72,6 +72,34 @@ describe('the public capture renderers', () => {
       .toBe(label);
   });
 
+  it('opens the trace a captured log line belongs to beside its own cut-line control, and only for a line that has one', () => {
+    const traced = { id: 'traced', worktree: 'worktree', kind: 'log', source: 'otlp', at: 0, serviceName: 'api',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736', bodyPrefix: 'Charge declined', bodyPrefixTruncated: true } satisfies DatabaseCaptureSummaryV1;
+    const plain = { id: 'plain', worktree: 'worktree', kind: 'log', source: 'otlp', at: 1, serviceName: 'api',
+      bodyPrefix: 'Worker started', bodyPrefixTruncated: false } satisfies DatabaseCaptureSummaryV1;
+    const openTrace = vi.fn();
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureLogs items={[traced, plain]} loading={false} locale="en-GB" onOpenTrace={openTrace}
+          readBody={async () => ({ text: 'Charge declined by the issuer', secretMaskingIncomplete: false })} />
+      </PluginUiProvider>,
+    );
+    try {
+      const find = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      const link = find('telemetry.capture.log.traced.trace');
+      expect(link).toBeTruthy();
+      expect(link!.textContent).toContain('4bf9');
+      expect(find('telemetry.capture.log.plain.trace')).toBeNull();
+      // The cut line's own press stays its body; the trace control is a sibling, never nested in it.
+      expect(find('telemetry.capture.log.traced.open')!.contains(link)).toBe(false);
+      act(() => { link!.click(); });
+      expect(openTrace).toHaveBeenCalledExactlyOnceWith(traced);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('renders selected endpoint and trace evidence and reads a truncated log body on demand', async () => {
     const endpoint = {
       method: 'GET', route: '/report', serviceName: 'reports', requestCount: 4,

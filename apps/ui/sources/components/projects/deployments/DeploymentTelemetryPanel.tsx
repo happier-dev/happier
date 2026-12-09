@@ -517,8 +517,8 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     if (reads) setOpenTrace({ reads, request });
   }, [reads]);
   const [addingCheck, setAddingCheck] = React.useState<KeyFlowRoute | null>(null);
-  // An LLM call's trace replaces its list; Traces opens its requests beside the list (`CaptureTraces` detail).
-  const trace = tab === 'llmCalls' && openTrace?.reads === reads ? openTrace : null;
+  // An LLM call's or a log line's trace replaces its list; Traces opens its requests beside the list (`CaptureTraces` detail).
+  const trace = (tab === 'llmCalls' || tab === 'logs') && openTrace?.reads === reads ? openTrace : null;
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
   const [openQueryId, setOpenQueryId] = React.useState<string | null>(null);
   const captureTab = isCaptureTab(tab) ? tab : null;
@@ -643,7 +643,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       request={trace.request}
       locale={locale}
       onBack={() => setOpenTrace(null)}
-      backLabel={t('deploymentTelemetry.request.backToCalls')}
+      backLabel={tab === 'logs' ? t('deploymentTelemetry.tabs.logs') : t('deploymentTelemetry.request.backToCalls')}
       onAddCheck={canAddCheck ? setAddingCheck : undefined}
     />
   ) : tab === 'llmCalls' && reads && readPrices ? (
@@ -672,7 +672,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       detail={traceDetail}
       more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
   ) : data?.list === 'logs' ? (
-    <CaptureLogs items={data.items} loading={state.reading} locale={locale} readBody={readLogBody}
+    <CaptureLogs items={data.items} loading={state.reading} locale={locale} readBody={readLogBody} onOpenTrace={openRequest}
       more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
   ) : data?.list === 'queries' ? (
     <CaptureQueries items={data.items} loading={state.reading} locale={locale}
@@ -873,6 +873,11 @@ type RequestRead =
   | Readonly<{ kind: 'ready'; trace: Awaited<ReturnType<TelemetryCaptureReads['trace']>>; queryCount: number }>
   | Readonly<{ kind: 'unavailable'; code: string; reason?: string; failure?: ReturnType<typeof telemetryCaptureFailure> }>;
 
+/** The HTTP request a trace holds, when it holds one: the server span with its route. */
+function requestOfTrace(summaries: readonly DatabaseCaptureSummaryV1[]): DatabaseCaptureSummaryV1 | undefined {
+  return summaries.find(summary => summary.kind === 'span' && summary.endpointMethod && summary.endpointRoute);
+}
+
 /** A trace row's request (lab p7AddNow-trace): what it was, where its time went, its waterfall and its logs. */
 export function TelemetryRequestDetail(props: Readonly<{
   reads: TelemetryCaptureReads;
@@ -886,9 +891,8 @@ export function TelemetryRequestDetail(props: Readonly<{
   backLabel?: string;
   onAddCheck?: (route: KeyFlowRoute) => void;
 }>) {
-  const { reads, lifetime, active, request, locale, onAddCheck } = props;
-  const { serviceName, endpointMethod, endpointRoute } = request;
-  const traceId = request.traceId ?? null;
+  const { reads, lifetime, active, locale, onAddCheck } = props;
+  const traceId = props.request.traceId ?? null;
   // The whole detail stands on the sheet edge, its header and its sections alike (lab dbCapture-traces): beside the
   // list the column draws none of that edge, so the detail insets itself and its sections read it as their edge.
   const columnEdgePx = React.useContext(HappierColumnEdgeContext);
@@ -918,6 +922,9 @@ export function TelemetryRequestDetail(props: Readonly<{
     return () => controller.abort();
   }, [reads, active, traceId, attempt]);
   const readBody = React.useCallback((id: string) => active ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
+  // A log line has no route of its own: the request its trace holds names and describes the detail once it is read.
+  const request = (props.request.kind === 'log' && read.kind === 'ready' ? requestOfTrace(read.trace.summaries) : undefined) ?? props.request;
+  const { serviceName, endpointMethod, endpointRoute } = request;
   const queries = read.kind === 'ready' ? read.queryCount : null;
   const findings = active && read.kind === 'ready'
     ? read.trace.findings?.filter(candidate => candidate.verification.observationKey === request.id)
@@ -991,7 +998,8 @@ export function TelemetryRequestDetail(props: Readonly<{
             request"; tracep: title, then facts). */}
         <View style={styles.titleLine}>
           <View style={styles.identity}>
-            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{requestLabelOf(request)}</Text>
+            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{request.kind === 'log'
+              ? request.serviceName ?? t('deploymentTelemetry.tabs.traces') : requestLabelOf(request)}</Text>
             <Text variant="meta" style={styles.facts}>
               {[...facts, ...(queries === null ? [] : [t('deploymentTelemetry.request.queries', { count: queries })])].map((part, index) => (
                 <React.Fragment key={index}>

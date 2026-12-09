@@ -5,7 +5,7 @@ import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FIND
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import {
   createDeploymentEnvironmentHeaderV1,
@@ -14,6 +14,7 @@ import {
   act,
   createDeferred,
   createMachineFixture,
+  invokeTestInstanceHandler,
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
@@ -302,6 +303,33 @@ describe('Environment Telemetry tabs', () => {
       expect(calls.filter(call => call.actionId.endsWith('/capture/logs/list')).at(-1)).toMatchObject({
         collectorMachineId: 'collector', input: { source, serviceName: 'api', severityNumber: 17 },
       });
+    } finally { await screen.unmount(); }
+  });
+
+  it('opens the Trace an Environment log line belongs to and returns to the same Logs', async () => {
+    const request = { id: 'req-checkout', worktree: 'environment:production', kind: 'span', source: 'otlp', at: Date.now(),
+      traceId: 'trace-checkout', spanId: 'root', spanKind: 2, serviceName: 'api', endpointMethod: 'POST', endpointRoute: '/checkout' };
+    const logs = [{ id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'api',
+      severityNumber: 17, traceId: request.traceId, bodyPrefix: 'checkout failed', bodyPrefixTruncated: false }];
+    const { invoke, calls } = collector(call => {
+      if (call.actionId.endsWith('/capture/logs/list')) return { ok: true, source, items: logs };
+      if (call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) return { ok: true, source, traceId: request.traceId,
+        summaries: [request], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+      return answers(call);
+    });
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { initialTelemetryTab: 'logs' }));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.log.api-error.trace');
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1).map(call => call.input))
+        .toEqual([expect.objectContaining({ source, traceId: request.traceId })]);
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('POST /checkout');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.request.back');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.request')).toBeNull();
+      expect(screen.getTextContent()).toContain('checkout failed');
     } finally { await screen.unmount(); }
   });
 
@@ -2004,16 +2032,37 @@ describe('Environment Telemetry capability views', () => {
       };
       return { body: { ok: true, result: answers[request.operation] } };
     } });
-    const receipt = {
-      ...createDeploymentReceiptDetailV1().deployment,
-      environmentId: hostedDetail.environment.id,
-      state: 'succeeded',
-      requestedAtMs: now - 60_000,
-      startedAtMs: now - 60_000,
-      settledAtMs: now - 45_000,
-    };
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(serverId);
+    const receiptFixture = createDeploymentReceiptDetailV1();
+    const source = receiptFixture.content.sourceIntent;
+    if (source.kind !== 'repository') throw new Error('Expected repository receipt fixture');
+    async function addReceipt(id: string, settledAtMs: number, sha: string) {
+      const content = { ...receiptFixture.content, sourceIntent: { ...source, kind: 'repository' as const, sha } };
+      const created = await account.createArtifactDocument({
+        header: createDeploymentReceiptArtifactHeaderV1(id, content), body: JSON.stringify(content),
+      });
+      const deployment = {
+        ...receiptFixture.deployment,
+        id,
+        environmentId: hostedDetail.environment.id,
+        state: 'succeeded',
+        requestedAtMs: settledAtMs - 1_000,
+        startedAtMs: settledAtMs - 1_000,
+        settledAtMs,
+        contentArtifactId: created.artifactId,
+        contentHeaderVersion: created.revision.headerVersion,
+        contentBodyVersion: created.revision.bodyVersion,
+      };
+      homes.answer(serverId, `GET /v1/deployments/receipts/${id}`, { body: { ok: true, deployment } });
+      return deployment;
+    }
+    const receipt = await addReceipt('deploy-repeat', now - 45_000, 'a'.repeat(40));
+    const original = await addReceipt('deploy-first', releaseStart, 'a'.repeat(40));
+    const previous = await addReceipt('deploy-previous', now - 600_000, 'b'.repeat(40));
+    account.dispose();
     homes.answer(serverId, `/v1/deployments/environments/${hostedDetail.environment.id}/deployments`, {
-      body: { ok: true, items: [receipt], nextCursor: null },
+      body: { ok: true, items: [receipt, original, previous], nextCursor: null },
     });
     const screen = await renderScreen(
       <AppPresentationPlatformProvider>
@@ -2044,6 +2093,21 @@ describe('Environment Telemetry capability views', () => {
       expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).not.toBeNull();
       expect(hostedCalls.map(c => c.input.environmentId)).toEqual(hostedCalls.map(() => hostedDetail.environment.id));
+      const testId = 'project-deployments.telemetry.product';
+      const chart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];
+      await act(async () => {
+        invokeTestInstanceHandler(chart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'trend chart');
+      });
+      await screen.pressByTestIdAsync(`${testId}.trend.tag.${receipt.id}`);
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`${testId}.impact-line`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(`${previous.id} → ${receipt.id}`);
+      });
+      const windows = hostedCalls.flatMap(call => call.operation === 'trend' ? [call.input] : []);
+      expect(windows).toHaveLength(2);
+      const [before, after] = windows;
+      expect(before!.until).toBe(releaseStart);
+      expect(before!.until - before!.since).toBe(after!.until - after!.since);
     } finally {
       await screen.unmount();
     }

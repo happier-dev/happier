@@ -240,6 +240,42 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('opens the Trace a captured log line belongs to through the finite Trace read and returns to the same Logs', async () => {
+    const request = { id: 'request-span', worktree: 'checkout-main', kind: 'span', source: 'otlp', at: 300, traceId: 'a1b2c3d4e5f60718',
+      spanId: 'root', spanKind: 2, serviceName: 'api', endpointMethod: 'GET', endpointRoute: '/invoices/:id', httpStatusCode: 500 };
+    const logs = [
+      { id: 'traced', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300, serviceName: 'api', severityNumber: 17,
+        traceId: request.traceId, spanId: 'root', bodyPrefix: 'charge failed', bodyPrefixTruncated: false },
+      { id: 'untraced', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 200, serviceName: 'api', severityNumber: 9,
+        bodyPrefix: 'worker ready', bodyPrefixTruncated: false },
+    ];
+    const { invoke, calls } = machine(call => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      if (call.actionId.endsWith('/capture/trace/get')) return { ok: true, source, traceId: request.traceId,
+        summaries: [request], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+      return { ok: true, source, items: logs };
+    });
+    const screen = await renderScreen(view(invoke, 'logs'));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.log.untraced.trace')).toBeNull();
+      expect(calls.some(call => call.actionId.endsWith('/capture/trace/get'))).toBe(false);
+      await screen.pressByTestIdAsync('telemetry.capture.log.traced.trace');
+      await settle();
+      expect(calls.filter(call => call.actionId.endsWith('/capture/trace/get')).map(call => call.input))
+        .toEqual([expect.objectContaining({ source, traceId: request.traceId })]);
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+      // The log carries no route: the request it belongs to names the detail.
+      expect(screen.getTextContent()).toContain('GET /invoices/:id');
+      expect(screen.findByTestId('telemetry.capture.logs.card')).toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.request.back');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.request')).toBeNull();
+      expect(screen.getTextContent()).toContain('charge failed');
+      expect(screen.getTextContent()).toContain('worker ready');
+    } finally { await screen.unmount(); }
+  });
+
   it('shows loss and recovery pushed after the status read, without another status request', async () => {
     const finite = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true }

@@ -294,6 +294,8 @@ export function CaptureLogs(
     loading: boolean;
     locale: string;
     readBody: CapturedLogBodyReader;
+    /** A line that carries a trace ID opens that trace; the caller owns the trace's page. */
+    onOpenTrace?: (log: DatabaseCaptureSummaryV1) => void;
     more?: CapturePageMore | null;
   }>,
 ) {
@@ -316,7 +318,7 @@ export function CaptureLogs(
       {/* One sheet of lines (lab dbCapture-logs): an untitled group draws no chrome unless it asks for its sheet. */}
       <ItemGroup testID="telemetry.capture.logs.card" surface="sheet">
         <CapturedLogLines logs={props.items} locale={props.locale} readBody={props.readBody} showService
-          testIDPrefix="telemetry.capture" />
+          {...(props.onOpenTrace ? { onOpenTrace: props.onOpenTrace } : {})} testIDPrefix="telemetry.capture" />
       </ItemGroup>
       <CaptureMoreButton more={props.more} testID="telemetry.capture.logs.older" />
     </Stack>

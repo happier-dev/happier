@@ -3,10 +3,11 @@ import type { DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database'
 
 import { projectPluginActionRejectionV1 } from '../../hostApi/executeAction.js';
 import { HappierDisclosureChevron } from '../../presentation/collection/DisclosureChevron.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierPressable } from '../../presentation/interaction/Pressable.js';
 import { HAPPIER_PAGE_METRICS } from '../../presentation/layout/pageMetrics.js';
 import { HappierStateDetails } from '../../presentation/state/InfoState.js';
-import { Stack } from '../Layout.js';
+import { Row, Stack } from '../Layout.js';
 import { LogLine } from '../LogLine.js';
 import { usePluginTheme, usePluginTranslation } from '../PluginUiProvider.js';
 import { Text } from '../Text.js';
@@ -22,6 +23,11 @@ type BodyState =
   | Readonly<{ kind: 'ready'; body: CapturedLogBody | null }>
   | Readonly<{ kind: 'unavailable'; error: unknown }>;
 
+/** The trace control beside a line: the line keeps the room it needs, and the control wraps under it where the row is short. */
+const CAPTURE_LOG_LINE_GROW = Object.freeze({ flexBasis: '75%', minWidth: 0 });
+/** One step of air before the control, the row's own step; wrapped under its line it stays against that line. */
+const CAPTURE_LOG_TRACE_LINK = Object.freeze({ paddingLeft: HAPPIER_SPACE_STEPS.s12, paddingBottom: HAPPIER_SPACE_STEPS.s2 });
+
 /** The log card keeps the sheet's row insets; its lines stack at the code line height, as the lab's log block. */
 const CAPTURE_LOG_LINES_INSET = Object.freeze({
   paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
@@ -31,13 +37,15 @@ const CAPTURE_LOG_LINES_INSET = Object.freeze({
 /**
  * Log lines as one card: one mono line each, time · level (error rose, warn amber) · service · the start of its
  * message, with no rules between lines. A cut line ends in "…" and opens its whole message through `readBody`; a
- * whole line has nothing more to open. The request's logs and the Environment's Logs tab draw these same lines.
+ * whole line has nothing more to open. A line that belongs to a trace can open it through `onOpenTrace`. The request's
+ * logs and the Environment's Logs tab draw these same lines.
  */
 export function CapturedLogLines({
   logs,
   locale,
   readBody,
   showService = false,
+  onOpenTrace,
   testIDPrefix,
 }: Readonly<{
   logs: readonly DatabaseCaptureSummaryV1[];
@@ -45,6 +53,8 @@ export function CapturedLogLines({
   readBody: CapturedLogBodyReader;
   /** The Logs tab names each line's service; a request's own lines share one. */
   showService?: boolean;
+  /** Where a line that carries a trace ID can go to that trace; a request's own lines already are in it. */
+  onOpenTrace?: (log: DatabaseCaptureSummaryV1) => void;
   testIDPrefix: string;
 }>): React.ReactElement {
   const [bodies, setBodies] = React.useState<Readonly<Record<string, BodyState>>>({});
@@ -82,6 +92,7 @@ export function CapturedLogLines({
           showService={showService}
           body={log.bodyPrefixTruncated === true && openIds.has(log.id) ? bodies[log.id] : undefined}
           onOpen={log.bodyPrefixTruncated === true ? () => open(log.id) : undefined}
+          onOpenTrace={onOpenTrace && log.traceId ? () => onOpenTrace(log) : undefined}
           testID={`${testIDPrefix}.log.${log.id}`}
         />
       ))}
@@ -96,6 +107,7 @@ function CapturedLogLine({
   showService,
   body,
   onOpen,
+  onOpenTrace,
   testID,
 }: Readonly<{
   log: DatabaseCaptureSummaryV1;
@@ -103,6 +115,7 @@ function CapturedLogLine({
   showService: boolean;
   body?: BodyState;
   onOpen?: () => void;
+  onOpenTrace?: () => void;
   testID?: string;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -146,22 +159,39 @@ function CapturedLogLine({
       messageTestID={testID ? `${testID}.message` : undefined}
     />
   );
+  const lineControl = onOpen ? (
+    <HappierPressable
+      testID={testID ? `${testID}.open` : undefined}
+      accessibilityRole="button"
+      accessibilityLabel={`${clock} ${severity} ${prefix ?? ''}…`}
+      expanded={body !== undefined}
+      busy={body?.kind === 'loading'}
+      onPress={onOpen}
+    >
+      {line}
+    </HappierPressable>
+  ) : (
+    line
+  );
+  // The trace is a sibling of the line's own press, so a cut line keeps opening its body and never nests a control.
+  const traceId = onOpenTrace ? log.traceId ?? null : null;
+  const traceLabel = traceId === null ? null : text('plugins.telemetry.capture.openTrace', 'trace {id}…', { id: traceId.slice(0, 4) });
   return (
     <Stack gap="none" testID={testID}>
-      {onOpen ? (
-        <HappierPressable
-          testID={testID ? `${testID}.open` : undefined}
-          accessibilityRole="button"
-          accessibilityLabel={`${clock} ${severity} ${prefix ?? ''}…`}
-          expanded={body !== undefined}
-          busy={body?.kind === 'loading'}
-          onPress={onOpen}
-        >
-          {line}
-        </HappierPressable>
-      ) : (
-        line
-      )}
+      {onOpenTrace && traceLabel !== null ? (
+        <Row align="flex-start" gap="none" wrap>
+          <Stack grow style={CAPTURE_LOG_LINE_GROW}>{lineControl}</Stack>
+          <HappierPressable
+            testID={testID ? `${testID}.trace` : undefined}
+            accessibilityRole="link"
+            accessibilityLabel={text('plugins.telemetry.capture.openTraceA11y', 'Open the trace of this line')}
+            onPress={onOpenTrace}
+            style={CAPTURE_LOG_TRACE_LINK}
+          >
+            <Text variant="code" tone="secondary" value={traceLabel} />
+          </HappierPressable>
+        </Row>
+      ) : lineControl}
       {body?.kind === 'unavailable' ? (
         <>
           <Text variant="meta" tone="secondary" value={
