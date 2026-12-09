@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { renderScreen } from '@/dev/testkit';
 import { ModalPortalTargetProvider, useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 
@@ -85,7 +86,11 @@ describe('AgentInputSelectionPopover', () => {
         expect(capturedPopoverProps.current?.placement).toBe('top');
         expect(capturedPopoverProps.current?.maxHeightCap).toBe(480);
         expect(capturedPopoverProps.current?.maxWidthCap).toBe(512);
-        expect(capturedPopoverProps.current?.edgePadding).toEqual({ horizontal: 12, vertical: 12 });
+        expect(capturedPopoverProps.current?.edgePadding).toEqual({
+            horizontal: 12,
+            vertical: 12,
+            top: HAPPIER_PAGE_METRICS.paneHeaderHeightPx,
+        });
         expect(capturedPopoverProps.current?.portal).toEqual({
             web: true,
             native: true,

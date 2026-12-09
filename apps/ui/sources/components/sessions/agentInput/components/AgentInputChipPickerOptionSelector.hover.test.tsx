@@ -3,6 +3,7 @@ import Color from "color";
 import { act } from "react-test-renderer";
 import { describe, expect, it, vi } from "vitest";
 import { renderScreen } from "@/dev/testkit";
+import { flattenTestStyle as flattenStyle } from "@/dev/testkit/harness/popoverHarness";
 import { lightTheme } from "@/theme";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,17 +44,11 @@ function flattenStyleFromCallback(
     if (typeof styleProp !== "function") {
         throw new Error("Expected style prop to be a function");
     }
-    const resolved = (styleProp as (s: any) => unknown)(state);
-    const resolvedArray = Array.isArray(resolved) ? resolved : [resolved];
-    return Object.assign({}, ...resolvedArray.filter(Boolean));
+    const resolved = (styleProp as (s: typeof state) => unknown)(state);
+    return flattenStyle(resolved);
 }
 
 describe("AgentInputChipPickerOptionSelector (hover)", () => {
-    function flattenStyle(styleProp: unknown): Record<string, unknown> {
-        const resolvedArray = Array.isArray(styleProp) ? styleProp : [styleProp];
-        return Object.assign({}, ...resolvedArray.filter(Boolean));
-    }
-
     it("normalizes rail option icons to the shared picker icon size", async () => {
         const { AgentInputChipPickerOptionSelector } = await import("./AgentInputChipPickerOptionSelector");
         const { AGENT_INPUT_CHIP_PICKER_OPTION_ICON_SIZE } = await import("./agentInputChipPickerOptionStyles");

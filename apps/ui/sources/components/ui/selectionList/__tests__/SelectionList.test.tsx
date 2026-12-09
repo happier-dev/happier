@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle as flattenStyle } from '@/dev/testkit/harness/popoverHarness';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
 import type { SelectionListProps, SelectionListStep } from '../_types';
@@ -64,13 +65,6 @@ function createInputNodeMock(focus: () => void) {
             removeEventListener: () => {},
         };
     };
-}
-
-function flattenStyle(style: unknown): Record<string, unknown> {
-    if (Array.isArray(style)) {
-        return Object.assign({}, ...style.filter(Boolean));
-    }
-    return (style as Record<string, unknown> | undefined) ?? {};
 }
 
 function fireRootLayout(root: { props: Record<string, unknown> }, height: number): void {
@@ -182,9 +176,7 @@ describe('SelectionList (orchestrator)', () => {
             />,
         );
         const root = screen.findByTestId('sl') as unknown as { props: { style?: unknown } };
-        const flat = Array.isArray(root.props.style)
-            ? Object.assign({}, ...root.props.style.filter(Boolean))
-            : (root.props.style as Record<string, unknown> | undefined) ?? {};
+        const flat = flattenStyle(root.props.style);
 
         expect(flat.maxHeight).toBe(320);
         expect(flat.height).toBe(320);
@@ -200,9 +192,7 @@ describe('SelectionList (orchestrator)', () => {
             />,
         );
         const root = screen.findByTestId('sl') as unknown as { props: { style?: unknown } };
-        const flat = Array.isArray(root.props.style)
-            ? Object.assign({}, ...root.props.style.filter(Boolean))
-            : (root.props.style as Record<string, unknown> | undefined) ?? {};
+        const flat = flattenStyle(root.props.style);
 
         expect(flat.maxHeight).toBe(320);
         expect(flat.height).toBeUndefined();
