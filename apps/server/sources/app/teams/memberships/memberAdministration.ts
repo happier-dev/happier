@@ -888,9 +888,21 @@ export async function removeTeamMemberForActorInTx(
             accountId: target.accountId,
             actor: { kind: "account", accountId: input.actorAccountId },
         });
+        const confirmingSeats = await tx.teamSeatRequest.updateMany({
+            where: { teamId: input.teamId, accountId: target.accountId, status: "pending_confirmation" },
+            data: { status: "cancelled" },
+        });
+        if (confirmingSeats.count === 0) {
+            await tx.teamSeatRequest.updateMany({
+                where: { teamId: input.teamId, accountId: target.accountId, status: "pending_approval" },
+                data: { status: "cancelled" },
+            });
+        }
         await endTeamPlanForMemberInTx(tx, target.accountId, input.teamId);
         await tx.teamMembership.delete({ where: { id: target.id } });
-        if (target.status === "active" && isSeatedTeamRole(target.role)) scheduleTeamSeatSyncInTx(tx, input.teamId);
+        if (confirmingSeats.count > 0 || (target.status === "active" && isSeatedTeamRole(target.role))) {
+            scheduleTeamSeatSyncInTx(tx, input.teamId);
+        }
         await recordHomeAdministrationEventInTx(tx, {
             actor: { kind: "account", accountId: input.actorAccountId },
             target: { kind: "account", id: target.accountId },

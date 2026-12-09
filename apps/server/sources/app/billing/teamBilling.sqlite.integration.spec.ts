@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createTeamInvitationForActorInTx } from "@/app/teams/invitations/invitationService";
 import { archiveTeamInTx } from "@/app/teams/lifecycle";
+import { removeTeamMemberForActorInTx, setTeamMemberRoleForActorInTx } from "@/app/teams/memberships/memberAdministration";
 import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -182,6 +183,48 @@ describe("Team seats and checkout (SQLite integration)", () => {
         ] });
 
         expect(await countActiveTeamSeats(db, team.id)).toBe(2);
+    });
+
+    it("does not restore a guest removed while their paid seat is being confirmed", async () => {
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Withdraw pending promotion", paidSeats: 1, planEndsAt: periodEnd } });
+        const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        })));
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
+        const memberInput = { teamId: team.id, actorAccountId: owner.id, membershipId: membership.id };
+        const requested = await inTx((tx) => setTeamMemberRoleForActorInTx(tx, { ...memberInput, role: "member" }));
+        expect(requested).toMatchObject({ ok: true, outcome: "seat_pending" });
+        const request = await db.teamSeatRequest.update({
+            where: { teamId_accountId: { teamId: team.id, accountId: guest.id } },
+            data: { status: "pending_confirmation" },
+        });
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [{ id: "plus", name: "Plus", prices: [], limits: {
+                    sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                    pinnedSessions: null, artifactStorageBytes: null,
+                } }], supporter: null,
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+            }),
+        };
+        const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
+            listSubscriptionsForTeam: async () => [{
+                id: "removed-guest-subscription", product_id: productId, status: "active", units: 1,
+                current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                product: { metadata: { happier_kind: "team" } },
+            }],
+            changeTeamSubscriptionUnits: async (_id, units) => {
+                await expect(inTx((tx) => removeTeamMemberForActorInTx(tx, memberInput)))
+                    .resolves.toMatchObject({ ok: true, value: { status: "removed" } });
+                return { units };
+            },
+        } });
+        expect(result).toEqual({ ok: false, reason: "admission_unavailable" });
+        await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "cancelled" });
+        expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: guest.id } })).toBe(0);
     });
 
     it("admits a paid seat only after Polar confirms its quantity, and retries a failed confirmation", async () => {
