@@ -32,6 +32,7 @@ export const saveKeywordsInput = defineProtocolObject({
 export const removeKeywordsInput = defineProtocolObject({ listId: text }, closed);
 
 type KeywordReadContext = PluginInvocationContext | PluginAccountActionContext;
+type KeywordListValue = ReturnType<typeof keywordLists.schema.parse>;
 
 function collection(context: KeywordReadContext) {
     return requireAccountStorage(context, { code: 'seo_account_storage_unavailable', message: 'Account storage is unavailable.' }).collection(keywordLists);
@@ -60,7 +61,10 @@ export async function readAttachedKeywordLists(site: Site, context: KeywordReadC
     return items.filter(item => item !== null);
 }
 
-export async function saveKeywords(input: ReturnType<typeof saveKeywordsInput.parse>, context: PluginInvocationContext) {
+export async function saveKeywords(
+    input: ReturnType<typeof saveKeywordsInput.parse>,
+    context: PluginInvocationContext,
+): Promise<{ list: KeywordListValue } | { list: KeywordListValue; insertedTermIds: string[] }> {
     const store = collection(context);
     const { signal } = context;
     const before = input.listId ? await store.get(input.listId, { signal }) : null;
