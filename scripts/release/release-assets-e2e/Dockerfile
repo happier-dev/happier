@@ -1,4 +1,4 @@
-FROM node:24-bookworm
+FROM node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
@@ -15,7 +15,7 @@ RUN apt-get update \
 
 # Released Stack installers under test still bootstrap Yarn-based checkouts.
 # Current source checkouts provision their pinned pnpm through setup-pnpm.mjs.
-RUN corepack enable && corepack prepare yarn@1.22.22 --activate
+RUN test "$(yarn --version)" = "1.22.22"
 
 WORKDIR /work
 

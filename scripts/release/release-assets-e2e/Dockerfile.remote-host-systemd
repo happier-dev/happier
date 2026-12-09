@@ -1,4 +1,4 @@
-FROM node:24-bookworm
+FROM node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
 
 ENV container=docker SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=info
 

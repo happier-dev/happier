@@ -1,4 +1,4 @@
-FROM node:22.14.0-bookworm-slim
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 WORKDIR /app
 # Fixture dependencies live only in this disposable image, never host node_modules.
 RUN npm init --yes && npm install --save-exact --omit=dev \

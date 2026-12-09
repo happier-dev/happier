@@ -11,12 +11,12 @@ services:
       - relay-data:/data
 
   auth-bootstrap:
-    image: node:24-bookworm-slim
+    image: node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
     volumes:
       - ${REPO_ROOT:?Missing REPO_ROOT}/scripts/release/release-assets-e2e/bin:/opt/happier-npm-e2e/bin:ro
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-happier}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-happier}
