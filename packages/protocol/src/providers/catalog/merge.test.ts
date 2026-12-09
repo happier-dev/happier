@@ -3,6 +3,7 @@ import { ProviderManualModelV1Schema } from '../settings/v1.js';
 import type { ProviderCatalogProbeModelV1 } from './merge.js';
 import { parseProviderCatalogResponse } from './response.js';
 import type { ProviderModelDescriptorV1 } from '../../models/descriptor.js';
+import { resolveProviderModelCapabilityCompatibilityV1 } from '../compatibility/resolve.js';
 
 import {
   ProviderCatalogTransitionStateV1Schema,
@@ -12,6 +13,30 @@ import {
 } from './merge.js';
 
 describe('provider catalog merge', () => {
+  it('uses the exact catalog model tool support when assessing a coding Agent', () => {
+    const { models } = parseProviderCatalogResponse('openai-models', { data: [
+      { id: 'tool-model', supported_parameters: ['temperature', 'tools'], architecture: { input_modalities: ['text', 'image'] } },
+      { id: 'text-only', supported_parameters: ['temperature'] },
+      { id: 'empty-metadata', supported_parameters: [] },
+      { id: 'malformed-metadata', supported_parameters: ['tools', null] },
+      { id: 'unreported' },
+    ] });
+    const probeState = applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] }, {
+      status: 'success', observedAt: 1, models,
+    });
+    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [], probeState });
+    const eligibility = Object.fromEntries(rows.map(({ descriptor }) => [descriptor.id,
+      resolveProviderModelCapabilityCompatibilityV1({ required: { toolRoundTrips: true }, model: descriptor })]));
+    expect(eligibility).toEqual({
+      'tool-model': { incompatible: false, reasons: [] },
+      'text-only': { incompatible: true, reasons: ['model_capability_toolRoundTrips_unsupported'] },
+      'empty-metadata': { incompatible: false, reasons: ['model_capability_toolRoundTrips_unknown'] },
+      'malformed-metadata': { incompatible: false, reasons: ['model_capability_toolRoundTrips_unknown'] },
+      unreported: { incompatible: false, reasons: ['model_capability_toolRoundTrips_unknown'] },
+    });
+    expect(rows.find(({ descriptor }) => descriptor.id === 'tool-model')?.descriptor.capabilities?.imageInput).toBe('supported');
+  });
+
   it('retains exact gateway upstream identities through the catalog, without inferring from opaque ids', () => {
     const { models } = parseProviderCatalogResponse('openai-models', { data: [
       { id: 'openai/gpt-4', canonical_slug: 'openai/gpt-4', name: 'GPT-4' },

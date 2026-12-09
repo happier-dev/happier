@@ -35,6 +35,12 @@ function normalizeModels(models: readonly ProviderCatalogProbeModelV1[]): readon
   return parsed;
 }
 
+function readCatalogListCapability(value: unknown, marker: string): 'supported' | 'unsupported' | undefined {
+  if (!Array.isArray(value) || value.length === 0
+    || !value.every((item: unknown) => typeof item === 'string' && item.trim() !== '')) return undefined;
+  return value.includes(marker) ? 'supported' : 'unsupported';
+}
+
 function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
   const rows = providerCatalogFields.array(providerCatalogFields.requiredData(input, 'data'), 'OpenAI model list');
   return {
@@ -56,16 +62,16 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
         ? ProviderCatalogProbeModelV1Schema.shape.connectedAccountPurposes.parse(purposeProperty.value)
         : undefined;
       const architecture = providerCatalogFields.optionalData(row, 'architecture');
-      const inputModalities = providerCatalogFields.optionalData(architecture, 'input_modalities');
-      const imageInput: NonNullable<ProviderCatalogProbeModelV1['capabilities']>['imageInput'] =
-        Array.isArray(inputModalities) && inputModalities.length > 0
-        && inputModalities.every((modality: unknown) => typeof modality === 'string' && modality.trim() !== '')
-        ? (inputModalities.includes('image') ? 'supported' : 'unsupported')
-        : undefined;
+      const imageInput = readCatalogListCapability(providerCatalogFields.optionalData(architecture, 'input_modalities'), 'image');
+      const toolRoundTrips = readCatalogListCapability(providerCatalogFields.optionalData(row, 'supported_parameters'), 'tools');
+      const capabilities = {
+        ...(imageInput === undefined ? {} : { imageInput }),
+        ...(toolRoundTrips === undefined ? {} : { toolRoundTrips }),
+      };
       return { id, ...(name === undefined ? {} : { name }),
         ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
         ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
-        ...(imageInput === undefined ? {} : { capabilities: { imageInput } }),
+        ...(imageInput === undefined && toolRoundTrips === undefined ? {} : { capabilities }),
         ...(connectedAccountPurposes === undefined ? {} : { connectedAccountPurposes }) };
     })),
     loadStates: [],

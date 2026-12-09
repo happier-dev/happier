@@ -4159,6 +4159,12 @@ catalog evidence. Test, Refresh, and semantic catalog reads produce that
 evidence. If the evidence for an offered model has disappeared before
 confirmation, reopen the picker or refresh its catalog before confirming again.
 
+For OpenAI-compatible catalogs, OpenRouter and Kilo report a model's supported
+request parameters. A nonempty, valid list is evidence about tool calling for
+that model. A model without the `tools` parameter cannot be used with an Agent
+that requires tool round trips. Models with missing or empty metadata retain
+unknown support and use the existing confirmation flow.
+
 ### Manual reasoning-effort declarations (0.3 development)
 
 In unreleased 0.3 development, a manual model can declare optional
