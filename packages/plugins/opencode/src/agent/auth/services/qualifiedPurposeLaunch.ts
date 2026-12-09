@@ -1,5 +1,3 @@
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { isPluginError, isRecord, PluginError, projectPluginFailureText, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createSecureTempDirectorySync, type SecureTempDirectory } from '@happier-dev/plugin-sdk/fs';
 import {
@@ -345,17 +343,12 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       const key = result.env[row.nativeEnvironmentAuth.key];
       if (row.provider === 'google' && !key?.trim()) {
         if (selectedModel?.providerID === 'google') throw modelSelectionRequired();
-        const { fileId, fileEnvironmentKey } = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
-        const files = await context.services.connectedAccounts.materialize(purpose,
-          { kind: 'files', fileIds: [fileId] },
-          { signal: context.signal, expectedAccount: binding.account });
-        if (files.kind !== 'files' || !files.files[fileId]) {
+        const { fileEnvironmentKey, vertexEnvironmentKey } = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
+        const path = request.launchEnvironment?.values[fileEnvironmentKey];
+        if (!path?.trim() || result.env[vertexEnvironmentKey] !== '1') {
           throw new Error('OpenCode Gemini did not materialize service-account ADC');
         }
         context.signal?.throwIfAborted();
-        requestAuthAssets ??= createSecureTempDirectorySync({ prefix: 'opencode-account-auth' });
-        const path = join(requestAuthAssets.path, fileId);
-        await writeFile(path, files.files[fileId], { mode: 0o600 });
         Object.assign(nativeEnvironment, result.env, { [fileEnvironmentKey]: path });
         directAccountCredentials['google-vertex'] = { service: binding.service };
         continue;

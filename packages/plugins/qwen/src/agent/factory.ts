@@ -18,6 +18,7 @@ async function prepare<Request extends Pick<AgentSessionOpenRequest, 'configurat
   context: AgentRuntimeContext,
 ) {
   const account = await prepareQwenConnectedAccount({ modelId: request.configuration?.model.value,
+    environment: request.launchEnvironment?.values,
     ...(request.providerBinding ? { providerBinding: request.providerBinding } : {}) }, context);
   const providerBinding = request.providerBinding;
   let launchRequest = request;

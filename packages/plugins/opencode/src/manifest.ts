@@ -238,6 +238,10 @@ export const OPENCODE_PLUGIN = definePlugin({
       },
       factory: createOpenCodeAgentRuntime,
       connectedAccountLaunch: {
+        fileEnvironmentUses: OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(row =>
+          'fileCredential' in row ? [{ purpose: row.declaration.purpose, ...row.fileCredential }] : []),
+        environmentUnsetUses: OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(row =>
+          'fileCredential' in row ? [{ purpose: row.declaration.purpose, environmentKey: row.fileCredential.environmentKey }] : []),
         environmentUses: OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(row =>
           row.requestAuthOrigin === null ? row.environmentKeys.map(environmentKey => ({
             purpose: row.declaration.purpose, environmentKey,

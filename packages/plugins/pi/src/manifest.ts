@@ -186,6 +186,12 @@ export const PI_PLUGIN = definePlugin({
       factory: createPiAgentRuntime,
       providerBinding: PI_PROVIDER_BINDING_ADAPTER,
       connectedAccountLaunch: {
+        fileEnvironmentUses: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap(row =>
+          'serviceAccount' in row.native ? [{
+            purpose: row.purpose, fileId: row.native.serviceAccount.fileId, environmentKey: row.native.serviceAccount.environmentKey,
+          }] : []),
+        environmentUnsetUses: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap(row =>
+          'serviceAccount' in row.native ? [{ purpose: row.purpose, environmentKey: row.native.serviceAccount.environmentKey }] : []),
         environmentUses: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap(row =>
           'environmentKeys' in row.native ? row.native.environmentKeys.map(environmentKey => ({
             purpose: row.purpose, environmentKey,

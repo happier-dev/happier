@@ -7,7 +7,8 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { QWEN_ACP_COMMAND } from './agent/acp/preflight.js';
 import { qwenExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { createQwenAgentRuntime } from './agent/factory.js';
-import { QWEN_ACCOUNT_SOURCES, QWEN_ACCOUNT_ENV_KEYS, prepareQwenConnectedAccount } from './agent/connectedAccount.js';
+import { QWEN_ACCOUNT_SOURCES, QWEN_ACCOUNT_ENV_KEYS, QWEN_GEMINI_FILE_USE, prepareQwenConnectedAccount } from './agent/connectedAccount.js';
+import { GEMINI_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { QWEN_PROVIDER_BINDING_ADAPTER, QWEN_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
@@ -113,7 +114,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         externalSessionsExport: 'qwenExternalSessionsContribution' },
       preflightSessionControls: {
         async prepareLaunchEnvironment({ environment, connectedAccounts, signal, modelId }) {
-          const prepared = await prepareQwenConnectedAccount({ modelId }, { services: { connectedAccounts }, signal });
+          const prepared = await prepareQwenConnectedAccount({ modelId, environment }, { services: { connectedAccounts }, signal });
           return { environment: { ...environment, ...prepared?.env },
             ...(prepared ? { commandArgsSuffix: prepared.args, catalogConfidence: prepared.models.catalogConfidence } : {}),
             dispose() { prepared?.dispose(); } };
@@ -121,6 +122,9 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         catalogs: { kind: 'acp', command: QWEN_ACP_COMMAND },
       },
       connectedAccountLaunch: {
+        fileEnvironmentUses: [QWEN_GEMINI_FILE_USE],
+        environmentUses: [{ purpose: QWEN_GEMINI_FILE_USE.purpose, environmentKey: GEMINI_API_KEY_ENV }],
+        environmentUnsetUses: [{ purpose: QWEN_GEMINI_FILE_USE.purpose, environmentKey: QWEN_GEMINI_FILE_USE.environmentKey }],
         continuity: {
           verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(QWEN_ACP_COMMAND, {
             inspectionUnavailable: 'qwen_resume_inspection_unavailable',

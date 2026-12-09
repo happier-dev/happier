@@ -42,10 +42,11 @@ function accountBoundary(input: AccountCase) {
   return { signal, accounts };
 }
 
-async function prepare(input: AccountCase, directory: string, model = `${input.provider}/selected-model`) {
+async function prepare(input: AccountCase, directory: string, model = `${input.provider}/selected-model`, credentialPath?: string) {
   const { signal, accounts } = accountBoundary(input);
   return preparePiQualifiedConnectedAccounts({ launchEnvironment: { values: { PI_CODING_AGENT_DIR: directory,
-    OPENAI_API_KEY: 'ambient-wrong', META_API_KEY: 'ambient-wrong' }, unset: [] },
+    OPENAI_API_KEY: 'ambient-wrong', META_API_KEY: 'ambient-wrong',
+    ...(credentialPath ? { GOOGLE_APPLICATION_CREDENTIALS: credentialPath } : {}) }, unset: [] },
     request: { kind: 'create', configuration: { model: { value: model, updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} } },
     context: { signal, services: { connectedAccounts: accounts } } });
 }
@@ -121,17 +122,21 @@ describe('Pi native selected accounts through service materialization and launch
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  it('delivers Vertex ADC as a private file with project/location and selects google-vertex', async () => {
+  it('uses the host-owned Vertex ADC path with project and location and selects google-vertex', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'N-PI-OPENCODE-'));
     const adc = JSON.stringify({ type: 'service_account', client_id: '123', client_email: 'fake@example.test', project_id: 'fake-project', private_key: 'fake-private-key' });
     try {
+      const credentialPath = join(directory, 'owned-by-host');
+      await writeFile(credentialPath, adc, { mode: 0o600 });
       const prepared = await prepare({ purpose: 'gemini', provider: 'google-vertex', service: cases[2].service,
-        runtime: geminiConnectedAccountRuntime, mode: 'service-account', credentials: { serviceAccountJson: adc } }, directory);
-      expect(await readFile(prepared.launchEnvironment.values.GOOGLE_APPLICATION_CREDENTIALS!, 'utf8')).toBe(adc);
+        runtime: geminiConnectedAccountRuntime, mode: 'service-account', credentials: { serviceAccountJson: adc } },
+      directory, 'google-vertex/selected-model', credentialPath);
+      expect(prepared.launchEnvironment.values.GOOGLE_APPLICATION_CREDENTIALS).toBe(credentialPath);
       expect(prepared.launchEnvironment.values.GOOGLE_CLOUD_PROJECT).toBe('fake-project');
       expect(prepared.launchEnvironment.values.GOOGLE_CLOUD_LOCATION).toBe('global');
       expect(buildPiRpcArgs({ connectedServiceId: 'gemini-account', env: prepared.launchEnvironment.values })).toContain('google-vertex');
       await prepared.dispose();
+      expect(await readFile(credentialPath, 'utf8')).toBe(adc);
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 

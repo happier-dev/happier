@@ -1,7 +1,7 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -16,11 +16,13 @@ import { materializeGithubCredential } from '../../../../../scm-github/src/auth/
 import { prepareOpenCodeQualifiedConnectedAccounts } from './qualifiedPurposeLaunch.js';
 import { createOpenCodeAgentRuntime } from '../../runtime/nativeRuntime.js';
 import { createContextFixture } from '../../runtime/server/assembly.managedServices.testkit.js';
+import { OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV } from './requestAuth/env.js';
+import { OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID, OPEN_CODE_REQUEST_AUTH_DESCRIPTORS } from './purposes.js';
 
 // Genuine filesystem boundaries; account materialization and cleanup stay real.
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, writeFile: vi.fn(fs.writeFile) };
+  return { ...fs, mkdir: vi.fn(fs.mkdir) };
 });
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
@@ -76,21 +78,22 @@ function request(provider: string, model: string) {
 describe('OpenCode selected native accounts', () => {
   it.each(['write_failure', 'no_diagnostic_sink', 'cleanup_only', 'session_open_failure', 'run_open_failure'] as const)(
     'preserves primary failures and keeps cleanup failures observable (%s)', async scenario => {
-    const f = launchFixture({ purpose: 'gemini', service: cases[2].service,
-      materialize: geminiConnectedAccountRuntime.materialize,
-      context: producerContext({ serviceAccountJson }, 'service-account') });
+    const purpose = OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID;
+    const service = OPEN_CODE_REQUEST_AUTH_DESCRIPTORS.find(row => row.declaration.purpose === purpose)!.declaration.service;
+    const f = launchFixture({ purpose, service, context: producerContext({}),
+      async materialize() { throw new Error('Request auth must keep credentials at the host'); } });
     const primary = Object.assign(new Error('credential write failed'), { code: 'EIO' });
     const cleanup = Object.assign(new Error('cleanup failed: Bearer sk-fixture-cleanup-secret'), { code: 'EBUSY' });
     const warn = vi.fn();
     const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     const syncFs = await vi.importActual<typeof import('node:fs')>('node:fs');
     let directory: string | undefined;
-    vi.mocked(writeFile).mockImplementation(async (path, ...args) => {
-      if (typeof path === 'string' && basename(path) === 'google-service-account.json') {
-        directory = dirname(path);
+    vi.mocked(mkdir).mockImplementation((path, options) => {
+      if (typeof path === 'string' && path.endsWith(join('happier-v2-plugins', 'happier-request-auth-openai'))) {
+        directory = dirname(dirname(dirname(path)));
         if (scenario === 'write_failure' || scenario === 'no_diagnostic_sink') throw primary;
       }
-      return fs.writeFile(path, ...args);
+      return fs.mkdir(path, options);
     });
     vi.mocked(rmSync).mockImplementation((path, options) => {
       if (path === directory) throw cleanup;
@@ -99,6 +102,10 @@ describe('OpenCode selected native accounts', () => {
     try {
       const context = { ...f.context, services: { ...f.context.services,
         ...(scenario === 'no_diagnostic_sink' ? {} : { logger: { warn } }) } };
+      const base = request('openai', 'gpt-4.1-mini');
+      const launch = { ...base, launchEnvironment: { values: { ...base.launchEnvironment.values,
+        [OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV]: join(tmpdir(), 'synthetic-request-auth-capability'),
+      } } };
       if (scenario === 'session_open_failure' || scenario === 'run_open_failure') {
         const signal = new AbortController().signal;
         // The native ACP process is the external boundary; launch preparation stays real.
@@ -107,7 +114,6 @@ describe('OpenCode selected native accounts', () => {
         } } };
         const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
           agent: { id: 'opencode' }, signal });
-        const launch = request('google-vertex', 'gemini-2.5-pro');
         const configuration = { ...launch, launchEnvironment: { values: {
           ...launch.launchEnvironment.values, HAPPIER_OPENCODE_BACKEND_MODE: 'acp',
         } } };
@@ -118,7 +124,7 @@ describe('OpenCode selected native accounts', () => {
           native as unknown as AgentExecutionRunRuntimeContextV1);
         await expect(opened).rejects.toBe(primary);
       } else {
-        const preparation = prepareOpenCodeQualifiedConnectedAccounts(request('google-vertex', 'gemini-2.5-pro'), context);
+        const preparation = prepareOpenCodeQualifiedConnectedAccounts(launch, context);
         if (scenario === 'cleanup_only') {
           const prepared = await preparation;
           await expect(prepared.dispose()).rejects.toBe(cleanup);
@@ -129,7 +135,7 @@ describe('OpenCode selected native accounts', () => {
       expect(warn).toHaveBeenCalledTimes(scenario === 'no_diagnostic_sink' || scenario === 'cleanup_only' ? 0 : 1);
       expect(JSON.stringify(warn.mock.calls)).not.toContain('sk-fixture-cleanup-secret');
     } finally {
-      vi.mocked(writeFile).mockImplementation(fs.writeFile);
+      vi.mocked(mkdir).mockImplementation(fs.mkdir);
       vi.mocked(rmSync).mockImplementation(syncFs.rmSync);
       if (directory) {
         const { removeHappierTempDir } = await import('@happier-dev/cli-common/tempDirs');
@@ -234,20 +240,25 @@ describe('OpenCode selected native accounts', () => {
         requestApproval: boundary.sessions.current.permissions.requestDecision },
     } } as unknown as AgentRuntimeContext;
     const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' }, signal });
-    const launch = request(row.provider, row.model);
-    const opening = runtime.sessions!.open({ ...launch, kind: 'create', sessionId: 'native-account', cwd: '/repo',
-      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } } }, context);
-    const session = await opening;
-    let adcFile: string | undefined;
+    const root = 'serviceAccountJson' in row ? await mkdtemp(join(tmpdir(), 'opencode-native-host-adc-')) : null;
+    const adcFile = root ? join(root, 'owned-by-host') : null;
+    let session: Awaited<ReturnType<NonNullable<typeof runtime.sessions>['open']>> | undefined;
     try {
+      const base = request(row.provider, row.model);
+      if (adcFile && 'serviceAccountJson' in row) await writeFile(adcFile, row.serviceAccountJson, { mode: 0o600 });
+      const launch = { ...base, launchEnvironment: { values: {
+        ...base.launchEnvironment.values, ...(adcFile ? { GOOGLE_APPLICATION_CREDENTIALS: adcFile } : {}),
+      } } };
+      session = await runtime.sessions!.open({ ...launch, kind: 'create', sessionId: 'native-account', cwd: '/repo',
+        runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } } }, context);
       const spec = vi.mocked(boundary.managedServices.supervise).mock.calls[0]![0];
       if (spec.mode.kind !== 'spawn') throw new Error('Expected managed native launch');
       const env = spec.mode.launch.env!;
       expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).enabled_providers).toContain(row.provider);
       const auth = JSON.parse(env.OPENCODE_AUTH_CONTENT!);
       if ('serviceAccountJson' in row) {
-        adcFile = env.GOOGLE_APPLICATION_CREDENTIALS!;
-        expect(await readFile(adcFile, 'utf8')).toBe(row.serviceAccountJson);
+        expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(adcFile);
+        expect(await readFile(adcFile!, 'utf8')).toBe(row.serviceAccountJson);
         expect(env.GOOGLE_CLOUD_PROJECT).toBe('fake-project');
         expect(env.GOOGLE_CLOUD_LOCATION).toBe('global');
         expect(auth).toEqual({});
@@ -256,9 +267,14 @@ describe('OpenCode selected native accounts', () => {
           ? { type: 'oauth', refresh: row.key, access: '', expires: 0 } : { type: 'api', key: row.key });
       }
       expect(JSON.stringify(env)).not.toContain('fake-ambient');
-      expect(f.acquisitions()).toBe('serviceAccountJson' in row ? 2 : 1);
-    } finally { await session.dispose(); }
-    if (adcFile) await expect(stat(adcFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(f.acquisitions()).toBe(1);
+      await session.dispose();
+      session = undefined;
+      if (adcFile && 'serviceAccountJson' in row) expect(await readFile(adcFile, 'utf8')).toBe(row.serviceAccountJson);
+    } finally {
+      await session?.dispose();
+      if (root) await rm(root, { force: true, recursive: true });
+    }
   });
   it.each([
     { account: cases[1], modelId: null },
@@ -305,23 +321,30 @@ describe('OpenCode selected native accounts', () => {
     await expect(prepareOpenCodeQualifiedConnectedAccounts(request(row.provider, row.model), f.context)).rejects.toThrow();
     expect(f.acquisitions()).toBe(1);
   });
-  it('delivers opaque service-account ADC, project and location and removes the file on disposal', async () => {
+  it('uses the host-owned ADC path with project and location', async () => {
     const json = JSON.stringify({ type: 'service_account', client_id: '123', client_email: 'fake@example.iam.gserviceaccount.com',
       project_id: 'fake-project', private_key: 'fake-private-key' });
     const f = launchFixture({ purpose: 'gemini', service: cases[2].service, materialize: geminiConnectedAccountRuntime.materialize,
       context: producerContext({ serviceAccountJson: json }, 'service-account') });
-    const prepared = await prepareOpenCodeQualifiedConnectedAccounts(request('google-vertex', 'gemini-2.5-pro'), f.context);
-    const env = prepared.request.launchEnvironment!.values;
-    const file = env.GOOGLE_APPLICATION_CREDENTIALS!;
+    const root = await mkdtemp(join(tmpdir(), 'opencode-host-adc-'));
     try {
+      const file = join(root, 'owned-by-host');
+      await writeFile(file, json, { mode: 0o600 });
+      const open = request('google-vertex', 'gemini-2.5-pro');
+      const prepared = await prepareOpenCodeQualifiedConnectedAccounts({ ...open, launchEnvironment: {
+        ...open.launchEnvironment, values: { ...open.launchEnvironment.values, GOOGLE_APPLICATION_CREDENTIALS: file },
+      } }, f.context);
+      try {
+        const env = prepared.request.launchEnvironment!.values;
+        expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(file);
+        expect(env.GOOGLE_CLOUD_PROJECT).toBe('fake-project');
+        expect(env.GOOGLE_CLOUD_LOCATION).toBe('global');
+        expect(JSON.stringify(env)).not.toContain('fake-ambient');
+        expect(JSON.parse(env.OPENCODE_AUTH_CONTENT!)).toEqual({});
+        expect(f.acquisitions()).toBe(1);
+      } finally { await prepared.dispose(); }
       expect(await readFile(file, 'utf8')).toBe(json);
-      expect(env.GOOGLE_CLOUD_PROJECT).toBe('fake-project');
-      expect(env.GOOGLE_CLOUD_LOCATION).toBe('global');
-      expect(JSON.stringify(env)).not.toContain('fake-ambient');
-      expect(JSON.parse(env.OPENCODE_AUTH_CONTENT!)).toEqual({});
-      expect(f.acquisitions()).toBe(2);
-    } finally { await prepared.dispose(); }
-    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(root, { force: true, recursive: true }); }
   });
   it('refuses a Vertex model with an API key instead of treating it as ADC', async () => {
     const f = launchFixture(cases[2]);

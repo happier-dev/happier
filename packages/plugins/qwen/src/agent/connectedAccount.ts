@@ -14,19 +14,27 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
+const geminiPurpose = 'google-model';
 
 export const QWEN_ACCOUNT_SOURCES = [
   { purpose: 'anthropic-api-key', service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, protocol: 'anthropic', key: ANTHROPIC_API_KEY_ENV, baseUrl: 'https://api.anthropic.com/v1' },
   { purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, protocol: 'openai', key: OPENAI_SELECTED_API_KEY_ENV, baseUrl: 'https://api.openai.com/v1' },
-  { purpose: 'google-model', service: GEMINI_CONNECTED_ACCOUNT_SERVICE, protocol: 'gemini', key: GEMINI_API_KEY_ENV, baseUrl: null },
+  { purpose: geminiPurpose, service: GEMINI_CONNECTED_ACCOUNT_SERVICE, protocol: 'gemini', key: GEMINI_API_KEY_ENV, baseUrl: null },
 ] as const;
 
 export const QWEN_ACCOUNT_ENV_KEYS = ['QWEN_CODE_SYSTEM_SETTINGS_PATH', ANTHROPIC_API_KEY_ENV, 'ANTHROPIC_BASE_URL',
   'OPENAI_API_KEY', OPENAI_SELECTED_API_KEY_ENV, 'OPENAI_BASE_URL', 'OPENAI_MODEL', GEMINI_API_KEY_ENV, 'GOOGLE_API_KEY',
   geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey, geminiAdc.fileEnvironmentKey] as const;
 
+export const QWEN_GEMINI_FILE_USE = Object.freeze({
+  purpose: geminiPurpose,
+  fileId: geminiAdc.fileId,
+  environmentKey: geminiAdc.fileEnvironmentKey,
+});
+
 export async function prepareQwenConnectedAccount(
-  request: Readonly<{ modelId?: string | null; providerBinding?: AgentSessionOpenRequest['providerBinding'] }>,
+  request: Readonly<{ modelId?: string | null; providerBinding?: AgentSessionOpenRequest['providerBinding'];
+    environment?: Readonly<Record<string, string>> }>,
   context: Readonly<{ services: { connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }; signal?: AbortSignal }>,
 ) {
   const accounts = context.services.connectedAccounts;
@@ -52,12 +60,9 @@ export async function prepareQwenConnectedAccount(
     Object.assign(env, materialized.env);
     const protocol = vertex ? 'vertex-ai' : source.protocol;
     if (vertex) {
-      const files = await accounts.materialize(source.purpose, { kind: 'files', fileIds: [geminiAdc.fileId] },
-        { signal: context.signal, expectedAccount: binding.account });
-      const credentials = files.kind === 'files' ? files.files[geminiAdc.fileId] : undefined;
-      if (!credentials) throw new PluginError({ code: 'qwen_account_materialization_invalid', message: 'The selected service account did not supply its credential file.' });
-      env[geminiAdc.fileEnvironmentKey] = writeSecureTempTextFileSync({ prefix: 'google-service-account', suffix: '.json',
-        tmpDir: directory.path, contents: new TextDecoder().decode(credentials) });
+      const path = request.environment?.[geminiAdc.fileEnvironmentKey];
+      if (!path?.trim()) throw new PluginError({ code: 'qwen_account_materialization_invalid', message: 'The selected service account did not supply its credential file.' });
+      env[geminiAdc.fileEnvironmentKey] = path;
     }
     // Qwen Code 0.25.3 system settings replace modelProviders after user/project
     // settings. An explicit envKey prevents saved credentials from taking over;

@@ -4,7 +4,7 @@ import type { ConnectedAccountRuntime, ConnectedAccountsService } from '@happier
 import type { AgentAcpRuntimeOptions, AgentRuntimeContext, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarness';
@@ -130,7 +130,10 @@ describe('Qwen native account launch', () => {
       async materialize(_purpose, request) { return row.runtime.materialize(request, materializationContext); },
     };
     let options: AgentAcpRuntimeOptions | undefined;
+    const credentialsDirectory = row.protocol === 'vertex-ai' ? await mkdtemp(join(tmpdir(), 'qwen-host-adc-')) : null;
     try {
+      const credentialPath = credentialsDirectory ? join(credentialsDirectory, 'owned-by-host') : null;
+      if (credentialPath) await writeFile(credentialPath, row.values.serviceAccountJson!, { mode: 0o600 });
       const factory = activation.registration('agents', 'qwen')?.factory;
       projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: plugin.PLUGIN_MANIFEST.id, agentId: 'qwen',
         connectedAccountLaunch: activation.registration('agents', 'qwen')!.connectedAccountLaunch!,
@@ -142,7 +145,9 @@ describe('Qwen native account launch', () => {
         options = value;
         return { async dispose() {}, async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; } };
       } } } } as unknown as AgentRuntimeContext;
-      const session = await runtime.sessions!.open({ kind: 'create', cwd: '/fixture', configuration: {
+      const session = await runtime.sessions!.open({ kind: 'create', cwd: '/fixture',
+        ...(credentialPath ? { launchEnvironment: { values: { GOOGLE_APPLICATION_CREDENTIALS: credentialPath }, unset: [] } } : {}),
+        configuration: {
         model: { value: 'gpt-4.1-nano', updatedAtMs: 1, selectionSource: 'explicit' }, mode: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
       } }, context);
@@ -163,11 +168,16 @@ describe('Qwen native account launch', () => {
       if (row.envKey) expect(env[row.envKey]).toBe('fake-selected');
       else {
         expect(env.GOOGLE_CLOUD_PROJECT).toBe('selected-project');
+        expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(credentialPath);
         expect(JSON.parse(readFileSync(env.GOOGLE_APPLICATION_CREDENTIALS, 'utf8')).private_key).toBe('fake-selected');
         expect(env.GEMINI_API_KEY).toBe('');
       }
       await session.dispose();
       expect(existsSync(settingsPath)).toBe(false);
-    } finally { await activation.dispose(); }
+      if (credentialPath) expect(existsSync(credentialPath)).toBe(true);
+    } finally {
+      await activation.dispose();
+      if (credentialsDirectory) await rm(credentialsDirectory, { force: true, recursive: true });
+    }
   });
 });

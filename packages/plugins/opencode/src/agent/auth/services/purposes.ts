@@ -14,7 +14,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
+import type { ConnectedAccountRequestAuthUseV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
 
@@ -98,7 +98,8 @@ export const OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS = Object.freeze([
       materializationKinds: ['environment', 'files'], credentialKinds: ['token'] },
     provider: 'google', additionalProviders: ['google-vertex'],
     environmentKeys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY',
-      geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey, geminiAdc.fileEnvironmentKey],
+      geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey],
+    fileCredential: { fileId: geminiAdc.fileId, environmentKey: geminiAdc.fileEnvironmentKey },
     nativeEnvironmentAuth: { key: 'GEMINI_API_KEY' },
     requestAuthOrigin: null, requestAuthHeaderNames: [],
   },
@@ -143,6 +144,7 @@ export const OPEN_CODE_NATIVE_AUTH_ENV_KEYS = Object.freeze([
   'OPENCODE_AUTH_CONTENT',
   META_API_KEY_ENV_KEY,
   ...OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(({ environmentKeys }) => [...environmentKeys]),
+  ...OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(row => 'fileCredential' in row ? [row.fileCredential.environmentKey] : []),
 ]);
 export const OPEN_CODE_REQUEST_AUTH_DESCRIPTORS = Object.freeze(
   OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.filter((row): row is RequestAuthDescriptor => row.requestAuthOrigin !== null),

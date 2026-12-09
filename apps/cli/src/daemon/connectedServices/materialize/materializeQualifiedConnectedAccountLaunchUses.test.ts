@@ -27,6 +27,15 @@ import { CODEX_PLUGIN } from '../../../../../../packages/plugins/codex/src/manif
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createManagedServiceCredentialFileOwner } from '@/plugins/runtime/invocation/services/managedServiceCredentialFileOwner';
+import { GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { geminiConnectedAccountRuntime } from '../../../../../../packages/plugins/gemini/src/connectedAccounts/runtime';
+import { PI_PLUGIN } from '../../../../../../packages/plugins/pi/src/manifest';
+import { OPENCODE_PLUGIN } from '../../../../../../packages/plugins/opencode/src/manifest';
+import { PLUGIN_MANIFEST as QWEN_MANIFEST, activate as activateQwen } from '../../../../../../packages/plugins/qwen/src/manifest';
 
 import {
   materializeQualifiedConnectedAccountLaunchUses,
@@ -44,6 +53,83 @@ const purpose = Object.freeze({ consumer, purpose: 'launch' });
 const account = Object.freeze({ service, accountId: 'account-1' });
 
 describe('materializeQualifiedConnectedAccountLaunchUses', () => {
+  it.each([
+    { agentId: 'pi', plugin: PI_PLUGIN },
+    { agentId: 'opencode', plugin: OPENCODE_PLUGIN },
+    { agentId: 'qwen', plugin: { manifest: QWEN_MANIFEST, activate: activateQwen } },
+  ])('owns Gemini ADC for $agentId while preserving API-key selection', async ({ agentId, plugin }) => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'gemini-adc-host-'));
+    const activation = await createPluginTestkit({ manifest: plugin.manifest, module: { activate: plugin.activate } });
+    const fileKey = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.fileEnvironmentKey;
+    const service = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
+    const serviceId = buildQualifiedPluginContributionKey(service);
+    const identity = { pluginId: plugin.manifest.id, localId: agentId };
+    const selected = { service, accountId: 'selected-gemini' };
+    const adc = JSON.stringify({ type: 'service_account', client_id: '123', client_email: 'fixture@example.invalid',
+      project_id: 'synthetic-project', private_key: 'fixture-only' });
+    const credentialFileOwner = createManagedServiceCredentialFileOwner({ rootDir });
+    const signal = new AbortController().signal;
+    try {
+      const { connectedAccountLaunch } = activation.registration('agents', agentId)!;
+      const catalogEntry = projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: identity.pluginId, agentId,
+        hostAccess: plugin.manifest.hostAccess, connectedAccountLaunch: connectedAccountLaunch!, isCurrent: () => true });
+      const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+        agentId,
+        contributions: { agentDefinitionsById: new Map([[agentId, {
+          identity, catalogEntry, richDefinition: {
+            definition: PluginAgentContributionV2Schema.parse(plugin.manifest.contributes.agents?.find(row => row.id === agentId)),
+          },
+        }]]) },
+        bindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: selected.accountId } } },
+      });
+      if (!snapshot) throw new Error('Expected the Agent launch declaration');
+      for (const modeId of ['api-key', 'service-account'] as const) {
+        const cleanups: (() => void | Promise<void>)[] = [];
+        try {
+          const launch = await materializeQualifiedConnectedAccountLaunchUses({
+            snapshot, signal, credentialFileOwner,
+            retainCredentialFileCleanup: cleanup => cleanups.push(() => cleanup.dispose()),
+            credentialFileScope: { occurrenceId: 'fixture', pluginId: identity.pluginId,
+              contributionQualifiedId: buildQualifiedPluginContributionKey(identity), operationId: 'fixture' },
+            connectedAccountsOwner: {
+              async getBinding({ purpose }) {
+                return { purpose, service, account: selected, target: { kind: 'account', displayName: 'Selected' } };
+              },
+              async materialize({ request, expectedAccount }) {
+                expect(expectedAccount).toEqual(selected);
+                return await geminiConnectedAccountRuntime.materialize(request, {
+                  signal, account: selected, plugin: { id: service.pluginId, version: '0.0.0' },
+                  contribution: { id: service.localId, qualifiedId: serviceId }, surface: 'background', invokedAtMs: 1,
+                  services: createUnavailablePluginServices(),
+                  credentials: { async get(key) { return key === 'apiKey' ? 'fixture-key' : key === 'serviceAccountJson' ? adc : null; } },
+                  configuration: { target: { kind: 'account', account: selected, modeId }, revision: 'fixture', values: {}, async getSecret() { return null; } },
+                });
+              },
+            },
+          });
+          if (modeId === 'api-key') {
+            expect(launch.env.GEMINI_API_KEY).toBe('fixture-key');
+            expect(launch.env[fileKey]).toBeUndefined();
+            expect(launch.unsetEnvKeys).toContain(fileKey);
+            expect(cleanups).toHaveLength(0);
+          } else {
+            const path = launch.env[fileKey];
+            expect(await readFile(path, 'utf8')).toBe(adc);
+            expect(launch.unsetEnvKeys).not.toContain(fileKey);
+            expect(cleanups).toHaveLength(1);
+            await cleanups[0]!();
+            await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+          }
+        } finally {
+          await Promise.all(cleanups.map(dispose => dispose()));
+        }
+      }
+    } finally {
+      await activation.dispose();
+      await rm(rootDir, { force: true, recursive: true });
+    }
+  });
+
   it('isolates a selected Codex subscription from ambient API keys while preserving explicit Machine login', async () => {
     const activation = await createPluginTestkit({ manifest: CODEX_PLUGIN.manifest, module: { activate: CODEX_PLUGIN.activate } });
     try {

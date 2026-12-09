@@ -1,7 +1,6 @@
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
-import { writeAtomicFile } from '@happier-dev/plugin-sdk/fs';
 import {
   CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
   CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1,
@@ -347,14 +346,9 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
           }
           if ('serviceAccount' in native && !apiKey) {
             const serviceAccount = native.serviceAccount;
-            const files = await connectedAccounts.materialize(declaration.purpose,
-              { kind: 'files', fileIds: [serviceAccount.fileId] },
-              { signal: input.context.signal, expectedAccount: binding.account });
-            const bytes = files.kind === 'files' ? files.files[serviceAccount.fileId] : undefined;
-            if (!bytes || !readNonBlank(materialized.env.GOOGLE_CLOUD_PROJECT)
+            const path = readNonBlank(sourceLaunchEnvironment.values[serviceAccount.environmentKey]);
+            if (!path || !readNonBlank(materialized.env.GOOGLE_CLOUD_PROJECT)
               || !readNonBlank(materialized.env.GOOGLE_CLOUD_LOCATION)) throw new Error('Pi Vertex credentials are unavailable');
-            const path = join(agentDir, serviceAccount.fileId);
-            await writeAtomicFile({ path, contents: bytes, mode: 0o600 });
             return {
               kind: 'serviceAccount',
               providerId: native.providerId,
