@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -85,12 +86,16 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
 export function useActionApprovalReview(request: ApprovalRequest): ActionApprovalReview;
 export function useActionApprovalReview(request: ApprovalRequest | null): ActionApprovalReview | null;
 export function useActionApprovalReview(request: ApprovalRequest | null): ActionApprovalReview | null {
-    const setup = readRetainedSetupRequest(request);
+    const setup = React.useMemo(() => readRetainedSetupRequest(request), [request]);
     const retained = useActionOperation({
         serverId: setup ? resolveServerProfileScopeIdForIdentifier(setup.workspace.serverId) : null,
         operationId: setup?.heldOperationId ?? '',
     });
-    return request ? readActionApprovalReview(request, retained) : null;
+    const effectiveRetained = setup ? retained : null;
+    return React.useMemo(
+        () => (request ? readActionApprovalReview(request, effectiveRetained) : null),
+        [request, effectiveRetained],
+    );
 }
 
 /** The doc-edit family reads one resolved proposal for retained and immediate review. */

@@ -53,6 +53,7 @@ export function readApprovalModelReference(
 export function readApprovalDeclaredModelSelection(
   value: unknown,
 ): ApprovalActionReference | undefined {
+  if (!isRecord(value) || !isRecord(value.ref)) return undefined;
   return SessionModelSelectionSchema.safeParse(value).success
     ? readApprovalModelReference(value)
     : undefined;
@@ -65,6 +66,7 @@ export function readApprovalDeclaredModelSelection(
 export function readApprovalConnectedAccountTarget(
   value: unknown,
 ): Readonly<{ id: string; reference: ApprovalActionReference }> | undefined {
+  if (!isRecord(value) || (value.kind !== 'group' && value.kind !== 'account')) return undefined;
   const target =
     QualifiedConnectedAccountPurposeBindingTargetV1Schema.safeParse(value);
   if (!target.success) return undefined;
@@ -149,6 +151,11 @@ export function readApprovalSavedSecretReference(
 
 /** An Agent target (a target key or a typed target) read as the Agent it names. */
 export function readApprovalAgentReference(value: unknown): ApprovalActionReference | undefined {
+  if (typeof value === 'string') {
+    if (!value.startsWith('agent:') && !value.startsWith('backend:') && !value.startsWith('acpBackend:')) return undefined;
+  } else if (!isRecord(value) || (value.kind !== 'backend' && value.kind !== 'agent' && value.kind !== 'builtInAgent' && value.kind !== 'configuredAcpBackend')) {
+    return undefined;
+  }
   const target = BackendTargetRefV2InputSchema.safeParse(value);
   if (!target.success) return undefined;
   try {

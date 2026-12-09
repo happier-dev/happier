@@ -43,6 +43,10 @@ export function buildApprovalAutomaticCheckRefusal(results: readonly ActionAutom
     errorCode: 'action_interception_rejected', error: 'action_interception_rejected', details: { message } };
 }
 
+function triggerPairKey(ref: Readonly<{ automationId: string; triggerId: string }>): string {
+  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
+}
+
 export function actionAutomationTriggerKeyV1(ref: Readonly<{ automationId: string; triggerId: string }>): string {
   return JSON.stringify([ref.automationId, ref.triggerId]);
 }
@@ -57,22 +61,38 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
   consents: z.array(ActionAutomationConsentV1Schema), runs: z.array(ActionAutomationRunV1Schema),
   results: z.array(ActionAutomationResultV1Schema),
 }).check(z.superRefine((value, ctx) => {
-  const selected = new Map(value.selected.map(row => [actionAutomationTriggerKeyV1(row), row]));
+  const selected = new Set<string>();
+  for (const row of value.selected) selected.add(triggerPairKey(row));
   if (selected.size !== value.selected.length) ctx.addIssue({ code: 'custom', path: ['selected'], message: 'Selected trigger references must be distinct' });
-  for (const field of ['consents', 'runs'] as const) {
-    const keys = value[field].map(actionAutomationTriggerKeyV1);
-    if (new Set(keys).size !== keys.length || keys.some(key => !selected.has(key))) {
-      ctx.addIssue({ code: 'custom', path: [field], message: 'References must belong to distinct selected triggers' });
-    }
+  const consentKeys = new Set<string>();
+  let consentsInvalid = false;
+  for (const consent of value.consents) {
+    const key = triggerPairKey(consent);
+    if (consentKeys.has(key) || !selected.has(key)) consentsInvalid = true;
+    consentKeys.add(key);
   }
+  if (consentsInvalid) ctx.addIssue({ code: 'custom', path: ['consents'], message: 'References must belong to distinct selected triggers' });
+  const runs = new Map<string, string>();
+  let runsInvalid = false;
+  for (const run of value.runs) {
+    const key = triggerPairKey(run);
+    if (runs.has(key) || !selected.has(key)) runsInvalid = true;
+    runs.set(key, run.runId);
+  }
+  if (runsInvalid) ctx.addIssue({ code: 'custom', path: ['runs'], message: 'References must belong to distinct selected triggers' });
   if (value.consents.some(consent => consent.actorConsent && (consent.decision === 'skip'
     || consent.actorConsent.consentFor?.automationId !== consent.automationId
     || consent.actorConsent.consentFor?.triggerId !== consent.triggerId))) {
     ctx.addIssue({ code: 'custom', path: ['consents'], message: 'Saved actor consent must belong to the allowed shared trigger' });
   }
-  const runs = new Map(value.runs.map(run => [actionAutomationTriggerKeyV1(run), run.runId]));
-  const results = value.results.map(actionAutomationTriggerKeyV1);
-  if (new Set(results).size !== results.length || value.results.some(result => runs.get(actionAutomationTriggerKeyV1(result)) !== result.runId)) {
+  const resultKeys = new Set<string>();
+  let resultsInvalid = false;
+  for (const result of value.results) {
+    const key = triggerPairKey(result);
+    if (resultKeys.has(key) || runs.get(key) !== result.runId) resultsInvalid = true;
+    resultKeys.add(key);
+  }
+  if (resultsInvalid) {
     ctx.addIssue({ code: 'custom', path: ['results'], message: 'Results must belong to the recorded Runs' });
   }
   if (value.humanDecision && value.humanDecision.kind !== 'approve') {
@@ -85,12 +105,23 @@ export const ApprovalAutomaticChecksV1Schema = lazyZodSchema(() => z.strictObjec
     ctx.addIssue({ code: 'custom', path: ['consents'], message: 'Unanswered consent cannot advance the Action' });
   }
   if (value.phase === 'passed'
-    && !value.notices.some(notice => notice.code === 'action_automations_not_checked' && notice.reason === ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1)
-    && value.selected.some(selection => selection.phase === 'before' && selection.mode !== 'notify'
-    && !value.consents.some(consent => actionAutomationTriggerKeyV1(consent) === actionAutomationTriggerKeyV1(selection) && consent.decision === 'skip')
-    && !value.notices.some(notice => notice.code === 'action_automation_skipped' && actionAutomationTriggerKeyV1(notice) === actionAutomationTriggerKeyV1(selection))
-    && !value.results.some(result => actionAutomationTriggerKeyV1(result) === actionAutomationTriggerKeyV1(selection)))) {
-    ctx.addIssue({ code: 'custom', path: ['results'], message: 'A completed wait requires its recorded result' });
+    && !value.notices.some(notice => notice.code === 'action_automations_not_checked' && notice.reason === ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1)) {
+    const skippedConsents = new Set<string>();
+    for (const consent of value.consents) {
+      if (consent.decision === 'skip') skippedConsents.add(triggerPairKey(consent));
+    }
+    const skippedNotices = new Set<string>();
+    for (const notice of value.notices) {
+      if (notice.code === 'action_automation_skipped') skippedNotices.add(triggerPairKey(notice));
+    }
+    for (const selection of value.selected) {
+      if (selection.phase !== 'before' || selection.mode === 'notify') continue;
+      const key = triggerPairKey(selection);
+      if (!skippedConsents.has(key) && !skippedNotices.has(key) && !resultKeys.has(key)) {
+        ctx.addIssue({ code: 'custom', path: ['results'], message: 'A completed wait requires its recorded result' });
+        break;
+      }
+    }
   }
 })));
 export type ApprovalAutomaticChecksV1 = z.infer<typeof ApprovalAutomaticChecksV1Schema>;

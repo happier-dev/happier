@@ -19,15 +19,19 @@ const RECENT_MESSAGES_PRIVACY_ACTION_IDS: ReadonlySet<ActionId> = new Set<Action
     'session.messages.recent.get',
 ]);
 
-const VOICE_TOOL_ACTION_ID_BY_NAME: ReadonlyMap<string, ActionId> = (() => {
+let voiceToolActionIdByNameCache: ReadonlyMap<string, ActionId> | null = null;
+
+function getVoiceToolActionIdByName(): ReadonlyMap<string, ActionId> {
+    if (voiceToolActionIdByNameCache) return voiceToolActionIdByNameCache;
     const entries: Array<readonly [string, ActionId]> = [];
     for (const spec of listVoiceToolActionSpecs()) {
         entries.push([spec.id, spec.id as ActionId]);
         const toolName = String(spec.bindings?.voiceClientToolName ?? '').trim();
         if (toolName) entries.push([toolName, spec.id as ActionId]);
     }
-    return new Map(entries);
-})();
+    voiceToolActionIdByNameCache = new Map(entries);
+    return voiceToolActionIdByNameCache;
+}
 
 export function isInventoryPrivacyAction(actionId: ActionId): boolean {
     return INVENTORY_PRIVACY_ACTION_IDS.has(actionId);
@@ -36,13 +40,13 @@ export function isInventoryPrivacyAction(actionId: ActionId): boolean {
 export function isInventoryPrivacyVoiceToolName(toolName: string): boolean {
     const normalized = String(toolName ?? '').trim();
     if (!normalized) return false;
-    const actionId = VOICE_TOOL_ACTION_ID_BY_NAME.get(normalized);
+    const actionId = getVoiceToolActionIdByName().get(normalized);
     return actionId ? isInventoryPrivacyAction(actionId) : false;
 }
 
 export function isRecentMessagesPrivacyVoiceToolName(toolName: string): boolean {
     const normalized = String(toolName ?? '').trim();
     if (!normalized) return false;
-    const actionId = VOICE_TOOL_ACTION_ID_BY_NAME.get(normalized);
+    const actionId = getVoiceToolActionIdByName().get(normalized);
     return actionId ? RECENT_MESSAGES_PRIVACY_ACTION_IDS.has(actionId) : false;
 }

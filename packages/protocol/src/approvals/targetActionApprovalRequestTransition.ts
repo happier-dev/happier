@@ -27,12 +27,42 @@ export function settleTargetActionApprovalReplayInputs(
   };
 }
 
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`).join(',')}}`;
+function sameTargetLeaf(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left === 'number' && !Number.isFinite(left)) left = null;
+  if (typeof right === 'number' && !Number.isFinite(right)) right = null;
+  if (typeof left === 'function' || typeof left === 'symbol') left = undefined;
+  if (typeof right === 'function' || typeof right === 'symbol') right = undefined;
+  return left === right;
+}
+
+function sameTargetValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return sameTargetLeaf(left, right);
   }
-  return JSON.stringify(value) ?? 'undefined';
+  const leftArr = Array.isArray(left);
+  if (leftArr !== Array.isArray(right)) return false;
+  if (leftArr) {
+    const a = left as readonly unknown[];
+    const b = right as readonly unknown[];
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i] && !sameTargetValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const a = left as Readonly<Record<string, unknown>>;
+  const b = right as Readonly<Record<string, unknown>>;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const key = aKeys[i]!;
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (a[key] !== b[key] && !sameTargetValue(a[key], b[key])) return false;
+  }
+  return true;
 }
 
 function subject(request: TargetActionApprovalRequestV1): unknown {
@@ -70,14 +100,14 @@ export function targetActionApprovalSubjectsEqual(
   left: TargetActionApprovalRequestV1,
   right: TargetActionApprovalRequestV1,
 ): boolean {
-  return stable(subject(left)) === stable(subject(right));
+  return sameTargetValue(subject(left), subject(right));
 }
 
 export function targetActionApprovalRequestsEqual(
   left: TargetActionApprovalRequestV1,
   right: TargetActionApprovalRequestV1,
 ): boolean {
-  return stable(left) === stable(right);
+  return sameTargetValue(left, right);
 }
 
 /** Canonical admission before an Artifact owner's revision CAS. */
@@ -98,7 +128,7 @@ export function admitTargetActionApprovalTransition(
     return { ok: false, errorCode: 'subject_mismatch', error: 'target_action_approval_subject_mismatch' };
   }
   const invalid = { ok: false, errorCode: 'invalid_transition', error: 'target_action_approval_invalid_transition' } as const;
-  if (targetActionApprovalRequestsEqual(existing, request)) {
+  if (existing.status === request.status && existing.updatedAtMs === request.updatedAtMs && targetActionApprovalRequestsEqual(existing, request)) {
     return existing.status === 'executing' ? invalid : { ok: true, unchanged: receiptAlreadySettled };
   }
   const isOpenDecision = existing.status === 'open'
@@ -115,7 +145,7 @@ export function admitTargetActionApprovalTransition(
   const isApprovedCancellation = existing.status === 'approved' && request.status === 'failed'
     && isApprovalRequestExecutionApproved(request) && request.execution?.ok === false
     && request.execution.errorCode === 'approval_canceled' && request.execution.effectAttempted === false
-    && stable(existing.decision) === stable(request.decision);
+    && sameTargetValue(existing.decision, request.decision);
   const isExecutingTerminal = existing.status === 'executing'
     && (request.status === 'executed' || request.status === 'failed' || request.status === 'outcome_unknown')
     && isApprovalRequestExecutionApproved(request) && request.execution !== undefined

@@ -1,6 +1,6 @@
 import type { ActionDefinitionV1 } from '@happier-dev/protocol';
 import {
-  listCompiledActionCliCommands,
+  listCompiledActionCliCommandsForRoot,
   type ActionCliField,
   type CompiledActionCliCommand,
 } from './compiledCommands';
@@ -89,13 +89,14 @@ export function buildActionCliInvokeHelpModel(options: ActionCliInvokeHelpOption
  */
 export function listCompiledActionCliUsageLinesForRoot(
   path: readonly string[],
-  commands: readonly CompiledActionCliCommand[] = listCompiledActionCliCommands(),
+  commands?: readonly CompiledActionCliCommand[],
 ): readonly string[] {
-  return commands
-    .filter((command) => (
+  const matching = commands
+    ? commands.filter((command) => (
       command.visibility !== 'hidden'
       && command.path.length >= path.length
       && path.every((segment, index) => command.path[index] === segment)
     ))
-    .map((command) => buildActionCliCommandUsageLine(command));
+    : listCompiledActionCliCommandsForRoot(path);
+  return matching.map((command) => buildActionCliCommandUsageLine(command));
 }

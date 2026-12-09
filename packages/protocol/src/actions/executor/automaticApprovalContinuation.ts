@@ -18,6 +18,10 @@ import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/invocation.js';
 
+function triggerPairKey(ref: Readonly<{ automationId: string; triggerId: string }>): string {
+  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
+}
+
 /** Host-local subject matching stays with selected triggers, outside the structural actor-row reference. */
 function projectActorConsentReferenceV1(reference: ActionAutomationTriggerReferenceV1) {
   const { subject: _subject, ...retained } = reference;
@@ -120,13 +124,18 @@ export function createApprovalAutomaticChecksV1(selection: ActionAutomationSelec
 export function readApprovalAutomaticSelectionV1(request: Readonly<{ automaticChecks?: ApprovalAutomaticChecksV1 }>): ActionAutomationSelectionV1 | undefined {
   const checks = request.automaticChecks;
   if (!checks) return undefined;
-  const skip = new Set(checks.consents.filter(row => row.decision === 'skip').map(actionAutomationTriggerKeyV1));
-  const selected = checks.selected.filter(row => !skip.has(actionAutomationTriggerKeyV1(row))).map(row => {
-    const consent = checks.consents.find(consent => actionAutomationTriggerKeyV1(consent) === actionAutomationTriggerKeyV1(row));
-    return consent ? { ...row, consent: { status: consent.actorConsent ? consent.decision === 'allow' ? 'current' as const : 'stale' as const : 'missing' as const,
+  const consentByKey = new Map<string, typeof checks.consents[number]>();
+  for (const consent of checks.consents) {
+    consentByKey.set(triggerPairKey(consent), consent);
+  }
+  const selected = [];
+  for (const row of checks.selected) {
+    const consent = consentByKey.get(triggerPairKey(row));
+    if (consent?.decision === 'skip') continue;
+    selected.push(consent ? { ...row, consent: { status: consent.actorConsent ? consent.decision === 'allow' ? 'current' as const : 'stale' as const : 'missing' as const,
       ...(consent.review ? { review: consent.review } : {}),
-      ...(consent.actorConsent ? { row: consent.actorConsent } : {}) } } : row;
-  });
+      ...(consent.actorConsent ? { row: consent.actorConsent } : {}) } } : row);
+  }
   return { status: checks.selectionStatus, subjects: checks.subjects, notices: checks.notices,
     before: selected.filter(row => row.phase === 'before'), after: selected.filter(row => row.phase === 'after') };
 }
@@ -156,8 +165,12 @@ export function createApprovalAutomaticContinuationV1<Read extends AutomaticAppr
 }>): ApprovalAutomaticContinuationV1<Read, Write> {
   const waitingRuns = (request: Read) => {
     const checks = request.automaticChecks;
-    return checks?.runs.filter(run => checks.selected.some(selected => actionAutomationTriggerKeyV1(selected) === actionAutomationTriggerKeyV1(run)
-      && selected.phase === 'before' && selected.mode !== 'notify')) ?? [];
+    if (!checks || checks.runs.length === 0) return [];
+    const waitingSelected = new Set<string>();
+    for (const selected of checks.selected) {
+      if (selected.phase === 'before' && selected.mode !== 'notify') waitingSelected.add(triggerPairKey(selected));
+    }
+    return checks.runs.filter(run => waitingSelected.has(triggerPairKey(run)));
   };
   const cancel = async (request: Read, context: ActionExecutorContext, exceptRunId?: string) => {
     await Promise.allSettled(waitingRuns(request).filter(run => run.runId !== exceptRunId)
@@ -190,10 +203,18 @@ export function createApprovalAutomaticContinuationV1<Read extends AutomaticAppr
           { code: 'action_automations_not_checked', reason: started.notEvaluated }] } });
     }
     const waiting = selected.filter(row => row.phase === 'before' && row.mode !== 'notify');
-    const unavailable = waiting.find(row => !started.runs.some(run => actionAutomationTriggerKeyV1(run) === actionAutomationTriggerKeyV1(row))
-      && !started.notices.some(notice => notice.code === 'action_automation_skipped'
-        && (notice.reason === 'conditionNotMatched' || notice.reason === 'causeSuppressed')
-        && actionAutomationTriggerKeyV1(notice) === actionAutomationTriggerKeyV1(row)));
+    const startedRunKeys = new Set(started.runs.map(triggerPairKey));
+    const excludedNoticeKeys = new Set<string>();
+    for (const notice of started.notices) {
+      if (notice.code === 'action_automation_skipped'
+        && (notice.reason === 'conditionNotMatched' || notice.reason === 'causeSuppressed')) {
+        excludedNoticeKeys.add(triggerPairKey(notice));
+      }
+    }
+    const unavailable = waiting.find(row => {
+      const key = triggerPairKey(row);
+      return !startedRunKeys.has(key) && !excludedNoticeKeys.has(key);
+    });
     if (unavailable) {
       // A selected wait can be absent only when its condition or the occurrence owner excluded it.
       await cancel({ ...request, automaticChecks: { ...checks, runs: started.runs } }, context);

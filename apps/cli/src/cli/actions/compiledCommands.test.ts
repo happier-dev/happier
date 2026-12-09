@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { SessionSpawnNewInputV2Schema as BeforeCommitObservationInputSchema } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation';
 
@@ -1234,5 +1234,29 @@ describe('parseActionCliInput without a declared command path', () => {
       input: { target: { id: 'canonical' }, note: 'friendly' },
       callerInput: { note: 'friendly' },
     });
+  });
+});
+
+describe('W42-D CLI compiled command lazy lookup & root help cost contracts', () => {
+  it('compiles only matching declarations for cold findCompiledActionCliCommand and listCompiledActionCliUsageLinesForRoot', async () => {
+    vi.resetModules();
+    const jsonSchemaMod = await import('@happier-dev/protocol/actions/actionInputJsonSchema');
+    const projSpy = vi.spyOn(jsonSchemaMod, 'zodSchemaToJsonSchemaObject');
+    try {
+      const compiledMod = await import('./compiledCommands');
+      const helpMod = await import('./commandHelp');
+      expect(compiledMod.findCompiledActionCliCommand(['definitely-not-a-command', 'sub'])).toBeNull();
+      expect(projSpy.mock.calls.length).toBe(0);
+
+      const matched = compiledMod.findCompiledActionCliCommand(['machines', 'list']);
+      expect(matched?.actionId).toBe('machines.list');
+      expect(projSpy.mock.calls.length).toBeLessThanOrEqual(5);
+
+      const lines = helpMod.listCompiledActionCliUsageLinesForRoot(['skills']);
+      expect(lines.length).toBeGreaterThan(0);
+      expect(projSpy.mock.calls.length).toBeLessThanOrEqual(100);
+    } finally {
+      projSpy.mockRestore();
+    }
   });
 });

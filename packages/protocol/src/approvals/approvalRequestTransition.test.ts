@@ -1,4 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
+import { normalizePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
+import * as strictJsonModule from '../plugins/contributions/strictJsonValue.js';
+import { admitTargetActionApprovalTransition, targetActionApprovalRequestsEqual, targetActionApprovalSubjectsEqual } from './targetActionApprovalRequestTransition.js';
+import { ApprovalAutomaticChecksV1Schema } from './approvalAutomaticChecks.js';
+import { readApprovalAutomaticSelectionV1 } from '../actions/executor/automaticApprovalContinuation.js';
+import { isActionFamilyId } from '../actions/executor/actionFamilies.js';
+import { readActionSecretInputAdmission } from '../actions/actionInputHintsRuntime.js';
+import { readApprovalAgentReference, readApprovalConnectedAccountTarget, readApprovalDeclaredModelSelection } from '../actions/actionApprovalValueReferences.js';
+import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
+import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { BackendTargetRefV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 
 import { ApprovalRequestV2Schema, HistoricalPublishApprovalRequestV2Schema, StoredApprovalRequestSchema, type ApprovalRequestV2 } from './approvalRequestV1.js';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
@@ -361,5 +373,237 @@ describe('settled storage proposal retry receipts', () => {
     expect(decideApprovalRequestTransition(existing, failed)).toEqual({ ok: true, changed: true });
     expect(decideApprovalRequestTransition(failed, succeeded)).toEqual({ ok: true, changed: true });
     expect(decideApprovalRequestTransition(failed, { ...succeeded, storageRetryResults: [retry] }).ok).toBe(false);
+  });
+});
+
+describe('W42-D Approvals & Actions protocol cost contracts', () => {
+  function makeValidAutoChecks(n: number, phase: 'checking' | 'passed' = 'passed') {
+    return {
+      phase,
+      humanApprovalRequired: true,
+      humanDecision: { kind: 'approve' as const, decidedAtMs: 1700000001000, authority: 'present_user' as const },
+      subjects: [{ role: 'operand' as const, subject: { kind: 'session' as const, serverId: 'srv_1', sessionId: 'sess_1' } }],
+      selectionStatus: 'ready' as const,
+      notices: Array.from({ length: n }, (_, i) => ({
+        code: 'action_automation_skipped' as const,
+        automationId: `auto_skip_${i}`,
+        triggerId: `trig_skip_${i}`,
+        workflowId: `wf_skip_${i}`,
+        reason: 'conditionNotMatched' as const,
+      })),
+      selected: Array.from({ length: n }, (_, i) => ({
+        automationId: `auto_${i}`,
+        triggerId: `trig_${i}`,
+        triggerRevision: 1,
+        workflowId: `wf_${i}`,
+        workflowRevision: 1,
+        ownerAccountId: 'acc_1',
+        phase: 'before' as const,
+        mode: 'wait' as const,
+        actionIds: ['session.message.send'],
+      })),
+      consents: Array.from({ length: n }, (_, i) => ({
+        automationId: `auto_${i}`,
+        triggerId: `trig_${i}`,
+        decision: 'allow' as const,
+      })),
+      runs: Array.from({ length: n }, (_, i) => ({
+        automationId: `auto_${i}`,
+        triggerId: `trig_${i}`,
+        runId: `run_${i}`,
+      })),
+      results: Array.from({ length: n }, (_, i) => ({
+        automationId: `auto_${i}`,
+        triggerId: `trig_${i}`,
+        runId: `run_${i}`,
+        outcome: 'passed' as const,
+      })),
+    };
+  }
+
+  it('compileActionInputJsonSchema skips redundant deep-clone for already-normalized plugin schemas while preserving mutability isolation', () => {
+    const owned = normalizePluginJsonSchema({
+      type: 'object',
+      properties: { title: { type: 'string', minLength: 1 } },
+      required: ['title'],
+      additionalProperties: false,
+    });
+    const v1 = compileActionInputJsonSchema(owned);
+    const cloneSpy = vi.spyOn(strictJsonModule, 'cloneStrictPluginJsonValue');
+    try {
+      for (let i = 0; i < 20; i += 1) expect(compileActionInputJsonSchema(owned)).toBe(v1);
+      expect(cloneSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      cloneSpy.mockRestore();
+    }
+    const mutable = {
+      type: 'object',
+      properties: { token: { const: 'first' } },
+      required: ['token'],
+      additionalProperties: false,
+    };
+    const vm1 = compileActionInputJsonSchema(mutable);
+    expect(vm1({ token: 'first' })).toBe(true);
+    mutable.properties.token.const = 'second';
+    const vm2 = compileActionInputJsonSchema(mutable);
+    expect(vm2).not.toBe(vm1);
+    expect(vm2({ token: 'first' })).toBe(false);
+    expect(vm2({ token: 'second' })).toBe(true);
+  });
+
+  it('decideApprovalRequestTransition avoids JSON.stringify/parse round-trips and O(N^2) automaticChecks loops', () => {
+    const checks = makeValidAutoChecks(30, 'checking');
+    const openReq = ApprovalRequestV2Schema.parse({
+      v: 2,
+      status: 'open',
+      createdAtMs: 1700000000000,
+      updatedAtMs: 1700000000000,
+      createdBy: { surface: 'agent', sessionId: 'sess_1' },
+      requestedSurface: 'agent',
+      actionId: 'session.message.send',
+      actionArgs: { sessionId: 'sess_1', message: 'hello' },
+      summary: 'Send message',
+      executionOriginV1: {
+        v: 1,
+        requestId: 'req_1',
+        serverId: 'srv_1',
+        accountId: 'acc_1',
+        surface: 'agent',
+        authority: 'account_automation',
+        actionId: 'session.message.send',
+        caller: { kind: 'host' },
+      },
+      automaticChecks: checks,
+    });
+    const openWithUndef = { ...openReq, actionArgs: { sessionId: 'sess_1', message: 'hello', extra: undefined } };
+    const approvedReq = ApprovalRequestV2Schema.parse({
+      ...openReq,
+      status: 'approved',
+      updatedAtMs: 1700000001000,
+      decision: { kind: 'approve', decidedAtMs: 1700000001000, authority: 'present_user' },
+      automaticChecks: { ...checks, phase: 'passed', notices: [...checks.notices].reverse(), runs: [...checks.runs].reverse() },
+    });
+    const executingReq = ApprovalRequestV2Schema.parse({ ...approvedReq, status: 'executing', updatedAtMs: 1700000002000 });
+    const executedReq = ApprovalRequestV2Schema.parse({
+      ...settleApprovalRequestReplayInputs(executingReq),
+      status: 'executed',
+      updatedAtMs: 1700000003000,
+      execution: { ok: true, executedAtMs: 1700000003000, result: { ok: true } },
+    });
+    const strSpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      expect(decideApprovalRequestTransition(openWithUndef, approvedReq)).toEqual({ ok: true, changed: true });
+      expect(decideApprovalRequestTransition(approvedReq, executingReq)).toEqual({ ok: true, changed: true });
+      expect(decideApprovalRequestTransition(executingReq, executedReq)).toEqual({ ok: true, changed: true });
+      expect(decideApprovalRequestTransition(approvedReq, { ...approvedReq })).toEqual({ ok: true, changed: false });
+      expect(decideApprovalRequestTransition(executingReq, { ...executingReq })).toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+      expect(decideApprovalRequestTransition(openReq, { ...approvedReq, actionArgs: { sessionId: 'sess_1', message: 'tampered' } }))
+        .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+      expect(strSpy.mock.calls.length).toBeLessThanOrEqual(5);
+      expect(parseSpy.mock.calls.length).toBe(0);
+    } finally {
+      strSpy.mockRestore();
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('admitTargetActionApprovalTransition avoids recursive stable() JSON.stringify and preserves explicit-undefined semantics', () => {
+    const checks = makeValidAutoChecks(20, 'passed');
+    const base: any = {
+      v: 1,
+      kind: 'plugin_target_action',
+      status: 'open',
+      createdAtMs: 1700000000000,
+      updatedAtMs: 1700000000000,
+      createdBy: { surface: 'agent', sessionId: 'sess_1' },
+      requestedSurface: 'agent',
+      qualifiedActionId: 'plugin.demo/deploy.run',
+      input: { env: 'staging', list: [1, 2, 3], nested: { b: 2, a: 1 } },
+      secretInputPaths: ['token'],
+      secretInputLabels: { token: 'Token' },
+      approvalInputCustody: 'live_only',
+      accountId: 'acc_1',
+      resourceId: 'res_1',
+      sourceCustody: { kind: 'plugin', pluginId: 'plugin.demo' },
+      policyFingerprint: 'fp1',
+      subjectFingerprint: 'sf1',
+      summary: 'Deploy',
+      automaticChecks: checks,
+    };
+    const next: any = {
+      ...base,
+      status: 'approved',
+      updatedAtMs: 1700000001000,
+      input: { nested: { a: 1, b: 2 }, list: [1, 2, 3], env: 'staging' },
+      decision: { kind: 'approve', decidedAtMs: 1700000001000, authority: 'present_user' },
+    };
+    const strSpy = vi.spyOn(JSON, 'stringify');
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      expect(admitTargetActionApprovalTransition(base, next)).toEqual({ ok: true, unchanged: false });
+      expect(targetActionApprovalSubjectsEqual(base, next)).toBe(true);
+      expect(targetActionApprovalRequestsEqual(base, next)).toBe(false);
+      expect(targetActionApprovalSubjectsEqual(base, { ...base, input: { ...base.input, extra: undefined } })).toBe(false);
+      expect(strSpy.mock.calls.length).toBeLessThanOrEqual(5);
+      expect(parseSpy.mock.calls.length).toBe(0);
+    } finally {
+      strSpy.mockRestore();
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('ApprovalAutomaticChecksV1Schema, readApprovalAutomaticSelectionV1, isActionFamilyId, secret admission, and value references meet O(N)/O(1) cost contracts', () => {
+    const checks50 = makeValidAutoChecks(50, 'passed');
+    const strSpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const parsed = ApprovalAutomaticChecksV1Schema.safeParse(checks50);
+      expect(parsed.success).toBe(true);
+      const selection = readApprovalAutomaticSelectionV1({ automaticChecks: parsed.success ? parsed.data : undefined });
+      expect(selection?.before.length).toBe(50);
+      expect(strSpy.mock.calls.length).toBe(0);
+    } finally {
+      strSpy.mockRestore();
+    }
+
+    let getterCalls = 0;
+    const opts = ['a.one', 'a.two', 'a.three'] as const;
+    const schema = { get options() { getterCalls += 1; return opts; } };
+    for (let i = 0; i < 50; i += 1) {
+      expect(isActionFamilyId('a.three', schema)).toBe(true);
+      expect(isActionFamilyId('a.missing', schema)).toBe(false);
+    }
+    expect(getterCalls).toBe(1);
+
+    let predicateReads = 0;
+    const input = { get mode() { predicateReads += 1; return 'fast'; } };
+    const admission = readActionSecretInputAdmission({
+      inputHints: {
+        fields: [
+          { path: 'title', title: 'Title', widget: 'text' as const, visibleWhen: { op: 'eq' as const, path: 'mode', value: 'fast' } },
+        ],
+      },
+    }, input);
+    expect(admission).toEqual({ paths: [], missingPaths: [] });
+    expect(predicateReads).toBe(0);
+
+    const modelSpy = vi.spyOn(SessionModelSelectionSchema, 'safeParse');
+    const connSpy = vi.spyOn(QualifiedConnectedAccountPurposeBindingTargetV1Schema, 'safeParse');
+    const agentSpy = vi.spyOn(BackendTargetRefV2InputSchema, 'safeParse');
+    try {
+      for (const value of ['Deploy now', 'sess_123', 42, true, null, { foo: 'bar' }]) {
+        expect(readApprovalDeclaredModelSelection(value)).toBeUndefined();
+        expect(readApprovalConnectedAccountTarget(value)).toBeUndefined();
+        expect(readApprovalAgentReference(value)).toBeUndefined();
+      }
+      expect(modelSpy).toHaveBeenCalledTimes(0);
+      expect(connSpy).toHaveBeenCalledTimes(0);
+      expect(agentSpy).toHaveBeenCalledTimes(0);
+      expect(readApprovalAgentReference('agent:claude')).toEqual({ kind: 'agent', id: 'claude' });
+    } finally {
+      modelSpy.mockRestore();
+      connSpy.mockRestore();
+      agentSpy.mockRestore();
+    }
   });
 });

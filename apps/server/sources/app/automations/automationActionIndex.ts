@@ -80,10 +80,13 @@ export function projectAutomationActionIndexRows(row: AutomationActionIndexDefin
         }
         if (workflowRevision === undefined) return [];
         if (shared && !canProjectSharedAutomationTriggerSummary(row, configuration)) return [];
-        const envelope = readDefinitionEnvelope(trigger.definitionEnvelope);
-        const sharedDefinitionEnvelope = configuration.reachesOthers && row.workflowDefinitionId !== null
+        const needsSharedEnvelope = configuration.reachesOthers && row.workflowDefinitionId !== null;
+        const needsOwnEnvelope = !shared && !configuration.reachesOthers;
+        const envelope = (needsSharedEnvelope || needsOwnEnvelope)
+            ? readDefinitionEnvelope(trigger.definitionEnvelope) : undefined;
+        const sharedDefinitionEnvelope = needsSharedEnvelope
             && envelope?.t === 'workflow' ? envelope.content : undefined;
-        const ownDefinitionEnvelope = !shared && !configuration.reachesOthers ? envelope : undefined;
+        const ownDefinitionEnvelope = needsOwnEnvelope ? envelope : undefined;
         const { kind: _kind, ...matching } = configuration;
         return [ActionAutomationIndexRowV1Schema.parse({ ...identity, ...matching,
             ...(sharedDefinitionEnvelope === undefined ? {} : { sharedDefinitionEnvelope }),
@@ -105,20 +108,25 @@ export async function publishWorkflowActionIndexChangedInTx(tx: Tx, input: Reado
     previousAccountIds?: readonly string[];
 }>): Promise<void> {
     if (input.recipients.length === 0) return;
+    const admitted = new Set(input.admittedAccountIds);
+    const previous = input.previousAccountIds ? new Set(input.previousAccountIds) : undefined;
+    const activeRecipients = previous
+        ? input.recipients.filter(recipient => previous.has(recipient.accountId) !== admitted.has(recipient.accountId))
+        : input.recipients;
+    if (activeRecipients.length === 0) return;
     const definitions = await tx.automation.findMany({ where: { workflowDefinitionId: input.workflowId,
         triggers: { some: { kind: 'action' } } }, select: automationActionIndexSelect });
     if (definitions.length === 0) return;
     const revisions = input.workflowRevision === undefined ? await readAutomationActionWorkflowRevisionsInTx(tx, definitions)
         : new Map([[input.workflowId, input.workflowRevision]]);
-    const admitted = new Set(input.admittedAccountIds);
-    const previous = input.previousAccountIds ? new Set(input.previousAccountIds) : undefined;
     for (const definition of definitions) {
-        // Reference-only consent rows freeze the reviewed W revision.
-        const ownRows = projectAutomationActionIndexRows(definition, revisions).filter(row => !row.consentFor);
-        const sharedRows = projectAutomationActionIndexRows(definition, revisions, true);
-        for (const recipient of input.recipients) {
-            if (previous && previous.has(recipient.accountId) === admitted.has(recipient.accountId)) continue;
-            const activeRows = recipient.accountId === definition.accountId ? ownRows : sharedRows;
+        // Lazily project own/shared index rows only for recipient audiences actually present.
+        let ownRows: AutomationActionIndexRow[] | undefined;
+        let sharedRows: AutomationActionIndexRow[] | undefined;
+        for (const recipient of activeRecipients) {
+            const activeRows = recipient.accountId === definition.accountId
+                ? (ownRows ??= projectAutomationActionIndexRows(definition, revisions).filter(row => !row.consentFor))
+                : (sharedRows ??= projectAutomationActionIndexRows(definition, revisions, true));
             if (activeRows.length === 0) continue;
             const rows = input.removed || !admitted.has(recipient.accountId) ? [] : activeRows;
             afterTx(tx, () => emitAutomationUpsert({ accountId: recipient.accountId, automation: definition,

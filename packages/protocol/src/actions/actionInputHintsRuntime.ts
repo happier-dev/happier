@@ -44,16 +44,33 @@ function isConfidentialInputPathPattern(path: string): boolean {
   return path.split('.').some(segment => segment === CONFIDENTIAL_ARRAY_ELEMENT || segment === CONFIDENTIAL_DESCENDANT);
 }
 
+const EMPTY_SECRET_INPUT_PATHS: readonly string[] = Object.freeze([]);
+
 /** Required or supplied confidential operands; includeInactive retains every declaration for redaction. */
 export function readActionSecretInputPaths<TText>(spec: Readonly<{
   inputHints?: InputHintsDescriptor<TText> | null;
   secretInputPaths?: readonly string[];
 }>, input: unknown, options?: Readonly<{ includeInactive?: boolean }>): readonly string[] {
-  const declared = [...resolveEffectiveInputFields({ inputHints: spec.inputHints ?? undefined }, input)
-    .filter(field => field.widget === 'secret' && !field.disabled
+  const hintFields = spec.inputHints?.fields;
+  let secretFields: typeof hintFields | undefined;
+  if (hintFields && hintFields.length > 0) {
+    for (let i = 0; i < hintFields.length; i += 1) {
+      const field = hintFields[i]!;
+      if (field.widget === 'secret') {
+        if (!secretFields) secretFields = [field];
+        else (secretFields as typeof field[]).push(field);
+      }
+    }
+  }
+  if (!secretFields) {
+    const extra = spec.secretInputPaths;
+    if (!extra || extra.length === 0) return EMPTY_SECRET_INPUT_PATHS;
+    return [...new Set(extra)];
+  }
+  const declared = [...resolveEffectiveInputFields({ inputHints: { ...spec.inputHints!, fields: secretFields } }, input)
+    .filter(field => !field.disabled
       && (field.required || readInputPath(input, field.path) !== undefined)).map(field => field.path),
-    ...(spec.inputHints?.fields ?? []).filter(field => field.widget === 'secret'
-      && (options?.includeInactive || readInputPath(input, field.path) !== undefined)).map(field => field.path),
+    ...secretFields.filter(field => options?.includeInactive || readInputPath(input, field.path) !== undefined).map(field => field.path),
     ...spec.secretInputPaths ?? []];
   return [...new Set(declared)];
 }

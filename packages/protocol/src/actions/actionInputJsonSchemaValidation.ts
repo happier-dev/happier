@@ -1,6 +1,7 @@
 import { forEachJsonSchemaChild } from './actionInputJsonSchema.js';
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
+import { isNormalizedPluginJsonSchema } from '../plugins/contributions/jsonSchema.js';
 import type { PluginJsonSchemaValidator } from '../plugins/actions/protocolComposableSchema.js';
 import { cloneStrictPluginJsonValue } from '../plugins/contributions/strictJsonValue.js';
 
@@ -36,8 +37,10 @@ export function compileActionInputJsonSchema(schema: object): PluginJsonSchemaVa
   if (Object.getOwnPropertyDescriptor(schema, '$schema')?.value === ACTION_JSON_SCHEMA_DIALECT) {
     return compileProtocolJsonSchema(schema, 'draft-2020-12', prepareActionInputJsonSchema);
   }
-  prepareActionInputJsonSchema(schema);
-  return compilePluginJsonSchema(schema);
+  if (isNormalizedPluginJsonSchema(schema)) {
+    return compilePluginJsonSchema(schema);
+  }
+  return compilePluginJsonSchema(prepareActionInputJsonSchema(schema));
 }
 
 function prepareActionInputJsonSchema(schema: object): object {

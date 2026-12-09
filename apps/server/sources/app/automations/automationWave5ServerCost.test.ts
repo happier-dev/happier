@@ -10,6 +10,7 @@ import {
     sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
     sealAutomationRunTriggerEvidenceEnvelopeV1,
 } from "@happier-dev/protocol";
+import * as automationSubjectMod from "@happier-dev/protocol/automations/automationSubjectV1";
 import { encodePlainAutomationOccurrenceEvidence } from "./automationOccurrencePersistence";
 
 const boundary = await vi.hoisted(async () => ({
@@ -305,5 +306,92 @@ describe("Wave 5 server consolidation & query cost contracts (unit / postgres)",
         expect(counts.publicationAutomationReads).toBe(0);
         expect(counts.fenceAccountReads).toBe(0);
         expect(counts.automationReads).toBe(0);
+    });
+});
+
+describe("W42-D Server automationActionIndex lazy audience projection cost contract", () => {
+    it("skips shared projection for owner-only updates and skips DB/projection work when no recipient admission changed", async () => {
+        const { inTx } = await import("@/storage/inTx");
+        const { eventRouter } = await import("@/app/events/eventRouter");
+        const { publishWorkflowActionIndexChangedInTx } = await import("./automationActionIndex");
+        const sharedKeySpy = vi.spyOn(automationSubjectMod, "automationSubjectSharedKeyV1");
+        const emitSpy = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
+        const definition = {
+            id: "auto_w42d_1",
+            accountId: "acc_owner",
+            workflowDefinitionId: "wf_w42d_1",
+            scopeSessionId: null,
+            templateVersion: 2,
+            enabled: true,
+            deletedAt: null,
+            updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+            triggers: Array.from({ length: 10 }, (_, i) => ({
+                id: `trig_${i}`,
+                kind: "action",
+                revision: 1,
+                enabled: true,
+                deletedAt: null,
+                definitionEnvelope: null,
+                actionId: "session.message.send",
+                actionIdsJson: JSON.stringify(["session.message.send"]),
+                phase: "before",
+                mode: "wait",
+                onFailure: null,
+                subjectKind: "session",
+                subjectKey: `sess_${i}`,
+                reachesOthers: true,
+                consentForAutomationId: null,
+                consentForTriggerId: null,
+                consentedWorkflowRevision: null,
+            })),
+        };
+        const findMany = vi.fn().mockResolvedValue([definition]);
+        boundary.tx = { automation: { findMany } };
+
+        try {
+            await inTx(async (tx) => {
+                await publishWorkflowActionIndexChangedInTx(tx, {
+                    workflowId: "wf_w42d_1",
+                    workflowRevision: 2,
+                    recipients: [{ accountId: "acc_owner", resolveCursor: () => 1 }],
+                    admittedAccountIds: ["acc_owner"],
+                });
+            });
+            expect(findMany).toHaveBeenCalledTimes(1);
+            expect(sharedKeySpy).toHaveBeenCalledTimes(0);
+            expect(emitSpy).toHaveBeenCalledTimes(1);
+
+            findMany.mockClear();
+            emitSpy.mockClear();
+            await inTx(async (tx) => {
+                await publishWorkflowActionIndexChangedInTx(tx, {
+                    workflowId: "wf_w42d_1",
+                    workflowRevision: 2,
+                    recipients: [{ accountId: "acc_shared", resolveCursor: () => 2 }],
+                    admittedAccountIds: ["acc_owner", "acc_shared"],
+                    previousAccountIds: ["acc_owner", "acc_shared"],
+                });
+            });
+            expect(findMany).toHaveBeenCalledTimes(0);
+            expect(sharedKeySpy).toHaveBeenCalledTimes(0);
+            expect(emitSpy).toHaveBeenCalledTimes(0);
+
+            await inTx(async (tx) => {
+                await publishWorkflowActionIndexChangedInTx(tx, {
+                    workflowId: "wf_w42d_1",
+                    workflowRevision: 2,
+                    recipients: [{ accountId: "acc_shared", resolveCursor: () => 3 }],
+                    admittedAccountIds: ["acc_owner", "acc_shared"],
+                    previousAccountIds: ["acc_owner"],
+                });
+            });
+            expect(findMany).toHaveBeenCalledTimes(1);
+            expect(sharedKeySpy).toHaveBeenCalledTimes(10);
+            expect(emitSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            boundary.tx = {};
+            sharedKeySpy.mockRestore();
+            emitSpy.mockRestore();
+        }
     });
 });

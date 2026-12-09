@@ -3,12 +3,12 @@ import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionId
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
-import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
+import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
 import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1,
@@ -194,10 +194,74 @@ export function resolveApprovalRequestExecutionInput(request: ApprovalRequest):
   return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
 }
 
+function isOmittedJsonObjectMember(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+function normalizeDurableLeaf(value: unknown): unknown {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) return null;
+  return value;
+}
+
+function unwrapToJson(value: unknown): unknown {
+  if (value !== null && typeof value === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+    return (value as { toJSON: () => unknown }).toJSON();
+  }
+  return value;
+}
+
 /** Compare the JSON both adapters actually persist (absent and `undefined` fields agree). */
 function durablyEqual(left: unknown, right: unknown): boolean {
-  const durable = (value: unknown): unknown => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  return sameStrictJsonValue(durable(left), durable(right));
+  if (left === undefined || right === undefined) return left === right;
+  const a = unwrapToJson(left);
+  const b = unwrapToJson(right);
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return normalizeDurableLeaf(a) === normalizeDurableLeaf(b);
+  }
+  const aArr = Array.isArray(a);
+  if (aArr !== Array.isArray(b)) return false;
+  if (aArr) {
+    const leftItems = a as readonly unknown[];
+    const rightItems = b as readonly unknown[];
+    if (leftItems.length !== rightItems.length) return false;
+    for (let i = 0; i < leftItems.length; i += 1) {
+      const li = leftItems[i];
+      const ri = rightItems[i];
+      if (li === ri) continue;
+      if (!durablyEqual(normalizeDurableLeaf(li), normalizeDurableLeaf(ri))) return false;
+    }
+    return true;
+  }
+  const leftRec = a as Readonly<Record<string, unknown>>;
+  const rightRec = b as Readonly<Record<string, unknown>>;
+  const leftKeys = Object.keys(leftRec);
+  const rightKeys = Object.keys(rightRec);
+  let leftPresent = 0;
+  for (let i = 0; i < leftKeys.length; i += 1) {
+    const key = leftKeys[i]!;
+    const lv = leftRec[key];
+    if (isOmittedJsonObjectMember(lv)) continue;
+    leftPresent += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightRec, key)) return false;
+    const rv = rightRec[key];
+    if (isOmittedJsonObjectMember(rv)) return false;
+    if (lv !== rv && !durablyEqual(lv, rv)) return false;
+  }
+  let rightPresent = 0;
+  for (let i = 0; i < rightKeys.length; i += 1) {
+    if (!isOmittedJsonObjectMember(rightRec[rightKeys[i]!])) rightPresent += 1;
+  }
+  return leftPresent === rightPresent;
+}
+
+function triggerPairKey(ref: Readonly<{ automationId: string; triggerId: string }>): string {
+  return `${ref.automationId.length}:${ref.automationId}:${ref.triggerId}`;
+}
+
+function noticeBucketKey(notice: Readonly<{ code: string; automationId?: string; triggerId?: string }>): string {
+  return `${notice.code}:${notice.automationId ?? ''}:${notice.triggerId ?? ''}`;
 }
 
 function immutableSubject(request: ApprovalRequest, actionArgs: unknown): Readonly<Record<string, unknown>> {
@@ -233,11 +297,65 @@ export function preservesApprovalAutomaticChecksV1(
   if (!prior || !following) return prior === following;
   if (prior.humanDecision && !durablyEqual(prior.humanDecision, following.humanDecision)) return false;
   if (prior.results.length && !durablyEqual(prior.results, following.results)) return false;
-  if (prior.notices.some(notice => !following.notices.some(candidate => durablyEqual(candidate, notice)))) return false;
-  if (prior.runs.some(run => !following.runs.some(candidate => durablyEqual(candidate, run)))) return false;
-  if (prior.consents.length !== following.consents.length || prior.consents.some(consent => !following.consents.some(candidate =>
-    actionAutomationTriggerKeyV1(candidate) === actionAutomationTriggerKeyV1(consent)
-      && (consent.decision === 'pending' || durablyEqual(candidate, consent))))) return false;
+  if (prior.notices !== following.notices && prior.notices.length > 0) {
+    let noticeBuckets: Map<string, typeof following.notices[number][]> | undefined;
+    for (let i = 0; i < prior.notices.length; i += 1) {
+      const notice = prior.notices[i]!;
+      const sameIndex = i < following.notices.length ? following.notices[i] : undefined;
+      if (sameIndex !== undefined && (sameIndex === notice || durablyEqual(sameIndex, notice))) continue;
+      if (!noticeBuckets) {
+        noticeBuckets = new Map();
+        for (const candidate of following.notices) {
+          const key = noticeBucketKey(candidate as Readonly<{ code: string; automationId?: string; triggerId?: string }>);
+          const list = noticeBuckets.get(key);
+          if (list) list.push(candidate);
+          else noticeBuckets.set(key, [candidate]);
+        }
+      }
+      const candidates = noticeBuckets.get(noticeBucketKey(notice as Readonly<{ code: string; automationId?: string; triggerId?: string }>));
+      if (!candidates || !candidates.some(candidate => candidate === notice || durablyEqual(candidate, notice))) return false;
+    }
+  }
+  if (prior.runs !== following.runs && prior.runs.length > 0) {
+    let runBuckets: Map<string, typeof following.runs[number][]> | undefined;
+    for (let i = 0; i < prior.runs.length; i += 1) {
+      const run = prior.runs[i]!;
+      const sameIndex = i < following.runs.length ? following.runs[i] : undefined;
+      if (sameIndex !== undefined && (sameIndex === run || durablyEqual(sameIndex, run))) continue;
+      if (!runBuckets) {
+        runBuckets = new Map();
+        for (const candidate of following.runs) {
+          const key = triggerPairKey(candidate);
+          const list = runBuckets.get(key);
+          if (list) list.push(candidate);
+          else runBuckets.set(key, [candidate]);
+        }
+      }
+      const candidates = runBuckets.get(triggerPairKey(run));
+      if (!candidates || !candidates.some(candidate => candidate === run || durablyEqual(candidate, run))) return false;
+    }
+  }
+  if (prior.consents.length !== following.consents.length) return false;
+  if (prior.consents !== following.consents && prior.consents.length > 0) {
+    let consentBuckets: Map<string, typeof following.consents[number][]> | undefined;
+    for (let i = 0; i < prior.consents.length; i += 1) {
+      const consent = prior.consents[i]!;
+      const consentKey = triggerPairKey(consent);
+      const sameIndex = following.consents[i]!;
+      if (triggerPairKey(sameIndex) === consentKey && (consent.decision === 'pending' || sameIndex === consent || durablyEqual(sameIndex, consent))) continue;
+      if (!consentBuckets) {
+        consentBuckets = new Map();
+        for (const candidate of following.consents) {
+          const key = triggerPairKey(candidate);
+          const list = consentBuckets.get(key);
+          if (list) list.push(candidate);
+          else consentBuckets.set(key, [candidate]);
+        }
+      }
+      const candidates = consentBuckets.get(consentKey);
+      if (!candidates || !candidates.some(candidate => consent.decision === 'pending' || candidate === consent || durablyEqual(candidate, consent))) return false;
+    }
+  }
   if (prior.phase === 'passed' || prior.phase === 'refused') return durablyEqual(prior, following);
   if (prior.phase === 'checking' && following.phase === 'consent') return false;
   if (prior.phase === 'override' && following.phase !== 'override' && following.phase !== 'passed') return false;
@@ -289,24 +407,30 @@ export function decideApprovalRequestTransition(
   } else if (!durablyEqual(expected.decision, next.decision)) {
     return SUBJECT_MISMATCH;
   }
-  const isStorageRetryReceipt = existing.v === 2 && next.v === 2
+  let nextV2ValidCache: boolean | undefined;
+  const isNextV2Valid = (): boolean => (nextV2ValidCache ??= ApprovalRequestV2Schema.safeParse(next).success);
+  const storageRetryUnchanged = durablyEqual(existing.storageRetryResults, next.storageRetryResults);
+  const isStorageRetryReceipt = !storageRetryUnchanged
+    && existing.v === 2 && next.v === 2
     && existing.status === 'executed' && next.status === 'executed'
     && durablyEqual(existing.execution, next.execution)
-    && ApprovalRequestV2Schema.safeParse(next).success
     && (next.storageRetryResults?.length ?? 0) > (existing.storageRetryResults?.length ?? 0)
-    && durablyEqual(existing.storageRetryResults ?? [], next.storageRetryResults?.slice(0, existing.storageRetryResults?.length ?? 0));
-  if (!durablyEqual(existing.storageRetryResults, next.storageRetryResults) && !isStorageRetryReceipt) return SUBJECT_MISMATCH;
-  const isDeliveryReceipt = existing.v === 2 && next.v === 2
+    && durablyEqual(existing.storageRetryResults ?? [], next.storageRetryResults?.slice(0, existing.storageRetryResults?.length ?? 0))
+    && isNextV2Valid();
+  if (!storageRetryUnchanged && !isStorageRetryReceipt) return SUBJECT_MISMATCH;
+  const deliveryUnchanged = durablyEqual(existing.delivery, next.delivery);
+  const checkDeliveryReceipt = () => existing.v === 2 && next.v === 2
     && isSettled(existing.status) && next.status === existing.status
     && next.delivery !== undefined
     && (existing.delivery === undefined
       || existing.executionOriginV1.requesterSessionMachineId !== undefined && canReplayApprovalResultDeliveryV1(existing.delivery))
     && durablyEqual(existing.execution, next.execution)
     && durablyEqual(existing.automaticChecks, next.automaticChecks)
-    && durablyEqual(existing.storageRetryResults, next.storageRetryResults)
-    && ApprovalRequestV2Schema.safeParse(next).success;
-  if (!durablyEqual(existing.delivery, next.delivery) && !isDeliveryReceipt) return SUBJECT_MISMATCH;
-  if (durablyEqual(existing, next)) {
+    && storageRetryUnchanged
+    && isNextV2Valid();
+  const isDeliveryReceipt = !deliveryUnchanged && checkDeliveryReceipt();
+  if (!deliveryUnchanged && !isDeliveryReceipt) return SUBJECT_MISMATCH;
+  if (existing.status === next.status && existing.updatedAtMs === next.updatedAtMs && durablyEqual(existing, next)) {
     return existing.status === 'executing' ? INVALID_TRANSITION : { ok: true, changed: false };
   }
   // A decision outside the stored-request reader's update schema is refused here, never committed unreadable.
@@ -316,13 +440,13 @@ export function decideApprovalRequestTransition(
   const isAutomaticPendingDecision = existing.v === 2 && next.v === 2
     && existing.status === 'open' && next.status === 'open'
     && existing.automaticChecks !== undefined && next.automaticChecks !== undefined
-    && ApprovalRequestV2Schema.safeParse(next).success;
+    && isNextV2Valid();
   const isAutomaticRefusal = existing.v === 2 && next.v === 2 && existing.status === 'open'
     && next.status === 'failed' && next.automaticChecks?.phase === 'refused'
     && next.execution?.ok === false && next.execution.effectAttempted === false;
   const isSecretTargetExit = existing.v === 2 && next.v === 2 && existing.status === 'open'
     && options?.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(next)
-    && ApprovalRequestV2Schema.safeParse(next).success;
+    && isNextV2Valid();
   // Only current V2 carries the executing claim. Released ApprovalRequestV1
   // has terminal execution results, but no intermediate `executing` state.
   const isOpenExecutionClaim = existing.v === 2 && next.v === 2
@@ -385,7 +509,8 @@ export function decideApprovalRequestTransition(
       && !isExecutingTerminal
       && !isWorkspaceLinkReadBack
       && !isStorageRetryReceipt
-      && !isDeliveryReceipt)
+      && !isDeliveryReceipt
+      && !(deliveryUnchanged && checkDeliveryReceipt()))
     || next.updatedAtMs < existing.updatedAtMs
   ) {
     return INVALID_TRANSITION;

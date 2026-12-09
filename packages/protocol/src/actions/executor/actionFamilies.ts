@@ -77,9 +77,16 @@ export function isScmActionId(actionId: ActionId): actionId is ScmActionId {
   return SCM_ACTION_ID_SET.has(actionId);
 }
 
+const actionFamilyOptionSets = new WeakMap<object, ReadonlySet<string>>();
+
 export function isActionFamilyId<Id extends string>(
   actionId: string,
   schema: Readonly<{ options: readonly Id[] }>,
 ): actionId is Id {
-  return schema.options.some((id) => id === actionId);
+  let set = actionFamilyOptionSets.get(schema);
+  if (!set) {
+    set = new Set<string>(schema.options);
+    actionFamilyOptionSets.set(schema, set);
+  }
+  return set.has(actionId);
 }
