@@ -25,6 +25,7 @@ installDisconnectedServerSocketBoundary();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AccountSecuritySettingsScreen } = await import('./AccountSecuritySettingsScreen');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { storage } = await import('@/sync/domains/state/storage');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreExecutor: (() => void) | undefined;
 
@@ -76,6 +77,28 @@ it('prefills the existing Account form with the exact Home’s successful Vault 
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-password-enroll-email')?.props.value).toBe('vault-buyer@example.test'));
     expect(homes.requestsFor(receiptPath).map(request => request.serverId)).toEqual([active]);
     await screen.unmount();
+});
+
+it('does not re-render Account Security when a profile display field changes', async () => {
+    const { active } = await prepareHomes();
+    delete navigation.params.verificationToken;
+    Object.assign(navigation.params, { serverId: active });
+    const onRender = vi.fn();
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection!.credentials}>
+        <React.Profiler id="account-security" onRender={onRender}><AccountSecuritySettingsScreen /></React.Profiler>
+    </AuthProvider>);
+    await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).not.toHaveLength(0));
+    const profile = storage.getState().profile;
+    try {
+        onRender.mockClear();
+        await React.act(async () => {
+            storage.setState({ profile: { ...profile, firstName: 'Profile update' } });
+        });
+        expect(onRender).not.toHaveBeenCalled();
+    } finally {
+        await screen.unmount();
+        storage.setState({ profile });
+    }
 });
 
 it('keeps Security consumers unmounted while the target device credential read is pending', async () => {

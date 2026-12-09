@@ -112,8 +112,8 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     // One reader owns this projection: the mounted email/password section
     // publishes what it already read, so this route never issues a competing
     // Account Security request or drifts from the section's retry state.
-    const profile = useProfile();
-    const securityAccountId = authenticatedAccountId ?? profile.id;
+    const profileAccountId = useProfile((profile) => profile.id, ['id']);
+    const securityAccountId = authenticatedAccountId ?? profileAccountId;
     // Begin from the last projection read for this Account and Home (the Account overview's), so the
     // recovery-key row does not arrive after first paint and push the page.
     const { state: projectionState, publishProjection } = useScopedAccountSecurityProjection(
