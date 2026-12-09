@@ -483,12 +483,11 @@ function isEphemeralSessionRunnerRequestBound(request: AuthenticatedRouteRequest
     const principal = request.sessionRuntimePrincipal;
     if (!principal || request.userId !== principal.accountId) return false;
     const binding = request.routeOptions?.config?.restrictedCredentialBinding;
-    if (!binding) return false;
+    if (!binding || ("allowSessionRuntime" in binding && binding.allowSessionRuntime === false)) return false;
     if (binding.scope === "account") return true;
     if (binding.scope === 'session_managed_subtree') {
         return readRestrictedCredentialRouteField(request, binding.session) === principal.sessionId;
     }
-    if (binding.allowSessionRuntime === false) return false;
     return isEphemeralSessionRunnerBoundToSessionTarget({
         principal,
         sessionIds: readRestrictedCredentialRouteSessionIds(request, binding),

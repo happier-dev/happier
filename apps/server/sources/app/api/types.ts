@@ -70,7 +70,7 @@ export type RestrictedCredentialRouteMachineField =
  */
 export type RestrictedCredentialRouteBinding =
     /** Account-scoped: the route reads nothing Session-specific. */
-    | Readonly<{ scope: "account" }>
+    | Readonly<{ scope: "account"; allowSessionRuntime?: false }>
     /** List-only runtime read; signed Account query transport keeps its existing admission. */
     | Readonly<{ scope: 'session_managed_subtree'; session: 'body.underSessionId' }>
     | Readonly<{

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import Fastify from "fastify";
 
 import { isRestrictedAuthTokenDeniedForRoute, readRestrictedCredentialRouteField, resolveApiTokenSessionActionForRoute, isExternalActionSessionRoutePurposeAllowed } from "./apiTokenRouteAdmission";
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/protocol/ephemeralRunner/principal';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { registerSessionFollowRoutes } from '@/app/api/routes/session/registerSessionFollowRoutes';
+import type { Fastify as HappierFastify } from '@/app/api/types';
 
 const principal = {
     accountId: "account-1", principalId: "token-1", credentialId: "token-1",
@@ -15,6 +18,33 @@ const principal = {
 };
 
 describe("scoped API-token route admission", () => {
+    it("keeps Account Follow route registrations outside Runner admission", async () => {
+        const app = Fastify() as HappierFastify;
+        app.decorate("authenticate", async () => {});
+        const runner = VerifiedEphemeralSessionRunnerPrincipalSchema.parse({
+            kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
+            activationId: '00000000-0000-4000-8000-000000000001', sessionId: 'session-1', machineId: 'machine-1',
+            installationId: 'installation-1', installationPublicKey: Buffer.alloc(32, 1).toString('base64url'), creatorTokenEpoch: 0,
+        });
+        const accountRouteDecisions: boolean[] = [];
+        app.addHook('onRoute', ({ url, config }) => {
+            if (!url.startsWith('/v2/account/')) return;
+            accountRouteDecisions.push(isRestrictedAuthTokenDeniedForRoute({
+                authTokenKind: runner.kind,
+                userId: runner.accountId,
+                sessionRuntimePrincipal: runner,
+                routeOptions: { config },
+            }));
+        });
+        try {
+            registerSessionFollowRoutes(app);
+            expect(accountRouteDecisions).not.toHaveLength(0);
+            expect(accountRouteDecisions).not.toContain(false);
+        } finally {
+            await app.close();
+        }
+    });
+
     it('admits reset-start effects only on their exact Pending update and withdrawal purposes', () => {
         const set = { method: 'PATCH', routeOptions: { url: '/v2/sessions/:sessionId/pending/:localId/action', config: { apiTokenSessionAction: 'session.message.send' } },
             body: { requestedAction: { v: 1, kind: 'reset_start', reset: {
