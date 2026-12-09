@@ -1,4 +1,9 @@
-import { AccountEncryptionMigrateAutomationsDirectiveSchema, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import {
+    AccountEncryptionMigrateAutomationsDirectiveSchema,
+    type AccountEncryptionMigrateAutomationsDirective,
+    type AccountEncryptionMigrateAutomationsDirectiveInput,
+    type AccountEncryptionMigrateAutomationsInventoryResponse,
+} from '@happier-dev/protocol/account/encryptionMigrate';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
@@ -232,7 +237,7 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         triggerDefinitionEnvelopes: row.triggerDefinitionEnvelopes.map(trigger => ({ ...trigger,
             envelope: convert(trigger.envelope, 'automation_trigger_definition')! })),
     })));
-    const runs: Extract<AccountEncryptionMigrateAutomationsDirective, { action: 'migrate' }>['runs'] = [];
+    const runs: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: 'migrate' }>['runs'] = [];
     for (const row of params.inventory.runs) {
         // No supported legacy-summary opener exists in the canonical content owner.
         if (row.summaryCiphertext !== null) throw new Error('automation_legacy_summary_unsupported');
