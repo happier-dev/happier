@@ -34,6 +34,7 @@ import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 
 /** The protocol supplies at most three recent authors. */
 const AUTHOR_AVATAR_PX = 20;
@@ -250,6 +251,8 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     /** The viewing Account, so its own last message reads "You". */
     viewerAccountId: string;
     onOpenDiscussion: (discussionId: string, title?: string | null) => void;
+    /** The Discussion's own page: open-in-tab/split and drag carry it while the row is not selecting. */
+    href?: string | null;
     selected?: boolean;
     multiSelection?: ListMultiSelectionStore;
     /** `column`: a row of the Discussions column, on the list anatomy's gutter and selected chip. */
@@ -350,6 +353,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
                     : relativeTime ? <Text style={styles.time}>{relativeTime}</Text> : null}
             </View>;
     return (
+        <WorkspaceDestinationRow href={props.href ?? null} dragSource={!selection.isSelectionMode}>
         <Item
             rowRole="item"
             testID={`session-discussion-row-${discussion.id}`}
@@ -398,6 +402,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             subtitle={<Text testID={`session-discussion-row-subtitle-${discussion.id}`} style={styles.subtitle} numberOfLines={1}>{secondLine}</Text>}
             rightElement={trailing}
         />
+        </WorkspaceDestinationRow>
     );
 });
 

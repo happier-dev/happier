@@ -40,6 +40,7 @@ import { databaseFacts } from './engines.js';
 import { CataloguePagination } from './CataloguePagination.js';
 import { NavigationList } from '@happier-dev/plugin-ui/components';
 import { SavedQueriesRailGroup } from './SavedQueries.js';
+import { workbenchPageDestination } from './openWorkbenchPage.js';
 
 
 /** What a rail press asks for; the page navigates in place, the Session rail opens a details tab. */
@@ -234,6 +235,7 @@ const SchemaGroup = React.memo(function SchemaGroup(
     selectedDatabase: string | undefined;
     openMode: 'data' | 'structure';
     onOpen: (intent: RailIntent) => void;
+    pageDescriptor: DatabaseDescriptorV1 | undefined;
   }>,
 ) {
   const { schema, onToggle } = props;
@@ -267,6 +269,7 @@ const SchemaGroup = React.memo(function SchemaGroup(
               database={props.selectedDatabase}
               translate={props.translate}
               onOpen={props.onOpen}
+              pageDescriptor={props.pageDescriptor}
             />
           ))}
         </>
@@ -279,6 +282,8 @@ type RelationPage = ReturnType<typeof useDatabaseSchemaRelations>;
 type RelationNavigation = Readonly<{
   selected: DatabaseRelationV1 | undefined;
   onOpen: (intent: RailIntent) => void;
+  /** The page's database: its rows also name the page place they open, for the host's open-in and drag. */
+  pageDescriptor?: DatabaseDescriptorV1;
   translate: PluginTranslate;
   mode: RailIntent['mode'] | undefined;
 }>;
@@ -294,17 +299,19 @@ const SchemaRelationRow = React.memo(function SchemaRelationRow(
     database: string | undefined;
     translate: PluginTranslate;
     onOpen: (intent: RailIntent) => void;
+    pageDescriptor?: DatabaseDescriptorV1 | undefined;
   }>,
 ) {
-  const { schema, name, kind, approxRows, selected, openMode, database, translate, onOpen } = props;
-  const onPress = React.useCallback(() => {
-    const relation: DatabaseRelationV1 = {
-      ...(database ? { database } : {}),
-      schema,
-      name,
-    };
-    onOpen({ relation, mode: openMode });
-  }, [database, schema, name, openMode, onOpen]);
+  const { schema, name, kind, approxRows, selected, openMode, database, translate, onOpen, pageDescriptor } = props;
+  const relation = React.useMemo((): DatabaseRelationV1 => ({
+    ...(database ? { database } : {}),
+    schema,
+    name,
+  }), [database, schema, name]);
+  const onPress = React.useCallback(() => onOpen({ relation, mode: openMode }), [relation, openMode, onOpen]);
+  // The page place the press navigates to in place: the host offers it to open in a tab or split, and to drag.
+  const destination = React.useMemo(() => pageDescriptor
+    ? workbenchPageDestination(pageDescriptor, { mode: openMode, relation }) : undefined, [pageDescriptor, openMode, relation]);
   const rows = approxRowsLabel(approxRows);
   return (
     <NavigationList.Row
@@ -313,6 +320,7 @@ const SchemaRelationRow = React.memo(function SchemaRelationRow(
       icon={kind === 'table' ? 'table' : 'view'}
       selected={selected}
       {...(rows ? { detail: rows } : {})}
+      {...(destination ? { destination } : {})}
       accessibilityLabel={kind === 'table' ? name : `${name}, ${
         kind === 'view'
           ? translate('plugins.database.rail.view', 'view')
@@ -362,6 +370,7 @@ function renderRelationRows(props: RelationNavigation, relations: RelationPage['
       database={database}
       translate={props.translate}
       onOpen={props.onOpen}
+      pageDescriptor={props.pageDescriptor}
     />
   ));
 }
@@ -461,6 +470,11 @@ export function WorkbenchRailList(
     savedQueries?: React.ReactNode;
     /** A saved query is open in the Console: its rail row, not Console, is selected. */
     savedQueryOpen?: boolean;
+    /**
+     * On the page, the database it shows: each table row also names the page place its press navigates to, so the
+     * host offers that place in a tab or split and as a drag. The Session rail opens details tabs and passes none.
+     */
+    pageDescriptor?: DatabaseDescriptorV1;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -515,7 +529,7 @@ export function WorkbenchRailList(
       {search ? (
         search === submittedSearch
           ? <RelationSearchResults targetKey={props.targetKey} search={search} translate={translate}
-              selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
+              selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} pageDescriptor={props.pageDescriptor} />
           : <LoadingState layout="line" rows={6} rowShape="compact" />
       ) : <>
         {status === 'loading' && schemas.length === 0 ? (
@@ -552,6 +566,7 @@ export function WorkbenchRailList(
               selectedDatabase={props.selected?.relation?.database}
               openMode={mode === 'structure' ? 'structure' : 'data'}
               onOpen={props.onOpen}
+              pageDescriptor={props.pageDescriptor}
             />
           );
         })}
@@ -595,7 +610,7 @@ export function WorkbenchRail(props: Readonly<{
   const rail = {
     targetKey: props.targetKey,
     header: <DatabaseIdentity descriptor={descriptor} nameInChrome={nameInChrome} />,
-    selected, onOpen: open, showOverview: true,
+    selected, onOpen: open, showOverview: true, pageDescriptor: descriptor,
   } as const;
   // Queries are saved against a saved connection; a Dev servers database has none and reads nothing for them.
   return descriptor.target.kind === 'connection'

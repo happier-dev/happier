@@ -100,7 +100,7 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     return <InboxReadySessionRow session={props.session} presentationSource={props.presentationSource} identityDisplay={props.identityDisplay}
         connected={getSessionStatus(props.session, nowMs, { presentationSource: props.presentationSource }).isConnected} sessionId={sessionId} serverId={serverId}
         title={props.title} subtitle={props.subtitle} statusWord={status.word} statusTone={status.tone} pending={props.pending}
-        readUnavailableReason={props.readUnavailableReason} onOpen={open} onMarkRead={mark}
+        readUnavailableReason={props.readUnavailableReason} onOpen={open} href={route} onMarkRead={mark}
         pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
 });
 

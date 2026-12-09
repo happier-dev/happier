@@ -39,6 +39,7 @@ vi.mock('@/text', async () => {
         : key.startsWith('files.') ? tLoose(key) : key });
 });
 const { InboxWorkItemRow } = await import('./InboxWorkItemRow');
+const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
 
 describe('Inbox Work row stability', () => {
     it('passes the complete typed snooze refusal from Inbox to the Custom form', async () => {
@@ -98,6 +99,19 @@ describe('Inbox Work row stability', () => {
         expect(screen.findAllByTestId('inbox.run.failed-unreadable.review')).toHaveLength(0);
         expect(screen.findAll(node => node.type === Icon && node.props.name === 'timer')).toHaveLength(1);
         await screen.unmount();
+    });
+
+    it('offers a Session row to the workspace as the same page its press opens', async () => {
+        const session = createSessionFixture({ id: 'stuck', serverId: 'home' });
+        const item = { kind: 'stalled', key: 'stalled:stuck', session } as const;
+        const navigate = vi.fn();
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="popover" navigate={navigate} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        try {
+            await screen.pressByTestIdAsync('inbox.stalled.stuck');
+            expect(navigate).toHaveBeenCalledTimes(1);
+            expect(screen.findAllByType(WorkspaceDestinationRow).map(node => node.props.href)).toEqual([navigate.mock.calls[0]?.[0]]);
+        } finally { await screen.unmount(); }
     });
 
     it('opens failed Run updates directly from the run row', async () => {

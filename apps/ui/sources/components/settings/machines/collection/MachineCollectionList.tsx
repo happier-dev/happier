@@ -61,6 +61,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ManagedMachineReadApprovalNotice } from '../managed/ManagedMachineReadApprovalNotice';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
@@ -183,6 +184,8 @@ export const MachineAddOptionTiles = React.memo(function MachineAddOptionTiles(p
  */
 const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     row: MachineCollectionRow;
+    /** The same page the row's press opens: the workspace's open-in-tab/split menu and drag carry it. */
+    href: string;
     rail: boolean;
     selected: boolean;
     selectedRef: React.Ref<React.ComponentRef<typeof Pressable>> | undefined;
@@ -202,7 +205,7 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     // Show required enrollment recovery independently of live resources and presence.
     const needsAttention = useMachineRowNeedsAttention(row.serverId, row.kind === 'machine' ? row.machineId : '');
     const liveSummary = !row.enrollmentRecovery && row.kind === 'machine' && row.online && needsAttention;
-    return (
+    return <WorkspaceDestinationRow href={props.href}>{actions => (
         rail ? (
             // One line (lab m-defaults rail): the name, then its one word at the row's end. A machine whose live summary
             // is shown keeps that summary on the line beneath; the host and platform stay in the accessible name.
@@ -243,6 +246,7 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 showChevron={false}
                 pressableStyle={collectionListStyles.row}
                 onPress={() => onOpen(row)}
+                onLongPress={actions.openMenu}
             />
         ) : (
             <Item
@@ -271,9 +275,10 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 showChevron={!rail}
                 pressableStyle={rail ? collectionListStyles.row : undefined}
                 onPress={() => onOpen(row)}
+                onLongPress={actions.openMenu}
             />
         )
-    );
+    )}</WorkspaceDestinationRow>;
 });
 
 /**
@@ -376,7 +381,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     const renderMachineRow = (row: MachineCollectionRow) => {
         if (row.hydrating) return <CollectionSkeletonRows key={machineCollectionRowKey(row)} count={1} rowRole="catalogRow" />;
         const selected = isMachineCollectionRowSelected(selectedKey, row);
-        return <MachineListRow key={machineCollectionRowKey(row)} row={row} rail={rail} selected={selected}
+        return <MachineListRow key={machineCollectionRowKey(row)} row={row} href={machineCollectionHref(row, door)} rail={rail} selected={selected}
             selectedRef={selected ? selectedRowRef : undefined} onOpen={openMachine} />;
     };
 

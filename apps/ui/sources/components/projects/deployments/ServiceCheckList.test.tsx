@@ -19,6 +19,8 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 const { ServiceCheckList, useServiceCheckSelection } = await import('./ServiceCheckList');
+const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
+const { buildServiceCheckHref } = await import('./deploymentNavigation');
 
 afterEach(async () => {
   standardCleanup();
@@ -65,6 +67,15 @@ it('Monitoring lists what needs the person first, says healthy checks quietly, a
   expect(text).not.toContain('Passing');
   expect(text).toContain('99.98%');
   expect(screen.findHostByTestId('services.checks.row.a-ok.t-ok')).toBeTruthy();
+});
+
+it('offers each Check row to the workspace as the Check page its press opens where no pane fits', async () => {
+  const screen = await renderScreen(
+    <ServiceCheckList testID="monitoring.checks" rows={[row('ok', 'billing.acme.dev/health', results('up', 142))]}
+      scope={{ serverId: 'server-1', accountId: 'account-1' } as never} selection={SELECTION} accessibilityLabel="Checks" />,
+  );
+  expect(screen.findAllByType(WorkspaceDestinationRow).map(node => node.props.href))
+    .toEqual([buildServiceCheckHref({ automationId: 'a-ok', triggerId: 't-ok' })]);
 });
 
 // Design review N2: a host the title names is said once; the row's meta keeps only the path beyond it.

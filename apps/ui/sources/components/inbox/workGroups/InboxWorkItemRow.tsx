@@ -330,6 +330,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                             testID={`inbox.session.${candidate.sessionId}.plugin_rows`} />
                     ) : undefined)}
                     onPress={() => openItem(sessionFocus(candidate.sessionId, serverId), candidate.route ?? null)}
+                    href={candidate.route ?? null}
                 />
             );
             return serverId && hasInboxSessionRecovery(candidate.session)
@@ -383,6 +384,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     mark={glyph('cloud-slash', theme.colors.state.warning.foreground)}
                     trailingAccessory={page ? <InboxSessionRowMenu session={session} settle={props.settle} setReminder={props.setReminder} /> : undefined}
                     onPress={() => openItem(sessionFocus(session.id, sessionServerId(session)), createActivitySurfaceSessionRoute(session.id, sessionServerId(session)))}
+                    href={createActivitySurfaceSessionRoute(session.id, sessionServerId(session))}
                 />
             );
         }
@@ -431,6 +433,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     mark={glyph('clock', theme.colors.text.tertiary)}
                     trailingAccessory={page ? <InboxSessionRowMenu session={session} settle={props.settle} setReminder={props.setReminder} /> : undefined}
                     onPress={() => openItem(sessionFocus(session.id, sessionServerId(session)), createActivitySurfaceSessionRoute(session.id, sessionServerId(session)))}
+                    href={createActivitySurfaceSessionRoute(session.id, sessionServerId(session))}
                 />
             );
         }

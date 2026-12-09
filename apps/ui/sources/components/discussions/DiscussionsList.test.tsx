@@ -14,6 +14,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -270,8 +271,13 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const { screen } = await renderConversations({ homeList: true, column: true });
         await flushHookEffects();
         const row = () => screen.findByTestId('session-discussion-row-pick-a')!;
+        // The row offers its Discussion page to the workspace, and stops being a drag source while picks are made.
+        const destination = () => screen.root.findAllByType(WorkspaceDestinationRow)
+            .find(node => node.props.href === `/discussions/pick-a?serverId=${encodeURIComponent(credentials.serverId)}&sourceSurface=discussions`);
+        expect(destination()?.props.dragSource).toBe(true);
         await act(async () => row().props.onKeyDown({ key: 'x', preventDefault() {} }));
         expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        expect(destination()?.props.dragSource).toBe(false);
         await act(async () => row().props.onKeyDown({ key: 'ArrowDown', shiftKey: true, preventDefault() {} }));
         expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 2 }));
         await act(async () => screen.findByTestId('session-discussion-row-pick-b')!.props.onPress({}));

@@ -55,6 +55,7 @@ import {
 } from '../savedQueries.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
+import { workbenchPageDestination } from './openWorkbenchPage.js';
 
 /** Save and Share are flow sheets over the Console pane: one centred column at the shared dialog width. */
 const FLOW_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, alignSelf: 'center' } as const;
@@ -664,7 +665,8 @@ export function SavedQueriesRailGroup(
 ) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
-  const target = instance.target(props.targetKey).target;
+  const descriptor = instance.target(props.targetKey);
+  const { target } = descriptor;
   const { query: saved, listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
   const list = useSavedQueryList(undefined, target.kind === 'connection', listRevision);
   const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
@@ -697,6 +699,8 @@ export function SavedQueriesRailGroup(
               : savedQueryBadgeWord(t, query.status)
           }
           selected={props.selected && saved?.queryId === query.queryId}
+          // The page's Console with this revision, as the catalogue's Open does: the host's open-in and drag carry it.
+          destination={workbenchPageDestination(descriptor, { mode: 'console' }, savedQueryRef(query))}
           onPress={() => open(savedQueryRef(query))}
         />
       ))}

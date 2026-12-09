@@ -22,6 +22,7 @@ import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListR
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import type { DiscussionListRow } from '@/activity/attention/buildDiscussionListAttention';
 import { useOpenDiscussion } from './useOpenDiscussion';
+import { buildDiscussionRouteHref } from './discussionRoutes';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -314,7 +315,8 @@ function DiscussionsListReady(props: Readonly<{
     const collection = useDiscussionCollectionSnapshot(repository, listScope);
     const refreshList = React.useCallback((state: 'active' | 'archived') => repository.refreshList(state, undefined, listScope), [listScope, repository]);
     const loadMoreList = React.useCallback((state: 'active' | 'archived') => repository.loadMoreList(state, undefined, listScope), [listScope, repository]);
-    const { openDiscussion, openNewDiscussion, activeDiscussionKey } = useOpenDiscussion({ address: props.address, anchor: props.anchor, sourceSurface: props.anchor ? 'collaboration' : 'discussions' });
+    const sourceSurface = props.anchor ? 'collaboration' : 'discussions';
+    const { openDiscussion, openNewDiscussion, activeDiscussionKey } = useOpenDiscussion({ address: props.address, anchor: props.anchor, sourceSurface });
     // The column's create action: its title row's "+", and on a phone the bar's "+" beside the tabs.
     const createDiscussion = React.useMemo(() => ({
         label: t('session.collaboration.discussion.newDiscussion'), testID: 'session-discussion-new', onPress: openNewDiscussion,
@@ -532,6 +534,9 @@ function DiscussionsListReady(props: Readonly<{
                         agentName={attention.get(item.discussion.id)?.agentName}
                         selected={activeDiscussionKey === item.discussion.id}
                         multiSelection={selectionStore}
+                        // The Discussion's own page: what its press opens beside no Session pane, carried by drag and Open in.
+                        href={buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.address.serverId },
+                            discussionId: item.discussion.id }, sourceSurface })}
                         onOpenDiscussion={openDiscussion}
                     />
                 );
@@ -630,7 +635,7 @@ function DiscussionsListReady(props: Readonly<{
             case 'archived_load_more':
                 return <Pressable testID="session-discussion-archived-load-more" style={styles.more} accessibilityRole="button" onPress={() => void loadMoreList('archived')}><Text style={styles.moreText}>{t('session.collaboration.discussion.loadMore')}</Text></Pressable>;
         }
-    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, retryActive, retryArchived, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
+    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, retryActive, sourceSurface, retryArchived, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
 
     // Nothing retained and nothing readable: the whole list is one pane state.
     if (!column && active.items.length === 0 && active.status === 'locked') {

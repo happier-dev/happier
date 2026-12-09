@@ -10,17 +10,42 @@ export function readEnvironmentWorkbenchAddress(view: string, subPath: string) {
     return target && 'environment' in target ? target.environment : null;
 }
 
-/** Open the selected database through the Environment destination. */
+/**
+ * The page a database's place opens on, as a host destination (a rail row's open-in and drag): an Environment's
+ * database on its Environment page, any other on the App page, as the Open workbench Action decides.
+ */
+export function workbenchPageDestination(
+    descriptor: DatabaseDescriptorV1,
+    place?: WorkbenchPlace,
+    savedQuery?: WorkbenchSavedQueryIntent,
+): Readonly<{ destination: string; subPath: string }> {
+    return 'environment' in descriptor.target
+        ? { destination: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment') }
+        : { destination: WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'app', savedQuery) };
+}
+
+/** Open a database's place on the page `workbenchPageDestination` names: the Open workbench Action's one rule. */
+export async function openWorkbenchDescriptorPage(
+    ui: Pick<PluginUiHostApi, 'openSurface'>,
+    descriptor: DatabaseDescriptorV1,
+    place?: WorkbenchPlace,
+    signal?: AbortSignal,
+): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
+    if (signal?.aborted) return { status: 'unavailable' };
+    const page = workbenchPageDestination(descriptor, place);
+    await ui.openSurface(page.destination, undefined, { subPath: page.subPath, ...(signal ? { signal } : {}) });
+    return { status: 'opened', subPath: page.subPath };
+}
+
+/** Open the selected database through the Environment destination; any other database is unavailable here. */
 export async function openEnvironmentWorkbenchPage(
     ui: Pick<PluginUiHostApi, 'openSurface'>,
     descriptor: DatabaseDescriptorV1,
     place?: WorkbenchPlace,
     signal?: AbortSignal,
 ): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
-    if (signal?.aborted || !('environment' in descriptor.target)) return { status: 'unavailable' };
-    const subPath = encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment');
-    await ui.openSurface(ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, undefined, { subPath, ...(signal ? { signal } : {}) });
-    return { status: 'opened', subPath };
+    if (!('environment' in descriptor.target)) return { status: 'unavailable' };
+    return openWorkbenchDescriptorPage(ui, descriptor, place, signal);
 }
 
 /** Send a location intent through the same surface navigation port on the panel and the Action. */

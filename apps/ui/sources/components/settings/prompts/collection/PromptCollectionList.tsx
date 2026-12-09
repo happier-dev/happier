@@ -45,6 +45,7 @@ import {
     type PromptCollectionRow,
 } from './promptCollectionModel';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import {
     useHappierCollectionIndexView,
     useHappierCollectionLayout,
@@ -200,20 +201,25 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
         if (selectedId) recordPromptCollectionVisit(props.kind, selectedId);
     }, [props.kind, selectedId]);
     const rows = collection.groups.flatMap((group) => group.rows);
-    const renderRow = (row: PromptCollectionRow) => (
-        <Item
-            rowRole={props.kind === 'template' ? 'catalogRow' : 'item'}
-            key={row.id}
-            testID={`${copy.testID}.row.${row.id}`}
-            title={row.title}
-            subtitle={row.subtitle}
-            selected={row.id === selectedId}
-            density="compact"
-            showChevron={false}
-            pressableStyle={collectionListStyles.row}
-            onPress={() => openHref(router, promptCollectionItemHref(props.kind, row.id), route?.kind !== 'index', 'PromptCollectionRail.open')}
-        />
-    );
+    const renderRow = (row: PromptCollectionRow) => {
+        const href = promptCollectionItemHref(props.kind, row.id);
+        return (
+            <WorkspaceDestinationRow key={row.id} href={href}>{actions => (
+                <Item
+                    rowRole={props.kind === 'template' ? 'catalogRow' : 'item'}
+                    testID={`${copy.testID}.row.${row.id}`}
+                    title={row.title}
+                    subtitle={row.subtitle}
+                    selected={row.id === selectedId}
+                    density="compact"
+                    showChevron={false}
+                    pressableStyle={collectionListStyles.row}
+                    onPress={() => openHref(router, href, route?.kind !== 'index', 'PromptCollectionRail.open')}
+                    onLongPress={actions.openMenu}
+                />
+            )}</WorkspaceDestinationRow>
+        );
+    };
     return (
         <CollectionList
             testID={`${copy.testID}.rail`}
@@ -346,15 +352,20 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
                     key={group.id ?? 'loose'}
                     title={collection.groups.length > 1 ? (group.title ?? t('promptLibrary.surface.noFolder')) : undefined}
                 >
-                    {group.rows.map((row) => (
-                        <Item
-                            key={row.id}
-                            testID={`${copy.testID}.row.${row.id}`}
-                            title={row.title}
-                            subtitle={row.subtitle}
-                            onPress={() => openHref(router, promptCollectionItemHref(props.kind, row.id), false, 'PromptCollectionPage.open')}
-                        />
-                    ))}
+                    {group.rows.map((row) => {
+                        const href = promptCollectionItemHref(props.kind, row.id);
+                        return (
+                            <WorkspaceDestinationRow key={row.id} href={href}>{actions => (
+                                <Item
+                                    testID={`${copy.testID}.row.${row.id}`}
+                                    title={row.title}
+                                    subtitle={row.subtitle}
+                                    onPress={() => openHref(router, href, false, 'PromptCollectionPage.open')}
+                                    onLongPress={actions.openMenu}
+                                />
+                            )}</WorkspaceDestinationRow>
+                        );
+                    })}
                 </ItemGroup>
             ))}
         </ItemList>

@@ -96,6 +96,10 @@ describe('PromptCollectionIndex', () => {
         const row = screen.tree.root.findAll((node) => node.props?.testID === 'promptLibrary.collection.template.row.template-1')[0];
         expect(row?.props.title).toBe('Daily');
         expect(row?.props.subtitle).toBe('/daily');
+        // The row offers the template it opens to the workspace (open in tab/split, drag).
+        const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
+        expect(screen.tree.root.findAllByType(WorkspaceDestinationRow).map(node => node.props.href))
+            .toContain('/settings/prompts/templates/template-1');
 
         await act(async () => {
             screen.findByTestId('promptLibrary.collection.template.add')?.props.onPress();

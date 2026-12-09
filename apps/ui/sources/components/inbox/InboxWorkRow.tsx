@@ -3,6 +3,7 @@ import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline,
 import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { useInboxRowSelection } from './InboxSelection';
+import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 
 /**
  * Inbox binds the Work anatomy; request classification and answer controls remain with their owners.
@@ -33,6 +34,8 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     onAccessibilityAction?: HappierWorkRowShellProps['onAccessibilityAction'];
     /** Passed by the page sheet: the hairline under every row but the last. */
     showDivider?: boolean;
+    /** The page the row's press opens (a Session): open-in-tab/split and drag carry it while the row is not selecting. */
+    href?: string | null;
 }>) {
     const theme = useWorkTheme();
     const density = useHappierPageSection() ? 'page' : 'pane';
@@ -48,7 +51,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     const selection = useInboxRowSelection();
     const selecting = selection.isSelectionMode;
     const onPress = (event?: unknown) => { if (!selection.selectOnPress(event)) props.onPress(); };
-    return <HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
+    return <WorkspaceDestinationRow href={props.href ?? null} dragSource={!selecting}><HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
         checked={selecting ? selection.isSelected : undefined} controlRef={selection.pressableRef}
         onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
         onFocusChange={focused => { if (focused) selection.onFocus(); }}
@@ -60,5 +63,5 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
             mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.narrow && density === 'page' ? 2 : 1} theme={theme} host={WORK_HOST} />
-    </HappierWorkRowShell>;
+    </HappierWorkRowShell></WorkspaceDestinationRow>;
 });

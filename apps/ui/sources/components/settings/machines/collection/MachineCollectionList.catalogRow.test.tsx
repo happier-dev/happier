@@ -20,6 +20,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 });
 
 const { MachineCollectionRail, MachineCollectionList } = await import('./MachineCollectionList');
+const { machineCollectionHref } = await import('./machineCollectionModel');
+const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
 afterEach(() => standardCleanup());
@@ -128,6 +130,9 @@ it('heads the machines with their own group alone', async () => {
         expect(screen.getTextContent()).toContain('machines.destinations.yours');
     });
     expect(screen.findByTestId('settings.machines.rail.machinesLabel')).toBeNull();
+    // Each machine row offers the page its press opens to the workspace (open in tab/split, drag).
+    expect(screen.tree.findAllByType(WorkspaceDestinationRow).map(node => node.props.href))
+        .toContain(machineCollectionHref({ kind: 'machine', machineId: 'build-0', serverId: profileId } as never));
 });
 
 // Owner 2026-11-15 (B2, ade8e626) and owner bar 11-16: rows follow their content and draw no unlabelled sparklines.

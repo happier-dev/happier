@@ -61,6 +61,8 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     readUnavailableReason?: string;
     showDivider?: boolean;
     onOpen: () => void;
+    /** The Session page `onOpen` navigates to, offered to the workspace (open in tab/split, drag). */
+    href?: string;
     onMarkRead: () => Promise<void> | void;
     /** What plugins say about this Session (a watched PR) and their declared controls, under its line. */
     pluginSessionRows?: readonly InboxPluginSessionRow[];
@@ -102,6 +104,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
             accessibilityActions={accessibilityActions}
             onAccessibilityAction={onAccessibilityAction}
             onPress={props.onOpen}
+            href={props.href}
             showDivider={props.showDivider}
             belowAccessory={props.pluginSessionRows?.length && props.invokePluginSessionControl ? (
                 <InboxPluginSessionLines rows={props.pluginSessionRows} invoke={props.invokePluginSessionControl}

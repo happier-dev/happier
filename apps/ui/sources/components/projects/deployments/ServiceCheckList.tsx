@@ -256,6 +256,10 @@ function ServiceCheckListBody(
       <CheckRowBars facts={factsOf(row)} stale={staleOf(row)} loading={settling} />
     );
     return {
+      // The Check's own page, which a narrow press and the pane's Open as page open: open-in-tab/split and drag carry it.
+      destination: (row) => ({
+        href: buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId }),
+      }),
       glyph: (row) => (
         <RowMark row={row} title={row.native.name} input={input} />
       ),

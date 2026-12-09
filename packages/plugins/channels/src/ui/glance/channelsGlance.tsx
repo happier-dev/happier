@@ -184,6 +184,8 @@ const ChannelsColumnRow = React.memo(function ChannelsColumnRow(props: Readonly<
       {...(statusLabel === undefined ? {} : {
         status: { kind: row.status?.kind === 'paused' ? 'paused' as const : 'attention' as const, label: statusLabel },
       })}
+      // The same conversation page the press opens (`openConversation`), for the host's open-in and drag.
+      destination={{ destination: CHANNELS_PAGE_VIEW_ID, subPath: bindingId }}
       onPress={onPress}
     />
   );
