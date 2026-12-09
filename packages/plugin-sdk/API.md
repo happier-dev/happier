@@ -1545,6 +1545,7 @@
 | `./agents/runtime` | `parsePermissionIntentAlias` | value | daemon |
 | `./agents/runtime` | `parseSessionPermissionToolIdentifier` | value | daemon |
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
+| `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
 | `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
@@ -1555,6 +1556,7 @@
 | `./agents/runtime` | `resolveRecoverableTurnFailureSecondFailure` | value | daemon |
 | `./agents/runtime` | `resolveTerminalPromptWriteTimeoutMs` | value | daemon |
 | `./agents/runtime` | `resolveUsageTokenCategories` | value | daemon |
+| `./agents/runtime` | `resolveVerifiedAgentInputImages` | value | any |
 | `./agents/runtime` | `sanitizeOpenCodeStyleMcpName` | value | any |
 | `./agents/runtime` | `sessionRuntimeScheduledWakesEqual` | value | daemon |
 | `./async` | `CoalescedScheduler` | type | any |

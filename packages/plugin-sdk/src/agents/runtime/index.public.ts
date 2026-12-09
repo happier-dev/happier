@@ -270,6 +270,7 @@ export type { AgentSessionHookServerStartRequest } from '../../agentRuntime/proj
 export type { AgentSessionHooksService } from '../../agentRuntime/projections.js';
 export type { AgentSessionHostServices } from '../../agentRuntime/projections.js';
 export type { AgentSessionInputFilesService } from '../../agentRuntime/projections.js';
+export { readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '../../agentRuntime/verifiedInputImages.js';
 export type { AgentSessionVerifiedImageInput } from '../../agentRuntime/projections.js';
 export type { AgentSessionHappierToolsService } from '../../agentRuntime/projections.js';
 export type { AgentSessionNativeHomeService } from '../../agentRuntime/projections.js';

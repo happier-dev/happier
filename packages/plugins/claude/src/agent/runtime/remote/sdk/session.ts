@@ -15,9 +15,8 @@ import {
     type AgentSessionMcpToolPolicy,
     type SessionContextUsageSnapshotV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { HappierStructuredInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
-import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeMcpUsageWitness } from './mcpUsage.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
 import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from '../../../mcp/managedPolicy.js';
@@ -517,16 +516,13 @@ async function resolvePromptContent(
     structuredInput: unknown,
     inputFiles?: AgentSessionInputFilesService,
 ): Promise<SDKUserMessage['message']['content']> {
-    if (!isRecord(structuredInput) || !Array.isArray(structuredInput.imageInputs) || structuredInput.imageInputs.length === 0) return prompt;
-    const parsed = HappierStructuredInputV1Schema.safeParse(structuredInput);
-    if (!parsed.success || !inputFiles) throw new ClaudeBrowserImageUnavailableError();
+    const references = readAgentInputImageReferences(structuredInput);
+    if (references?.length === 0) return prompt;
+    const images = references && await resolveVerifiedAgentInputImages(references, inputFiles);
+    if (!images) throw new ClaudeBrowserImageUnavailableError();
     const content: Exclude<SDKUserMessage['message']['content'], string> = [{ type: 'text', text: prompt }];
-    for (const image of parsed.data.imageInputs ?? []) {
-        const verified = await inputFiles.readVerifiedImage(image);
-        if (!verified) throw new ClaudeBrowserImageUnavailableError();
-        const prefix = `data:${verified.mimeType};base64,`;
-        if (!verified.url.startsWith(prefix)) throw new ClaudeBrowserImageUnavailableError();
-        content.push({ type: 'image', source: { type: 'base64', media_type: verified.mimeType, data: verified.url.slice(prefix.length) } });
+    for (const image of images) {
+        content.push({ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.base64 } });
     }
     return content;
 }

@@ -1,5 +1,5 @@
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { SkillCatalogItemV1Schema, type AgentSessionInputFilesService, type AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { resolveVerifiedAgentInputImages, SkillCatalogItemV1Schema, type AgentSessionInputFilesService, type AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readStructuredInputMentionSourcesV1 } from '@happier-dev/plugin-sdk/sessions';
 import { HappierStructuredInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { MuseMsp } from './msp.js';
@@ -71,12 +71,10 @@ export async function resolveMuseTurnInput(input: AgentSessionSendRequest['input
     const skill = matches[0]!;
     parts.splice(0, 1, { type: 'skill', selector: skill.selector, source: skill.source, arguments: input.text });
   }
-  for (const image of imageInputs ?? []) {
-    const verified = await context.inputFiles?.readVerifiedImage(image, { signal: context.signal });
-    if (!verified) return null;
-    const prefix = `data:${verified.mimeType};base64,`;
-    if (!verified.url.startsWith(prefix)) return null;
-    parts.push({ type: 'image', mediaType: verified.mimeType, base64Data: verified.url.slice(prefix.length) });
+  if (imageInputs?.length) {
+    const images = await resolveVerifiedAgentInputImages(imageInputs, context.inputFiles, { signal: context.signal });
+    if (!images) return null;
+    for (const image of images) parts.push({ type: 'image', mediaType: image.mimeType, base64Data: image.base64 });
   }
   return parts;
 }

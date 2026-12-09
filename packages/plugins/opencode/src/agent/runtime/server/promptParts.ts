@@ -2,7 +2,7 @@ import {
   HappierStructuredInputV1Schema,
   readStructuredInputMentionSourcesV1,
 } from '@happier-dev/plugin-sdk/sessions';
-import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export type OpenCodePromptPart =
   | Readonly<{ type: 'text'; text: string; synthetic?: boolean }>
@@ -83,17 +83,15 @@ export function buildOpenCodePromptParts(params: Readonly<{
   };
   if (images.length === 0) return finishProjection();
   return (async () => {
-    for (const image of images) {
-      const verified = await params.inputFiles!.readVerifiedImage(
-        image,
-        params.signal ? { signal: params.signal } : undefined,
+    const verifiedImages = await resolveVerifiedAgentInputImages(images, params.inputFiles,
+      params.signal ? { signal: params.signal } : undefined);
+    if (!verifiedImages) {
+      throw new OpenCodePromptProjectionError(
+        'opencode_image_input_untrusted',
+        'OpenCode image upload could not be verified',
       );
-      if (!verified) {
-        throw new OpenCodePromptProjectionError(
-          'opencode_image_input_untrusted',
-          'OpenCode image upload could not be verified',
-        );
-      }
+    }
+    for (const verified of verifiedImages) {
       parts.push({
         type: 'file',
         mime: verified.mimeType,

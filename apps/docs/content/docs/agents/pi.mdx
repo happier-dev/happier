@@ -27,6 +27,18 @@ pi --version
 happier pi
 ```
 
+In 0.3 development builds, `happier pi --continue` (or `happier pi -c`) asks
+Pi to reopen its most recent session for the current workspace and session
+directory. Pi starts a new session when there is no history to reopen.
+`happier pi --resume <pi-session-id>` selects a specific session and takes
+precedence if you supply both flags.
+
+## Image attachments
+
+In unreleased 0.3 development builds, use the session composer to attach a
+screenshot or image. Happier sends it directly to Pi with your message. Select
+a model that can interpret images.
+
 ## Compaction
 
 The unreleased 0.3 Pi RPC integration supports manual compaction and optional

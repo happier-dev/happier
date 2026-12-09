@@ -145,6 +145,7 @@ async function openPiSession(
           skills: request.skills,
           services: context.services,
           models,
+          inputFiles: context.session.services.inputFiles,
           logger: context.services.logger,
           cwd: request.cwd,
           env: prepared.launchEnvironment.values,
@@ -288,6 +289,7 @@ async function openPiExecutionRun(
           createPiExecutionRunConversation({
             skills: request.skills,
             services: context.services,
+            inputFiles: context.executionRun.services.inputFiles,
             logger: context.services.logger,
             cwd: request.cwd,
             env: prepared.launchEnvironment.values,

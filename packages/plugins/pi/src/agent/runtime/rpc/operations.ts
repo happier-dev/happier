@@ -13,6 +13,7 @@ import { parsePiModelId } from '../../models/catalog.js';
 import type {
   AgentSessionCompactRequest,
   AgentSessionConfigurationSnapshot,
+  AgentSessionInputFilesService,
   AgentSessionRuntime,
   AgentSessionRuntimeEvent,
   AgentSessionSendRequest,
@@ -37,6 +38,8 @@ import {
   createAgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBufferResult,
+  readAgentInputImageReferences,
+  resolveVerifiedAgentInputImages,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import {
@@ -78,7 +81,7 @@ import {
   PiRequestAuthCompatibilityError,
   resolvePiRequestAuthCompatibility,
 } from './requestAuthCompatibility.js';
-import type { PiPermissionMode, PiRpcStateData } from './types.js';
+import type { PiPermissionMode, PiRpcImage, PiRpcStateData } from './types.js';
 import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode, resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
 import { createPiSessionModelsSource } from '../modelsSource.js';
 import { createPiSessionStatsUsageProjector, projectPiAssistantUsage } from './usage.js';
@@ -196,6 +199,7 @@ type PiRuntimeOperationsParams = Readonly<{
     interactions: Pick<PluginServices['interactions'], 'askQuestions' | 'requestApproval'>;
   }>;
   models?: AgentSessionModelsService;
+  inputFiles?: AgentSessionInputFilesService;
   logger: PluginLoggerService;
   cwd: string;
   env: Readonly<Record<string, string>>;
@@ -281,8 +285,9 @@ type PiRuntimeTurnOperations = Readonly<{
     turnId: string,
     delivery?: 'followUp',
     onAccepted?: () => void,
+    images?: PiRpcImage[],
   ): Promise<void>;
-  steerInFlightTurn(message: string): Promise<void>;
+  steerInFlightTurn(message: string, images?: PiRpcImage[]): Promise<void>;
   waitForTurnCompletion(opts?: Readonly<Record<string, unknown>>): Promise<void>;
   subscribeRuntimeEvents(handler: PiConversationEventHandler, replayStartupEvents?: boolean): () => void;
   /**
@@ -1093,6 +1098,7 @@ function createRuntimeOperations(params: Readonly<{
       turnId: string,
       delivery?: 'followUp',
       onAccepted: () => void = () => undefined,
+      images?: PiRpcImage[],
     ): Promise<void> {
       if (pendingPromptAdmission) {
         throw new Error('Pi prompt admission is already in progress');
@@ -1129,6 +1135,7 @@ function createRuntimeOperations(params: Readonly<{
           type: 'prompt',
           message: prompt,
           ...(delivery ? { streamingBehavior: delivery } : {}),
+          ...(images?.length ? { images } : {}),
         }, {
           afterMs: 30_000,
           deferWhile: () => piCompactionInProgress,
@@ -1192,12 +1199,15 @@ function createRuntimeOperations(params: Readonly<{
         throw submissionError;
       }
     },
-    async steerInFlightTurn(message: string): Promise<void> {
+    async steerInFlightTurn(message: string, images?: PiRpcImage[]): Promise<void> {
       if (pendingPromptAdmission) {
         throw new Error('Pi prompt admission is already in progress');
       }
       try {
-        await params.rpc.send({ type: 'prompt', message, streamingBehavior: 'steer' }, 30_000);
+        await params.rpc.send({
+          type: 'prompt', message, streamingBehavior: 'steer',
+          ...(images?.length ? { images } : {}),
+        }, 30_000);
       } catch (error) {
         const promptError = error instanceof Error ? error : new Error(String(error));
         throw classifyPiRpcSubmissionFailure(promptError);
@@ -1338,13 +1348,14 @@ export type PiExecutionRunConversationParams = Omit<PiRuntimeOperationsParams, '
 
 export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent> = Pick<
   AgentSessionRuntime,
-  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose'
+  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1'
 > & Readonly<{
   watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
 }>;
 
 function createPiConversationRuntime(params: Readonly<{
   operations: PiRuntimeTurnOperations;
+  inputFiles?: AgentSessionInputFilesService;
   permissionMode?: PiPermissionMode;
   logger: PluginLoggerService;
   resumeSessionSelector: string | null;
@@ -1425,8 +1436,9 @@ function createPiConversationRuntime(params: Readonly<{
 
   return {
     async send(request, options) {
-      const prompt = readString(request.input.text);
-      if (!prompt) {
+      const prompt = readString(request.input.text) ?? '';
+      const references = readAgentInputImageReferences(request.input.structuredInput);
+      if (!prompt && references?.length === 0) {
         const reason = diagnostic('pi_input_missing_text', 'Pi runtime input did not include text');
         publishInputRejected(request, reason);
         return { status: 'rejected', diagnostic: reason, retryable: false };
@@ -1438,6 +1450,15 @@ function createPiConversationRuntime(params: Readonly<{
       }
       let accepted = false;
       try {
+        const verified = references?.length === 0 ? [] : references === null
+          ? null : await resolveVerifiedAgentInputImages(references, params.inputFiles, options);
+        if (!verified) {
+          const reason = diagnostic('session_media_unavailable', 'The Session image could not be verified.');
+          publishInputRejected(request, reason);
+          return { status: 'rejected', diagnostic: reason, retryable: false };
+        }
+        options?.signal?.throwIfAborted();
+        const images = verified.map((image): PiRpcImage => ({ type: 'image', data: image.base64, mimeType: image.mimeType }));
         await params.operations.openSession(
           params.resumeSessionSelector && params.resumeProviderSessionId
             ? {
@@ -1447,7 +1468,7 @@ function createPiConversationRuntime(params: Readonly<{
             : undefined,
         );
         if (request.delivery.kind === 'steer') {
-          await params.operations.steerInFlightTurn(prompt);
+          await params.operations.steerInFlightTurn(prompt, images);
           publishInputAccepted(request);
           accepted = true;
         } else {
@@ -2038,6 +2059,7 @@ async function createPiConversationRuntimeOperations(
   });
   const runtime = createPiConversationRuntime({
     operations,
+    inputFiles: params.inputFiles,
     permissionMode: params.permissionMode,
     logger: params.logger,
     reportStartupExit,
@@ -2104,7 +2126,10 @@ export async function createPiRuntimeOperations(params: PiRuntimeOperationsParam
   const conversation = await createPiConversationRuntimeOperations(conversationParams, sessionId);
   return {
     ...conversation,
-    runtimeCapabilities: { sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities },
+    runtimeCapabilities: {
+      sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
+      backend: { session: { media: { acceptsImageInput: { supported: params.inputFiles !== undefined } } } },
+    },
     dispose: async () => await conversation.dispose(),
   };
 }

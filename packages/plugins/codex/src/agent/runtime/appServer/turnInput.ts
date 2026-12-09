@@ -1,11 +1,10 @@
 import {
-    HappierStructuredInputV1Schema,
     normalizeSessionAttachmentUploadPath,
     readStructuredInputMentionSourcesV1,
     sanitizeHappierStructuredInputV1,
     type HappierStructuredInputV1,
 } from '@happier-dev/plugin-sdk/sessions';
-import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type MetadataRecord = Record<string, unknown>;
 
@@ -36,21 +35,23 @@ export async function resolveCodexBrowserImageStructuredInput(
     signal?: AbortSignal,
 ): Promise<unknown> {
     const envelope = asRecord(value);
-    const hasBrowserImages = asRecordArray(envelope?.imageInputs)
-        .some((image) => asRecord(image.provenance)?.kind === 'browserSessionMedia');
-    if (!hasBrowserImages) return value;
-    const parsed = HappierStructuredInputV1Schema.safeParse(value);
-    if (!parsed.success || !inputFiles) throw new CodexBrowserImageUnavailableError();
-    const images = [];
-    for (const image of parsed.data.imageInputs ?? []) {
-        if (asRecord(image.provenance)?.kind !== 'browserSessionMedia') { images.push(image); continue; }
-        const verified = await inputFiles.readVerifiedImage(image, signal ? { signal } : undefined);
-        if (!verified) throw new CodexBrowserImageUnavailableError();
-        // The native codec consumes a resolved image URL. Keeping the local path would make the
-        // shared normalizer treat this as an upload again and discard the browser artifact path.
-        images.push({ id: image.id, kind: 'image' as const, url: verified.url, mimeType: verified.mimeType });
-    }
-    return { ...parsed.data, imageInputs: images };
+    const isBrowserImage = (image: unknown) =>
+        asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
+    if (!asRecordArray(envelope?.imageInputs).some(isBrowserImage)) return value;
+    const references = readAgentInputImageReferences(envelope);
+    if (!references) throw new CodexBrowserImageUnavailableError();
+    const browserImages = references.filter(isBrowserImage);
+    const verifiedImages = await resolveVerifiedAgentInputImages(browserImages, inputFiles, { signal });
+    if (!verifiedImages) throw new CodexBrowserImageUnavailableError();
+    let browserIndex = 0;
+    const imageInputs = references.map((image) => {
+        if (!isBrowserImage(image)) return image;
+        const verified = verifiedImages[browserIndex++]!;
+        // The App Server's URL input carries browser pixels. Upload references
+        // retain their local-image transport.
+        return { id: image.id, kind: 'image' as const, url: verified.url, mimeType: verified.mimeType };
+    });
+    return { ...envelope, imageInputs };
 }
 
 function readString(value: unknown): string | null {

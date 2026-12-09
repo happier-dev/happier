@@ -112,6 +112,44 @@ describe('Pi Agent runtime', () => {
     }));
   });
 
+  it('sends admitted image bytes to Pi RPC and refuses unavailable images before writing', async () => {
+    const boundary = hostBoundaries();
+    const inputFiles = {
+      readVerifiedImage: async ({ id }: { id: string }) => id === 'visible'
+        ? { url: 'data:image/png;base64,cGl4ZWxz', mimeType: 'image/png' }
+        : null,
+    };
+    const session = await createPiAgentRuntime().sessions.open({
+      kind: 'create', sessionId: 'pi-image-input', cwd: '/workspace',
+    }, {
+      ...boundary.context,
+      session: {
+        ...boundary.context.session,
+        services: { ...boundary.context.session.services, inputFiles },
+      },
+    });
+    openedSessions.push(session);
+    const send = (id: string) => session.send({
+      inputIds: [id],
+      input: { text: 'Describe the picture.', structuredInput: { v: 1, imageInputs: [{
+        id, kind: 'localImage', path: '.happier/uploads/picture.png',
+        mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 6,
+        provenance: { kind: 'sessionAttachmentUpload' },
+      }] } },
+      delivery: { kind: 'newTurn', turnId: id },
+    });
+
+    await expect(send('missing')).resolves.toMatchObject({
+      status: 'rejected', diagnostic: { code: 'session_media_unavailable' },
+    });
+    expect(boundary.write.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
+    await expect(send('visible')).resolves.toMatchObject({ status: 'admitted' });
+    expect(boundary.write.mock.calls.flat()).toContainEqual(expect.objectContaining({
+      type: 'prompt', message: 'Describe the picture.',
+      images: [{ type: 'image', data: 'cGl4ZWxz', mimeType: 'image/png' }],
+    }));
+  });
+
   it.skipIf(process.platform !== 'linux').each(['oversized', 'configured', 'ordinary'] as const)(
     'opens a persistent Session with %s Pi storage',
     async (storage) => {
