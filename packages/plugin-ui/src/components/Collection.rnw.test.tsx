@@ -6593,6 +6593,86 @@ describe('grid', () => {
     expect(fiveHundred).toBeLessThan(50);
   });
 
+  it('places each new fit-content height without copying or probing the rest of a phone shelf', async () => {
+    const tracker = pageTracker();
+    const view = mount({ presentation: 'grid', grouped: false, scroll: 'page', items: library(360),
+      anatomy: { ...anatomy, description: (entry: Entry) => entry.title }, scrollTracker: tracker });
+    const heights = new Map<string, number>();
+    const cards = () => [...view.container.querySelectorAll<HTMLElement>('[data-testid$=":card"]')];
+    const keyOf = (card: HTMLElement) => card.dataset.testid!.split(':')[1]!;
+    const record = (card: HTMLElement, height: number) => {
+      heights.set(keyOf(card), height);
+      const measured = card as HTMLElement & { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void };
+      measured.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height } } });
+    };
+    const get = Map.prototype.get;
+    const entries = Map.prototype[Symbol.iterator];
+    const isShelfHeightMap = (map: Map<unknown, unknown>) => {
+      const first = map.keys().next().value;
+      return typeof first === 'string' && first.startsWith('art-') && Number(get.call(map, first)) >= 480;
+    };
+    let copies = 0;
+    let untouched = 0;
+    let measuring: string | null = null;
+    const probes = vi.spyOn(Map.prototype, 'get').mockImplementation(function (this: Map<unknown, unknown>, key: unknown) {
+      if (measuring !== null && key !== measuring && typeof key === 'string' && key.startsWith('art-')
+        && this !== heights && isShelfHeightMap(this)) untouched += 1;
+      return get.call(this, key);
+    });
+    const copying = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (this: Map<unknown, unknown>) {
+      if (measuring !== null && this !== heights && isShelfHeightMap(this)) copies += this.size;
+      return entries.call(this);
+    });
+    try {
+      view.measure(390);
+      await act(async () => {});
+      for (let offset = 0; heights.size < 360 && offset < 200_000; offset += 900) {
+        await act(async () => tracker.scrollToOffset(offset));
+        for (const card of cards()) {
+          const key = keyOf(card);
+          if (heights.has(key)) continue;
+          measuring = key;
+          act(() => record(card, 480 + Number(key.slice(4)) % 10));
+          measuring = null;
+        }
+      }
+      expect(heights.size).toBe(360);
+      expect.soft(copies, 'copied recorded card heights').toBe(0);
+      expect.soft(untouched, 'height probes for untouched lines').toBe(0);
+      const expectedExtent = [...heights.values()].reduce((total, height) => total + height, 0)
+        + (heights.size - 1) * HAPPIER_PAGE_METRICS.cardGapPx;
+      await act(async () => tracker.scrollToOffset(expectedExtent - 900));
+      const lastCard = view.query('row:art-359:card')!;
+      const lastAction = view.query('row:art-359')!;
+      const shelf = lastCard.parentElement!;
+      const gap = Number.parseFloat(getComputedStyle(shelf).gap);
+      const readExtent = () => [...shelf.children].reduce((extent, child, index) => {
+        const node = child as HTMLElement;
+        return extent + (index === 0 ? 0 : gap)
+          + (node.dataset.testid?.endsWith(':card') ? heights.get(keyOf(node))! : Number.parseFloat(node.style.height));
+      }, 0);
+      act(() => lastAction.focus());
+      expect(document.activeElement).toBe(lastAction);
+      const before = readExtent();
+      expect(before).toBeCloseTo(expectedExtent);
+      act(() => record(lastCard, heights.get('art-359')! + 37));
+      expect(readExtent()).toBeCloseTo(before + 37);
+      expect(document.activeElement).toBe(lastAction);
+      act(() => lastAction.click());
+      expect(view.openChanges.at(-1)).toBe('art-359');
+      await act(async () => tracker.scrollToOffset(0));
+      expect(document.activeElement).toBe(lastAction);
+      act(() => view.query('row:art-0')!.focus());
+      expect(view.query('row:art-359:card')).toBeNull();
+      // The hidden line's new height is now in the shelf spacer.
+      expect(readExtent()).toBeCloseTo(before + 37);
+    } finally {
+      probes.mockRestore();
+      copying.mockRestore();
+      view.unmount();
+    }
+  }, 30_000);
+
   it('keeps a windowed card in its place, never reparented, when the columns re-flow', async () => {
     const view = mount({ presentation: 'grid', grouped: false, detail: 'none', scroll: 'page', items: library(200), scrollTracker: pageTracker() });
     try {

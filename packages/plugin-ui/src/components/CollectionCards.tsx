@@ -4,6 +4,7 @@ import { HappierChevron } from '../presentation/collection/DisclosureChevron.js'
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { useOptionalPluginUiScrollActivityTracker, type PluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
 import { usePageWindow } from '../presentation/collection/pageCollectionVirtualizer.js';
+import { placementHeightAt, placementOffsetAt, useCellPlacement } from '../presentation/collection/pageCellPlacement.js';
 
 import {
   resolveHappierUiPalette,
@@ -1043,7 +1044,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
                 rows={rows}
                 keyOf={keyOf}
                 cardWidth={geometry.cardWidth}
-                estimate={(rowIndex) => (rowGeometries[sectionIndex]?.[rowIndex] ?? geometry).cardHeight}
+                rowGeometries={rowGeometries[sectionIndex]!}
                 pinnedKeys={[tabStopKey, selectedKey, focusRequest?.key ?? null]}
                 revealKey={focusRequest?.key ?? null}
                 renderCard={(item, rowIndex, itemIndex, onHeight) => renderCard(rows[rowIndex]!, rowIndex, item, itemIndex, onHeight)}
@@ -1062,8 +1063,6 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
   );
 }
 
-const NO_HEIGHTS: ReadonlyMap<string, number> = new Map();
-
 /**
  * A group's cards wrapped into the grid's columns, drawn only where its lines are near the page's window (the page
  * List's rule, `usePageWindow`): each run of far lines stands as one spacer of their exact height, so the page keeps
@@ -1078,67 +1077,63 @@ function PageWindowedGridRow<Item>(props: Readonly<{
   /** The current card width: a content-sized card's measured height belongs to it. */
   cardWidth: number;
   /** A line's height before its cards are drawn: the grid's exact card geometry. */
-  estimate: (rowIndex: number) => number;
+  rowGeometries: readonly GridGeometry[];
   pinnedKeys: readonly (string | null)[];
   revealKey: string | null;
   renderCard: (item: Item, rowIndex: number, itemIndex: number, onHeight: (key: string, height: number) => void) => ReactElement;
   testID?: string;
 }>): ReactElement {
-  const { rows, keyOf, estimate, cardWidth, tracker } = props;
-  const { root, span, window, measure, near: nearPage, nearRange } = usePageWindow(tracker);
-  const [measured, setMeasured] = useState<Readonly<{ cardWidth: number; heights: ReadonlyMap<string, number> }>>(
-    () => ({ cardWidth, heights: NO_HEIGHTS }),
-  );
-  const heights = measured.cardWidth === cardWidth ? measured.heights : NO_HEIGHTS;
-  const onHeight = useCallback((key: string, height: number) => {
-    setMeasured(current => {
-      const base = current.cardWidth === cardWidth ? current.heights : NO_HEIGHTS;
-      if (height <= 0 || base.get(key) === height) return current;
-      return { cardWidth, heights: new Map(base).set(key, height) };
-    });
-  }, [cardWidth]);
-  const lines = useMemo(() => {
-    let offset = 0;
-    return rows.map((row, rowIndex) => {
-      const height = Math.max(...row.map(item => heights.get(keyOf(item)) ?? estimate(rowIndex)));
-      const line = { offset, height };
-      offset += height + CARD_GAP;
-      return line;
-    });
-    // `estimate` is a new closure each render; the geometry it reads arrives through `rows` and `cardWidth`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, heights, keyOf, cardWidth]);
-  const near = (line: Readonly<{ offset: number; height: number }>) => nearPage(line.offset, line.height);
-  // Which line holds each card, read once per layout, so pins and the focus target resolve without a row search.
+  const { rows, keyOf, rowGeometries, cardWidth, tracker } = props;
+  const { root, span, window, measure, near, nearRange } = usePageWindow(tracker);
+  // Only a fit-content one-column line reports a height. The first card's key identifies the line,
+  // and a measurement belongs to that card at this width.
+  const heights = useMemo(() => new Map<string, number>(), [cardWidth]);
+  const pendingMeasurements = useMemo(() => new Map<number, number>(), [cardWidth]);
+  const [measurementRevision, setMeasurementRevision] = useState(0);
+  const cells = useMemo(() => rows.map((row, rowIndex) => ({
+    key: keyOf(row[0]!),
+    declaredHeight: rowGeometries[rowIndex]!.cardHeight + CARD_GAP,
+  })), [keyOf, rowGeometries, rows]);
+  // Resolve pins and the focus target without searching the rows.
   const lineOfKey = useMemo(() => {
     const index = new Map<string, number>();
     rows.forEach((row, rowIndex) => { for (const item of row) index.set(keyOf(item), rowIndex); });
     return index;
   }, [rows, keyOf]);
+  const placement = useCellPlacement(cells, heights, pendingMeasurements, measurementRevision);
+  const onHeight = useCallback((key: string, height: number) => {
+    const line = lineOfKey.get(key);
+    if (height <= 0 || line === undefined || cells[line]?.key !== key) return;
+    const advance = height + CARD_GAP;
+    if (heights.get(key) === advance) return;
+    heights.set(key, advance);
+    pendingMeasurements.set(line, advance);
+    setMeasurementRevision(revision => revision + 1);
+  }, [cells, heights, lineOfKey, pendingMeasurements]);
+  const offsetAt = (line: number) => placementOffsetAt(placement, line);
+  const heightAt = (line: number) => placementHeightAt(placement, line) - CARD_GAP;
   const lineOf = (key: string | null) => key === null ? -1 : lineOfKey.get(key) ?? -1;
   const pinnedLines = props.pinnedKeys.map(lineOf).filter(index => index >= 0);
   const revealLine = lineOf(props.revealKey);
   useLayoutEffect(() => {
-    const line = lines[revealLine];
-    if (line === undefined || span === null || window === null || near(line)) return;
-    tracker.scrollToOffset?.(Math.max(0, span.top + line.offset));
+    if (revealLine < 0 || span === null || window === null || near(offsetAt(revealLine), heightAt(revealLine))) return;
+    tracker.scrollToOffset?.(Math.max(0, span.top + offsetAt(revealLine)));
     // Only a new focus target asks for the page to move; scrolling never re-reveals it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.revealKey, span !== null]);
 
   const content: ReactNode[] = [];
   // The near lines from the ordered line offsets, plus the pinned ones; each run of far lines between stands as one spacer.
-  const [firstNear, lastNear] = nearRange(lines.length, at => lines[at]!.offset, at => lines[at]!.height);
+  const [firstNear, lastNear] = nearRange(cells.length, offsetAt, heightAt);
   const drawnLines: number[] = [];
   for (let rowIndex = firstNear; rowIndex <= lastNear; rowIndex += 1) drawnLines.push(rowIndex);
   for (const rowIndex of pinnedLines) if (rowIndex < firstNear || rowIndex > lastNear) drawnLines.push(rowIndex);
   const drawn = [...new Set(drawnLines)].sort((left, right) => left - right);
   const spacer = (from: number, end: number) => {
-    const first = lines[from]!;
-    const last = lines[end - 1]!;
+    const height = offsetAt(end - 1) + heightAt(end - 1) - offsetAt(from);
     content.push(
-      <View key={`gap:${keyOf(rows[from]![0]!)}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-        style={{ width: '100%', height: last.offset + last.height - first.offset }} />,
+      <View key={`gap:${cells[from]!.key}`} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+        style={{ width: '100%', height }} />,
     );
   };
   let next = 0;

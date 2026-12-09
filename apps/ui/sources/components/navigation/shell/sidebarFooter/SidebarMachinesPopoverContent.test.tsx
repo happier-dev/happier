@@ -279,6 +279,75 @@ describe('SidebarMachinesPopoverContent', () => {
         } finally { lowercase.mockRestore(); }
     });
 
+    it('keeps an open filtered offline preview on a detail-only attention receipt', async () => {
+        const now = Date.now();
+        const offline = Array.from({ length: 360 }, (_, index) =>
+            machine(`offline-${index}`, { active: false, activeAt: now - 60_000 - index }));
+        const online = { ...attentionFleet()[0]!, presenceProtocolVersion: 1 as const };
+        const group = { serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle' as const, machines: [online, ...offline] };
+        state.groups = [group];
+        state.managed = {}; state.pools = []; state.source = source([]);
+        const screen = await renderPopover();
+        const toggle = () => screen.findByTestId('sidebar-machines-offline.toggle')!;
+        const query = 'sidebar-machines-offline.search';
+        const row = (id: string) => screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:${id}`);
+        const includes = String.prototype.includes;
+        let matches = 0;
+        const matching = vi.spyOn(String.prototype, 'includes').mockImplementation(function (this: string, search, position) {
+            if (/^offline-\d+$/.test(this) && (search === 'offline-1' || search === 'offline-359')) matches += 1;
+            return includes.call(this, search, position);
+        });
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+            await act(async () => typing(screen, query)('offline-1'));
+            expect(matches).toBe(360);
+            expect(row('offline-1')).toBeTruthy();
+            expect(screen.findByTestId('sidebar-machines-offline.all')).toBeTruthy();
+            expect(toggle().props.accessibilityLabel).toContain('allMachines.offlineCount:360');
+            const oldToggle = toggle().props.onPress;
+            const relativeCopy = () => screen.findAll(node => typeof node.type === 'string'
+                && typeof node.props.children === 'string' && node.props.children.includes('time.'))
+                .map(node => node.props.children);
+            const firstCopy = relativeCopy();
+            const stored = storage.getState().machineRecordsByServerId[HOME]![online.id]!;
+            const resources = stored.daemonState!.resources!;
+            const reason = resources.attention.reasons[0]!;
+            clock.mockReturnValue(now + 4 * 60_000);
+            matches = 0;
+            await act(async () => storage.getState().applyMachines([{ ...stored, daemonStateVersion: stored.daemonStateVersion + 1,
+                daemonState: { ...stored.daemonState, resources: { ...resources,
+                    attention: { ...resources.attention, reasons: [{ ...reason, nextStep: 'review_processes' }] } } },
+            }], false, { sourceServerId: HOME, sourceAccountId: SCOPE.accountId }));
+            expect.soft(matches, 'offline-title evaluations on an online attention receipt').toBe(0);
+            expect.soft(toggle().props.onPress).toBe(oldToggle);
+            // The held matches do not hold the time-dependent copy on the visible rows.
+            expect(relativeCopy()).not.toEqual(firstCopy);
+            matches = 0;
+            await act(async () => typing(screen, query)(' OFFLINE-1 '));
+            expect(matches).toBe(0);
+            await act(async () => typing(screen, query)('offline-359'));
+            expect(matches).toBe(360);
+            expect(row('offline-359')).toBeTruthy();
+            expect(screen.findByTestId('sidebar-machines-offline.all')).toBeNull();
+            const original = offline[359]!;
+            const renamed = { ...original, metadata: { ...original.metadata!, displayName: 'Renamed' } };
+            state.groups = [{ ...group, machines: [online, ...offline.slice(0, -1), renamed] }];
+            await publishMachineInventoryForTest(SCOPE, state.groups[0]!.machines);
+            const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+            await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+            expect(row(original.id)).toBeNull();
+            await act(async () => typing(screen, query)('renamed'));
+            expect(row(original.id)?.props.accessibilityLabel).toBe('Renamed');
+            await act(async () => typing(screen, query)('offline-1'));
+            await act(async () => publishMachineActivityForTest([offline[1]!], { active: true, activeAt: Date.now() }));
+            expect(row('offline-1')).toBeNull();
+            expect(toggle().props.accessibilityLabel).toContain('allMachines.offlineCount:359');
+            await screen.pressByTestIdAsync('sidebar-machines-offline.all');
+            expect(routerPush).toHaveBeenLastCalledWith(expect.stringContaining('/machines'));
+        } finally { matching.mockRestore(); clock.mockRestore(); await screen.unmount(); }
+    });
+
     it('lists the machine collection groups the list column shows, then pools', async () => {
         const screen = await renderPopover();
         // The column's own model decides the groups and their titles; the popover adds none and drops none.

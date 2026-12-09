@@ -141,6 +141,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const offlineKeys = React.useMemo(() => new Set(offlineRows.map(machineCollectionRowKey)), [offlineRows]);
     const [query, setQuery] = React.useState<string | null>(null);
     const [foldOpen, setFoldOpen] = React.useState(false);
+    const toggleFold = React.useCallback(() => setFoldOpen(value => !value), []);
     const [foldQuery, setFoldQuery] = React.useState('');
     const [filters, setFilters] = React.useState(EMPTY_MACHINE_FILTER);
     const searching = query !== null;
@@ -304,7 +305,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     <MachinesOfflineFold
                         rows={offlineRows}
                         open={foldOpen}
-                        onToggle={() => setFoldOpen(value => !value)}
+                        onToggle={toggleFold}
                         query={foldQuery}
                         onChangeQuery={setFoldQuery}
                         nowMs={nowMs}
@@ -590,8 +591,11 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
     const { theme } = useUnistyles();
     const { rows } = props;
     const needle = props.open ? props.query.trim().toLocaleLowerCase() : '';
-    const found = props.open ? (needle ? rows.filter(row => row.title.toLocaleLowerCase().includes(needle)) : rows) : [];
-    const shown = props.open ? found.slice(0, OFFLINE_FOLD_WINDOW) : [];
+    const found = React.useMemo(() => {
+        if (!props.open) return [];
+        return needle ? rows.filter(row => row.title.toLocaleLowerCase().includes(needle)) : rows;
+    }, [needle, props.open, rows]);
+    const shown = found.slice(0, OFFLINE_FOLD_WINDOW);
     const newest = lastSeenAt(rows[0]!);
     const oldest = lastSeenAt(rows[rows.length - 1]!);
     const range = newest === null ? null : oldest === null || formatLastSeen(oldest, false, props.nowMs) === formatLastSeen(newest, false, props.nowMs)
