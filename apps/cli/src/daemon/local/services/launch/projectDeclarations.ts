@@ -1037,7 +1037,13 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                                 rootPath: listenerRootPath, listenerKeys, signal }),
                             prepareServiceLaunchEnvironments: environmentInput => registry.prepareServiceLaunchEnvironments!({
                                 ...environmentInput, workspace: current.plan.workspace },
-                                { machineAdmission: ingress.machineAdmission, signal }),
+                                { ...reviewInputs.context, serverId: current.runtime.serverId, signal,
+                                    machineAdmission: ingress.machineAdmission,
+                                    verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent,
+                                    callerInputAuthorization: ingress.callerInputAuthorization,
+                                    sessionActionOrigin: ingress.sessionActionOrigin,
+                                    ...(current.runtime.accountAuthorization
+                                        ? { externalActionExecutionAuthorization: current.runtime.accountAuthorization } : {}) }),
                         } } : {}),
                     });
                     if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);

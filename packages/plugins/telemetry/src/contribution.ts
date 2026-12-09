@@ -3,16 +3,14 @@ import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-s
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { postgresqlCaptureUrl } from '@happier-dev/databases/postgresql';
 import type { bindLocalCapture, CaptureUrlOffer } from './launch.js';
-import type { CaptureProjectScope } from './configuration.js';
+import { readCapturePreference } from './configuration.js';
 import type { LocalCaptureInput } from './background.js';
 import { captureSourcePartition } from './partition.js';
 import { LOCAL_CAPTURE_OTLP_PROTOCOL_ENVIRONMENT_NAMES } from '@happier-dev/database-protocol';
 
 export { LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, LOCAL_CAPTURE_ENVIRONMENT_NAMES } from '@happier-dev/database-protocol';
-export type LocalCaptureScope = CaptureProjectScope;
 export type LocalCaptureContributionOptions = Readonly<{
  environmentNames: readonly string[];
- readEnabled(scope: LocalCaptureScope): boolean | Promise<boolean>;
  acquireLocalCapture(input: LocalCaptureInput): ReturnType<typeof bindLocalCapture>;
  signal?: AbortSignal;
 }>;
@@ -36,7 +34,7 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   });
   const scope = { serverId: input.project.serverId, machineId: input.workspace.machineId, projectId: input.project.projectId };
   // Captures belong to the admitted launch requester; an unattributed launch records nothing.
-  if (!input.requester || !await options.readEnabled(scope)) return { kind: 'unchanged' };
+  if (!input.requester || !input.readAccountKv || !await readCapturePreference(input.readAccountKv, scope)) return { kind: 'unchanged' };
   const ownerAccountId = input.requester.accountId;
   if (input.executionPlacement.machineId !== input.workspace.machineId
       || input.executionPlacement.hostLoopback === 'unverified') return unavailable('unsupported_execution_placement');

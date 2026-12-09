@@ -2,6 +2,7 @@ import type { PluginServiceLaunchEnvironmentContributionV1 } from '@happier-dev/
 import type { DatabaseWorktreeSourceV1, DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import type { WorktreePortsResultV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import type { AccountKvService } from './storage.js';
 
 export type { PluginServiceLaunchEnvironmentContributionV1 };
 export type PluginWorktreeDatabaseMemberV1 = Omit<DatabaseWorktreeTargetV1, 'source'> & Readonly<{
@@ -36,6 +37,8 @@ export type PluginServiceLaunchEnvironmentInputV1 = Readonly<{
     /** Demand after opt-in and eligibility. Ready assignment.listenerPorts uses these same local names. */
     requestListenerPorts?(keys: readonly string[]): Promise<WorktreePortsResultV1>;
     readEnvironment(): Promise<PluginServiceLaunchEnvironmentProjectionV1>;
+    /** This plugin's Account KV read for the admitted requester, supplied during preparation. */
+    readAccountKv?: AccountKvService['get'];
     /** Original declared config projection from this same preparation; secret bindings stay excluded. */
     readDeclaredEnvironment?(): Promise<PluginServiceLaunchEnvironmentProjectionV1>;
     /** References supplied by discovery for this exact admitted launch. They contain no connection values. */

@@ -155,6 +155,9 @@ settled removal fact's `worktreePath` uses that same identity, including for an
 unassociated worktree, so cleanup needs no filesystem lookup after deletion.
 
 The same private preparation carries the admitted requester and Project identity.
+Its optional `readAccountKv` accessor reads the contribution's own Account KV
+through the requester's admitted Account, including for Agent Session starts.
+Telemetry reads the saved Capture preference once during Start preparation.
 Project passes the selected service's declaration name or native target label as
 the readable launch name. Telemetry uses it to supply a default
 `OTEL_SERVICE_NAME` when the workload has not provided one.
@@ -166,19 +169,19 @@ private reader until the service releases it; connection URLs do not enter targe
 metadata or persistent associations. This is unreleased 0.3 source behavior.
 
 Discovery also supplies the exact Worktree service-variable address to capture
-in the same private launch. Telemetry retains that address only for a parsed
-wire query whose listener has carried a single known member. A listener that
-serves indistinguishable launches keeps their queries as Worktree evidence.
+in the same private launch. Telemetry resolves a PostgreSQL connection by the
+database name in its Startup message, including when several offered databases
+share one listener. Unknown or ambiguous names keep their queries as Worktree
+evidence.
 Retained queries from before attribution and unmatched OTLP are Worktree
 evidence as well. Selected database access still uses the database target's
 ordinary admission. At Start, the daemon's own Account can admit the selected
 database for Worktree finding Events through that same read admission. Capture
 keeps the eligible binding for the service's lifetime and offers committed
-findings to the existing Machine publisher. For both Worktree and Environment
-database capture, the finding identity is the normalized SQL shape on the
-admitted binding. Capture counts distinct retained traces for that identity and
-uses the stable identity for Workflow Event and Run deduplication. A guest's findings stay in the
-guest's Workbench capture. A change to agent access takes effect for Event
+findings to the existing Machine publisher. Each Worktree Event uses its
+committed evidence identity for Workflow deduplication. Environment capture groups
+findings by normalized SQL shape on the admitted binding. A guest's findings
+stay in the guest's Workbench capture. A change to agent access takes effect for Event
 publication at the next Start.
 
 Target listing can also discover network database URLs before any service starts.

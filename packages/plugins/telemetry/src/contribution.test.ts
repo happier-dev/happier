@@ -12,6 +12,7 @@ import { createCaptureSqliteFixture } from './testing/sqlite.js';
 function input(environment: Record<string, string>): PluginServiceLaunchEnvironmentInputV1 {
  return { workspace: { id: 'worktree', serverId: 'server', machineId: 'machine', rootPath: '/project' }, project: { serverId: 'server', projectId: 'project' },
   serviceId: 'api', requester: { accountId: 'account', installationId: 'install' }, physicalRootIdentity: '/physical/project', executionPlacement: { mode: 'native', machineId: 'machine' }, assignedPorts: {},
+  async readAccountKv() { return { version: 1, value: true }; },
   async readEnvironment() { return { projectedEnvironment: environment, provenance: {} }; } };
 }
 async function listener() {
@@ -23,16 +24,16 @@ describe('local capture SDK launch contribution', () => {
  it('reads no private environment or listener assignments while off, and rejects another execution machine before reading', async () => {
   const unexpected = () => { throw new Error('Unexpected private environment or listener access'); };
   const original = { ...input({}), readEnvironment: unexpected, requestListenerPorts: unexpected };
-  const off = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => false, acquireLocalCapture: unexpected });
-  expect(await off.prepare(original)).toEqual({ kind: 'unchanged' });
-  const on = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: unexpected });
+  const on = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: unexpected });
+  expect(await on.prepare({ ...original, readAccountKv: async () => ({ version: 1, value: false }) })).toEqual({ kind: 'unchanged' });
+  expect(await on.prepare({ ...original, readAccountKv: undefined })).toEqual({ kind: 'unchanged' });
   // A launch with no admitted requester has no owner, so nothing is recorded for anyone.
   expect(await on.prepare({ ...original, requester: undefined })).toEqual({ kind: 'unchanged' });
   expect(await on.prepare({ ...original, executionPlacement: { mode: 'spawn', machineId: 'remote' } })).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'unsupported_execution_placement' });
  });
  it('refuses Capture before reading or allocating for a native launch without host loopback', async () => {
   const unexpected = () => { throw new Error('Unexpected private environment or listener access'); };
-  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: unexpected });
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: unexpected });
   const executionPlacement = { mode: 'native', machineId: 'machine', hostLoopback: 'unverified' } as const;
   await expect(contribution.prepare({ ...input({}), executionPlacement, readEnvironment: unexpected, requestListenerPorts: unexpected }))
    .resolves.toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable',
@@ -47,7 +48,7 @@ describe('local capture SDK launch contribution', () => {
   const second = `postgres://other:encoded%2F@127.0.0.1:${upstream.port}/other`;
   const environment = { DATABASE_URL: first, READ_URL: second, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'https://collector/v1/traces', OTEL_SERVICE_NAME: 'authored', OTEL_RESOURCE_ATTRIBUTES: 'team=local' };
   let reads = 0; const demands: string[][] = [], partitions: string[] = [];
-  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL', 'READ_URL'], readEnabled: scope => { expect(scope).toEqual({ serverId: 'server', machineId: 'machine', projectId: 'project' }); return true; },
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL', 'READ_URL'],
    acquireLocalCapture: options => { partitions.push(options.partition); return bindLocalCapture({ ...options, runtime }); } });
   const result = await contribution.prepare({ ...input(environment), async readEnvironment() { reads++; return { projectedEnvironment: environment, provenance: {} }; },
    async requestListenerPorts(keys) { demands.push([...keys]); return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key => [key, slot.port])) } }; } });
@@ -73,7 +74,7 @@ describe('local capture SDK launch contribution', () => {
   try {
    for (const migration of captureMigrations) await migration.up(f.db);
    const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
-   const contribution = createLocalCaptureContribution({ environmentNames: ['READ_URL', 'DATABASE_URL'], readEnabled: () => true,
+   const contribution = createLocalCaptureContribution({ environmentNames: ['READ_URL', 'DATABASE_URL'],
     acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
    const result = await contribution.prepare({
     ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db`, ...offered }),
@@ -100,7 +101,7 @@ describe('local capture SDK launch contribution', () => {
   for (const migration of captureMigrations) await migration.up(f.db);
   const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const occupied = await listener();
-  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
   const original = input({ DATABASE_URL: 'postgres://localhost/db', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector' });
   try {
    expect(await contribution.prepare({ ...original, async requestListenerPorts(keys) { return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key => [key, occupied.port])) } }; } })).toMatchObject({
@@ -119,7 +120,7 @@ describe('local capture SDK launch contribution', () => {
   const slot = await listener();
   const occupied = await listener();
   await slot.close();
-  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true,
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'],
    acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
   const rebound = createServer();
   let release: (() => Promise<void>) | undefined;
@@ -157,7 +158,7 @@ describe('local capture SDK launch contribution', () => {
   for (const migration of captureMigrations) await migration.up(f.db);
   const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const slot = await listener(); await slot.close();
-  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
   const supplied = { ...input({ OTEL_RESOURCE_ATTRIBUTES: 'team=local', ...(nameSource === 'authored' ? { OTEL_SERVICE_NAME: 'custom' } : {}) }), serviceName: 'web' };
   const result = await contribution.prepare({ ...supplied,
    async requestListenerPorts(keys) { expect(keys).toEqual(['otlp']); return { kind: 'ready', assignment: { ports: [], listenerPorts: { otlp: slot.port } } }; } });
@@ -177,7 +178,7 @@ describe('local capture SDK launch contribution', () => {
   try {
    for (const migration of captureMigrations) await migration.up(f.db);
    const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
-   const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true,
+   const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'],
     acquireLocalCapture: options => bindLocalCapture({ ...options, runtime, onWorktreeTracesCommitted(traceIds) {
      published.push(...traceIds);
     } }) });
@@ -219,7 +220,7 @@ describe('local capture SDK launch contribution', () => {
  });
  it('leaves explicit non-HTTP OTLP transport unchanged before requesting or binding a local listener', async () => {
   const unexpected = () => { throw new Error('Unsupported transport requested local capture'); };
-  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: unexpected });
+  const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: unexpected });
   for (const name of ['OTEL_EXPORTER_OTLP_PROTOCOL', 'OTEL_EXPORTER_OTLP_TRACES_PROTOCOL', 'OTEL_EXPORTER_OTLP_LOGS_PROTOCOL']) {
    expect(await contribution.prepare(input({ [name]: 'grpc' }))).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'unsupported_otlp_transport' });
   }

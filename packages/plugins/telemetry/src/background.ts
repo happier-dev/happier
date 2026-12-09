@@ -3,7 +3,7 @@ import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEvents } from '@happier-dev/plugin-sdk/events';
-import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChange, PluginAccountStorageScope, StorageTransaction } from '@happier-dev/plugin-sdk/storage';
+import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChange, StorageTransaction } from '@happier-dev/plugin-sdk/storage';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { bindLocalCapture } from './launch.js';
@@ -11,7 +11,7 @@ import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
 import { captureDatabaseDefinition, type CaptureChangeKind, type CapturePublish } from './store/capture.js';
 import { createClickHouseAnalyticsStore } from './analytics/clickhouseStore.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './analytics/sqliteStore.js';
-import { readCapturePreference, type CaptureProjectScope } from './configuration.js';
+import type { CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
 export type LocalCaptureInput = Omit<Parameters<typeof bindLocalCapture>[0], 'runtime' | 'onWorktreeTracesCommitted'> & Readonly<{
@@ -30,7 +30,7 @@ type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureChangeKind[]; 
 type CaptureRuntimeContext = {
  signal: AbortSignal;
  services: {
-  storage: { daemon: DaemonDatabaseService & Partial<StorageTransaction>; account?: PluginAccountStorageScope };
+  storage: { daemon: DaemonDatabaseService & Partial<StorageTransaction> };
   logger?: BackgroundServiceContext['services']['logger'];
  };
 };
@@ -38,7 +38,6 @@ type CaptureRuntimeLease = { runtime: CaptureRuntime; release(): Promise<void> }
 type RunningCapture = {
  openRuntime: () => Promise<CaptureRuntimeLease>;
  signal: AbortSignal;
- accountStorage: PluginAccountStorageScope | undefined;
  publishWorktreeFindings?: (input: Parameters<ReturnType<typeof createDatabaseFindingPublisher>>[0]) => void;
  leases: Map<LocalCaptureLease, LocalCaptureBinding>;
  pending: Map<Promise<LocalCaptureLease>, LocalCaptureProject & Pick<LocalCaptureInput, 'partition' | 'signal'>>;
@@ -185,7 +184,7 @@ export function createCaptureBackgroundOwner() {
     });
     return opening;
    },
-   signal: context.signal, accountStorage: context.services.storage.account, leases: new Map(), pending: new Map(),
+   signal: context.signal, leases: new Map(), pending: new Map(),
   };
   const releaseRuntime = async () => {
    const lease = await opening?.catch(() => undefined);
@@ -216,7 +215,6 @@ export function createCaptureBackgroundOwner() {
   analyticsDatabaseDefinition: analyticsDefinition,
   analyticsStore,
   acquireRuntime,
-  async readEnabled(scope: CaptureProjectScope): Promise<boolean> { return await readCapturePreference(running?.accountStorage, scope); },
   readWorktreeLaunchStatus(partition: string): { preparing?: true; restartRequired?: true } {
    const state = running;
    if (!state) return {};

@@ -32,6 +32,8 @@ import { LocalServiceLauncherSnapshotV1Schema,
   DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { repoRootDir } from '../../src/testkit/paths';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { bindSessionMcpAgent, settleReviewedSessionMcpAction } from '../../src/testkit/sessionMcpAgent';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -40,12 +42,14 @@ const execute = promisify(execFile);
 
 it('publishes one owner Worktree finding and keeps guest findings in Capture', async () => {
   const testDir = run.testDir('dbw-worktree-event-plan85');
+  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, invocationId: randomUUID(),
+    scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: false });
   const admitPath = AutomationEventActionHttpPathsV1['automation.event.admit'];
   const findingAdmissions: (number | null)[] = [];
   const fixture = await startDatabaseWorkbenchInsightsFixture({
     testDir,
     serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
-    daemonEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
+    daemonEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_CLAUDE_PATH: vendor.executablePath },
     guestReachableHome: { host: '127.0.0.1' },
     captureRequestBody: request => request.path === admitPath,
     beforeForwardResponse(request) {
@@ -88,7 +92,10 @@ it('publishes one owner Worktree finding and keeps guest findings in Capture', a
     async function capture(actionId: CaptureAction, input: unknown, person?: Account) {
       const action = { pluginId, localId: databaseActionLocalIdV1(actionId) };
       const result = person
-        ? await person.executeAsPerson('action.invoke', { action, input }, machinePlacement, { action, machineId: project.machineId })
+        ? actionId === DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1
+          ? await person.executeReviewed('action.invoke', { action, input },
+            { ...machinePlacement, presentUserConfirmation: { actionId: 'action.invoke' } })
+          : await person.executeAsPerson('action.invoke', { action, input }, machinePlacement, { action, machineId: project.machineId })
         : await fixture.owner.executeReviewed('action.invoke', { action, input },
           { ...machinePlacement, presentUserConfirmation: { actionId: 'action.invoke' } });
       expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -351,20 +358,55 @@ it('publishes one owner Worktree finding and keeps guest findings in Capture', a
       if (guestWorkspace.kind !== 'opened' || !guestWorkspace.facts?.projectKey) throw new Error('Guest Project Open omitted the Worktree identity');
       const guestProject = { ...project, projectId: guestWorkspace.facts.projectKey };
       const guestSource = { kind: 'worktree' as const, ...guestProject, workspaceId: guestWorkspace.workspace.workspaceId };
-      // Capture starts from the daemon Account's saved preference for this Project on the shared Machine.
-      expect(await capture(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project: guestProject, enabled: true }))
-        .toMatchObject({ ok: true, enabled: true });
       const guestWorkspaceControl = { target: fixture.machine.target, workspaceDir: guestRoot };
-      const { sessionId } = await fixture.assertKnownGoodSessionControl(guest, guestWorkspaceControl);
+      const { sessionId } = await fixture.assertKnownGoodSessionControl(guest, guestWorkspaceControl,
+        { target: { kind: 'builtInAgent', agentId: 'claude' } });
       const guestService = await readService(guest, guestRoot, sessionId);
       const guestTarget = DatabaseWorktreeTargetV1Schema.parse({ ...databaseTarget, accountId: guestId,
         projectKey: guestProject.projectId, workspace: guestWorkspace.workspace,
         source: { kind: 'service', serviceId: guestService.id, variable: 'DATABASE_URL' } });
       // Arm the guest binding on the daemon's Event publisher too, so an incorrect fallback would make a Run.
       const guestAutomation = await arm(projectAutomationDatabaseFindingSubjectV1(fixture.serverId, guestTarget));
-      await startService(guest, guestService, sessionId);
+      async function enableGuestProjectCapture(custodianEnabled: boolean, requesterEnabled: boolean) {
+        expect(await capture(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project: guestProject, enabled: custodianEnabled }))
+          .toMatchObject({ ok: true, enabled: custodianEnabled });
+        expect(await capture(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project: guestProject, enabled: requesterEnabled }, guest))
+          .toMatchObject({ ok: true, enabled: requesterEnabled });
+      }
+      async function readDatabasePort(appEndpoint: string) {
+        const response = await fetch(new URL('/f7/database-provenance', appEndpoint));
+        expect(response.ok).toBe(true);
+        return (await response.json() as { port: number }).port;
+      }
+      const originalPort = Number(new URL(fixture.postgres.selectedDatabaseUrl).port);
+      await enableGuestProjectCapture(true, false);
+      const offTarget = await startService(guest, guestService, sessionId);
+      const offEndpoint = await awaitEndpoint(guest, guestRoot, sessionId);
+      expect(await readDatabasePort(offEndpoint)).toBe(originalPort);
+      expect((await fetch(new URL('/orders', offEndpoint))).ok).toBe(true);
+      async function stopGuestService(target: Awaited<ReturnType<typeof startService>>) {
+        const stopped = await guest.executeReviewed('localServices.actions.stopManaged', {
+          requestId: randomUUID(), action: 'stop_managed', target, force: false,
+        }, { defaultSessionId: sessionId, presentUserConfirmation: { actionId: 'localServices.actions.stopManaged' } });
+        expect(stopped).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+      }
+      await stopGuestService(offTarget);
+      await enableGuestProjectCapture(false, true);
+      const onTarget = await startService(guest, await readService(guest, guestRoot, sessionId), sessionId);
+      expect(await readDatabasePort(await awaitEndpoint(guest, guestRoot, sessionId))).not.toBe(originalPort);
+      await stopGuestService(onTarget);
+      const guestAgent = await bindSessionMcpAgent({ sessionId, executeAsPerson: guest.executeAsPerson, logPath: vendor.logPath });
+      const readyService = await readService(guest, guestRoot, sessionId);
+      const proposed = await guestAgent.execute('localServices.launcher.start', { machineId: project.machineId,
+        targetId: readyService.id, workspace: readyService.workspace, declaration: readyService.declaration, sessionId });
+      const started = await settleReviewedSessionMcpAction(proposed, { serverId: fixture.serverId,
+        token: guest.credentials.token, serverHttpBaseUrl: fixture.actionServerApiUrl,
+        execute: guest.execute, decide: artifactId =>
+          guest.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }) });
+      expect(started).toMatchObject({ ok: true, result: { status: 'succeeded' } });
       const guestEndpoint = await awaitEndpoint(guest, guestRoot, sessionId);
       expect(guestEndpoint).not.toBe(endpoint);
+      expect(await readDatabasePort(guestEndpoint)).not.toBe(originalPort);
       expect((await fetch(new URL('/measurement', endpoint))).ok).toBe(true);
 
       async function recordLocalFinding(account: Account, appEndpoint: string, worktreeSource: typeof source) {

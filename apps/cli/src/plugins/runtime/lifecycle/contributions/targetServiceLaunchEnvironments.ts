@@ -2,8 +2,9 @@ import type { PluginServiceLaunchEnvironmentInputV1, PluginServiceLaunchEnvironm
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ResolvedActivationTarget } from '../../../projection/registry/types';
 import type { ActivatedPluginRuntimeRegistry } from '../manager';
+import type { PluginRuntimeOccurrenceId } from '../../runtimeSlots';
 
-export type ServiceLaunchEnvironmentHostInput = Omit<PluginServiceLaunchEnvironmentInputV1, 'readEnvironment' | 'readWorktreeDatabaseMembers'> & Readonly<{
+export type ServiceLaunchEnvironmentHostInput = Omit<PluginServiceLaunchEnvironmentInputV1, 'readEnvironment' | 'readWorktreeDatabaseMembers' | 'readAccountKv'> & Readonly<{
     readEnvironment(names: readonly string[]): ReturnType<PluginServiceLaunchEnvironmentInputV1['readEnvironment']>;
 }>;
 export type PreparedServiceLaunchEnvironmentContribution = Readonly<{
@@ -15,25 +16,27 @@ export async function prepareServiceLaunchEnvironments(params: Readonly<{
     targets: readonly ResolvedActivationTarget[];
     registry: Pick<ActivatedPluginRuntimeRegistry, 'targetRegistrations' | 'isPluginOccurrenceCurrent'>;
     input: ServiceLaunchEnvironmentHostInput;
+    bindAccountKv?(pluginId: string, occurrenceId: PluginRuntimeOccurrenceId): PluginServiceLaunchEnvironmentInputV1['readAccountKv'];
 }>): Promise<readonly PreparedServiceLaunchEnvironmentContribution[]> {
     const entries = params.targets.flatMap(target => target.manifest.contributes.serviceLaunchEnvironments.map(declaration => {
         const contribution = { pluginId: target.pluginId, localId: declaration.id };
         const entry = params.registry.targetRegistrations.find(candidate => candidate.pluginId === target.pluginId
             && candidate.registration.family === 'serviceLaunchEnvironments' && candidate.registration.localId === declaration.id);
-        const runtime = entry?.registration.family === 'serviceLaunchEnvironments'
-            && params.registry.isPluginOccurrenceCurrent(target.pluginId, entry.occurrenceId) ? entry.registration.value : undefined;
-        return { contribution, declaration, runtime };
+        const active = entry?.registration.family === 'serviceLaunchEnvironments'
+            && params.registry.isPluginOccurrenceCurrent(target.pluginId, entry.occurrenceId) ? { runtime: entry.registration.value, occurrenceId: entry.occurrenceId } : undefined;
+        return { contribution, declaration, active };
     }));
-    async function prepare({ contribution, declaration, runtime }: (typeof entries)[number],
+    async function prepare({ contribution, declaration, active }: (typeof entries)[number],
         readWorktreeDatabaseMembers?: PluginServiceLaunchEnvironmentInputV1['readWorktreeDatabaseMembers'],
     ): Promise<PreparedServiceLaunchEnvironmentContribution> {
-        if (!runtime) {
+        if (!active) {
             return { contribution, result: { kind: 'unavailable', code: 'service_launch_environment_unavailable' } } as const;
         }
         try {
             const requestListenerPorts = params.input.requestListenerPorts;
             const listenerPrefix = `${contribution.pluginId}/${declaration.id}/`;
-            const result = await runtime.prepare({ ...params.input, readWorktreeDatabaseMembers,
+            const result = await active.runtime.prepare({ ...params.input, readWorktreeDatabaseMembers,
+                readAccountKv: params.bindAccountKv?.(contribution.pluginId, active.occurrenceId),
                 assignedPorts: Object.fromEntries(Object.entries(params.input.assignedPorts)
                     .filter(([name]) => name.startsWith(listenerPrefix))
                     .map(([name, port]) => [name.slice(listenerPrefix.length), port])),
@@ -53,7 +56,7 @@ export async function prepareServiceLaunchEnvironments(params: Readonly<{
             return { contribution, result: { kind: 'unavailable', code: 'service_launch_environment_failed' } } as const;
         }
     }
-    const discovery = new Map(entries.filter(entry => entry.runtime?.providesWorktreeDatabaseMembers).map(entry => [entry, prepare(entry)]));
+    const discovery = new Map(entries.filter(entry => entry.active?.runtime.providesWorktreeDatabaseMembers).map(entry => [entry, prepare(entry)]));
     const discoverMembers = () => Promise.all(discovery.values()).then(results => results.flatMap(({ result }) =>
         result.kind === 'unchanged' ? result.worktreeDatabaseMembers ?? [] : []));
     let members: ReturnType<typeof discoverMembers> | undefined;

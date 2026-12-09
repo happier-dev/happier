@@ -7,11 +7,12 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, ty
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { configureProjectCapture, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as database from '@happier-dev/database-protocol';
 import { createCaptureBackgroundOwner, localCaptureBackground } from './background.js';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
+import { readCapturePreference } from './configuration.js';
 import { captureSourcePartition } from './partition.js';
 import { createCaptureRuntime } from './runtime.js';
 import { captureMigrations } from './store/capture.js';
@@ -50,6 +51,56 @@ function accountStorageFixture() {
 }
 
 describe('capture Action producer bindings', () => {
+    it.each([false, true])('uses the admitted Account preference for Service Start (%s)', async requesterEnabled => {
+        const fixture = createCaptureSqliteFixture(), custodian = accountStorageFixture(), requester = accountStorageFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const lifetime = new AbortController();
+        const storage = { daemon: { async database() { return fixture.db; } }, account: custodian.storage };
+        const running = localCaptureBackground.run({ signal: lifetime.signal, services: {
+            storage, events: { host: { subscribe: () => ({ dispose() {} }) } },
+        } });
+        const contributions: PluginServiceLaunchEnvironmentRuntimeV1[] = [];
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: {
+            ...DATABASE_CAPTURE_PLUGIN, async activate(api) {
+                return await DATABASE_CAPTURE_PLUGIN.activate({ ...api, serviceLaunchEnvironments: {
+                    register(id, runtime) {
+                        api.serviceLaunchEnvironments.register(id, runtime);
+                        contributions.push(runtime);
+                    },
+                } });
+            },
+        }, services: { storage } });
+        const contribution = contributions[0];
+        let result: Awaited<ReturnType<PluginServiceLaunchEnvironmentRuntimeV1['prepare']>> | undefined;
+        try {
+            if (!contribution) throw new Error('Expected the admitted Capture launch contribution');
+            await configureProjectCapture({ project, enabled: !requesterEnabled }, custodian.storage, async () => {});
+            await configureProjectCapture({ project, enabled: requesterEnabled }, requester.storage, async () => {});
+            const input = {
+                workspace: { id: 'guest-worktree', serverId: project.serverId, machineId: project.machineId, rootPath: '/work/repo' },
+                project, requester: { accountId: 'guest', installationId: 'machine-installation' }, serviceId: 'web',
+                executionPlacement: { mode: 'spawn' as const, machineId: project.machineId },
+                physicalRootIdentity: '/physical/guest-worktree', assignedPorts: { otlp: 0 },
+                async readEnvironment() { return { projectedEnvironment: {}, provenance: {} }; },
+                readAccountKv: requester.storage.kv.get,
+            };
+            result = await contribution.prepare(input);
+            if (requesterEnabled) {
+                expect(result).toMatchObject({ kind: 'replace', defaults: { OTEL_EXPORTER_OTLP_ENDPOINT: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/) } });
+            } else {
+                expect(result).toEqual({ kind: 'unchanged' });
+            }
+        } finally {
+            if (result?.kind === 'replace') await result.release();
+            lifetime.abort();
+            await running;
+            await host.dispose();
+            fixture.close();
+            custodian.close();
+            requester.close();
+        }
+    });
+
     it('sets the Capture preference on a cold daemon without opening Capture SQLite', async () => {
         const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
@@ -224,7 +275,7 @@ describe('capture Action producer bindings', () => {
             for (const migration of definition?.migrations ?? []) await migration.up(fixture.db);
             return fixture.db;
         } };
-        const running = owner.run({ signal: lifetime.signal, services: { storage: { daemon: storage, account: account.storage }, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
+        const running = owner.run({ signal: lifetime.signal, services: { storage: { daemon: storage }, events: { host: { subscribe: () => ({ dispose() {} }) } } } });
         let lease: Awaited<ReturnType<typeof owner.acquireLocalCapture>> | undefined;
         try {
             const stop = (scope: typeof project) => owner.stopProjectCapture(scope, 'account');
@@ -235,7 +286,7 @@ describe('capture Action producer bindings', () => {
             expect(await configure({ ...project, projectId: 'other' }, false)).toEqual({ enabled: false });
             expect((await fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
             expect(await configure(project, false)).toEqual({ enabled: false });
-            expect(await owner.readEnabled(project)).toBe(false);
+            expect(await readCapturePreference(account.storage.kv.get, project)).toBe(false);
             await expect(fetch(`${lease.endpoint}/v1/logs`, { method: 'POST', body: '{}' })).rejects.toThrow();
             await expect(configureProjectCapture({ project, enabled: true }, undefined, stop))
                 .rejects.toMatchObject({ code: 'plugin_service_unavailable' });

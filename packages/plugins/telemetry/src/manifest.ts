@@ -165,7 +165,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  ],
 
  serviceLaunchEnvironments: { 'capture-launch': { declaration: { environmentNames: [...LOCAL_CAPTURE_ENVIRONMENT_NAMES] }, runtime: createLocalCaptureContribution({
-  environmentNames: LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, readEnabled: localCaptureBackground.readEnabled, acquireLocalCapture: localCaptureBackground.acquireLocalCapture,
+  environmentNames: LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, acquireLocalCapture: localCaptureBackground.acquireLocalCapture,
  }) } },
 });
 export const PLUGIN_MANIFEST = DATABASE_CAPTURE_PLUGIN.manifest;

@@ -7513,6 +7513,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
             // Later observations use the Machine publisher. Only Start can bind an eligible member to it.
             const ownStart = admission && admission.actorAccountId === admission.custodianAccountId;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
+                ...(admission && startContext ? {
+                    bindAccountKv(pluginId, occurrenceId) {
+                        return accountStorageHost.bind({
+                            pluginId, occurrenceId, signal: startContext.signal,
+                            requester: { accountId: admission.actorAccountId, approvalContext: startContext },
+                            isOccurrenceCurrent: () => activatedRegistry.isPluginOccurrenceCurrent(pluginId, occurrenceId),
+                        })?.kv.get;
+                    },
+                } : {}),
                 input: { ...input, ...(ownStart ? {
                     async admitWorktreeDatabaseAutomation(target) {
                         const access = await readMachineLocalDatabaseAgentLevel(target, { ...startContext, authority: 'account_automation' });

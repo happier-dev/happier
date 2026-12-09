@@ -199,8 +199,8 @@ When the database has an **Automations** section, it shows automations for that
 target.
 
 For a Worktree database with local capture, open **Insights → Queries** to see
-statements captured for the selected database. PostgreSQL connections to another
-database on the same service appear only in Worktree capture. Open a statement
+statements captured for the selected database. PostgreSQL connections without a
+unique matching offered database appear in Worktree Capture. Open a statement
 for its masked detail. If it belongs to a captured request, choose **Inspect
 request** to see any likely N+1 findings for that request.
 
@@ -339,6 +339,9 @@ service, check **Review output** on its row in **Dev servers** and use that row�
 **Restart** to retry. **Clear capture** clears data for that worktree. Turning
 off capture stops recording and keeps running services connected until they
 stop.
+
+On a shared Machine, Start uses the Capture preference saved by the Account
+that requested the launch. An Agent Session uses its own Account’s preference.
 
 A service that was already running when you turned capture on needs to restart
 to pick up capture settings. In the selected managed service's Capture view,

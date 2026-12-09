@@ -68,6 +68,16 @@ export async function startSessionMcpAgent(params: Readonly<{
   if (spawned.status !== 200 || !spawned.data.success || !sessionId) {
     throw new Error(`Agent Session failed to start (HTTP ${spawned.status})`);
   }
+  return bindSessionMcpAgent({ sessionId, executeAsPerson: params.executeAsPerson, logPath: vendor.logPath });
+}
+
+/** Drive the vendor test boundary of an already-enrolled Session. */
+export async function bindSessionMcpAgent(params: Readonly<{
+  sessionId: string;
+  executeAsPerson: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
+  logPath: string;
+}>) {
+  const { sessionId } = params;
   // A completed ordinary turn lets the native runtime confirm its applied
   // model before a tool spends that Session's Agent-start authority.
   const warmed = await params.executeAsPerson('session.message.send', {
@@ -87,7 +97,7 @@ export async function startSessionMcpAgent(params: Readonly<{
       if (!sent.ok) throw new Error(`Agent turn refused (${sent.errorCode})`);
       let outcome: Awaited<ReturnType<typeof readFakeClaudeSessionMcpToolOutcome>>;
       await waitFor(async () => {
-        outcome = await readFakeClaudeSessionMcpToolOutcome(vendor.logPath, commandId);
+        outcome = await readFakeClaudeSessionMcpToolOutcome(params.logPath, commandId);
         return Boolean(outcome);
       }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: `Agent ${actionId}` });
       if (outcome?.failure) throw new Error(`Agent MCP failed (${JSON.stringify(outcome.failure)})`);

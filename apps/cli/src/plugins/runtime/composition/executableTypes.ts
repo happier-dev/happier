@@ -294,7 +294,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     resolveProjectNativeAdapter(reference: PluginContributionIdentityV1, role: ProjectNativeAdapterRoleV1): Promise<ProjectNativeAdapterResolutionV1>;
     prepareServiceLaunchEnvironments?(
         input: import('../lifecycle/contributions/targetServiceLaunchEnvironments').ServiceLaunchEnvironmentHostInput,
-        startContext?: Pick<import('@happier-dev/protocol').ActionExecutorContext, 'machineAdmission' | 'signal'>,
+        startContext?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext & Readonly<{ signal: AbortSignal }>,
     ): Promise<readonly import('../lifecycle/contributions/targetServiceLaunchEnvironments').PreparedServiceLaunchEnvironmentContribution[]>;
     secretSources?: import('../lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
     resolveDevicePools?(installationId: string): Promise<readonly import('@/daemon/devices/simulator/adapter').SimulatorPlatformPreviewAdapter[]>;

@@ -317,7 +317,7 @@ export function createCapturePublicActionProducers(options: Readonly<{
                 const status = await readers.captureStatus(input);
                 if (status.source.kind !== 'worktree') return status;
                 const storage = context.services.storage.account;
-                const enabled = storage ? await readCapturePreference(storage, status.source) : undefined;
+                const enabled = storage ? await readCapturePreference(storage.kv.get, status.source) : undefined;
                 return { ...status, ...(enabled === undefined ? {} : { enabled }),
                     ...options.readWorktreeLaunchStatus(partition) };
             });

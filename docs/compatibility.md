@@ -12797,7 +12797,9 @@ cleanup stay in the in-daemon SDK callback. This new family requires matching
 development Protocol, SDK, CLI-common registration and daemon source; preceding
 strict development readers reject it. Existing declarations remain valid through
 the family owner's empty default. No released wire format, persisted Account
-record, ABI epoch or mixed-development adapter changes.
+record, ABI epoch or mixed-development adapter changes. The optional
+`readAccountKv` property carries an admitted requester read in the callback
+only. Capture requires this read before it opens a listener.
 
 Unreleased 0.3 daemon-database declarations accept optional
 `retention: [{ table, timeColumn }]` through the existing closed manifest family
