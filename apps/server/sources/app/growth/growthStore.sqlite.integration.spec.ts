@@ -189,6 +189,33 @@ it('resumes a Cloud export with the same move revision after the Machine import 
     expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([history]);
 });
 
+it('retains Cloud history until Machine import is acknowledged, then erases only that site’s Cloud copy', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const otherSiteId = randomUUID();
+    const machine = { kind: 'machine', machineId: 'target' } as const;
+    const row = { kind: 'gscDay', id: '2026-12-01', value: { clicks: 4 } } as const;
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    await store.createPlacement(otherSiteId, { kind: 'cloud' });
+    expect(await store.writeSiteRows(siteId, 1, [row])).toEqual({ ok: true });
+    expect(await store.writeSiteRows(otherSiteId, 1, [row])).toEqual({ ok: true });
+
+    const request = { siteId, revision: 1, destination: machine } as const;
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 2,
+        placement: { kind: 'moving', imported: false } });
+    expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([row]);
+    expect(await store.finishMove(siteId, 2)).toMatchObject({ error: 'import_required' });
+    expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([row]);
+
+    expect(await store.moveSitePlacement({ ...request, transfer: { kind: 'machine', revision: 2 } }))
+        .toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([]);
+    expect(await store.listSiteRows(otherSiteId, 'gscDay', { take: 10 })).toEqual([row]);
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([]);
+});
+
 it('imports a moved site in retryable pages before Cloud cutover', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);

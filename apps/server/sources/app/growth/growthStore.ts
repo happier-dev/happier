@@ -238,7 +238,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     async function move(
         siteId: string, revision: number,
         next: (placement: GrowthPlacement) => GrowthPlacement | PlacementRefusal,
-        afterTransition?: (tx: Tx) => Promise<void>,
+        afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
     ): Promise<PlacementResult> {
         return inTx(async tx => {
             const key = placementKey(siteId);
@@ -251,7 +251,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 data: { value: placementBytes(placement), version: { increment: 1 } },
             });
             if (!updated.count) return conflict;
-            await afterTransition?.(tx);
+            await afterTransition?.(tx, current.placement);
             return { ok: true, placement, revision: revision + 1 };
         });
     }
@@ -288,6 +288,10 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (current.kind !== 'moving') return conflict;
             if (!current.imported) return { ok: false, error: 'import_required' };
             return current.to;
+        }, async (tx, previous) => {
+            if (previous.kind === 'moving' && previous.from.kind === 'cloud' && previous.to.kind === 'machine') {
+                await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
+            }
         });
     }
 
