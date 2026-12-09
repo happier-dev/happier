@@ -25,7 +25,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 // Load consumers after the canonical native and HTTP boundaries are configured.
 const { View } = await import('react-native');
-const { renderScreen, standardCleanup, createSessionFixture, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource, waitForTestEvent } = await import('@/dev/testkit');
+const { renderScreen, standardCleanup, createSessionFixture, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource, waitForTestEvent, createHydratedPlainMachineFixture } = await import('@/dev/testkit');
 const { TranscriptMessageSelectionProvider } = await import('../messageSelection/TranscriptMessageSelectionContext');
 const { ContextMenu } = await import('@/components/ui/forms/dropdown/ContextMenu');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
@@ -55,7 +55,7 @@ beforeEach(async () => {
     await home.reset();
     serverId = await home.addHome({ serverUrl: 'https://committed-actions.test', name: 'Action test', accountId: 'account-a' });
     credentials = await TokenStorage.getCredentialsForServerUrl('https://committed-actions.test');
-    getStorage().setState({ profileScope: { serverId, accountId: 'account-a' }, settings: settingsDefaults });
+    getStorage().setState({ profileScope: { serverId, accountId: 'account-a' }, settings: settingsDefaults, machineListByServerId: {} });
     const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
     getStorage().getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ experiments: true,
         featureToggles: { automations: true, workflows: true, voice: true },
@@ -155,6 +155,14 @@ function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof set
     </TranscriptMessageSelectionProvider></InjectedAuthProvider>, createTestSessionTranscriptSource({ sessionId: 's1', serverId }));
 }
 
+/**
+ * The Machine a plugin Action's host reports. A row lists a client-presented plugin Action only for a Machine the
+ * person can manage (dce295267c5: Session identity alone does not admit Actions), so the Machine must be in the store.
+ */
+function seedHostMachine(machineId = 'machine-1') {
+    getStorage().setState({ machineListByServerId: { [serverId]: [createHydratedPlainMachineFixture({ id: machineId, accountId: 'account-a' })] } });
+}
+
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 type MenuItem = { id: string; testID?: string; disabled?: boolean; subtitle?: string };
 /** The row's ⋯ menu (closed or open): the host's overflow actions, then plugin Actions. */
@@ -180,9 +188,9 @@ describe('Committed row and native menu availability', () => {
             'Quoted answer', false, false, undefined, vi.fn(), 'answer'));
         try {
             const rowIds = screen.findAllByType(MessageActionIconButton).map((button) => button.props.testID);
-            // The test voice runtime is ready, so Read aloud leads the row.
+            // The test voice runtime is ready, so Read aloud leads the row; React (1224f70e0f4) sits ahead of the ⋯.
             expect(rowIds).toEqual(['transcript-message-readAloud:answer', 'transcript-message-copy:answer', 'transcript-message-select:answer',
-                'transcript-message-rollback:answer', 'plugin-message-actions-overflow']);
+                'transcript-message-rollback:answer', 'transcript-message-react:answer', 'plugin-message-actions-overflow']);
             expect(overflowItems(screen).map((item) => item.id)).toEqual(expect.arrayContaining([
                 'fork', 'pin', 'saveDecision', 'discuss', 'secondOpinion']));
             // One menu lists them: no second ⋯ and no action both in the row and under it.
@@ -321,6 +329,7 @@ describe('Committed row and native menu availability', () => {
                 scopes: ['message'], surfaces: ['ui'], placementBindings: ['rowAction'],
                 inputHints: null, priority: null, dangerLevel: 'safe', confirmation: null, available: true }],
         };
+        seedHostMachine();
         const host = createPluginMessageActionHost({ sessionId: 's1', resolveCurrent: () => ({
             pluginProjectionById: { 'acme.preview': contribution }, pluginUiProjection: projection,
             host: { machineId: 'machine-1', serverId, sessionId: 's1', isCurrent: () => true },
@@ -687,8 +696,9 @@ describe('Committed row and native menu availability', () => {
                 scopes: ['message'], surfaces: ['ui'], placementBindings: ['rowAction', 'message.menu'],
                 inputHints: null, priority: null, dangerLevel: 'safe', confirmation: null, available: true }],
         };
+        seedHostMachine();
         const host = createPluginMessageActionHost({ sessionId: 's1', resolveCurrent: () => ({
-            pluginProjectionById: { 'acme.preview': contribution }, host: { machineId: 'machine-1', serverId: 'server-a',
+            pluginProjectionById: { 'acme.preview': contribution }, host: { machineId: 'machine-1', serverId,
                 expectedContributorOccurrenceId: 7, sessionId: 's1', isCurrent: () => true },
         }) });
         const row = (enabled: boolean, id = 'm1') => <PluginMessageActionHostProvider host={host}>
