@@ -2,7 +2,7 @@ import { ExternalSessionOperationAuthorIntentV1Schema } from '@happier-dev/proto
 import { ExternalSessionRefSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import type { ExternalSessionOperationAuthorIntentV1, ExternalSessionOperationReferenceV1, ExternalSessionTakeoverStartInputV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginContributionIdentityV1 } from '@happier-dev/protocol';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import {
   captureExternalSessionOperationAccountAdmission,

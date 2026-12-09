@@ -1,4 +1,4 @@
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { mergeSessionWorkStateMetadataV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateItemIds';
 import { readSessionWorkStateV1FromMetadata, type SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';

@@ -12,7 +12,7 @@ import {
 import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
 import {
   listPendingRequests, readSharedMetadataActionConfirmationState, readSharedMetadataPresentationCompletedRequests,
-  type PendingRequestFacts,
+  type PendingRequestFacts, type TranscriptRequestStatesCache,
 } from '@happier-dev/session-core/pending';
 import { buildChangesReadRequest, ChangesResponseSchema, CurrentCursorResponseSchema, readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -139,16 +139,47 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     signal.throwIfAborted();
   };
   type TranscriptMessage = OrderedTranscript['messagesById'][string];
-  let cachedMessagesTranscript: OrderedTranscript | undefined;
-  let cachedOrderedMessages: TranscriptMessage[] = [];
-  const getOrderedMessages = (transcript: OrderedTranscript): TranscriptMessage[] => {
-    if (cachedMessagesTranscript === transcript) return cachedOrderedMessages;
-    const ids = transcript.messageIdsOldestFirst;
-    const messages = new Array<TranscriptMessage>(ids.length);
-    for (let i = 0; i < ids.length; i += 1) messages[i] = transcript.messagesById[ids[i]!]!;
-    cachedMessagesTranscript = transcript;
-    cachedOrderedMessages = messages;
-    return messages;
+  const EMPTY_TRANSCRIPT_MESSAGES: readonly TranscriptMessage[] = [];
+  let toolCallMessageIds = new Set<string>();
+  let transcriptStatesCache: TranscriptRequestStatesCache = {};
+  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[]) => {
+    let toolCallsChanged = false;
+    for (let i = 0; i < changedMessages.length; i += 1) {
+      const message = changedMessages[i]!;
+      if (message.kind === 'tool-call') {
+        toolCallMessageIds.add(message.id);
+        toolCallsChanged = true;
+      } else if (toolCallMessageIds.delete(message.id)) {
+        toolCallsChanged = true;
+      }
+    }
+    if (toolCallsChanged) {
+      transcriptStatesCache.states = undefined;
+    }
+  };
+  const listCurrentPendingRequests = (transcript: OrderedTranscript) => {
+    if (transcriptStatesCache.states) {
+      return listPendingRequests(facts, undefined, transcriptStatesCache);
+    }
+    if (toolCallMessageIds.size === 0) {
+      return listPendingRequests(facts, EMPTY_TRANSCRIPT_MESSAGES, transcriptStatesCache);
+    }
+    const toolCallMessages: TranscriptMessage[] = [];
+    if (toolCallMessageIds.size === 1) {
+      const [onlyId] = toolCallMessageIds;
+      const only = onlyId ? transcript.messagesById[onlyId] : undefined;
+      if (only) toolCallMessages.push(only);
+    } else {
+      const ids = transcript.messageIdsOldestFirst;
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i]!;
+        if (toolCallMessageIds.has(id)) {
+          const msg = transcript.messagesById[id];
+          if (msg) toolCallMessages.push(msg);
+        }
+      }
+    }
+    return listPendingRequests(facts, toolCallMessages, transcriptStatesCache);
   };
   const publish = (patch: SnapshotPatch) => {
     if (signal.aborted) return;
@@ -172,14 +203,18 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     snapshot = { ...snapshot, ...patch };
     for (const listener of listeners) listener();
   };
-  const refreshPending = (transcript = snapshot.transcript) => {
-    const messages = getOrderedMessages(transcript);
-    publish({ transcript, pendingRequests: listPendingRequests(facts, messages), actions: {
-      send: facts.active && capabilities?.submitAgentInput === true,
-      respondToPermission: facts.active && capabilities?.approveRuntimePermissions === true,
-      answerUserAction: facts.active && capabilities?.submitAgentInput === true,
-      abort: facts.active && capabilities?.submitAgentInput === true,
-    } });
+  const refreshPending = (transcript = snapshot.transcript, extraPatch?: SnapshotPatch) => {
+    publish({
+      ...extraPatch,
+      transcript,
+      pendingRequests: listCurrentPendingRequests(transcript),
+      actions: {
+        send: facts.active && capabilities?.submitAgentInput === true,
+        respondToPermission: facts.active && capabilities?.approveRuntimePermissions === true,
+        answerUserAction: facts.active && capabilities?.submitAgentInput === true,
+        abort: facts.active && capabilities?.submitAgentInput === true,
+      },
+    });
   };
   const refreshQuestionTurns = async (captured: AbortSignal, forceRefresh = false) => {
     const openQuestionTurnIds = listPendingRequests(facts)
@@ -200,12 +235,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     facts = { ...facts, sessionTurns: turns };
     refreshPending();
   };
-  const reduce = (messages: NormalizedMessage[]) => {
+  const reduce = (messages: NormalizedMessage[], extraPatch?: SnapshotPatch) => {
     const changed = reducer(reducerState, messages, facts.agentState, [], { requestCoverage: facts.requestCoverage });
+    noteReducedMessages(changed.messages);
     // The canonical read model preserves prior snapshots and unchanged
     // Message/order references.
     const transcript = applyReducedMessages(snapshot.transcript, changed.messages);
-    refreshPending(transcript);
+    refreshPending(transcript, extraPatch);
   };
   const applyRows = (rows: readonly OpenedSessionMessage[], authoritative: boolean) => {
     if (signal.aborted) return;
@@ -230,8 +266,11 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       firstSeq = firstSeq === undefined ? row.seq : Math.min(firstSeq, row.seq);
       if (!authoritative) lastSeq = Math.max(lastSeq, row.seq);
     }
-    if (normalized.length) reduce(normalized);
-    publish({ history: { ...snapshot.history, loading: false } });
+    const historyPatch = snapshot.history.loading
+      ? { history: { ...snapshot.history, loading: false } }
+      : undefined;
+    if (normalized.length) reduce(normalized, historyPatch);
+    else if (historyPatch) publish(historyPatch);
   };
   const openField = async (value: unknown, captured: AbortSignal): Promise<unknown> => {
     if (value === undefined) return null;
@@ -248,8 +287,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     agentStateVersion = version;
     facts = { ...facts, agentState: parsed?.success ? parsed.data : null };
     if (!deferPublish) {
-      publish({ agentState: facts.agentState });
-      reduce([]);
+      reduce([], { agentState: facts.agentState });
     }
     return true;
   };
@@ -265,10 +303,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         ? { agentId: sharedMetadata?.success ? sharedMetadata.data.agentPresentation?.agentId : null }
         : { metadata: value }),
       presentationCompletedRequests: readSharedMetadataPresentationCompletedRequests(value, metadataLayoutVersion) };
+    transcriptStatesCache.states = undefined;
     const nextMetadata = parsed?.success ? parsed.data : null;
     if (!deferPublish) {
-      publish({ metadata: nextMetadata });
-      refreshPending();
+      refreshPending(snapshot.transcript, { metadata: nextMetadata });
     }
     return { changed: true, metadata: nextMetadata };
   };
@@ -329,20 +367,12 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       let transcript = snapshot.transcript;
       if (agentStateUpdated) {
         const changed = reducer(reducerState, [], facts.agentState, [], { requestCoverage: facts.requestCoverage });
+        noteReducedMessages(changed.messages);
         transcript = applyReducedMessages(snapshot.transcript, changed.messages);
       }
-      const messages = getOrderedMessages(transcript);
-      publish({
+      refreshPending(transcript, {
         ...(metadataUpdated ? { metadata: nextMetadataValue } : {}),
         ...(agentStateUpdated ? { agentState: facts.agentState } : {}),
-        transcript,
-        pendingRequests: listPendingRequests(facts, messages),
-        actions: {
-          send: facts.active && capabilities?.submitAgentInput === true,
-          respondToPermission: facts.active && capabilities?.approveRuntimePermissions === true,
-          answerUserAction: facts.active && capabilities?.submitAgentInput === true,
-          abort: facts.active && capabilities?.submitAgentInput === true,
-        },
       });
     }
     await refreshQuestionTurns(captured, forceRefreshTurns || archivedChanged || cancelledTurnChanged);
@@ -381,6 +411,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     interpretation.abort(); interpretation = new AbortController();
     rawState = createRawMessageNormalizationSequenceState(); reducerState = createReducer();
     assembler = createTranscriptStreamSegmentAssembler(); received = new Map();
+    toolCallMessageIds = new Set(); transcriptStatesCache = {};
     lastSeq = 0; firstSeq = undefined; metadataVersion = -1; agentStateVersion = -1;
     facts = { ...facts, agentState: null, sessionTurns: null, requestCoverage: undefined, actionConfirmations: null, presentationCompletedRequests: null };
     publish({ transcript: emptyTranscript(), metadata: null, agentState: null, pendingRequests: [], history: { loading: true, hasMoreOlder: false } });

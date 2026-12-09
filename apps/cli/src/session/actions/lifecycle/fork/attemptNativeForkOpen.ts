@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readAgentStartupFailureCode, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
-import { readProviderSessionIdSessionState } from '@happier-dev/agents';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { SessionTurnProviderCheckpointV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';

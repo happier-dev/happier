@@ -4,7 +4,7 @@ import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/
 import type { ExternalSessionsSource } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { settleFollowListener } from './followListenerSettlement';
 import type {

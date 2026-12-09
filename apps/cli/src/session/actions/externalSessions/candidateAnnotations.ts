@@ -1,6 +1,6 @@
 import { readExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from '@happier-dev/protocol/sessions/control/contract';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { ExternalSessionCandidateV1, ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
 
 import { resolveExternalSessionTagLookupCandidates } from '@/api/session/external/linking/externalSessionTagLookupCandidates';

@@ -22,7 +22,7 @@ import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1, type SessionRolesV1 
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { PermissionMode } from '@/api/types';
-import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';

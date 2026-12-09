@@ -2,9 +2,9 @@ import { isUtf8 } from 'node:buffer';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { AgentAcpRuntimeDefinition, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginJsonValueV2Schema } from '@happier-dev/protocol';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
 import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import { MAX_AGENT_HOOK_CONFIGURATION_BYTES, readAgentHookConfigurationBytes, resolveExternalSessionHookPhysicalTargetPath } from './hookInstallationConfiguration';

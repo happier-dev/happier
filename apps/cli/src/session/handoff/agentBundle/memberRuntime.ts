@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';

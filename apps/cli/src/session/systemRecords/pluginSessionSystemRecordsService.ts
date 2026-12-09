@@ -1,4 +1,4 @@
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type {
   SessionHandle,

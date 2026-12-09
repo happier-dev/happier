@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { isPluginError, PluginError, type PluginErrorData } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginErrorData } from '@happier-dev/cli-common/plugins/errors';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { logger } from '@/ui/logger';

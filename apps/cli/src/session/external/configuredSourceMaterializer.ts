@@ -11,13 +11,12 @@ import { ExternalSessionTranscriptFollowCursorV1Schema, validateExternalSessionT
 import { MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION } from '@happier-dev/protocol/plugins/contributionLimits';
 import { materializeExternalSessionSourceInstances } from '@happier-dev/protocol/plugins/backendExternalSessionSourceInstances';
 import type { AccountProfile, ExternalSessionsSource, PluginContributionIdentityV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
-import {
-  isPluginError,
-  PluginError,
-  type Disposable,
-  type PluginCancellationOptions,
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type {
+  Disposable,
+  PluginCancellationOptions,
+  PluginOperationAvailability,
 } from '@happier-dev/plugin-sdk';
-import { type PluginOperationAvailability } from '@happier-dev/plugin-sdk';
 import type {
   ExternalSessionTranscriptItem,
 } from '@happier-dev/plugin-sdk/sessions/external';

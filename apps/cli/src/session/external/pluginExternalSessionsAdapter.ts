@@ -1,5 +1,5 @@
-import { isPluginError, PluginError, type JsonValue, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { type PluginOperationAvailability } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/cli-common/plugins/errors';
+import type { JsonValue, PluginOperationAvailability } from '@happier-dev/plugin-sdk';
 import {
   AgentExternalSessionTranscriptRawRecordSchema,
   resolveExternalSessionCandidateIdentityKey,

@@ -355,6 +355,21 @@ const STRICT_RECORD_LIST_CANDIDATES_KEYS: ReadonlySet<string> = new Set([
     'candidates', 'nextCursor', 'searchIncomplete', 'contentCoverage',
 ]);
 const STRICT_RECORD_CANDIDATES_ONLY_KEYS: ReadonlySet<string> = new Set(['candidates']);
+const HISTORY_ABSOLUTE_PATH_SCHEMA = z.string().check(z.refine(isFilesystemPathAbsolute));
+const HISTORY_ABSOLUTE_PATHS_SCHEMA = z.array(HISTORY_ABSOLUTE_PATH_SCHEMA);
+const HISTORY_BYTE_COUNT_SCHEMA = z.number().check(z.int(), z.nonnegative());
+const HISTORY_TIMESTAMP_SCHEMA = z.number().check(z.nonnegative());
+const HISTORY_REMOVED_SCHEMA = z.strictObject({ removed: z.boolean() });
+const HISTORY_ROOTS_SCHEMA = z.strictObject({ roots: HISTORY_ABSOLUTE_PATHS_SCHEMA });
+const HISTORY_LOGS_SCHEMA = z.strictObject({ logs: z.array(z.strictObject({
+    remoteSessionId: z.string(), exists: z.boolean(), sizeBytes: z.nullable(HISTORY_BYTE_COUNT_SCHEMA),
+    subagentTranscripts: z.nullable(HISTORY_BYTE_COUNT_SCHEMA), paths: z.nullable(HISTORY_ABSOLUTE_PATHS_SCHEMA),
+    mtimeMs: z.nullable(HISTORY_TIMESTAMP_SCHEMA),
+})) });
+const HISTORY_KEEP_RESULT_SCHEMA = z.strictObject({
+    activityMs: HISTORY_TIMESTAMP_SCHEMA, touchedMtimeMs: HISTORY_TIMESTAMP_SCHEMA,
+    linkData: z.optional(PluginAgentExternalSessionLinkDataSchema),
+});
 const STRICT_RECORD_RESOLVED_IDENTITY_KEYS: ReadonlySet<string> = new Set([
     'source', 'remoteSessionId', 'linkData', 'transcriptMediaReadRoots',
 ]);
@@ -1358,20 +1373,10 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                     maxResponseBytes: context.maxSerializedBytes,
                 });
                 return await nativeHistory.remove!({ ...context, ...identity, managedEndpointDelete: remove });
-            }, parseSchema(z.strictObject({ removed: z.boolean() })));
+            }, parseSchema(HISTORY_REMOVED_SCHEMA));
         } : undefined;
-    const absolutePath = z.string().check(z.refine(isFilesystemPathAbsolute));
-    const byteCount = z.number().check(z.int(), z.nonnegative());
-    const timestamp = z.number().check(z.nonnegative());
-    const logs = z.strictObject({ logs: z.array(z.strictObject({
-        remoteSessionId: z.string(), exists: z.boolean(), sizeBytes: z.nullable(byteCount),
-        subagentTranscripts: z.nullable(byteCount), paths: z.nullable(z.array(absolutePath)),
-        mtimeMs: z.nullable(timestamp),
-    })) });
-    const keepResult = z.strictObject({
-        activityMs: timestamp, touchedMtimeMs: timestamp,
-        linkData: z.optional(PluginAgentExternalSessionLinkDataSchema),
-    });
+    const logs = HISTORY_LOGS_SCHEMA;
+    const keepResult = HISTORY_KEEP_RESULT_SCHEMA;
     const localHistory: BoundedAgentLocalHistoryContribution | undefined = validHistory ? {
         storage: nativeHistory.storage,
         async describeLogs(request) {
@@ -1399,11 +1404,11 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         },
         ...(nativeHistory.resolveRoots && {
             resolveRoots: (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['resolveRoots']>>[0]) =>
-                historyOperation(request, context => nativeHistory.resolveRoots!(context), parseSchema(z.strictObject({ roots: z.array(absolutePath) }))),
+                historyOperation(request, context => nativeHistory.resolveRoots!(context), parseSchema(HISTORY_ROOTS_SCHEMA)),
         }),
         ...(nativeHistory.findCandidates && {
             async findCandidates(request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['findCandidates']>>[0]) {
-                const paths = z.array(absolutePath).safeParse(request.paths);
+                const paths = HISTORY_ABSOLUTE_PATHS_SCHEMA.safeParse(request.paths);
                 if (!paths.success) return invalidRequest();
                 return await historyOperation(request, context => nativeHistory.findCandidates!({ ...context, paths: paths.data }), value => {
                     const record = readStrictRecord(value, STRICT_RECORD_CANDIDATES_ONLY_KEYS);

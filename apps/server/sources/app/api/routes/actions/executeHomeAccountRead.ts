@@ -1,7 +1,9 @@
 import type { FastifyRequest } from "fastify";
-import { createActionExecutor, createWorkflowAccountRunActionOwner, type ActionExecuteResult, type ActionExecutorContext } from "@happier-dev/protocol/actions";
+import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
+import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actions/executor/workflowRunActions";
+import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol/actions";
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
-import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/actionSpecs";
+import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import {
     DeploymentActionInputSchemasV1,
@@ -212,6 +214,12 @@ function listHomeArtifacts(input: unknown, request: FastifyRequest, context: Act
     }).execute("artifact.list", input, context);
 }
 
+let cachedCatalogActionExecutor: ReturnType<typeof createActionExecutor> | undefined;
+function getCatalogActionExecutor() {
+    cachedCatalogActionExecutor ??= createActionExecutor({});
+    return cachedCatalogActionExecutor;
+}
+
 const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["session.list", { content: "account", execute: (input, request) => listHomeSessions(request, input) }],
     ["discussion.list", { content: "account", execute: listHomeDiscussions }],
@@ -227,11 +235,11 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["deployments.data.page", { content: "account", execute: pageHomeDeploymentData }],
     ["action.spec.search", {
         content: "catalog",
-        execute: (input, _request, context) => createActionExecutor({}).execute("action.spec.search", input, context),
+        execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.search", input, context),
     }],
     ["action.spec.get", {
         content: "catalog",
-        execute: (input, _request, context) => createActionExecutor({}).execute("action.spec.get", input, context),
+        execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.get", input, context),
     }],
 ]);
 

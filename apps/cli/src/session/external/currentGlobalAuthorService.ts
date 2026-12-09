@@ -3,7 +3,7 @@ import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/ex
 import { ExternalSessionTakeoverTargetDirectoryV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { configuredExternalSessionSettingsRevision, subscribeConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
 import { fetchAccountProfile } from '@/api/accountProfile';

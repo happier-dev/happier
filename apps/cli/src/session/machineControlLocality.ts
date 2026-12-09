@@ -1,6 +1,8 @@
 import type { RetainedSessionWorkspace } from '@/workspaces/source/workspaceSource';
 import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { z } from 'zod/v4-mini';
+
+const IN_PLACE_WORKSPACE_SCHEMA = z.object(ManagedWorkspaceAddressV2Schema.shape);
 import { isSameMachineLocality } from '@happier-dev/protocol/machines/identity/machineLocality';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -156,7 +158,7 @@ export async function readOwnSessionMachineWorkspace(input: Readonly<{
   if (input.candidatePath !== undefined && !requestedPath) return null;
   const inPlace = readSessionCreationCorrespondence(metadata)?.recipe.inPlaceWorkspace;
   return { rootPath, ...(requestedPath ? { requestedPath } : {}),
-    ...(inPlace ? { workspace: z.object(ManagedWorkspaceAddressV2Schema.shape).parse(inPlace),
+    ...(inPlace ? { workspace: IN_PLACE_WORKSPACE_SCHEMA.parse(inPlace),
       ...(inPlace.agent ? { agent: inPlace.agent } : {}) } : {}),
     ...(requiresManagedSessionWorkspace(metadata) ? { requiresManagedTarget: true as const } : {}) };
 }

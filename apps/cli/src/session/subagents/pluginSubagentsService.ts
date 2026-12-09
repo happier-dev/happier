@@ -1,8 +1,5 @@
-import {
-  PluginError,
-  type JsonValue,
-  type PluginOperationAvailability,
-} from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { JsonValue, PluginOperationAvailability } from '@happier-dev/plugin-sdk';
 import {
   type SubagentsService,
   type SubagentSummary,

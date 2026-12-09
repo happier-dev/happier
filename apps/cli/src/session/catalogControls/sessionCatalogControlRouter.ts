@@ -1,4 +1,4 @@
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { routeSessionCatalogControl as routeCatalogControl, unavailableSessionCatalog } from '@happier-dev/session-core/state';
 
 import { resolveInactiveSessionCatalogControls } from '@/agent/catalog/sessionControlAdapters';

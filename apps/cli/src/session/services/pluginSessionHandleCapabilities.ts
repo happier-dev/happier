@@ -7,7 +7,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions';
 import type {
   InteractionsService } from '@happier-dev/plugin-sdk/interactions';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { randomUUID } from 'node:crypto';
 
 import { z } from 'zod/mini';

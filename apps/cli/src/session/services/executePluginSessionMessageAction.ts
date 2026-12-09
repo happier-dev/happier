@@ -4,7 +4,7 @@ import { PluginSessionInputRequestV1Schema, SessionInputAdmissionResultV1Schema,
 import type { ActionCaller, ActionExecuteResult, ActionExecutorContext, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
 
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type SessionMessageActionExecutor = (

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { toUSVString } from 'node:util';
 
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 export function deriveExternalSessionPluginOperationDurableKey(
   input: Readonly<{

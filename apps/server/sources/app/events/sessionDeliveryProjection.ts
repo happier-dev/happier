@@ -1,6 +1,8 @@
 import type { Socket } from 'socket.io';
 import { isSessionListPreviewMessage } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
-import { buildSessionMessageObservationFactsV1, classifySessionEventDelivery, type SessionMessageV1 } from '@happier-dev/protocol';
+import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageObservationFactsV1';
+import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { classifySessionEventDelivery } from '@happier-dev/protocol/sessions/sessionEventDelivery';
 import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { appliesDurableMessageAppends, consumesSessionLatestMessage, consumesSessionPersonalEvents, readSessionSocketConsumption } from '@/app/api/socket/sessionConsumption';

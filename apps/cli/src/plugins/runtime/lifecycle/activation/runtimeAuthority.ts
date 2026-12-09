@@ -10,6 +10,8 @@ type RuntimeAuthorityRegistryProjection = Readonly<{
     runtimeCapabilitiesByPluginId?: ReadonlyMap<string, ReadonlySet<string>>;
 }>;
 
+const RUNTIME_CAPABILITY_FAMILIES_SCHEMA = z.array(PluginRuntimeCapabilityFamilyV1Schema);
+
 export function snapshotActivatedPluginRuntimeAuthority(
     registry: RuntimeAuthorityRegistryProjection | null,
     pluginId: string,
@@ -19,7 +21,7 @@ export function snapshotActivatedPluginRuntimeAuthority(
     if (!runtimeCapabilities) return null;
     return Object.freeze({
         runtimeCapabilities: Object.freeze(
-            z.array(PluginRuntimeCapabilityFamilyV1Schema).parse(
+            RUNTIME_CAPABILITY_FAMILIES_SCHEMA.parse(
                 [...runtimeCapabilities].sort(),
             ),
         ),

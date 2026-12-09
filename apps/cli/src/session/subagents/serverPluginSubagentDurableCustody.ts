@@ -3,7 +3,8 @@ import { createSessionSubagentCustodyKeyV1, createSessionSubagentCustodyPlainCon
 import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/protocol/sessions/idsV1';
 import type { SessionSubagentCustodyContentFingerprintV1, SessionSubagentCustodyContentV1, SessionSubagentCustodyRecordV1 } from '@happier-dev/protocol';
 import { SessionSubagentCustodyContentV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';

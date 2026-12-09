@@ -113,8 +113,9 @@ export function captureWorkflowTriggerSnapshot(
     acknowledged?: WorkflowTriggerKnownDefinitions,
 ): WorkflowTriggerSnapshot {
     const rows: WorkflowTriggerSnapshot['rows'][number][] = [];
+    const removedIds = draft.removes.length > 0 ? new Set(draft.removes) : null;
     for (const saved of set?.triggers ?? []) {
-        if (draft.removes.includes(saved.id)) continue;
+        if (removedIds?.has(saved.id)) continue;
         const update = draft.updates[saved.id];
         const enabled = update?.enabled ?? saved.enabled;
         const trigger = update?.trigger ? { ...update.trigger, enabled } : readSavedTriggerDefinition(saved, acknowledged);
@@ -145,8 +146,9 @@ export function restoreWorkflowTriggerSnapshot(set: WorkflowTriggerSetV1 | null,
     const adds: WorkflowTriggerDraftAdd[] = [];
     const updates: Record<string, WorkflowTriggerDraftUpdate> = {};
     const retained = new Set<AutomationTriggerId>();
+    const savedById = set?.triggers.length ? new Map(set.triggers.map((candidate) => [candidate.id, candidate] as const)) : null;
     for (const row of snapshot.rows) {
-        const saved = set?.triggers.find((candidate) => candidate.id === row.identity.triggerId);
+        const saved = row.identity.triggerId === undefined ? undefined : savedById?.get(row.identity.triggerId);
         if (!saved) {
             if (!row.trigger) throw new WorkflowTriggerSnapshotRestoreError();
             adds.push({ clientId: row.identity.clientId, trigger: row.trigger,
@@ -266,8 +268,9 @@ function readSchedule(trigger: ScheduleCarrier): WorkflowScheduleTrigger | null 
 
 export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): readonly WorkflowTriggerRowModel[] {
     const rows: WorkflowTriggerRowModel[] = [];
+    const removedIds = draft.removes.length > 0 ? new Set(draft.removes) : null;
     for (const saved of set?.triggers ?? []) {
-        if (draft.removes.includes(saved.id)) continue;
+        if (removedIds?.has(saved.id)) continue;
         const update = draft.updates[saved.id];
         const source = update?.trigger ?? saved;
         rows.push({

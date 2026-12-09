@@ -25,3 +25,33 @@ export async function readSessionMessageSeqBeforeInTx(
     }
     return seqBySessionId;
 }
+
+/**
+ * Batched per-session cutoff lookup when each distinct source session carries its
+ * own earliest rule-inception timestamp. Each sessionId must appear at most once.
+ */
+export async function readSessionMessageSeqBeforeBySessionInTx(
+    tx: Pick<Tx, 'sessionMessage'>,
+    entries: readonly Readonly<{ sessionId: string; before: Date }>[],
+    publicationCeilings?: ReadonlyMap<string, number>,
+): Promise<ReadonlyMap<string, number>> {
+    const seqBySessionId = new Map<string, number>();
+    if (entries.length === 0) return seqBySessionId;
+    const bindingsPerValue = publicationCeilings?.size ? 3 : 2;
+    for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue, fixedBindings: 1 })) {
+        const predicates = chunk.map(({ sessionId, before }) => {
+            const ceiling = publicationCeilings?.get(sessionId);
+            return ceiling === undefined
+                ? { sessionId, createdAt: { lt: before } }
+                : { sessionId, createdAt: { lt: before }, seq: { lte: ceiling } };
+        });
+        const where = predicates.length === 1 ? predicates[0]! : { OR: predicates };
+        const cutoffs = await tx.sessionMessage.groupBy({
+            by: ['sessionId'],
+            where,
+            _max: { seq: true },
+        });
+        for (const cutoff of cutoffs) seqBySessionId.set(cutoff.sessionId, cutoff._max.seq ?? 0);
+    }
+    return seqBySessionId;
+}

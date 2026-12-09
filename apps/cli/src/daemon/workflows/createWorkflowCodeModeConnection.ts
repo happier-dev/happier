@@ -1,10 +1,5 @@
-import {
-  ActionIdSchema,
-  type ActionExecuteResult,
-  type ActionExecutorContext,
-  type ActionId,
-} from '@happier-dev/protocol';
-import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { ActionIdSchema, SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   ActionApprovalRequestCreatedResultSchema,
   projectActionFailureCauseV1,

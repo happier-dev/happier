@@ -1,7 +1,7 @@
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ActionPluginCaller, ComposerAttachmentInputV1, ComposerAttachmentDraftV1, PluginSessionInputAttachmentV1 } from '@happier-dev/protocol';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
 import {

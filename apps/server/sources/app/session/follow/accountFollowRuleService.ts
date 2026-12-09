@@ -17,7 +17,7 @@ import { getActivePrismaRuntime } from '@/storage/prisma';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
-import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
+import { readSessionMessageSeqBeforeBySessionInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
 import { createSessionTranscriptPublicationLiveFactsWhere, resolveSessionTranscriptPublicationCeiling,
     SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -339,11 +339,16 @@ async function readRuleSourceRangesInTx(
         const changes = await tx.accountChange.findMany({ where: { ...window.where,
             ...(input.sourceSessionId ? { entityId: input.sourceSessionId } : {}),
         }, select: { entityId: true, cursor: true, changedAt: true } });
+        const changesWithMs = changes.map(change => ({
+            entityId: change.entityId,
+            cursor: change.cursor,
+            changedAtMs: change.changedAt.getTime(),
+        }));
         for (const rule of relevant) {
             const inception = rule.inception;
             if (!inception) continue;
-            for (const change of changes) if (inception.accountChangeCursor === undefined
-                ? change.changedAt.getTime() >= inception.createdAt : change.cursor > inception.accountChangeCursor) add(change.entityId, rule);
+            for (const change of changesWithMs) if (inception.accountChangeCursor === undefined
+                ? change.changedAtMs >= inception.createdAt : change.cursor > inception.accountChangeCursor) add(change.entityId, rule);
         }
     }
     const throughSeqBySource = new Map<string, number>();
@@ -360,7 +365,11 @@ async function readRuleSourceRangesInTx(
     const admitted = await mayInjectSessionContextForSourcesInTx(tx, { configuringAccountId: input.accountId,
         authentication: input.authentication, sourceSessionIds: [...throughSeqBySource.keys()], destinationSessionId: input.destinationSessionId });
     const ranges = new Map<string, { throughSeq: number; baselines: (SessionFollowFrontierV1 | number)[] }>();
-    const sourcesByInception = new Map<number, Set<string>>();
+    // MAX(seq) WHERE createdAt < before is monotonically non-decreasing in before,
+    // and baseline folding takes Math.min across rules per sourceSessionId.
+    // Querying only the earliest unprogressed rule createdAt per source collapses
+    // R distinct rule timestamps into one batched groupBy query.
+    const earliestInceptionBySource = new Map<string, number>();
     for (const [sourceSessionId, routes] of candidates) {
         const throughSeq = throughSeqBySource.get(sourceSessionId);
         if (throughSeq === undefined || !admitted.get(sourceSessionId)?.ok) {
@@ -374,9 +383,10 @@ async function readRuleSourceRangesInTx(
                 baselines.push(progress);
             } else if (rule.inception) {
                 const { createdAt } = rule.inception;
-                const needed = sourcesByInception.get(createdAt) ?? new Set<string>();
-                needed.add(sourceSessionId);
-                sourcesByInception.set(createdAt, needed);
+                const previous = earliestInceptionBySource.get(sourceSessionId);
+                if (previous === undefined || createdAt < previous) {
+                    earliestInceptionBySource.set(sourceSessionId, createdAt);
+                }
                 baselines.push(createdAt);
             } else {
                 available = false;
@@ -384,16 +394,19 @@ async function readRuleSourceRangesInTx(
         }
         ranges.set(sourceSessionId, { throughSeq, baselines });
     }
-    const cutoffs = new Map<number, ReadonlyMap<string, number>>();
-    for (const [createdAt, sourceIds] of sourcesByInception) {
-        cutoffs.set(createdAt, await readSessionMessageSeqBeforeInTx(tx, [...sourceIds], new Date(createdAt), publicationCeilings));
-    }
+    const cutoffsBySource = earliestInceptionBySource.size > 0
+        ? await readSessionMessageSeqBeforeBySessionInTx(
+            tx,
+            [...earliestInceptionBySource.entries()].map(([sessionId, createdAt]) => ({ sessionId, before: new Date(createdAt) })),
+            publicationCeilings,
+        )
+        : new Map<string, number>();
     const sources: NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>['sources'] = [];
     for (const [sourceSessionId, { throughSeq, baselines }] of ranges) {
         let delivered: SessionFollowFrontierV1 | null = null;
         for (const facts of baselines) {
             const baseline = typeof facts === 'number'
-                ? { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: cutoffs.get(facts)?.get(sourceSessionId) ?? 0 }
+                ? { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: cutoffsBySource.get(sourceSessionId) ?? 0 }
                 : facts;
             delivered = delivered ? { transcriptSeq: Math.min(delivered.transcriptSeq, baseline.transcriptSeq),
                 agentStateVersion: Math.min(delivered.agentStateVersion, baseline.agentStateVersion),

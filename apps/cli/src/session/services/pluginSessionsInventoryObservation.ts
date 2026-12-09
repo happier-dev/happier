@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { SessionSummary, SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 

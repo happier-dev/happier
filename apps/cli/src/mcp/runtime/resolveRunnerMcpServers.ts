@@ -1,5 +1,5 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { McpServerConfig } from '@/agent';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -956,13 +956,16 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     .sort((a, b) => a.localeCompare(b));
   codeMode = { scriptRunner, bootstrap: scriptRunner || deferredServers.length > 0,
     ...(deferredServers.length > 0 ? { onDemandServers: deferredServers } : {}) };
+  const serversById = params.resolvedMcpServers ? null : new Map(mcpSettings.servers.map(server => [server.id, server] as const));
+  const bindingsById = params.resolvedMcpServers ? null : new Map(mcpSettings.bindings.map(binding => [binding.id, binding] as const));
   customIdentities = Object.fromEntries(params.resolvedMcpServers ? [] : [...customServers.keys()].flatMap(name => {
     const item = resolvedSelection.itemsByName[name];
-    const server = mcpSettings.servers.find(server => server.id === item?.serverId);
+    const server = item?.serverId ? serversById?.get(item.serverId) : undefined;
     const identity = resolvedSelection.mcpServerIdentities[name];
     if (!identity) return [];
     if (!server) return [[name, identity]];
-    const binding = item?.bindingId ? mcpSettings.bindings.find(binding => binding.id === item.bindingId && binding.serverId === server.id) : undefined;
+    const candidateBinding = item?.bindingId ? bindingsById?.get(item.bindingId) : undefined;
+    const binding = candidateBinding && candidateBinding.serverId === server.id ? candidateBinding : undefined;
     const usage = binding?.enabled && mcpCatalog?.status === 'ready' && mcpCatalog.authority === 'active' && typeof mcpCatalog.revision === 'number'
       ? { serverId: server.id, bindingId: binding.id, serverRevision: server.updatedAt, bindingRevision: binding.updatedAt, catalogRevision: mcpCatalog.revision } : undefined;
     return [[name, { ...identity, ...(usage ? { usage } : {}) }]];
@@ -972,9 +975,11 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
     try {
       const register = builtIn.happierMcpServer.registerManagedRelay;
       if (!register) throw new Error('Managed native MCP requires the Session MCP relay');
-      for (const name of customServers.keys()) {
-        if (onDemandNames.has(name)) continue;
-        const registration = await register(name, customBridge);
+      const eagerNames = [...customServers.keys()].filter(name => !onDemandNames.has(name));
+      const registrations = await Promise.all(
+        eagerNames.map(async name => [name, await register(name, customBridge)] as const),
+      );
+      for (const [name, registration] of registrations) {
         managedNativeConfigs[name] = withNativeContext(resolveHappierMcpServerConfig(registration, params.managedHappierBinaryPath));
       }
     } catch (error) {
