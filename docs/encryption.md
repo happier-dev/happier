@@ -827,6 +827,14 @@ is performed. This is development behavior, not a claim about a published releas
 
 ## Shared Workflow projections (0.3 development)
 
+Each encrypted Workflow Run has its own data key. During Run preparation, Home
+projects the admitted owner recipient from the Account write policy. On the
+post-quantum policy, the host matches the projected X-Wing public key against its
+current Account content root and seals the owner envelope for `workflow-run`.
+Home rechecks the envelope suite and signed binding fingerprint under the Account
+write fence. The owner opens that envelope with its Account content root. Stored
+classical owner envelopes still open with the retained classical read material.
+
 A saved Workflow's Action-check definition (including its Only-when filter) uses
 the Workflow Artifact's associated-content codec and existing recipient keys.
 The stored trigger carries a `workflow` envelope containing that resource's

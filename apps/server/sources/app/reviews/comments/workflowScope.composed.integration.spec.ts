@@ -391,7 +391,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
             ? { kind: 'available', witness: { mode: 'plain', version: account.seq, contentKeyFingerprint: null } }
             : { kind: 'available', witness: { mode: 'e2ee', version: account.seq,
                 contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-        const runKeys = prepareWorkflowRunDataKeyV1({ accountId: account.id, encryption, randomBytes });
+        const runKeys = await prepareWorkflowRunDataKeyV1({ accountId: account.id, encryption, randomBytes });
         const runSealMode = runKeys.runCrypto.mode === 'plain' ? { mode: 'plain' as const }
             : { mode: 'e2ee' as const, runDataKey: runKeys.runCrypto.runDataKey, randomBytes };
         const machineId = randomUUID();

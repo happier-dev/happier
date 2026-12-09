@@ -331,7 +331,7 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
   if (cleanupEncryption?.type !== 'dataKey') throw new Error('Expected the fixture cleanup Run data key');
   const cleanupMaterial = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: cleanupEncryption, dataKeyPublicKey: cleanupEncryption.publicKey });
-  const cleanupKey = resolveWorkflowRunDataKeyV1({ encryption: {
+  const cleanupKey = await resolveWorkflowRunDataKeyV1({ encryption: {
     witness: { ...cleanupCensus.ownerAccountCurrentness, mode: cleanupCensus.ownerAccountCurrentness.mode },
     material: cleanupMaterial }, census: cleanupCensus });
   const cleanupEnvelope = parseWorkflowStoredContentEnvelopeV1(storedCleanup.acceptedEnvelope);

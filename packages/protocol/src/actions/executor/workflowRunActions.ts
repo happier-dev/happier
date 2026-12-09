@@ -1120,7 +1120,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId, options);
     const accountId = snapshot.keyCensus.ownerAccountId;
     const resolveCallerEncryption = options?.projectionOnly ? readEncryption : encryption;
-    const resolved = resolveWorkflowRunDataKeyV1({ encryption: await resolveCallerEncryption(signal), census: snapshot.keyCensus });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await resolveCallerEncryption(signal), census: snapshot.keyCensus });
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
     const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
@@ -2019,7 +2019,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
           ...(executionAdmission ? { executionAdmission } : {}) }, args.context.signal ? { signal: args.context.signal } : {}))
         : undefined;
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}), randomBytes: deps.randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}), randomBytes: deps.randomBytes });
       const { acceptedEnvelope, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: enc.witness, runCrypto: prepared.runCrypto }, deps.randomBytes),
         accountId, runId: input.runId, acceptedSnapshot: accepted,
@@ -3586,7 +3586,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               // Control access is admitted by the Home even before the Machine seals the snapshot.
               callerAccessByRunId[run.id] = projectRunCallerAccess(census);
               if (!readEncryption) throw workflowError('content_unavailable');
-              const resolved = resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census });
+              const resolved = await resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census });
               if (resolved.kind !== 'available') throw workflowError(resolved.reason);
               await prepareRunRecipients(run.id, resolved.encryption, census, args.context.signal);
               ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason } = openRootProgress(run.id,
@@ -3992,7 +3992,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(automaticRun.errorCode === undefined ? {} : { errorCode: automaticRun.errorCode }) };
       if (typeof raw.resultEnvelope !== 'string') return automaticObservation ?? WorkflowActionOutputSchemasV1[args.actionId].parse(base);
       const census = WorkflowRunRecipientCensusResponseV1Schema.parse(raw.keyCensus);
-      const resolved = resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census });
+      const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census });
       if (resolved.kind !== 'available') throw workflowError(resolved.reason);
       await prepareRunRecipients(args.input.runId, resolved.encryption, census, args.context.signal);
       const envelope = parseWorkflowStoredContentEnvelopeV1(raw.resultEnvelope);
@@ -4026,7 +4026,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (result.invocations.length === 0) return { ...result, invocationDetails: [] };
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(page.keyCensus);
         if (census.runId !== input.runId) throw workflowError('content_unavailable');
-        const resolved = resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census });
+        const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census });
         if (resolved.kind !== 'available') throw workflowError(resolved.reason);
         await prepareRunRecipients(input.runId, resolved.encryption, census, args.context.signal);
         const envelopes = record(page.progressEnvelopesByInvocationId);

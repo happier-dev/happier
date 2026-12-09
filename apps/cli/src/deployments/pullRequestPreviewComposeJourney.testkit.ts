@@ -147,7 +147,7 @@ export async function createPullRequestPreviewDataCreationJourneyFixture(options
     const encryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
     const randomBytes = (length: number) => new Uint8Array(length).fill(3);
-    const key = options.encrypted ? prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes }) : null;
+    const key = options.encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes }) : null;
     const mode = key ? { ...key.runCrypto, randomBytes } : { mode: 'plain' as const };
     const envelope = key?.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
     const plainCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });

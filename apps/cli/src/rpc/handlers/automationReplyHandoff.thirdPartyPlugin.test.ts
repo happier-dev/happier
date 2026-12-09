@@ -168,7 +168,7 @@ describe('Conversation Automation participation for a non-Channels plugin', () =
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) });
     const witness = { mode: 'e2ee' as const, version: currentness.version, contentKeyFingerprint: currentness.contentKeyFingerprint! };
     const randomBytes = (length: number) => new Uint8Array(length).fill(19);
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption: { kind: 'available', witness, material }, randomBytes });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: { kind: 'available', witness, material }, randomBytes });
     const runCrypto = prepared.runCrypto;
     if (runCrypto.mode !== 'e2ee') throw new Error('E2EE fixture requires an encrypted Run data key');
     const ownerKey = prepared.recipientKeyEnvelopes[0].encryptedDataKey;

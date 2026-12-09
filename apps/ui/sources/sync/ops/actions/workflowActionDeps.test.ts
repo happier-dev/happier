@@ -414,7 +414,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
     } : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-    const preparedKey = prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes });
+    const preparedKey = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes });
     const ownerEnvelope = preparedKey.recipientKeyEnvelopes.find((entry) => entry.recipientAccountId === accountId)?.encryptedDataKey ?? null;
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, access: 'owner',
         encryptionMode: mode, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope,

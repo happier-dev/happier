@@ -232,10 +232,11 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         triggerDefinitionEnvelopes: row.triggerDefinitionEnvelopes.map(trigger => ({ ...trigger,
             envelope: convert(trigger.envelope, 'automation_trigger_definition')! })),
     })));
-    const runs = params.inventory.runs.map(row => {
+    const runs: Extract<AccountEncryptionMigrateAutomationsDirective, { action: 'migrate' }>['runs'] = [];
+    for (const row of params.inventory.runs) {
         // No supported legacy-summary opener exists in the canonical content owner.
         if (row.summaryCiphertext !== null) throw new Error('automation_legacy_summary_unsupported');
-        let workflowTarget: ReturnType<typeof convertWorkflowRunAccountEncryptionV1> | undefined;
+        let workflowTarget: Awaited<ReturnType<typeof convertWorkflowRunAccountEncryptionV1>> | undefined;
         if (row.workflow) {
             const witness = row.workflow.keyCensus.ownerAccountCurrentness;
             if (witness.mode !== params.fromMode) throw new Error('automation_stored_content_unavailable');
@@ -250,7 +251,7 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                 ? { kind: 'available', witness: { mode: 'e2ee', version: witness.version + 1,
                     contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetMaterial.contentPublicKeyFingerprint) }, material: targetMaterial }
                 : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
-            workflowTarget = convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
+            workflowTarget = await convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
                 sourceEncryption, targetEncryption, randomBytes: getRandomBytes });
         }
         let occurrenceEvidenceEqualityTag: string | null = null;
@@ -266,14 +267,14 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                 occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
             }
         }
-        return { runId: row.runId, expectedRunRevision: row.expectedRunRevision,
+        runs.push({ runId: row.runId, expectedRunRevision: row.expectedRunRevision,
             triggerEvidenceEnvelope: convert(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'), occurrenceEvidenceEqualityTag,
             executionInputEnvelope: convert(row.executionInputEnvelope, 'automation_template_payload'),
             resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : convert(row.resultEnvelope, 'automation_run_result'),
             replyContextEnvelope: convert(row.replyContextEnvelope, 'automation_conversation_reply_context'),
             failureDetailEnvelope: convert(row.failureDetailEnvelope, 'automation_run_failure_detail'),
             ...(workflowTarget ? { workflow: workflowTarget.workflow } : {}),
-        };
-    });
+        });
+    }
     return AccountEncryptionMigrateAutomationsDirectiveSchema.parse({ action: 'migrate', templates, runs });
 }

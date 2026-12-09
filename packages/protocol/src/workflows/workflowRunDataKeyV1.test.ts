@@ -1,31 +1,62 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
+import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from './workflowRunDataKeyV1.js';
 import type { WorkflowRunRecipientCensusResponseV1 } from './workflowRunKeyV1.js';
 
 describe('Workflow run key lifecycle', () => {
-  it('opens the owner envelope using existing legacy Account material and locks absent or wrong material', () => {
+  it('uses the admitted X-Wing owner and opens the Run without the retired classical secret', async () => {
+    const root = randomBytes(32);
+    const publicKey = await deriveAccountXWingDraft11PublicKey(root);
+    const fingerprint = computeContentPublicKeyFingerprint(publicKey);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: randomBytes(32), contentRoot: root } });
+    const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1,
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
+    const census = { runId: 'run', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', visibleTeamId: null,
+      ownerAccountCurrentness: encryption.witness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+      ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: fingerprint },
+    } as const;
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, census: { ...census, recipients: [] }, randomBytes });
+    const [owner] = prepared.recipientKeyEnvelopes;
+    expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(owner.encryptedDataKey))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    expect(owner.recipientContentPublicKeyFingerprint).toBe(fingerprint);
+    const readCensus = { ...census, recipients: [], dataEncryptionKey: owner.encryptedDataKey, callerDataEncryptionKey: owner.encryptedDataKey };
+    await expect(resolveWorkflowRunDataKeyV1({ encryption, census: readCensus })).resolves.toMatchObject({
+      kind: 'available', encryption: { runCrypto: prepared.runCrypto },
+    });
+    const otherKey = await deriveAccountXWingDraft11PublicKey(randomBytes(32));
+    await expect(prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, census: { ...census, recipients: [],
+      ownerWriteRecipient: { ...census.ownerWriteRecipient, publicKey: encodeBase64(otherKey) } }, randomBytes }))
+      .rejects.toThrow('workflow_run_key_unavailable');
+  });
+
+  it('opens the owner envelope using existing legacy Account material and locks absent or wrong material', async () => {
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: randomBytes(32) } });
     const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, randomBytes });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, randomBytes });
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0].encryptedDataKey;
     const census: WorkflowRunRecipientCensusResponseV1 = { runId: 'run', ownerAccountId: 'owner', access: 'owner',
       encryptionMode: 'e2ee', visibleTeamId: null, ownerAccountCurrentness: encryption.witness,
       dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [] };
-    const opened = resolveWorkflowRunDataKeyV1({ encryption, census });
+    const opened = await resolveWorkflowRunDataKeyV1({ encryption, census });
     expect(opened).toMatchObject({ kind: 'available', encryption: { runCrypto: prepared.runCrypto } });
-    expect(resolveWorkflowRunDataKeyV1({ encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }, census }))
+    expect(await resolveWorkflowRunDataKeyV1({ encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }, census }))
       .toEqual({ kind: 'unavailable', reason: 'encryption_setup_required' });
-    expect(resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: null } }))
+    expect(await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: null } }))
       .toEqual({ kind: 'unavailable', reason: 'history_not_readable' });
     const wrong = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: randomBytes(32) } });
-    expect(resolveWorkflowRunDataKeyV1({ encryption: { ...encryption, material: wrong }, census }))
+    expect(await resolveWorkflowRunDataKeyV1({ encryption: { ...encryption, material: wrong }, census }))
       .toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
   });
 
@@ -34,8 +65,8 @@ describe('Workflow run key lifecycle', () => {
       material: { type: 'legacy', secret: randomBytes(32) } });
     const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', witness: { mode: 'e2ee', version: 1,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-    const old = prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, randomBytes });
-    const replacement = prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, randomBytes });
+    const old = await prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, randomBytes });
+    const replacement = await prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, randomBytes });
     const ownerEnvelope = replacement.recipientKeyEnvelopes[0].encryptedDataKey;
     let committed = false;
     await expect(runWorkflowRecipientKeyPreparationV1({ runId: 'run', runCrypto: old.runCrypto,

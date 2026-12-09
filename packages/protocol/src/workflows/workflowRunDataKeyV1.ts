@@ -1,10 +1,13 @@
 import tweetnacl from 'tweetnacl';
-import { prepareResourceRecipientKeyEnvelopesV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { prepareResourceRecipientKeyEnvelopesV1, prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AutomationAccountCurrentnessWitnessV1 } from '../automations/automationAccountCurrentnessV1.js';
-import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
-import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { assertAccountScopedLegacyWriteMaterial, resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11, readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import type { WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1,
   WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from './workflowRunKeyV1.js';
 import type { AccountScopedCryptoMaterialSnapshotV1 } from '../crypto/accountScopedCipher.js';
@@ -21,31 +24,75 @@ export type WorkflowRunEncryptionV1 = Readonly<{
   runCrypto: WorkflowRunDataKeyV1;
 }>;
 
-function machineKey(encryption: WorkflowRunReadEncryptionV1): Uint8Array {
-  if (encryption.witness.mode !== 'e2ee' || !('material' in encryption)) throw new Error('workflow_run_key_unavailable');
-  return resolveAccountContentSecretKey(encryption.material.material);
+async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: AccountScopedCryptoMaterialSnapshotV1): Promise<Uint8Array | null> {
+  if (envelope[0] === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+    const secret = resolveAccountContentSecretKey(snapshot.material);
+    try {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: secret });
+    } finally {
+      secret.fill(0);
+    }
+  }
+  if (envelope[0] !== ENCRYPTED_DATA_KEY_OTHER_TAG || !snapshot.material.contentRoot) return null;
+  const seed = deriveAccountXWingSeedV1(snapshot.material.contentRoot);
+  try {
+    const recipient = await createXWingDraft11Recipient(seed);
+    try {
+      return openEncryptedDataKeyEnvelopeV1({ envelope, recipient, purpose: 'workflow-run', kem: await loadXWingDraft11() });
+    } finally {
+      recipient.secretKey.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+  }
+}
+
+async function sealWorkflowRunOwnerKey(input: Readonly<{
+  accountId: string;
+  snapshot: AccountScopedCryptoMaterialSnapshotV1;
+  ownerRecipient: WorkflowRunRecipientCensusResponseV1['ownerWriteRecipient'];
+  dataKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<WorkflowRunRecipientKeyEnvelopeV1> {
+  const { accountId, snapshot, ownerRecipient, dataKey, randomBytes } = input;
+  if (ownerRecipient?.kind === 'unavailable') throw new Error('workflow_run_key_unavailable');
+  if (ownerRecipient?.kind === 'other') {
+    const root = snapshot.material.contentRoot;
+    const publicKey = readXWingDraft11PublicKeyBase64(ownerRecipient.publicKey);
+    // The local root corroborates the exact recipient the Home admitted from the signed Account binding.
+    if (!root || !publicKey || !tweetnacl.verify(publicKey, await deriveAccountXWingDraft11PublicKey(root))) {
+      throw new Error('workflow_run_key_unavailable');
+    }
+    return prepareVerifiedOtherResourceRecipientEnvelopeV1({ purpose: 'workflow-run', dataKey, randomBytes, kem: await loadXWingDraft11(),
+      recipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: ownerRecipient.bindingFingerprint } });
+  }
+  assertAccountScopedLegacyWriteMaterial(snapshot.material);
+  const secret = resolveAccountContentSecretKey(snapshot.material);
+  try {
+    const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
+    return { recipientAccountId: accountId, recipientContentPublicKeyFingerprint: snapshot.contentPublicKeyFingerprint,
+      encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy',
+        dataKey, recipientPublicKey, randomBytes })) };
+  } finally {
+    secret.fill(0);
+  }
 }
 
 /** Admission and Account transition both allocate one independent key per Run. */
-export function prepareWorkflowRunDataKeyV1(params: Readonly<{
+export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
   accountId: string;
   encryption: AvailableAutomationAccountEncryptionV1;
   census?: WorkflowRunRecipientCensusResponseV1;
   randomBytes: (length: number) => Uint8Array;
-}>): Readonly<{ runCrypto: WorkflowRunDataKeyV1; recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopeV1[] }> {
+}>): Promise<Readonly<{ runCrypto: WorkflowRunDataKeyV1; recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopeV1[] }>> {
   if (!isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)) {
     return { runCrypto: { mode: 'plain' }, recipientKeyEnvelopes: [] };
   }
   if (params.census && params.census.ownerAccountId !== params.accountId) throw new Error('workflow_run_key_owner_mismatch');
   const runDataKey = new Uint8Array(params.randomBytes(32));
   if (runDataKey.length !== 32) throw new Error('workflow_run_key_unavailable');
-  const owner: WorkflowRunRecipientKeyEnvelopeV1 = {
-    recipientAccountId: params.accountId,
-    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
-      recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey(params.encryption)).publicKey,
-      randomBytes: params.randomBytes })),
-    recipientContentPublicKeyFingerprint: params.encryption.material.contentPublicKeyFingerprint,
-  };
+  const owner = await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: params.encryption.material,
+    ownerRecipient: params.census?.ownerWriteRecipient, dataKey: runDataKey, randomBytes: params.randomBytes });
   const recipients = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
     // A fresh Run/transition key requires fresh envelopes even for existing recipients.
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId)
@@ -55,11 +102,11 @@ export function prepareWorkflowRunDataKeyV1(params: Readonly<{
 }
 
 /** Caller Account material opens only its envelope; content always binds the Run owner. */
-export function resolveWorkflowRunDataKeyV1(params: Readonly<{
+export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   encryption: WorkflowRunReadEncryptionV1;
   census: WorkflowRunRecipientCensusResponseV1;
-}>): Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
-  | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }> {
+}>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
+  | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }>> {
   const { census } = params;
   if (census.encryptionMode !== census.ownerAccountCurrentness.mode) {
     return { kind: 'unavailable', reason: 'waiting_for_keys' };
@@ -71,9 +118,8 @@ export function resolveWorkflowRunDataKeyV1(params: Readonly<{
   if (params.encryption.witness.mode !== 'e2ee' || !('material' in params.encryption)) return { kind: 'unavailable', reason: 'encryption_setup_required' };
   if (!census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'waiting_for_keys' };
   try {
-    const envelope = decodeBase64(census.callerDataEncryptionKey);
-    if (encodeBase64(envelope) !== census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'waiting_for_keys' };
-    const runDataKey = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: machineKey(params.encryption) });
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(census.callerDataEncryptionKey);
+    const runDataKey = envelope && await openWorkflowRunOwnerKey(envelope, params.encryption.material);
     if (runDataKey) return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness,
       runCrypto: { mode: 'e2ee', runDataKey } } };
   } catch { /* Malformed or unavailable recipient material stays locked. */ }

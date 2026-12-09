@@ -11,20 +11,20 @@ import {
 } from './workflowStoredContentV1.js';
 
 /** Stages all current private Run rows under one replacement key in the active V4 directive. */
-export function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
+export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
   accountId: string;
   run: AccountEncryptionMigrateAutomationsInventoryResponse['runs'][number];
   sourceEncryption: AvailableAutomationAccountEncryptionV1;
   /** Proposed target material; it does not activate or override the persisted Account mode. */
   targetEncryption: AvailableAutomationAccountEncryptionV1;
   randomBytes: (length: number) => Uint8Array;
-}>): Readonly<{ workflow: AccountEncryptionMigrateWorkflowRunDirective; resultEnvelope: string | null }> {
+}>): Promise<Readonly<{ workflow: AccountEncryptionMigrateWorkflowRunDirective; resultEnvelope: string | null }>> {
   const source = params.run.workflow;
   const unavailable = () => Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
   if (!source || source.keyCensus.runId !== params.run.runId || source.keyCensus.ownerAccountId !== params.accountId) throw unavailable();
-  const resolved = resolveWorkflowRunDataKeyV1({ encryption: params.sourceEncryption, census: source.keyCensus });
+  const resolved = await resolveWorkflowRunDataKeyV1({ encryption: params.sourceEncryption, census: source.keyCensus });
   if (resolved.kind !== 'available') throw unavailable();
-  const prepared = prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: params.targetEncryption,
+  const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: params.targetEncryption,
     census: source.keyCensus, randomBytes: params.randomBytes });
   const openMode = resolved.encryption.runCrypto;
   const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto

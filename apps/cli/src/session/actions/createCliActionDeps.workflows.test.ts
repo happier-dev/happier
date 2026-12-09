@@ -180,7 +180,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
     const witness = mode === 'plain' ? { mode, version: 1, contentKeyFingerprint: null }
       : { mode, version: 1, contentKeyFingerprint };
-    const preparedKey = prepareWorkflowRunDataKeyV1({ accountId: 'requester',
+    const preparedKey = await prepareWorkflowRunDataKeyV1({ accountId: 'requester',
       encryption: mode === 'plain' ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
         : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint }, material },
       randomBytes: length => new Uint8Array(length).fill(23) });

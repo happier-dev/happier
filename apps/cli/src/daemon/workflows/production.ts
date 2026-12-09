@@ -2541,7 +2541,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({
             operation: 'run-key.census', runId: previous.runId,
           }, claim.signal ? { signal: claim.signal } : {}));
-          const key = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+          const key = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
           if (key.kind === 'available' && census.runId === previous.runId && census.ownerAccountId === params.accountId) {
             const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(key.encryption),
               binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: previous.runId },
@@ -2559,7 +2559,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const census = accountEncryption.witness.mode === 'e2ee'
         ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId, sourceArtifactId, ...visibility }, claim.signal ? { signal: claim.signal } : {}))
         : undefined;
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
         ...(census ? { census } : {}), randomBytes: getRandomBytes });
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
@@ -2600,7 +2600,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       : undefined;
     const initial: RunStorageSnapshot = cancellation?.snapshot ?? resolvedSnapshot ?? claimedSnapshot
       ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
-    const resolved = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus });
     if (resolved.kind !== 'available' || initial.keyCensus.ownerAccountId !== params.accountId) {
       logger.debug('[WORKFLOW] Run key unavailable before initialization', { runId: claim.runId, attempt: claim.attempt,
         stage: 'run_key', reason: resolved.kind === 'unavailable' ? resolved.reason : 'owner_mismatch' });
@@ -3150,7 +3150,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({
           operation: 'run-key.census', runId: previous.runId,
         }, claim.signal ? { signal: claim.signal } : {}));
-        const key = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+        const key = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
         if (key.kind === 'available' && census.runId === previous.runId && census.ownerAccountId === params.accountId) {
           const opened = openWorkflowCheckpointStoredEnvelopeV1({
             ...openMode(key.encryption),

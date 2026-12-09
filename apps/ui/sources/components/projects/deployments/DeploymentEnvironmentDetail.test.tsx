@@ -1522,7 +1522,7 @@ describe('Project deployments page', () => {
       await waitForHomeGovernance(() => expect(admissions).toHaveLength(1));
       const admitted = admissions[0]!;
       const runId = String(admitted.runId);
-      const key = resolveWorkflowRunDataKeyV1({ encryption, census: census(runId) });
+      const key = await resolveWorkflowRunDataKeyV1({ encryption, census: census(runId) });
       if (key.kind !== 'available') throw new Error('Admitted Move key is unavailable');
       const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: scope.accountId, runId },

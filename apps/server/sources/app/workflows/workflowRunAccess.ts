@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import * as privacyKit from "privacy-kit";
-import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -17,7 +19,7 @@ import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
@@ -527,10 +529,12 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
             const fingerprintMatches = fingerprint !== null && fingerprint === envelope.recipientContentPublicKeyFingerprint;
             if (recipientAccount.id === access.ownerAccountId) {
                 ownerKeyComputed = true;
-                if (parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) !== null) {
+                const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
+                if (tag !== null) {
                     const encoded = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
                     ownerKey = encoded;
-                    if (fingerprintMatches) encryptedDataKey = encoded;
+                    // The owner protects old wraps with its recovery material and new wraps with the admitted X-Wing key.
+                    if (fingerprintMatches || tag === ENCRYPTED_DATA_KEY_OTHER_TAG) encryptedDataKey = encoded;
                 }
             } else if (fingerprintMatches && parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) !== null) {
                 encryptedDataKey = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
@@ -927,13 +931,22 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { id: true } });
     if (!account) throw new WorkflowRunAccessError("run_not_found");
     const facts = { accountId: input.actorAccountId, sourceArtifactId, visibleTeamId };
-    return projectKeysInTx(tx, input, facts, { ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId });
+    const census = await projectKeysInTx(tx, input, facts, { ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId });
+    if (!pqcWriterActivationEnabled || census.encryptionMode !== "e2ee") return census;
+    const recipient = await readAccountSealRecipientInTx(tx, input.actorAccountId);
+    if (recipient.kind === "legacy") return census;
+    return { ...census, ownerWriteRecipient: recipient.kind === "other"
+        ? { kind: "other", publicKey: privacyKit.encodeBase64(recipient.recipient.publicKey), bindingFingerprint: recipient.recipient.bindingFingerprint }
+        : { kind: "unavailable" } };
 }
 
-function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]): void {
+function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[], ownerAccountId?: string): void {
     if (new Set(envelopes.map(envelope => envelope.recipientAccountId)).size !== envelopes.length) throw new WorkflowRunAccessError("invalid_input");
     for (const envelope of envelopes) {
-        if (!isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey))) throw new WorkflowRunAccessError("invalid_input");
+        const tag = readEncryptedDataKeyEnvelopeV1Tag(privacyKit.decodeBase64(envelope.encryptedDataKey));
+        if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || (pqcWriterActivationEnabled && tag === ENCRYPTED_DATA_KEY_OTHER_TAG
+            && envelope.recipientAccountId === ownerAccountId)) continue;
+        throw new WorkflowRunAccessError("invalid_input");
     }
 }
 async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
@@ -944,7 +957,22 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
     const ownerOverride = input.ownerContentPublicKeyFingerprint;
     const recipientIds = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
         .filter(id => audience.has(id));
-    for (const ids of portableQueryChunks({ values: recipientIds, bindingsPerValue: 1 })) {
+    const ownerId = input.row.accountId;
+    let ownerTag: number = ENCRYPTED_DATA_KEY_LEGACY_TAG;
+    const classicalIds = pqcWriterActivationEnabled ? recipientIds.filter(id => id !== ownerId) : recipientIds;
+    if (pqcWriterActivationEnabled && recipientIds.includes(ownerId)) {
+        const recipient = await readAccountSealRecipientInTx(tx, ownerId);
+        if (recipient.kind === "other") {
+            ownerTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
+            fingerprints.set(ownerId, recipient.recipient.bindingFingerprint);
+        } else if (recipient.kind === "legacy") {
+            fingerprints.set(ownerId, ownerOverride ?? recipient.binding.contentPublicKeyFingerprint);
+        } else if (recipient.kind === "plain" && ownerOverride !== undefined) {
+            // Account mode conversion supplies the admitted target E2EE fingerprint under its transition fence.
+            fingerprints.set(ownerId, ownerOverride);
+        }
+    }
+    for (const ids of portableQueryChunks({ values: classicalIds, bindingsPerValue: 1 })) {
         const accounts = await tx.account.findMany({
             where: { id: { in: [...ids] }, ...classicalRecipientEnvelopeWriteFilter() },
             select: RECIPIENT_READINESS_SELECT,
@@ -962,12 +990,14 @@ async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
     const accepted: Prisma.WorkflowRunDataKeyEnvelopeCreateManyInput[] = [];
     const skippedRecipientAccountIds: string[] = [];
     for (const envelope of input.recipientKeyEnvelopes) {
-        if (fingerprints.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint) {
+        const bytes = privacyKit.decodeBase64(envelope.encryptedDataKey);
+        if (fingerprints.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint
+            || (envelope.recipientAccountId === ownerId && readEncryptedDataKeyEnvelopeV1Tag(bytes) !== ownerTag)) {
             skippedRecipientAccountIds.push(envelope.recipientAccountId);
             continue;
         }
         accepted.push({ runId: input.runId, recipientAccountId: envelope.recipientAccountId,
-            encryptedDataKey: new Uint8Array(privacyKit.decodeBase64(envelope.encryptedDataKey)),
+            encryptedDataKey: new Uint8Array(bytes),
             recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint });
     }
     const appliedRecipientAccountIds = accepted.map(row => row.recipientAccountId);
@@ -995,7 +1025,7 @@ export async function storeWorkflowRunInitialKeyEnvelopesInTx(tx: Tx, input: Rea
     actorAccountId: string; runId: string; sourceArtifactId: string | null; visibleTeamId: string | null;
     encryptionMode: "plain" | "e2ee"; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes);
+    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
     if (input.encryptionMode === "plain") {
         if (input.recipientKeyEnvelopes.length > 0) throw new WorkflowRunAccessError("data_key_not_required");
         return;
@@ -1036,7 +1066,7 @@ export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly
     expectedDataEncryptionKey?: string | null; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     ownerContentPublicKeyFingerprint?: string;
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes);
+    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
     const row = await readRunFactsInTx(tx, input.runId);
     if (!row || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");
     const owner = await tx.workflowRunDataKeyEnvelope.findUnique({ where: { runId_recipientAccountId: { runId: input.runId, recipientAccountId: row.accountId } } });

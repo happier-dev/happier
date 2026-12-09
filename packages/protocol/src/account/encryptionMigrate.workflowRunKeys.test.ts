@@ -72,11 +72,11 @@ describe('active Account transition Workflow participant', () => {
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: randomBytes(32) } });
     const target = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 2,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-    const encrypted = convertWorkflowRunAccountEncryptionV1({ accountId, run, sourceEncryption: plain, targetEncryption: target, randomBytes });
+    const encrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, run, sourceEncryption: plain, targetEncryption: target, randomBytes });
     const envelope = encrypted.workflow.recipientKeyEnvelopes[0].encryptedDataKey;
     const census = { ...run.workflow!.keyCensus, encryptionMode: 'e2ee' as const, ownerAccountCurrentness: target.witness,
       dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };
-    const resolved = resolveWorkflowRunDataKeyV1({ encryption: target, census });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: target, census });
     if (resolved.kind !== 'available') throw new Error('target_key_unavailable');
     const crypto = resolved.encryption.runCrypto;
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...crypto, binding: { ...binding, purpose: 'accepted_snapshot' },
@@ -91,7 +91,7 @@ describe('active Account transition Workflow participant', () => {
     const finalResult = openWorkflowFinalResultStoredEnvelopeV1({ ...crypto, binding: { ...binding, purpose: 'final_result' },
       envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.resultEnvelope) });
     expect(finalResult.kind === 'available' && finalResult.content.result.value).toBe('Kept answer');
-    const decrypted = convertWorkflowRunAccountEncryptionV1({ accountId, sourceEncryption: target, targetEncryption: plain,
+    const decrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, sourceEncryption: target, targetEncryption: plain,
       run: { ...run, resultEnvelope: encrypted.resultEnvelope, workflow: { ...run.workflow!, keyCensus: census,
         acceptedSnapshotEnvelope: encrypted.workflow.acceptedSnapshotEnvelope, checkpointEnvelope: encrypted.workflow.checkpointEnvelope,
         invocations: [{ index, contentEnvelope: encrypted.workflow.invocations[0].contentEnvelope }] } },

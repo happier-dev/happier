@@ -162,7 +162,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } }
     : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
   const { witness } = accountEncryption;
-  const runKeys = prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes: getRandomBytes });
+  const runKeys = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes: getRandomBytes });
   const sealMode = runKeys.runCrypto.mode === 'plain' ? { mode: 'plain' as const }
     : { mode: 'e2ee' as const, runDataKey: runKeys.runCrypto.runDataKey, randomBytes: getRandomBytes };
   const resourceKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: witness.mode });

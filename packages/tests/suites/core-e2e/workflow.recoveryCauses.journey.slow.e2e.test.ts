@@ -176,7 +176,7 @@ describe('FIN recovery and Discussion causes through the public Action surface',
     if (census.ownerAccountCurrentness.mode !== 'e2ee') throw new Error('Expected the fixture Account to retain E2EE mode');
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: owner.credentials.encryption,
       dataKeyPublicKey: owner.credentials.encryption.publicKey });
-    const key = resolveWorkflowRunDataKeyV1({ encryption: { witness: { ...census.ownerAccountCurrentness, mode: census.ownerAccountCurrentness.mode }, material }, census });
+    const key = await resolveWorkflowRunDataKeyV1({ encryption: { witness: { ...census.ownerAccountCurrentness, mode: census.ownerAccountCurrentness.mode }, material }, census });
     const envelope = parseWorkflowStoredContentEnvelopeV1(stored.acceptedEnvelope);
     if (key.kind !== 'available' || !envelope) throw new Error('Admitted Round key unavailable');
     const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,

@@ -394,7 +394,7 @@ describe('origin workflow current-state pull', () => {
     const encryption: AvailableE2eeAutomationAccountEncryptionV1 = { kind: 'available', material,
       witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes });
     if (prepared.runCrypto.mode !== 'e2ee') throw new Error('expected E2EE workflow run crypto');
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
     const census: WorkflowRunRecipientCensusResponseV1 = { ...plainCensus,

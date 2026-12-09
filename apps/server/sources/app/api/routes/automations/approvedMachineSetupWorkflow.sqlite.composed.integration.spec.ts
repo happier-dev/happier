@@ -181,7 +181,7 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
             const stored = await storage.execute({ operation: 'get', runId,
                 prepareAdmission: { sourceArtifactId: randomUUID(), visibleTeamId: randomUUID() } });
             const snapshot = stored as { acceptedEnvelope: string; keyCensus: Parameters<typeof resolveWorkflowRunDataKeyV1>[0]['census'] };
-            const openedKey = resolveWorkflowRunDataKeyV1({ encryption, census: snapshot.keyCensus });
+            const openedKey = await resolveWorkflowRunDataKeyV1({ encryption, census: snapshot.keyCensus });
             expect(openedKey.kind).toBe('available');
             if (openedKey.kind !== 'available' || openedKey.encryption.runCrypto.mode !== 'e2ee') throw new Error('encrypted_run_key_unavailable');
             expect(snapshot.acceptedEnvelope).not.toContain('Review this private result');
@@ -214,7 +214,7 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
                         machineAdmissionTransport: unexpected, resolveExistingSessionConversation: unexpected,
                         detachedRun: { actionExecutor: { execute: unexpected }, buildActionContext: unexpected } } });
                 const locked = await storage.execute({ operation: 'get', runId }) as typeof snapshot;
-                expect(resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(locked.keyCensus) }))
+                expect(await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(locked.keyCensus) }))
                     .toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
                 let coordinatorResult: unknown;
                 await executeClaimedRun({ machineId: machine.id, claimClient: client, claimed,

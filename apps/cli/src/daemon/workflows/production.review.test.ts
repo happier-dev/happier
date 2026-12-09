@@ -433,7 +433,7 @@ describe('durable review coordinator', () => {
       ? { kind: 'available', witness: encryption.witness }
       : { kind: 'available', witness: { mode, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption,
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption,
       randomBytes: length => new Uint8Array(length).fill(3) });
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
     const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto

@@ -48,7 +48,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
     if (encryption.kind !== 'available') throw new Error('workflow_delivery_material_unavailable');
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await execute({ operation: 'run-key.census', runId }, signal));
     if (census.runId !== runId || census.ownerAccountId !== options.accountId) throw new Error('workflow_delivery_binding_mismatch');
-    const resolved = resolveWorkflowRunDataKeyV1({ encryption, census });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census });
     if (resolved.kind !== 'available') throw new Error('workflow_delivery_material_unavailable');
     return resolved.encryption;
   };

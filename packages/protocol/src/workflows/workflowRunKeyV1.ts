@@ -7,6 +7,8 @@ import {
 } from '../artifacts/artifactAccessV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
+import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
+import { readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowRunIdV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunSeedAddressV1Schema } from './workflowIdsV1.js';
 
 /** Storage admits source and destination scope without opening the accepted Run envelope. */
@@ -32,6 +34,11 @@ export const WorkflowRunRecipientCensusResponseV1Schema = lazyZodSchema(() => (<
   runId: WorkflowRunIdV1Schema,
   visibleTeamId: z.nullable(z.string().check(z.minLength(1))),
   ownerAccountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
+  ownerWriteRecipient: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('other'), bindingFingerprint: ContentPublicKeyFingerprintSchema,
+      publicKey: z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null)) }),
+    z.strictObject({ kind: z.literal('unavailable') }),
+  ])),
 })));
 export type WorkflowRunRecipientCensusResponseV1 = z.infer<typeof WorkflowRunRecipientCensusResponseV1Schema>;
 /** A missing exact Run may prepare its audience in the same admission read. */

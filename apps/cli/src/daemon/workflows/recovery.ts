@@ -578,7 +578,7 @@ export async function isWorkflowDiscussionModelReservationCurrent(params: Workfl
   if (census.runId !== caller.runId || census.ownerAccountId !== params.accountId) return false;
   const encryption = await params.resolveAccountEncryption(params.signal);
   if (!encryption) return false;
-  const resolved = resolveWorkflowRunDataKeyV1({ census, encryption });
+  const resolved = await resolveWorkflowRunDataKeyV1({ census, encryption });
   if (resolved.kind !== 'available') return false;
   const reader = createWorkflowInvocationRecoveryFactWriter({ accountId: params.accountId, run: run.data,
     parentAttempt: 0, encryption: resolved.encryption, storage: params.storage, requireActiveCustody: true,
@@ -935,7 +935,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
       operation: 'run-key.census', runId: run.id,
     }, signal ? { signal } : {}));
-    const resolved = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
     if (resolved.kind !== 'available' || census.ownerAccountId !== params.accountId) return;
     const encryption = resolved.encryption;
     let cachedCensus: WorkflowRunRecipientCensusResponseV1 | undefined = census;

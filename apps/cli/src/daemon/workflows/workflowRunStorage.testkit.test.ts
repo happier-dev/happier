@@ -39,7 +39,7 @@ describe('Workflow storage boundary current slot', () => {
       material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
     const witness = { mode: 'e2ee' as const, version: 1,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) };
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'account-1',
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1',
       encryption: { kind: 'available', witness, material }, randomBytes: length => new Uint8Array(length).fill(3) });
     const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-1', origin: { kind: 'direct' } });
     await storage.execute({ operation: 'admit', runId, machineId: 'machine-1', origin: { kind: 'direct' },

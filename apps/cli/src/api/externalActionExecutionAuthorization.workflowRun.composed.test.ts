@@ -508,7 +508,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       if (!admitted || admitted.operation !== 'admit') throw new Error('Missing accepted Workflow');
       const envelopes = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted.recipientKeyEnvelopes);
       const ownerEnvelope = envelopes.find(row => row.recipientAccountId === 'account')?.encryptedDataKey ?? null;
-      const key = resolveWorkflowRunDataKeyV1({ encryption,
+      const key = await resolveWorkflowRunDataKeyV1({ encryption,
         census: { ...keyCensus, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } });
       if (key.kind !== 'available') throw new Error('Missing accepted Workflow key');
       const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,

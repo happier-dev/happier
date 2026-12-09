@@ -87,7 +87,7 @@ async function fixture(withApproval = true, encrypted = false, initial = snapsho
   const accountEncryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
     contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
   const randomBytes = (length: number) => new Uint8Array(length).fill(3);
-  const preparedKey = encrypted ? prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes }) : null;
+  const preparedKey = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes }) : null;
   const mode = preparedKey ? { ...preparedKey.runCrypto, randomBytes } : { mode: 'plain' as const };
   const keyCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
   const encryption: WorkflowRunReadEncryptionV1 = encrypted ? accountEncryption : { witness: { mode: 'plain' } };

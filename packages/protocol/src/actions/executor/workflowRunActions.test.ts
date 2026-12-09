@@ -922,7 +922,7 @@ describe('shared Account workflow run owner', () => {
     const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
       witness: { mode: 'e2ee', version: 1, contentKeyFingerprint:
         convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const key = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
     const signingSecret = randomBytes(32), signingPublic = ed25519.getPublicKey(signingSecret);
     const contentPublic = x25519.getPublicKey(randomBytes(32));
     snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus,
@@ -1075,7 +1075,7 @@ describe('shared Account workflow run owner', () => {
       const encryption: AvailableAutomationAccountEncryptionV1 = entry === 'action-e2ee-retired-field'
         ? { kind: 'available', material, witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } }
         : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
       const crypto = { ...prepared.runCrypto, randomBytes };
       if (prepared.runCrypto.mode === 'e2ee') {
         if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
@@ -1745,7 +1745,7 @@ describe('shared Account workflow run owner', () => {
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
       const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
         witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } };
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
       if (prepared.runCrypto.mode !== 'e2ee') throw new Error('run_key_fixture_failed');
       const snapshot = runSnapshot();
       snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus,
@@ -3041,10 +3041,10 @@ describe('shared Account workflow run owner', () => {
     if (!acceptedResult.ok) throw new Error(`large_snapshot_fixture_failed: ${acceptedResult.error.code}`);
     // Keep the regression small; the opt-in benchmark exercises the captured
     // representative page size without making every suite run a CPU benchmark.
-    const snapshots = Array.from({ length: process.env.HAPPIER_PERF_C24_MEASURE === '1' ? 43 : 2 }, (_, i) => {
+    const snapshots = await Promise.all(Array.from({ length: process.env.HAPPIER_PERF_C24_MEASURE === '1' ? 43 : 2 }, async (_, i) => {
       const snapshot = runSnapshot();
       const id = `perf-c24-run-${i}`;
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
       const key = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
       return { ...snapshot, run: { ...snapshot.run, id },
         keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus, runId: id,
@@ -3054,7 +3054,7 @@ describe('shared Account workflow run owner', () => {
           acceptedSnapshot: acceptedResult.snapshot,
         })),
       };
-    });
+    }));
     const page = { runs: snapshots.map(snapshot => snapshot.run),
       acceptedEnvelopesByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.acceptedEnvelope])),
       keyCensusByRunId: Object.fromEntries(snapshots.map(snapshot => [snapshot.run.id, snapshot.keyCensus])) };
@@ -3102,9 +3102,9 @@ describe('shared Account workflow run owner', () => {
     const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
       witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
-    const snapshots = [runId, '22222222-2222-4222-8222-222222222222'].map(id => {
+    const snapshots = await Promise.all([runId, '22222222-2222-4222-8222-222222222222'].map(async id => {
       const snapshot = runSnapshot();
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
       const key = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
       return { ...snapshot, run: { ...snapshot.run, id },
         keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus, runId: id,
@@ -3115,7 +3115,7 @@ describe('shared Account workflow run owner', () => {
           acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, metadata: { title: 'Readable from the page' } },
         })),
       };
-    });
+    }));
     // Storage is the system boundary. The authorized page already carries each
     // census; an unavailable redundant endpoint must not lock readable content.
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
@@ -3477,7 +3477,7 @@ describe('shared Account workflow run owner', () => {
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
       const encryption: AvailableAutomationAccountEncryptionV1 = { kind: 'available', material,
         witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } };
-      const prepared = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, randomBytes });
       snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...snapshot.keyCensus,
         encryptionMode: 'e2ee', ownerAccountCurrentness: { mode: 'e2ee', version: 1,
           contentKeyFingerprint: material.contentPublicKeyFingerprint },
@@ -3836,7 +3836,7 @@ describe('shared Account workflow run owner', () => {
     expect(admitted).toMatchObject({ sourceArtifactId: 'def-1', visibleTeamId: 'team-a' });
     const envelopes = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted?.recipientKeyEnvelopes);
     const ownerEnvelope = envelopes.find(row => row.recipientAccountId === 'account-1')!.encryptedDataKey;
-    const key = resolveWorkflowRunDataKeyV1({ encryption,
+    const key = await resolveWorkflowRunDataKeyV1({ encryption,
       census: { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } });
     if (key.kind !== 'available' || key.encryption.runCrypto.mode !== 'e2ee') throw new Error('run_key_fixture_failed');
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey: key.encryption.runCrypto.runDataKey,
@@ -4323,7 +4323,7 @@ describe('shared Account workflow run owner', () => {
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...runSnapshot().keyCensus,
       encryptionMode: mode, ownerAccountCurrentness: encryption.witness });
-    const priorKey = prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census, randomBytes });
+    const priorKey = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census, randomBytes });
     const priorOwnerEnvelope = priorKey.recipientKeyEnvelopes.find(row => row.recipientAccountId === 'account-1')?.encryptedDataKey ?? null;
     const rounds = { ...definition, inputs: [
       { name: 'reviewInput', valueType: 'json' as const, required: false },
@@ -4375,7 +4375,7 @@ describe('shared Account workflow run owner', () => {
     expect(reads).toEqual([runId]);
     const admittedOwnerEnvelope = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admittedKeys)
       .find(row => row.recipientAccountId === 'account-1')?.encryptedDataKey ?? null;
-    const admittedKey = resolveWorkflowRunDataKeyV1({ encryption,
+    const admittedKey = await resolveWorkflowRunDataKeyV1({ encryption,
       census: { ...census, dataEncryptionKey: admittedOwnerEnvelope, callerDataEncryptionKey: admittedOwnerEnvelope } });
     if (admittedKey.kind !== 'available') throw new Error('admitted_key_unavailable');
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...admittedKey.encryption.runCrypto,

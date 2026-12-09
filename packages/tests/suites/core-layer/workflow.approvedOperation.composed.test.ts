@@ -1124,7 +1124,7 @@ async function fixture(control: 'exact' | 'changed' | 'stricter' | 'reader_remov
         const accountEncryption = await runWithServerHttpBaseUrl(server.baseUrl,
             () => resolveAutomationWorkerAccountEncryption({ token: server.token, credentials }));
         if (accountEncryption.kind !== 'available') throw new Error('account_encryption_unavailable');
-        const resolved = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+        const resolved = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
         if (resolved.kind !== 'available') throw new Error('workflow_run_key_unavailable');
         return { acceptedEnvelope, encryption: resolved.encryption };
     };

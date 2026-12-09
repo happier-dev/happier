@@ -3843,7 +3843,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     const operations = kit.operations();
     expect(operations.slice(operations.indexOf('accepted-snapshot.resolve') + 1, operations.indexOf('invocations.admit'))
       .filter(operation => operation === 'get' || operation === 'run-key.census' || operation === 'transition')).toEqual([]);
-    const resolved = resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
       await kit.execute({ operation: 'run-key.census', runId })) });
     if (resolved.kind !== 'available') throw new Error(resolved.reason);
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...resolved.encryption.runCrypto,
@@ -4173,7 +4173,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       await executeClaim();
       expect(kit.run()).toMatchObject({ state: 'waiting_for_review' });
       const admittedEnvelope = kit.acceptedEnvelope();
-      const resolved = resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+      const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
         await kit.execute({ operation: 'run-key.census', runId })) });
       if (resolved.kind !== 'available') throw new Error(resolved.reason);
       const runCrypto = resolved.encryption.runCrypto;
@@ -4309,7 +4309,7 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
       step('first'), step('second'), step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
     ], ...(output === 'upstream Report' ? { finalOutput: { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } } : {}) };
     const execute = async (id: string, definition: WorkflowDefinitionV1, byte: number, executionSeed?: WorkflowRunExecutionSeedV1) => {
-      const { runCrypto, recipientKeyEnvelopes } = prepareWorkflowRunDataKeyV1({ accountId, encryption,
+      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption,
         randomBytes: length => new Uint8Array(length).fill(byte) });
       const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
       const acceptedEnvelope = await sealDirectAccepted({ runId: id, definition, directory, runCrypto, executionSeed });
@@ -4387,7 +4387,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
       ? { kind: 'available', witness: currentness }
       : { kind: 'available', witness: { mode, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption,
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption,
       randomBytes: (length: number) => new Uint8Array(length).fill(3) });
     const runCrypto = prepared.runCrypto;
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;

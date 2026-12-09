@@ -242,7 +242,7 @@ it('keeps encrypted requester content and recipient keys private in both Account
     expect(envelope.t).toBe('encrypted');
     expect(JSON.stringify(stored)).not.toContain('SHARED_MACHINE_PRIVATE_PROMPT');
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(stored.keyCensus);
-    const openedKey = resolveWorkflowRunDataKeyV1({ encryption: f.encryption, census });
+    const openedKey = await resolveWorkflowRunDataKeyV1({ encryption: f.encryption, census });
     expect(openedKey.kind).toBe('available');
     if (openedKey.kind !== 'available') throw new Error('guest_run_key_unavailable');
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...openedKey.encryption.runCrypto,
@@ -252,7 +252,7 @@ it('keeps encrypted requester content and recipient keys private in both Account
     const unrelatedKey = tweetnacl.box.keyPair();
     const unrelatedMaterial = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'dataKey', machineKey: unrelatedKey.secretKey }, dataKeyPublicKey: unrelatedKey.publicKey });
-    expect(resolveWorkflowRunDataKeyV1({ encryption: { witness: { mode: 'e2ee' }, material: unrelatedMaterial }, census }))
+    expect(await resolveWorkflowRunDataKeyV1({ encryption: { witness: { mode: 'e2ee' }, material: unrelatedMaterial }, census }))
         .toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
     for (const token of [f.server.token, f.server.foreign.token]) {
         const outsider = createWorkflowRunStorageClient({ token, serverHttpBaseUrl: f.server.baseUrl });

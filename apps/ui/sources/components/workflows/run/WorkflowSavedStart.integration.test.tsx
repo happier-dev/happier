@@ -283,7 +283,7 @@ describe('saved editor Start through the real front door and Account admission',
             recipients: [], dataEncryptionKey: null, callerDataEncryptionKey: null });
         const keyRows = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted.recipientKeyEnvelopes);
         const ownerKey = keyRows.find(row => row.recipientAccountId === accountId)?.encryptedDataKey ?? null;
-        const resolved = resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: ownerKey, callerDataEncryptionKey: ownerKey } });
+        const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: ownerKey, callerDataEncryptionKey: ownerKey } });
         if (resolved.kind !== 'available') throw new Error('admitted_run_key_unavailable');
         const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...resolved.encryption.runCrypto,
             binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: submitted.runId },

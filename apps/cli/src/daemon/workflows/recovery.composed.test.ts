@@ -672,7 +672,7 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
     const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
-    const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes: (length: number) => new Uint8Array(length).fill(3) });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes: (length: number) => new Uint8Array(length).fill(3) });
     const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
       : { ...prepared.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(3) };
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;

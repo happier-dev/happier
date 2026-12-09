@@ -244,9 +244,9 @@ export function registerAutomationReplyHandoffRpcHandler(
         // result the delivery input consumes, so the recipe is decided once here
         // instead of being re-narrowed at every later read.
         const resultContent = recipeKind === 'workflow-v2'
-            ? (() => {
+            ? await (async () => {
                 if (!workflowCensus) return { kind: 'unavailable' as const, causeCode: 'targetUnavailable' };
-                const resolved = resolveWorkflowRunDataKeyV1({ encryption: encryptionAtOpen, census: workflowCensus });
+                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: encryptionAtOpen, census: workflowCensus });
                 if (resolved.kind !== 'available') return { kind: 'unavailable' as const, causeCode: resolved.reason };
                 const opened = openWorkflowFinalResultStoredEnvelopeV1({
                     ...resolved.encryption.runCrypto,
