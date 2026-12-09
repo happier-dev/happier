@@ -374,7 +374,8 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
   const requestAccountId = (headers: AxiosRequestConfig['headers']): string => {
     if (!signedActions?.manageGrantee) return 'generic-owner';
     const authorization = requestHeaders(headers).get('Authorization');
-    if (authorization === `Bearer ${signedActions.manageGrantee.token}`) return signedActions.manageGrantee.accountId;
+    if (authorization === `Bearer ${signedActions.manageGrantee.token}`
+      || authorization === `Bearer ${signedActions.manageGrantee.presentUserToken}`) return signedActions.manageGrantee.accountId;
     if (authorization === `Bearer ${signedActions.token}`) return 'generic-owner';
     throw new Error('Fixture Account HTTP authentication is unavailable');
   };
@@ -483,12 +484,11 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
       if (options?.signal?.aborted) throw new axios.CanceledError();
       const current = await readStoredCredentialsForServerId('generic-home');
       if (options?.signal?.aborted) throw new axios.CanceledError();
-      const requesterToken = signedActions?.manageGrantee?.token;
       if (!current || readAccountIdFromToken(current.token) !== 'generic-owner'
-        || (options?.headers?.Authorization !== `Bearer ${current.token}`
-          && (!requesterToken || options?.headers?.Authorization !== `Bearer ${requesterToken}`))) {
+        || (!signedActions?.manageGrantee && requestHeaders(options?.headers).get('Authorization') !== `Bearer ${current.token}`)) {
         throw new Error('Fixture Home availability authentication is unavailable');
       }
+      requestAccountId(options?.headers);
       // The real authored fixture commits only a local-path Machine install.
       // This fresh Home has accepted no Account intent/release writes: null
       // is the server owner's absent-row projection, not an executable grant.
@@ -2043,12 +2043,13 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
       actionId: 'machines.reachability.inspect' | 'machines.reachability.configure' | 'approval.request.decide',
       input: unknown,
       authority: 'account_automation' | 'present_user',
+      readCredentials = readCallerCredentials,
     ) => {
       // The existing CLI constructor derives authority from the canonical stored
       // credential classification and the current terminal present-user policy.
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runningDaemon.controlPort, controlToken: runningDaemon.controlToken, machineId, accountId: 'generic-owner' });
-      const credentials = await readCallerCredentials();
+      const credentials = await readCredentials();
       if (!credentials) throw new Error('The scoped standalone CLI credentials are unavailable');
       expect(hasStoredSessionCredentialProvenance(credentials)).toBe(true);
       capturedCliCredentials.set(actionId, credentials);
@@ -2058,7 +2059,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
         serverId: 'generic-home', serverApiUrl: fixture.accountRuntime.serverHttpBaseUrl,
         machineId, externalActionClient: true,
         ...(requesterCredentials ? {} : { actionsSettingsProvider: originalCliSettings }),
-        readCredentials: readCallerCredentials,
+        readCredentials,
       }).bindInvocation(lifetime.signal).execute(actionId, input, { surface: 'cli', authority, actionRequestId });
       pendingRpc.add(pending);
       try { return await pending; }
@@ -2200,6 +2201,13 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
       listOperations: async () => ActionOperationListV1ResponseSchema.parse(await invoke(ACTION_OPERATION_RPC_METHODS_V2.list, {})),
       decide: (artifactId: string, decision: 'approve' | 'reject' = 'approve') =>
         executeOriginalCli('approval.request.decide', { artifactId, decision }, 'present_user'),
+      decideAsManageGrantee(artifactId: string) {
+        const grantee = signedHome?.manageGrantee;
+        if (!grantee) throw new Error('The signed Manage grantee is unavailable');
+        const credentials = decodeStoredCredentials({ token: grantee.presentUserToken });
+        if (!credentials) throw new Error('The Manage grantee Account credentials are unavailable');
+        return executeOriginalCli('approval.request.decide', { artifactId, decision: 'approve' }, 'present_user', async () => credentials);
+      },
       replay: (artifactId: string) => installed.invokeLocalMachineAction(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, { artifactId }),
       dispose,
     };
@@ -2406,7 +2414,7 @@ async function executeReviewedReachabilityConfigureTask(
   api: Awaited<ReturnType<typeof createGenericDefaultFactoryJourney>>,
   review: ReturnType<typeof parseReachabilityInspectResult>,
   options: Readonly<{ beforeDecision?(): void | Promise<void>; reviewArtifact?(request: ApprovalRequest): void;
-    configureInput?: MachineReachabilityConfigureInputV1 }> = {},
+    configureInput?: MachineReachabilityConfigureInputV1; decide?(artifactId: string): ReturnType<typeof api.decide> }> = {},
 ) {
   const input = options.configureInput ?? fixture.configureInput(review);
   const artifactCount = fixture.home.artifacts.size;
@@ -2456,7 +2464,7 @@ async function executeReviewedReachabilityConfigureTask(
   console.info('Generic public journey stage', { stage: 'review_ready', atMs: Date.now() });
   await options.beforeDecision?.();
   api.signal.throwIfAborted();
-  const decision = await api.decide(created.artifactId);
+  const decision = await (options.decide ?? api.decide)(created.artifactId);
   api.signal.throwIfAborted();
   console.info('Generic public journey stage', { stage: 'decision_returned', atMs: Date.now() });
   const decisionFailure = readActionFailureEnvelope(decision);

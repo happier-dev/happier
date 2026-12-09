@@ -262,6 +262,12 @@ describe('Manage grantee Saved Secret join', () => {
       expect(fixture.hostNative.networkMutations()).toBe(0);
       expect(fixture.elevation.launches).toHaveLength(0);
       const configured = await executeReviewedReachabilityConfigure(fixture, api, review, {
+        async decide(artifactId) {
+          expect(await api.decide(artifactId)).toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+          expect(fixture.home.approvalRequests().map(request => request.status)).toEqual(['open']);
+          expect(await fixture.home.readConnectorGrantCount()).toBe(0);
+          return api.decideAsManageGrantee(artifactId);
+        },
         reviewArtifact(request) {
           const preview = request.preview;
           const storedPlan = preview && typeof preview === 'object' && !Array.isArray(preview) && 'hostReviewedChildren' in preview
