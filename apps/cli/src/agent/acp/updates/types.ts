@@ -9,6 +9,12 @@ import type { LegacyAcpToolRuntime } from '../toolCalls/legacy/runtime';
  */
 export const DEFAULT_IDLE_TIMEOUT_MS = 500;
 
+export type AcpNativeChildUpdateContext = Readonly<{
+  launchToolCallId: string | null;
+  turnId: string | null;
+  retained: boolean;
+}>;
+
 /**
  * Extended session update structure with all possible fields.
  */

@@ -41,6 +41,7 @@ import {
 } from './legacyMessageChunkMirrorDedup';
 import { extractThinkingText, resolvePlanEntries } from './events';
 import { extractTextFromContentBlock } from './content';
+import type { AcpNativeChildUpdateContext } from './types';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -75,10 +76,10 @@ export async function handleAcpSessionNotification(params: Readonly<{
   onResponseTrafficObserved: (observedPromptTurnEffect: boolean) => void;
   onAssistantMessageObserved: () => void;
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
-  retainedNativeChildUpdates?: ReadonlySet<unknown>;
+  nativeChildUpdates?: ReadonlyMap<unknown, AcpNativeChildUpdateContext>;
   prepareToolUpdate?: (
     update: SessionUpdate,
-    context: Readonly<{ toolCallCountSincePrompt: number }>,
+    context: Readonly<{ toolCallCountSincePrompt: number; nativeChild?: AcpNativeChildUpdateContext }>,
   ) => Promise<SessionUpdate | null>;
   createHandlerContext: () => HandlerContext;
   setToolCallCountSincePrompt: (count: number) => void;
@@ -119,12 +120,12 @@ export async function handleAcpSessionNotification(params: Readonly<{
   }
 
   if (params.waitingForResponse) {
-    const retained = params.retainedNativeChildUpdates;
-    const currentUpdates = retained ? updateCandidates.filter(update => !retained.has(update)) : updateCandidates;
+    const children = params.nativeChildUpdates;
+    const currentUpdates = children ? updateCandidates.filter(update => !children.get(update)?.retained) : updateCandidates;
     if (currentUpdates.length > 0) params.onResponseTrafficObserved(currentUpdates.some(isPromptTurnSessionUpdate));
   }
 
-  const handleOneUpdate = (rawUpdate: SessionUpdate): void => {
+  const handleOneUpdate = (rawUpdate: SessionUpdate, nativeChild?: AcpNativeChildUpdateContext): void => {
     const rawSessionUpdateType = typeof rawUpdate.sessionUpdate === 'string'
       ? rawUpdate.sessionUpdate
       : undefined;
@@ -137,7 +138,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
       update,
     );
     const childLaunch = sessionUpdateType === 'agent_message_chunk' || sessionUpdateType === 'agent_thought_chunk'
-      ? readNonBlankOpaqueIdentifier(params.readMessageLaunchToolCallId?.(update))
+      ? nativeChild?.launchToolCallId ?? readNonBlankOpaqueIdentifier(params.readMessageLaunchToolCallId?.(update))
       : null;
     if (!childLaunch && (
       sessionUpdateType === 'agent_message_chunk'
@@ -202,6 +203,11 @@ export async function handleAcpSessionNotification(params: Readonly<{
     }
 
     const ctx = params.createHandlerContext();
+    if (nativeChild?.retained && nativeChild.turnId && nativeChild.launchToolCallId
+      && (sessionUpdateType === 'tool_call' || sessionUpdateType === 'tool_call_update')) {
+      ctx.toolCalls.handleRawUpdate(update, nativeChild.turnId);
+      return;
+    }
 
     if (sessionUpdateType === 'agent_message_chunk') {
       handleAgentMessageChunk(update, ctx);
@@ -392,13 +398,15 @@ export async function handleAcpSessionNotification(params: Readonly<{
     const sessionUpdateType = typeof update.sessionUpdate === 'string'
       ? update.sessionUpdate
       : undefined;
+    const nativeChild = params.nativeChildUpdates?.get(update);
     const prepared = params.prepareToolUpdate
       && (sessionUpdateType === 'tool_call' || sessionUpdateType === 'tool_call_update')
       ? await params.prepareToolUpdate(update, {
           toolCallCountSincePrompt: (params.getToolCallCountSincePrompt?.() ?? 0) + 1,
+          nativeChild,
         })
       : update;
     if (prepared === null) continue;
-    handleOneUpdate(prepared);
+    handleOneUpdate(prepared, nativeChild);
   }
 }

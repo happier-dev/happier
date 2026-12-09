@@ -86,6 +86,7 @@ import {
   type SessionUpdate,
   DEFAULT_IDLE_TIMEOUT_MS,
 } from './sessionUpdateHandlers';
+import type { AcpNativeChildUpdateContext } from './updates/types';
 import { LegacyAcpToolRuntime, type LegacyAcpToolRuntimeOptions } from './toolCalls/legacy/runtime';
 import type { MergedAcpToolResult } from './toolCalls/types';
 import { createAcpRequestFailureLogRecord, withRetry } from './withRetry';
@@ -450,11 +451,12 @@ export interface AcpBackendOptions {
   ) => Promise<SessionModel | null>;
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
+  readNativeChildLaunchToolCallId?: (update: unknown) => string | null;
 
   /** Private child-host seam that awaits provider-owned tool projection before canonical handling. */
   prepareToolUpdate?: (
     update: SessionUpdate,
-    context: Readonly<{ toolCallCountSincePrompt: number }>,
+    context: Readonly<{ toolCallCountSincePrompt: number; nativeChild?: AcpNativeChildUpdateContext }>,
   ) => Promise<SessionUpdate | null>;
 
   resolveToolNameAwaitable?: Parameters<typeof createAcpClientHandlers>[0]['resolveToolNameAwaitable'];
@@ -2189,16 +2191,22 @@ export class AcpBackend implements CatalogAcpBackend {
     return this.toolCalls.readRunningNativeChild(toolCallId) !== null;
   }
 
-  private isRetainedNativeChildUpdate(update: unknown): boolean {
-    const record = asRecord(update);
-    const type = record?.sessionUpdate;
-    const childId = type === 'tool_call_update' && typeof record?.toolCallId === 'string'
-      ? record.toolCallId
-      : type === 'agent_message_chunk' || type === 'agent_thought_chunk'
-        ? this.options.readMessageLaunchToolCallId?.(update) : null;
-    if (!childId) return false;
+  private readNativeChildUpdateContext(
+    record: Record<string, unknown> | null,
+    type: string | undefined,
+    currentTurnClosed: boolean,
+  ): AcpNativeChildUpdateContext | null {
+    if (type !== 'tool_call' && type !== 'tool_call_update' && type !== 'agent_message_chunk' && type !== 'agent_thought_chunk') return null;
+    const launchToolCallId = this.options.readNativeChildLaunchToolCallId?.(record) ?? null;
+    const childId = launchToolCallId ?? (type === 'tool_call_update' && typeof record?.toolCallId === 'string' ? record.toolCallId : null);
+    if (!childId) return null;
     const child = this.toolCalls.readRunningNativeChild(childId);
-    return child !== null && (this.isCurrentTurnGenerationClosed() || child.fromPriorTurn);
+    if (!launchToolCallId && !child) return null;
+    return {
+      launchToolCallId,
+      turnId: child?.turnId ?? null,
+      retained: child !== null && (currentTurnClosed || child.fromPriorTurn),
+    };
   }
 
   /** Normalize updates through shared publishers, excluding competing ACP prompt output while a journal continuation owns the turn. */
@@ -2211,10 +2219,11 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     if (this.providerTurns?.isActive() && source !== 'provider' && isPromptTurnSessionUpdate(params.update)) return;
     const raw = asRecord(params) ?? {};
-    let retainedNativeChildUpdates: Set<unknown> | undefined;
+    let nativeChildUpdates: Map<unknown, AcpNativeChildUpdateContext> | undefined;
     const filteredNotification = (() => {
       if (replayCapture) return params;
-      const dropClosedTurnUpdates = !this.waitingForResponse && this.isCurrentTurnGenerationClosed();
+      const currentTurnClosed = this.isCurrentTurnGenerationClosed();
+      const dropClosedTurnUpdates = !this.waitingForResponse && currentTurnClosed;
       const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
         || this.dropPromptTurnUpdatesUntilPromptResponse;
       if (!needsTurnUpdateFiltering && !this.options.nativeChildCapabilities) return params;
@@ -2227,12 +2236,12 @@ export class AcpBackend implements CatalogAcpBackend {
       for (const update of sourceUpdates) {
         const record = asRecord(update);
         const sessionUpdateType = typeof record?.sessionUpdate === 'string' ? record.sessionUpdate : undefined;
-        if (this.options.nativeChildCapabilities && this.isRetainedNativeChildUpdate(update)) {
-          (retainedNativeChildUpdates ??= new Set()).add(update);
-          if (needsTurnUpdateFiltering) {
-            processable.push(update);
-            continue;
-          }
+        const nativeChild = this.options.nativeChildCapabilities
+          ? this.readNativeChildUpdateContext(record, sessionUpdateType, currentTurnClosed) : null;
+        if (nativeChild) (nativeChildUpdates ??= new Map()).set(update, nativeChild);
+        if (nativeChild?.retained && needsTurnUpdateFiltering) {
+          processable.push(update);
+          continue;
         }
         if (!needsTurnUpdateFiltering) continue;
         const isRetainedClosedTurnToolUpdate =
@@ -2348,7 +2357,7 @@ export class AcpBackend implements CatalogAcpBackend {
       ...(this.options.readMessageLaunchToolCallId
         ? { readMessageLaunchToolCallId: this.options.readMessageLaunchToolCallId }
         : {}),
-      retainedNativeChildUpdates,
+      nativeChildUpdates,
       ...(this.options.prepareToolUpdate
         ? { prepareToolUpdate: this.options.prepareToolUpdate }
         : {}),

@@ -1016,9 +1016,18 @@ function writePublicComposerAgent(dir: string): string {
               const complete = setInterval(() => {
                 if (!existsSync(join(process.cwd(), 'devin-release'))) return;
                 clearInterval(complete);
-                if (parentFinishesFirst) updateRaw(parentId, { sessionUpdate: 'agent_message_chunk',
-                  content: { type: 'text', text: 'Child still working after parent' },
-                  _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'devin-child-two' } } });
+                if (parentFinishesFirst) {
+                  const context = { 'cognition.ai/subagent_context': { parentAgentId: 'devin-child-two' } };
+                  updateRaw(parentId, { sessionUpdate: 'agent_message_chunk',
+                    content: { type: 'text', text: 'Child still working after parent' }, _meta: context });
+                  updateRaw(parentId, { sessionUpdate: 'tool_call', title: 'Read second line', toolCallId: 'devin-read-late',
+                    kind: 'read', status: 'pending', rawInput: { path: 'README.md' }, _meta: context });
+                  updateRaw(parentId, { sessionUpdate: 'tool_call_update', toolCallId: 'devin-read-late',
+                    status: 'completed', rawOutput: 'Second line', _meta: context });
+                  updateRaw(parentId, { sessionUpdate: 'tool_call', title: 'Uncorrelated late tool', toolCallId: 'devin-read-foreign',
+                    kind: 'read', status: 'pending', rawInput: { path: 'README.md' },
+                    _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'unknown-child' } } });
+                }
                 for (const agentId of ['devin-child-one', 'devin-child-two']) {
                   updateRaw(parentId, { sessionUpdate: 'tool_call_update', toolCallId: agentId,
                     _meta: { 'cognition.ai/subagent_completed': {
@@ -6688,6 +6697,11 @@ describe('createPublicAcpSession', () => {
         if (scope === 'background') {
           expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, sidechainId: second,
             text: 'Child still working after parent' }));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', turnId, sidechainId: second,
+            toolCallId: 'devin-read-late' }));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result', turnId, sidechainId: second,
+            toolCallId: 'devin-read-late', isError: false }));
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'devin-read-foreign' }));
         }
         expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'devin-child-one', isError: true }));
         expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'devin-child-two', isError: false }));

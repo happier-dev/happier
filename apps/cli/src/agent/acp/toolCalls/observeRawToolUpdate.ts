@@ -22,6 +22,7 @@ export type ObserveRawAcpToolUpdateParams = Readonly<{
     revision: number;
     observedAtMs: number;
     semanticName?: string | null;
+    retainedChild?: boolean;
 }>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -119,5 +120,5 @@ export function observeRawAcpToolUpdate(
         source: update.sessionUpdate,
         patch: readRawAcpToolObservationPatch(update),
         ...(params.semanticName === undefined ? {} : { semanticName: params.semanticName }),
-    });
+    }, params.retainedChild ? { retainedChild: true } : undefined);
 }

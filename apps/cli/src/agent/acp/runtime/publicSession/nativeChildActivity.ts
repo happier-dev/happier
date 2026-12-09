@@ -2,7 +2,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { asRecord } from '../../updates/content';
-import type { SessionUpdate } from '../../updates/types';
+import type { AcpNativeChildUpdateContext, SessionUpdate } from '../../updates/types';
 
 type Declaration = NonNullable<AgentAcpRuntimeDefinition['nativeChildActivity']>;
 
@@ -11,6 +11,7 @@ export function createAcpNativeChildActivity(declaration: Declaration) {
   const { clientCapability, context, started, completed, stop } = declaration;
   const readContext = (update: unknown) => {
     const meta = asRecord(asRecord(update)?._meta);
+    if (meta?.[started.metaKey] || meta?.[completed.metaKey]) return null;
     const childId = readNonBlankOpaqueIdentifier(asRecord(meta?.[context.metaKey])?.[context.childIdKey]);
     return childId === context.rootId ? null : childId;
   };
@@ -24,7 +25,11 @@ export function createAcpNativeChildActivity(declaration: Declaration) {
       return stop !== undefined && asRecord(asRecord(agentCapabilities)?._meta)?.[stop.clientCapability] === true;
     },
     stop,
-    prepareToolUpdate(update: SessionUpdate, isRunningChild: (id: string) => boolean): SessionUpdate | null {
+    prepareToolUpdate(
+      update: SessionUpdate,
+      context: AcpNativeChildUpdateContext | undefined,
+      isRunningChild: (id: string) => boolean,
+    ): SessionUpdate | null {
       const meta = asRecord(update._meta);
       // Only a correlated native start can create a controllable child.
       const { nativeSubagent: _nativeSubagent, ...toolMetadata } = asRecord(update.toolMetadata) ?? {};
@@ -33,7 +38,8 @@ export function createAcpNativeChildActivity(declaration: Declaration) {
       if (completion) {
         const childId = readNonBlankOpaqueIdentifier(completion[completed.childIdKey]);
         const success = completion[completed.successKey];
-        if (!childId || childId !== update.toolCallId || typeof success !== 'boolean' || !isRunningChild(childId)) return null;
+        if (!childId || childId !== update.toolCallId || typeof success !== 'boolean') return null;
+        if (!context?.turnId && !isRunningChild(childId)) return null;
         const summary = completion[completed.summaryKey];
         return {
           ...ordinaryUpdate,
@@ -55,8 +61,8 @@ export function createAcpNativeChildActivity(declaration: Declaration) {
           toolMetadata: { ...toolMetadata, nativeSubagent: { kind: 'launch' } },
         };
       }
-      const launchToolCallId = readContext(update);
-      if (launchToolCallId && !isRunningChild(launchToolCallId)) return null;
+      const launchToolCallId = context?.launchToolCallId;
+      if (launchToolCallId && !context?.turnId && !isRunningChild(launchToolCallId)) return null;
       return launchToolCallId
         ? { ...update, toolMetadata: { ...toolMetadata, nativeSubagent: { kind: 'childTool', launchToolCallId } } }
         : ordinaryUpdate;

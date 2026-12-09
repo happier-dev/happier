@@ -78,10 +78,12 @@ export class LegacyAcpToolRuntime {
         this.sessionMedia = new LegacyAcpSessionMediaPublisher(options.emit);
     }
 
-    handleRawUpdate(updateValue: unknown): AcpToolAccumulatorEmission {
+    handleRawUpdate(updateValue: unknown, retainedChildTurnId?: string): AcpToolAccumulatorEmission {
         this.assertActive();
         const parsedInput = parseRawAcpToolUpdate(updateValue);
-        const { turnId, known } = this.resolveCorrelationTurnAndKnown(parsedInput);
+        const { turnId, known } = retainedChildTurnId === undefined
+            ? this.resolveCorrelationTurnAndKnown(parsedInput)
+            : { turnId: retainedChildTurnId, known: this.readCallInTurn(parsedInput.toolCallId, retainedChildTurnId) };
         const extractedInput = extractToolInput(parsedInput as SessionUpdate);
         const extractedOutput = extractToolOutput(parsedInput as SessionUpdate);
         const waiting = known ? this.permissionWaiting.has(known.localId) : false;
@@ -146,6 +148,7 @@ export class LegacyAcpToolRuntime {
             revision: this.nextRevision(),
             observedAtMs: Date.now(),
             semanticName,
+            retainedChild: retainedChildTurnId !== undefined,
         });
         const childObservations = emission.kind === 'ignored' || (parsedInput.sessionUpdate === 'tool_call_update' && !known)
             ? null : this.options.projectToolChildObservations?.(parsedInput, {
@@ -270,10 +273,9 @@ export class LegacyAcpToolRuntime {
         return this.readCallInTurn(toolCallId, this.options.turnId());
     }
 
-    readRunningNativeChild(toolCallId: string): Readonly<{ fromPriorTurn: boolean }> | null {
+    readRunningNativeChild(toolCallId: string): Readonly<{ turnId: string; fromPriorTurn: boolean }> | null {
         const { turnId, known } = this.resolveCorrelationTurnAndKnown({ sessionUpdate: 'tool_call_update', toolCallId });
-        return isRunningNativeChild(known)
-            ? { fromPriorTurn: turnId !== this.options.turnId() } : null;
+        return isRunningNativeChild(known) ? { turnId, fromPriorTurn: turnId !== this.options.turnId() } : null;
     }
 
     listRunningNativeChildIds(): readonly string[] {

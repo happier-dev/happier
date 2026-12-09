@@ -1210,6 +1210,71 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     publish({ kind: 'message-delta', turnId, channel: message.channel, text: message.text,
       sidechainId: resolveLaunchSidechainId(turnId, message.launchToolCallId) }, message);
   };
+  const emitBackendToolCall = (
+    message: Extract<ProjectedBackendMessage, { type: 'tool-call' }>, turnId: string, turn: ActiveTurn | null,
+  ): void => {
+    const input = AgentRuntimeJsonValueV1Schema.safeParse(message.args);
+    const existingOrigin = message.localId ? emittedToolCalls.get(message.localId) : undefined;
+    if (message.lateUpdate && existingOrigin?.childContainer) {
+      publishChildObservations(message, existingOrigin);
+      return;
+    }
+    const childContainer = existingOrigin?.childContainer ?? (message.childObservations !== undefined ? 'awaiting-result' : undefined);
+    const subagent = message.nativeSubagent;
+    if (nativeChildActivity && subagent?.kind === 'childTool' && !subagentLaunches.has(subagent.launchToolCallId)) return;
+    const subagentSidechainId = childContainer ? null : resolveSubagentSidechainId(
+      turnId, message.callId, message.toolName, input.success ? input.data : undefined,
+      subagent?.kind === 'childTool' ? subagent.launchToolCallId : undefined,
+    );
+    if (!subagentSidechainId && turn) {
+      turn.assistantSegmentText = '';
+      turn.lastModelOutputText = '';
+    }
+    if (input.success) {
+      const toolName = message.toolName;
+      const origin: EmittedToolCall = { turnId, toolName, sidechainId: subagentSidechainId,
+        ...(childContainer ? { childContainer } : {}),
+      };
+      if (message.localId) {
+        if (existingOrigin ? existingOrigin.turnId !== turnId : message.lateUpdate) return;
+        emittedToolCalls.set(message.localId, origin);
+      }
+      if (subagentSidechainId) {
+        publish({ kind: 'tool-call', turnId, toolCallId: message.callId, toolName, input: input.data, sidechainId: subagentSidechainId }, message);
+        if (turn) providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
+        return;
+      }
+      const isSubagentLaunch = !childContainer && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
+      const sidechainId = isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
+      let canStop = false;
+      if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
+        canStop = subagent?.kind === 'launch' && !message.lateUpdate
+          && nativeChildActivity?.canStop(backend.getAgentCapabilities()) === true;
+        subagentLaunches.set(message.callId, {
+          sidechainId: sidechainId ?? message.callId,
+          turnId,
+          ...(canStop && 'sessionId' in request ? { stopToolId: sidechainId ?? createAcpToolIdentity({
+            sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId,
+          }).callLocalId } : {}),
+        });
+      }
+      publish({
+        kind: 'tool-call',
+        turnId,
+        toolCallId: message.callId,
+        toolName,
+        input: childContainer && isRecord(input.data)
+          ? { ...input.data, _acp: { ...(isRecord(input.data._acp) ? input.data._acp : {}), nativeChildContainer: true } }
+          : isRecord(input.data) && (sidechainId || canStop) ? {
+            ...input.data,
+            ...(sidechainId ? { sidechainId } : {}),
+            ...(canStop ? { nativeChildControl: { stop: true } } : {}),
+          } : input.data,
+      }, message);
+      publishChildObservations(message, origin);
+      if (turn) providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
+    }
+  };
   const emitBackendMessage = async (message: ProjectedBackendMessage, turn: ActiveTurn): Promise<void> => {
     const turnId = turn.turnId;
     switch (message.type) {
@@ -1226,70 +1291,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       case 'native-subagent-chunk':
         publishNativeChildChunk(message, turnId);
         return;
-      case 'tool-call': {
-        const input = AgentRuntimeJsonValueV1Schema.safeParse(message.args);
-        const existingOrigin = message.localId ? emittedToolCalls.get(message.localId) : undefined;
-        if (message.lateUpdate && existingOrigin?.childContainer) {
-          publishChildObservations(message, existingOrigin);
-          return;
-        }
-        const childContainer = existingOrigin?.childContainer ?? (message.childObservations !== undefined ? 'awaiting-result' : undefined);
-        const subagent = message.nativeSubagent;
-        if (nativeChildActivity && subagent?.kind === 'childTool' && !subagentLaunches.has(subagent.launchToolCallId)) return;
-        const subagentSidechainId = childContainer ? null : resolveSubagentSidechainId(
-          turnId, message.callId, message.toolName, input.success ? input.data : undefined,
-          subagent?.kind === 'childTool' ? subagent.launchToolCallId : undefined,
-        );
-        if (!subagentSidechainId) {
-          turn.assistantSegmentText = '';
-          turn.lastModelOutputText = '';
-        }
-        if (input.success) {
-          const toolName = message.toolName;
-          const origin: EmittedToolCall = { turnId, toolName, sidechainId: subagentSidechainId,
-            ...(childContainer ? { childContainer } : {}),
-          };
-          if (message.localId) {
-            if (existingOrigin ? existingOrigin.turnId !== turnId : message.lateUpdate) return;
-            emittedToolCalls.set(message.localId, origin);
-          }
-          if (subagentSidechainId) {
-            publish({ kind: 'tool-call', turnId, toolCallId: message.callId, toolName, input: input.data, sidechainId: subagentSidechainId }, message);
-            providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
-            return;
-          }
-          const isSubagentLaunch = !childContainer && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
-          const sidechainId = isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
-          let canStop = false;
-          if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
-            canStop = subagent?.kind === 'launch' && !message.lateUpdate
-              && nativeChildActivity?.canStop(backend.getAgentCapabilities()) === true;
-            subagentLaunches.set(message.callId, {
-              sidechainId: sidechainId ?? message.callId,
-              turnId,
-              ...(canStop && 'sessionId' in request ? { stopToolId: sidechainId ?? createAcpToolIdentity({
-                sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId,
-              }).callLocalId } : {}),
-            });
-          }
-          publish({
-            kind: 'tool-call',
-            turnId,
-            toolCallId: message.callId,
-            toolName,
-            input: childContainer && isRecord(input.data)
-              ? { ...input.data, _acp: { ...(isRecord(input.data._acp) ? input.data._acp : {}), nativeChildContainer: true } }
-              : isRecord(input.data) && (sidechainId || canStop) ? {
-                ...input.data,
-                ...(sidechainId ? { sidechainId } : {}),
-                ...(canStop ? { nativeChildControl: { stop: true } } : {}),
-              } : input.data,
-          }, message);
-          publishChildObservations(message, origin);
-          providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
-        }
+      case 'tool-call':
+        emitBackendToolCall(message, turnId, turn);
         return;
-      }
       case 'tool-result':
         await emitBackendToolResult(message, turn);
         return;
@@ -1709,11 +1713,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (durable && replay) pendingHolderMessageProjections.set(message, replay.beginEffect());
     if (disposed || runtimeEnded) return;
     const turn = activeTurn;
-    const childTurnId = nativeChildActivity && message.type === 'native-subagent-chunk'
-      ? subagentLaunches.get(message.launchToolCallId)?.turnId : undefined;
+    const launchId = message.type === 'native-subagent-chunk' ? message.launchToolCallId
+      : message.type === 'tool-call' && message.nativeSubagent?.kind === 'childTool' ? message.nativeSubagent.launchToolCallId : null;
+    const childTurnId = nativeChildActivity && launchId ? subagentLaunches.get(launchId)?.turnId : undefined;
     if (message.type === 'native-subagent-chunk' && childTurnId && childTurnId !== turn?.turnId) {
       backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
         publishNativeChildChunk(message);
+        pendingHolderMessageProjections.get(message)?.onCommitted();
+      });
+    } else if (message.type === 'tool-call' && childTurnId && childTurnId !== turn?.turnId) {
+      backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
+        emitBackendToolCall(message, childTurnId, null);
         pendingHolderMessageProjections.get(message)?.onCommitted();
       });
     } else if (!turn) {
@@ -2054,7 +2064,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       : {}),
     ...(nativeChildActivity
-      ? { readMessageLaunchToolCallId: nativeChildActivity.readContext }
+      ? { readNativeChildLaunchToolCallId: nativeChildActivity.readContext }
       : !executionRunRequest && options.definition?.sessionUpdates?.readMessageLaunchToolCallId
       ? { readMessageLaunchToolCallId: options.definition.sessionUpdates.readMessageLaunchToolCallId }
       : {}),
@@ -2066,7 +2076,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             context: Parameters<NonNullable<AcpBackendOptions['prepareToolUpdate']>>[1],
           ) => {
             const prepared = nativeChildActivity
-              ? nativeChildActivity.prepareToolUpdate(update, id => backend.isRunningNativeChild(id)) : update;
+              ? nativeChildActivity.prepareToolUpdate(update, context.nativeChild, id => backend.isRunningNativeChild(id)) : update;
             if (prepared === null) return null;
             const admitted = toolUpdatePolicy ? toolUpdatePolicy.prepare(prepared) : prepared;
             if (admitted === null) return null;

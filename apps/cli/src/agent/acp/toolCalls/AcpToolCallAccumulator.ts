@@ -62,7 +62,7 @@ export class AcpToolCallAccumulator {
         return this.closedTurns.size;
     }
 
-    observe(observation: AcpToolObservation): AcpToolAccumulatorEmission {
+    observe(observation: AcpToolObservation, admission?: Readonly<{ retainedChild: boolean }>): AcpToolAccumulatorEmission {
         this.assertActive();
         this.assertObservation(observation);
         const providerCallKey = createAcpProviderCallKey(observation);
@@ -103,7 +103,8 @@ export class AcpToolCallAccumulator {
         }
 
         const identity = createAcpToolIdentity(observation);
-        if (this.closedTurns.size > 0) {
+        // A running native child has its own lifecycle within the closed parent turn.
+        if (!admission?.retainedChild && this.closedTurns.size > 0) {
             const allSidechainsTurnKey = createAcpTurnIdentity({
                 sessionId: observation.sessionId,
                 turnId: observation.turnId,
