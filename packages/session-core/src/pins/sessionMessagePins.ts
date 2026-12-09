@@ -114,31 +114,6 @@ function persistedPinsEqual(a: PersistedSessionMessagePinV1, b: PersistedSession
 
 type SessionMessagePinHydrationMatchKind = 'identity' | 'previous-route';
 
-function getHydrationFactPinMatchKind(
-    pin: PersistedSessionMessagePinV1,
-    fact: SessionMessagePinRouteHydrationFact,
-): SessionMessagePinHydrationMatchKind | null {
-    if (sessionMessagePinRowsMatch(pin, {
-        sessionId: pin.sessionId,
-        seq: fact.seq,
-        transcriptBlockIndex: fact.transcriptBlockIndex,
-        routeMessageId: fact.routeMessageId,
-        role: fact.role,
-    })) {
-        return 'identity';
-    }
-
-    const pinRouteMessageId = normalizeSessionMessagePinRouteMessageId(pin.routeMessageId);
-    if (!pinRouteMessageId || !fact.previousRouteMessageIds?.length) return null;
-    const matchesPreviousRoute = fact.previousRouteMessageIds
-        .some((routeMessageId) => normalizeSessionMessagePinRouteMessageId(routeMessageId) === pinRouteMessageId);
-    if (!matchesPreviousRoute) return null;
-
-    const factBlockIndex = normalizeSessionMessagePinTranscriptBlockIndex(fact.transcriptBlockIndex);
-    const factRole = normalizeSessionMessagePinRole(fact.role);
-    return pin.transcriptBlockIndex === factBlockIndex && pin.role === factRole ? 'previous-route' : null;
-}
-
 export function sanitizeSessionMessagePin(input: unknown): PersistedSessionMessagePinV1 | null {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
     const record = input as Record<string, unknown>;
@@ -227,21 +202,36 @@ export function reconcileSessionMessagePinRouteId(
     };
 }
 
-function reconcileSessionMessagePinRouteFact(
-    pin: PersistedSessionMessagePinV1,
-    fact: SessionMessagePinRouteHydrationFact,
-    matchKind: SessionMessagePinHydrationMatchKind,
-): PersistedSessionMessagePinV1 {
-    const routeMessageId = normalizeSessionMessagePinRouteMessageId(fact.routeMessageId);
-    if (!routeMessageId || routeRank(routeMessageId) <= routeRank(pin.routeMessageId)) return pin;
-    const sanitizedPin = sanitizeSessionMessagePin(pin);
-    if (!sanitizedPin) return pin;
-    const correctedSeq = matchKind === 'previous-route' ? normalizeSessionMessagePinSeq(fact.seq) : null;
-    return {
-        ...sanitizedPin,
-        seq: correctedSeq ?? sanitizedPin.seq,
-        routeMessageId,
-    };
+type IndexedHydrationFact = Readonly<{
+    index: number;
+    seq: number | null;
+    routeMessageId: string;
+    routeRank: number;
+}>;
+
+function blockRoleSuffix(blockIndex: number | null, role: SessionMessagePinRole): string {
+    return `${blockIndex === null ? 'null' : blockIndex}|${role}`;
+}
+
+function appendIndexedFact(map: Map<string, IndexedHydrationFact[]>, key: string, fact: IndexedHydrationFact): void {
+    const existing = map.get(key);
+    if (existing) existing.push(fact);
+    else map.set(key, [fact]);
+}
+
+function findNextUpgradingFact(
+    candidates: readonly IndexedHydrationFact[] | undefined,
+    minIndex: number,
+    minRank: number,
+): IndexedHydrationFact | null {
+    if (!candidates) return null;
+    for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        if (candidate.index >= minIndex && candidate.routeRank > minRank) {
+            return candidate;
+        }
+    }
+    return null;
 }
 
 export function reconcileSessionMessagePinRouteIds(
@@ -250,8 +240,44 @@ export function reconcileSessionMessagePinRouteIds(
 ): readonly PersistedSessionMessagePinV1[] {
     if (pins.length === 0 || hydrationFacts.length === 0) return pins;
 
+    // Pre-index hydration facts once in O(F) so each pin looks up matching facts in O(1)
+    // instead of scanning all facts per pin in O(P * F).
+    const byRouteKey = new Map<string, IndexedHydrationFact[]>();
+    const byFallbackKey = new Map<string, IndexedHydrationFact[]>();
+    const byPreviousRouteKey = new Map<string, IndexedHydrationFact[]>();
+
+    for (let index = 0; index < hydrationFacts.length; index += 1) {
+        const fact = hydrationFacts[index]!;
+        const routeMessageId = normalizeSessionMessagePinRouteMessageId(fact.routeMessageId);
+        if (!routeMessageId) continue;
+        const rank = routeRank(routeMessageId);
+        if (rank <= 0) continue;
+
+        const seq = normalizeSessionMessagePinSeq(fact.seq);
+        const blockIndex = normalizeSessionMessagePinTranscriptBlockIndex(fact.transcriptBlockIndex);
+        const role = normalizeSessionMessagePinRole(fact.role);
+        const suffix = blockRoleSuffix(blockIndex, role);
+        const indexed: IndexedHydrationFact = { index, seq, routeMessageId, routeRank: rank };
+
+        if (seq !== null) {
+            appendIndexedFact(byRouteKey, `${routeMessageId}|${suffix}`, indexed);
+            appendIndexedFact(byFallbackKey, `${seq}|${suffix}`, indexed);
+        }
+
+        const previousIds = fact.previousRouteMessageIds;
+        if (previousIds && previousIds.length > 0) {
+            for (let p = 0; p < previousIds.length; p += 1) {
+                const prevRouteId = normalizeSessionMessagePinRouteMessageId(previousIds[p]);
+                if (!prevRouteId) continue;
+                appendIndexedFact(byPreviousRouteKey, `${prevRouteId}|${suffix}`, indexed);
+            }
+        }
+    }
+
     let changed = false;
-    let nextPins = [] as readonly PersistedSessionMessagePinV1[];
+    const deduped: PersistedSessionMessagePinV1[] = [];
+    const indexByIdentityKey = new Map<string, number>();
+    const indexByFallbackKey = new Map<string, number>();
 
     for (const rawPin of pins) {
         const sanitizedPin = sanitizeSessionMessagePin(rawPin);
@@ -261,24 +287,83 @@ export function reconcileSessionMessagePinRouteIds(
         }
 
         let nextPin = sanitizedPin;
-        for (const fact of hydrationFacts) {
-            const matchKind = getHydrationFactPinMatchKind(nextPin, fact);
-            if (!matchKind) {
-                continue;
+        let currentRank = routeRank(nextPin.routeMessageId);
+        let cursor = 0;
+        const suffix = blockRoleSuffix(nextPin.transcriptBlockIndex, nextPin.role);
+
+        // Route rank strictly increases (0 -> 1 -> 2 -> 3), so chaining terminates in <= 3 steps.
+        while (currentRank < 3) {
+            const routeHit = nextPin.routeMessageId
+                ? findNextUpgradingFact(byRouteKey.get(`${nextPin.routeMessageId}|${suffix}`), cursor, currentRank)
+                : null;
+            const fallbackHit = findNextUpgradingFact(byFallbackKey.get(`${nextPin.seq}|${suffix}`), cursor, currentRank);
+            const prevRouteHit = nextPin.routeMessageId
+                ? findNextUpgradingFact(byPreviousRouteKey.get(`${nextPin.routeMessageId}|${suffix}`), cursor, currentRank)
+                : null;
+
+            let earliest: IndexedHydrationFact | null = null;
+            let matchKind: SessionMessagePinHydrationMatchKind | null = null;
+            if (routeHit) {
+                earliest = routeHit;
+                matchKind = 'identity';
             }
-            nextPin = reconcileSessionMessagePinRouteFact(nextPin, fact, matchKind);
+            if (fallbackHit && (!earliest || fallbackHit.index < earliest.index)) {
+                earliest = fallbackHit;
+                matchKind = 'identity';
+            }
+            if (prevRouteHit && (!earliest || prevRouteHit.index < earliest.index)) {
+                earliest = prevRouteHit;
+                matchKind = 'previous-route';
+            }
+            if (!earliest || !matchKind) break;
+
+            const correctedSeq = matchKind === 'previous-route' ? earliest.seq : null;
+            nextPin = {
+                ...nextPin,
+                seq: correctedSeq ?? nextPin.seq,
+                routeMessageId: earliest.routeMessageId,
+            };
+            currentRank = earliest.routeRank;
+            cursor = earliest.index + 1;
         }
 
         if (!persistedPinsEqual(rawPin, sanitizedPin) || !persistedPinsEqual(sanitizedPin, nextPin)) {
             changed = true;
         }
-        const before = nextPins;
-        nextPins = addSessionMessagePin(nextPins, nextPin);
-        if (nextPins !== before && nextPins.length <= before.length) {
-            changed = true;
+
+        const identity = buildSessionMessagePinIdentity(nextPin);
+        const fallback = buildSessionMessagePinFallbackIdentity(nextPin);
+        if (!identity || !fallback) continue;
+
+        const idKey = sessionMessagePinIdentityKey(identity);
+        const fbKey = sessionMessagePinFallbackIdentityKey(fallback);
+        const idMatch = indexByIdentityKey.get(idKey);
+        const fbMatch = indexByFallbackKey.get(fbKey);
+        const existingIndex = idMatch !== undefined && fbMatch !== undefined
+            ? Math.min(idMatch, fbMatch)
+            : (idMatch ?? fbMatch);
+
+        if (existingIndex !== undefined) {
+            const existing = deduped[existingIndex]!;
+            const merged = mergePinMetadata(existing, nextPin);
+            if (merged !== existing) {
+                deduped[existingIndex] = merged;
+                changed = true;
+                const mergedIdentity = buildSessionMessagePinIdentity(merged);
+                if (mergedIdentity) {
+                    const mergedIdKey = sessionMessagePinIdentityKey(mergedIdentity);
+                    if (!indexByIdentityKey.has(mergedIdKey)) indexByIdentityKey.set(mergedIdKey, existingIndex);
+                }
+            }
+        } else {
+            const nextIndex = deduped.length;
+            deduped.push(nextPin);
+            if (!indexByIdentityKey.has(idKey)) indexByIdentityKey.set(idKey, nextIndex);
+            if (!indexByFallbackKey.has(fbKey)) indexByFallbackKey.set(fbKey, nextIndex);
         }
     }
 
-    if (!changed && nextPins.length === pins.length) return pins;
-    return nextPins;
+    if (!changed && deduped.length === pins.length) return pins;
+    deduped.sort(comparePinsForOrder);
+    return deduped;
 }

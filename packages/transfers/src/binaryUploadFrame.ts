@@ -1,10 +1,14 @@
+const utf8Encoder = new TextEncoder();
+const utf8DecoderFatal = new TextDecoder('utf-8', { fatal: true });
+const EMPTY_BYTES = new Uint8Array(0);
+
 /** Common wire mechanics: strict resource metadata is parsed by its resource owner. */
 export function encodeBinaryUploadMetadataV1(metadata: unknown): Uint8Array<ArrayBuffer> {
-    return new TextEncoder().encode(`${JSON.stringify(metadata)}\n`);
+    return utf8Encoder.encode(`${JSON.stringify(metadata)}\n`);
 }
 
 export function decodeBinaryUploadMetadataV1(bytes: Uint8Array): unknown {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return JSON.parse(utf8DecoderFatal.decode(bytes));
 }
 
 export type BinaryUploadSegmentV1 = Readonly<{
@@ -50,7 +54,7 @@ export class BinaryUploadFrameErrorV1 extends Error {
 export async function readBinaryUploadFrameV1<T>(stream: AsyncIterable<Uint8Array>,
     options: BinaryUploadFrameReaderOptionsV1<T>): Promise<T> {
     const iterator = stream[Symbol.asyncIterator]();
-    let buffered: Uint8Array = new Uint8Array(0);
+    let buffered: Uint8Array = EMPTY_BYTES;
     let ended = false;
     const advance = async (): Promise<boolean> => {
         while (buffered.byteLength === 0 && !ended) {
@@ -72,13 +76,20 @@ export async function readBinaryUploadFrameV1<T>(stream: AsyncIterable<Uint8Arra
             metadataBytes += part.byteLength;
             if (metadataBytes > options.metadataMaxBytes) throw new BinaryUploadFrameErrorV1('metadata_too_large');
             prefix.push(part);
-            buffered = separator < 0 ? new Uint8Array(0) : buffered.subarray(separator + 1);
+            buffered = separator < 0 ? EMPTY_BYTES : buffered.subarray(separator + 1);
             if (separator >= 0) { separatorFound = true; break; }
         }
         if (!separatorFound) throw new Error('Binary upload metadata is incomplete');
-        const metadataBuffer = new Uint8Array(metadataBytes);
-        let offset = 0;
-        for (const part of prefix) { metadataBuffer.set(part, offset); offset += part.byteLength; }
+        let metadataBuffer: Uint8Array;
+        if (prefix.length === 0) {
+            metadataBuffer = EMPTY_BYTES;
+        } else if (prefix.length === 1) {
+            metadataBuffer = prefix[0]!;
+        } else {
+            metadataBuffer = new Uint8Array(metadataBytes);
+            let offset = 0;
+            for (const part of prefix) { metadataBuffer.set(part, offset); offset += part.byteLength; }
+        }
         prefix.length = 0;
         const metadata = options.decodeMetadata(metadataBuffer);
         const segments = await options.onMetadata(metadata);

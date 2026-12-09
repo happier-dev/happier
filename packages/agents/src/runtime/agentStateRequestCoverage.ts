@@ -35,24 +35,107 @@ export function readAgentStateRequestCompletedAt(value: unknown): number {
     return Math.max(readNumber(record.completedAt) ?? 0, readNumber(record.createdAt) ?? 0);
 }
 
-function normalizeJson(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map((item) => normalizeJson(item));
+class NonJsonSerializableError extends Error {}
+
+function isJsonOmittedValue(value: unknown): boolean {
+    return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+function normalizeJsonPrimitive(value: unknown, inArray: boolean): unknown {
+    if (typeof value === 'bigint') throw new NonJsonSerializableError();
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (isJsonOmittedValue(value)) return inArray ? null : undefined;
+    return value;
+}
+
+function unwrapJsonToJson(value: unknown): unknown {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const record = value as Record<string, unknown>;
+        if (hasOwnRecordKey(record, 'toJSON') && typeof record.toJSON === 'function') {
+            return (record.toJSON as () => unknown).call(record);
+        }
     }
-    const record = readRecord(value);
-    if (!record) {
-        return value;
+    return value;
+}
+
+function areJsonNodesEquivalent(
+    rawLeft: unknown,
+    rawRight: unknown,
+    inArray: boolean,
+    seenLeft: Set<object>,
+    seenRight: Set<object>,
+): boolean {
+    const left = normalizeJsonPrimitive(unwrapJsonToJson(rawLeft), inArray);
+    const right = normalizeJsonPrimitive(unwrapJsonToJson(rawRight), inArray);
+
+    const leftIsObject = left !== null && typeof left === 'object';
+    const rightIsObject = right !== null && typeof right === 'object';
+
+    if (!leftIsObject && !rightIsObject) {
+        return left === right;
     }
-    return Object.fromEntries(
-        Object.entries(record)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([key, item]) => [key, normalizeJson(item)]),
-    );
+    if (!leftIsObject || !rightIsObject) {
+        return false;
+    }
+
+    const leftObj = left as object;
+    const rightObj = right as object;
+    if (seenLeft.has(leftObj) || seenRight.has(rightObj)) {
+        throw new NonJsonSerializableError();
+    }
+
+    const leftIsArray = Array.isArray(leftObj);
+    const rightIsArray = Array.isArray(rightObj);
+    if (leftIsArray !== rightIsArray) {
+        return false;
+    }
+
+    seenLeft.add(leftObj);
+    seenRight.add(rightObj);
+    try {
+        if (leftIsArray) {
+            const leftArr = leftObj as unknown[];
+            const rightArr = rightObj as unknown[];
+            if (leftArr.length !== rightArr.length) return false;
+            for (let i = 0; i < leftArr.length; i += 1) {
+                if (!areJsonNodesEquivalent(leftArr[i], rightArr[i], true, seenLeft, seenRight)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        const leftRec = leftObj as AgentStateRequestCoverageRecord;
+        const rightRec = rightObj as AgentStateRequestCoverageRecord;
+        let leftKeyCount = 0;
+        for (const key in leftRec) {
+            if (!hasOwnRecordKey(leftRec, key)) continue;
+            const leftVal = leftRec[key];
+            if (isJsonOmittedValue(leftVal)) continue;
+            leftKeyCount += 1;
+            if (!hasOwnRecordKey(rightRec, key)) return false;
+            const rightVal = rightRec[key];
+            if (isJsonOmittedValue(rightVal)) return false;
+            if (!areJsonNodesEquivalent(leftVal, rightVal, false, seenLeft, seenRight)) {
+                return false;
+            }
+        }
+
+        let rightKeyCount = 0;
+        for (const key in rightRec) {
+            if (!hasOwnRecordKey(rightRec, key)) continue;
+            if (!isJsonOmittedValue(rightRec[key])) rightKeyCount += 1;
+        }
+        return leftKeyCount === rightKeyCount;
+    } finally {
+        seenLeft.delete(leftObj);
+        seenRight.delete(rightObj);
+    }
 }
 
 function areJsonValuesEquivalent(left: unknown, right: unknown): boolean {
     try {
-        return JSON.stringify(normalizeJson(left)) === JSON.stringify(normalizeJson(right));
+        return areJsonNodesEquivalent(left, right, false, new Set(), new Set());
     } catch {
         return false;
     }
@@ -97,6 +180,14 @@ function hasOwnRecordKey(record: AgentStateRequestCoverageRecord, key: string): 
     return Object.prototype.hasOwnProperty.call(record, key);
 }
 
+function resolveEquivalentCompletionWindowMs(options: AgentStateRequestCoverageOptions): number {
+    return typeof options.equivalentCompletionWindowMs === 'number'
+        && Number.isFinite(options.equivalentCompletionWindowMs)
+        && options.equivalentCompletionWindowMs >= 0
+        ? options.equivalentCompletionWindowMs
+        : DEFAULT_AGENT_STATE_EQUIVALENT_REQUEST_COMPLETION_WINDOW_MS;
+}
+
 function areEquivalentCrossIdRequests(params: Readonly<{
     request: AgentStateRequestCoverageRecord;
     completed: AgentStateRequestCoverageRecord;
@@ -114,20 +205,17 @@ function areEquivalentCrossIdRequests(params: Readonly<{
     const completedKind = readString(params.completed.kind);
     if (requestKind && completedKind && requestKind !== completedKind) return false;
 
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
-
-    if (!areJsonValuesEquivalent(params.request.arguments, params.completed.arguments)) return false;
-
+    // Check cheap O(1) timestamp window before deep payload / owner comparison.
     const requestCreatedAt = readNumber(params.request.createdAt);
     const completedAt = readAgentStateRequestCompletedAt(params.completed);
     if (requestCreatedAt === null || completedAt <= 0) return false;
+    if (Math.abs(requestCreatedAt - completedAt) > resolveEquivalentCompletionWindowMs(params.options)) {
+        return false;
+    }
 
-    const windowMs = typeof params.options.equivalentCompletionWindowMs === 'number'
-        && Number.isFinite(params.options.equivalentCompletionWindowMs)
-        && params.options.equivalentCompletionWindowMs >= 0
-        ? params.options.equivalentCompletionWindowMs
-        : DEFAULT_AGENT_STATE_EQUIVALENT_REQUEST_COMPLETION_WINDOW_MS;
-    return Math.abs(requestCreatedAt - completedAt) <= windowMs;
+    if (!haveEquivalentOwners(params.request, params.completed)) return false;
+
+    return areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
 }
 
 function areEquivalentSameIdRequests(params: Readonly<{
@@ -151,6 +239,13 @@ function areEquivalentSameIdRequests(params: Readonly<{
     const completedSource = readString(params.completed.source);
     if ((requestSource || completedSource) && requestSource !== completedSource) return false;
 
+    const requestCreatedAt = readNumber(params.request.createdAt);
+    const completedAt = readAgentStateRequestCompletedAt(params.completed);
+    if (requestCreatedAt === null || completedAt <= 0) return false;
+    if (Math.abs(requestCreatedAt - completedAt) > resolveEquivalentCompletionWindowMs(params.options)) {
+        return false;
+    }
+
     if (!haveEquivalentOwners(params.request, params.completed)) return false;
 
     if (
@@ -160,16 +255,7 @@ function areEquivalentSameIdRequests(params: Readonly<{
         return false;
     }
 
-    const requestCreatedAt = readNumber(params.request.createdAt);
-    const completedAt = readAgentStateRequestCompletedAt(params.completed);
-    if (requestCreatedAt === null || completedAt <= 0) return false;
-
-    const windowMs = typeof params.options.equivalentCompletionWindowMs === 'number'
-        && Number.isFinite(params.options.equivalentCompletionWindowMs)
-        && params.options.equivalentCompletionWindowMs >= 0
-        ? params.options.equivalentCompletionWindowMs
-        : DEFAULT_AGENT_STATE_EQUIVALENT_REQUEST_COMPLETION_WINDOW_MS;
-    return Math.abs(requestCreatedAt - completedAt) <= windowMs;
+    return true;
 }
 
 function areSameIdTerminalCompletedRequests(params: Readonly<{
@@ -189,15 +275,13 @@ function areSameIdTerminalCompletedRequests(params: Readonly<{
     const completedSource = readString(params.completed.source);
     if ((requestSource || completedSource) && requestSource !== completedSource) return false;
 
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
-
-    if (!areJsonValuesEquivalent(params.request.arguments, params.completed.arguments)) return false;
-
     const requestCreatedAt = readNumber(params.request.createdAt);
     const completedAt = readAgentStateRequestCompletedAt(params.completed);
-    if (requestCreatedAt === null || completedAt <= 0) return false;
+    if (requestCreatedAt === null || completedAt <= 0 || completedAt < requestCreatedAt) return false;
 
-    return completedAt >= requestCreatedAt;
+    if (!haveEquivalentOwners(params.request, params.completed)) return false;
+
+    return areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
 }
 
 export function isAgentStateRequestCoveredByCompletedRequests(params: Readonly<{
@@ -230,9 +314,9 @@ export function isAgentStateRequestCoveredByCompletedRequests(params: Readonly<{
         return false;
     }
 
-    for (const [completedId, completedValue] of Object.entries(completedRequests)) {
-        if (completedId === params.requestId) continue;
-        const completed = readRecord(completedValue);
+    for (const completedId in completedRequests) {
+        if (!hasOwnRecordKey(completedRequests, completedId) || completedId === params.requestId) continue;
+        const completed = readRecord(completedRequests[completedId]);
         if (!completed) continue;
         if (areEquivalentCrossIdRequests({ request, completed, options })) {
             return true;

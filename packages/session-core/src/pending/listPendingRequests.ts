@@ -165,18 +165,6 @@ function stringifyPendingRequestArguments(value: unknown): string | null {
     }
 }
 
-function arePendingRequestsEquivalent(left: SessionPendingRequest, right: SessionPendingRequest): boolean {
-    if (left.kind !== right.kind || left.tool !== right.tool) return false;
-
-    const leftArgs = stringifyPendingRequestArguments(left.arguments);
-    const rightArgs = stringifyPendingRequestArguments(right.arguments);
-    if (leftArgs && rightArgs && leftArgs === rightArgs) {
-        return true;
-    }
-
-    return left.createdAt !== null && right.createdAt !== null && left.createdAt === right.createdAt;
-}
-
 function mergePendingRequestMetadata(
     preferred: SessionPendingRequest,
     secondary: SessionPendingRequest,
@@ -603,15 +591,64 @@ export function listPendingRequests(
     }
 
     if (pendingAgentStateRequests.length > 0) {
+        type IndexedTranscriptEntry = Readonly<{ index: number; request: SessionPendingRequest }>;
+        type KindToolTranscriptIndex = Readonly<{
+            byArgs: Map<string, IndexedTranscriptEntry>;
+            byCreatedAt: Map<number, IndexedTranscriptEntry>;
+        }>;
+        let transcriptBucketsByKindTool: Map<string, IndexedTranscriptEntry[]> | null = null;
+        let transcriptIndexByKindTool: Map<string, KindToolTranscriptIndex> | null = null;
+
+        const findEquivalentTranscriptRequest = (request: SessionPendingRequest): SessionPendingRequest | undefined => {
+            if (pendingTranscriptRequests.length === 0) return undefined;
+            if (!transcriptBucketsByKindTool) {
+                transcriptBucketsByKindTool = new Map();
+                for (let index = 0; index < pendingTranscriptRequests.length; index += 1) {
+                    const transcriptRequest = pendingTranscriptRequests[index]!;
+                    const key = `${transcriptRequest.kind}\0${transcriptRequest.tool}`;
+                    const bucket = transcriptBucketsByKindTool.get(key);
+                    const entry = { index, request: transcriptRequest };
+                    if (bucket) bucket.push(entry);
+                    else transcriptBucketsByKindTool.set(key, [entry]);
+                }
+            }
+
+            const key = `${request.kind}\0${request.tool}`;
+            const bucket = transcriptBucketsByKindTool.get(key);
+            if (!bucket) return undefined;
+
+            if (!transcriptIndexByKindTool) transcriptIndexByKindTool = new Map();
+            let bucketIndex = transcriptIndexByKindTool.get(key);
+            if (!bucketIndex) {
+                const byArgs = new Map<string, IndexedTranscriptEntry>();
+                const byCreatedAt = new Map<number, IndexedTranscriptEntry>();
+                for (const entry of bucket) {
+                    const args = stringifyPendingRequestArguments(entry.request.arguments);
+                    if (args && !byArgs.has(args)) byArgs.set(args, entry);
+                    if (entry.request.createdAt !== null && !byCreatedAt.has(entry.request.createdAt)) {
+                        byCreatedAt.set(entry.request.createdAt, entry);
+                    }
+                }
+                bucketIndex = { byArgs, byCreatedAt };
+                transcriptIndexByKindTool.set(key, bucketIndex);
+            }
+
+            const reqArgs = stringifyPendingRequestArguments(request.arguments);
+            const argsMatch = reqArgs ? bucketIndex.byArgs.get(reqArgs) : undefined;
+            const timeMatch = request.createdAt !== null ? bucketIndex.byCreatedAt.get(request.createdAt) : undefined;
+            if (argsMatch && timeMatch) {
+                return argsMatch.index <= timeMatch.index ? argsMatch.request : timeMatch.request;
+            }
+            return argsMatch?.request ?? timeMatch?.request;
+        };
+
         for (const request of pendingAgentStateRequests) {
             const transcriptState = transcriptStates.get(request.id);
             if (!isPendingRequestCurrent(facts, request, transcriptState, isQuestionOpen)) {
                 continue;
             }
 
-            const transcriptMatch = pendingTranscriptRequests.find((transcriptRequest) =>
-                arePendingRequestsEquivalent(transcriptRequest, request)
-            );
+            const transcriptMatch = findEquivalentTranscriptRequest(request);
             if (transcriptMatch) {
                 pending.set(
                     transcriptMatch.id,

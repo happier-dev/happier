@@ -14,14 +14,15 @@ export function redactPluginInvocationResultData(
     confidentiality?: TargetActionDiagnosticConfidentiality,
 ): JsonValue {
     const confidentialPaths = new Set(confidentiality?.paths);
-    type Frame = { path: readonly string[]; index: number } & (
+    const hasConfidentialPaths = confidentialPaths.size > 0;
+    type Frame = { detailsPath: string | null; isRoot: boolean; index: number } & (
         { kind: 'array'; source: readonly JsonValue[]; copy?: JsonValue[] }
         | { kind: 'record'; source: Readonly<Record<string, JsonValue>>; entries: [string, JsonValue][];
             redactedKey: string; copy?: Record<string, JsonValue> }
     );
     const pending: Frame[] = [];
-    let candidate = value;
-    let path: readonly string[] = [];
+    let candidate: JsonValue = value;
+    let detailsPath: string | null = null;
     let frame: Frame | undefined;
     let projected: JsonValue = null;
 
@@ -29,36 +30,51 @@ export function redactPluginInvocationResultData(
     // stack carries only the current branch, including for deeply nested JSON.
     for (;;) {
         if (!frame) {
-            const inDetails = path[0] === 'details';
-            if (inDetails && confidentialPaths.has(path.slice(1).join('.'))) {
+            const currentDetailsPath: string | null = detailsPath;
+            if (currentDetailsPath !== null && confidentialPaths.has(currentDetailsPath)) {
                 projected = '[REDACTED]';
             } else {
-                const issue = inDetails && confidentiality ? projectTargetActionDiagnosticIssue(candidate, confidentiality) : null;
-                const source = issue ? { path: [...issue.path], code: issue.code, message: issue.message } : candidate;
+                const issue: ReturnType<typeof projectTargetActionDiagnosticIssue> = currentDetailsPath !== null && confidentiality
+                    ? projectTargetActionDiagnosticIssue(candidate, confidentiality)
+                    : null;
+                const source: JsonValue = issue
+                    ? { path: [...issue.path], code: issue.code, message: issue.message }
+                    : candidate;
                 if (typeof source === 'string') projected = redact(source);
                 else if (source === null || typeof source !== 'object') projected = source;
                 else {
-                    const redactWholeLeafValue = inDetails && confidentialPaths.has([...path.slice(1), 'value'].join('.'));
+                    const redactWholeLeafValue = currentDetailsPath !== null
+                        && confidentialPaths.has(currentDetailsPath === '' ? 'value' : `${currentDetailsPath}.value`);
                     const leaf = redactWholeLeafValue ? undefined : projectRedactedTypedLeaf(source, redact);
                     if (leaf !== undefined) projected = leaf;
-                    else if (isJsonArray(source)) frame = { kind: 'array', source, path, index: 0 };
-                    else frame = { kind: 'record', source, path, index: 0, entries: Object.entries(source), redactedKey: '' };
+                    else if (isJsonArray(source)) frame = { kind: 'array', source, detailsPath: currentDetailsPath, isRoot: pending.length === 0, index: 0 };
+                    else frame = { kind: 'record', source, detailsPath: currentDetailsPath, isRoot: pending.length === 0, index: 0, entries: Object.entries(source), redactedKey: '' };
                 }
             }
         }
         if (frame) {
-            const index = frame.index;
+            const index: number = frame.index;
             const length = frame.kind === 'array' ? frame.source.length : frame.entries.length;
             if (index < length) {
-                path = frame.path;
                 if (frame.kind === 'array') {
                     candidate = frame.source[index]!;
-                    if (confidentialPaths.size > 0) path = [...path, String(index)];
+                    detailsPath = hasConfidentialPaths && frame.detailsPath !== null
+                        ? (frame.detailsPath === '' ? String(index) : `${frame.detailsPath}.${index}`)
+                        : null;
                 } else {
-                    const [key, value] = frame.entries[index]!;
+                    const entry: [string, JsonValue] = frame.entries[index]!;
+                    const key = entry[0];
                     frame.redactedKey = redact(key);
-                    candidate = value;
-                    if (confidentialPaths.size > 0) path = [...path, key];
+                    candidate = entry[1];
+                    if (!hasConfidentialPaths) {
+                        detailsPath = null;
+                    } else if (frame.detailsPath !== null) {
+                        detailsPath = frame.detailsPath === '' ? key : `${frame.detailsPath}.${key}`;
+                    } else if (frame.isRoot && key === 'details') {
+                        detailsPath = '';
+                    } else {
+                        detailsPath = null;
+                    }
                 }
                 pending.push(frame);
                 frame = undefined;

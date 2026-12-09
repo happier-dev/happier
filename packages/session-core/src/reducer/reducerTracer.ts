@@ -68,6 +68,41 @@ type OrphanBucket = {
     messages: NormalizedMessage[];
 };
 
+type OrphanIndexMeta = {
+    totalOrphans: number;
+    lastUpdatedAt: number;
+    orderedByUpdatedAt: boolean;
+    trackedMapSize: number;
+};
+
+const orphanIndexMetaByMap = new WeakMap<Map<string, OrphanBucket>, OrphanIndexMeta>();
+
+function syncOrphanIndexMeta(orphanMessages: Map<string, OrphanBucket>): OrphanIndexMeta {
+    const existing = orphanIndexMetaByMap.get(orphanMessages);
+    if (existing && existing.trackedMapSize === orphanMessages.size) {
+        return existing;
+    }
+    let totalOrphans = 0;
+    let lastUpdatedAt = -Infinity;
+    let orderedByUpdatedAt = true;
+    for (const bucket of orphanMessages.values()) {
+        totalOrphans += bucket.messages.length;
+        if (bucket.updatedAt < lastUpdatedAt) {
+            orderedByUpdatedAt = false;
+        } else {
+            lastUpdatedAt = bucket.updatedAt;
+        }
+    }
+    const synced: OrphanIndexMeta = {
+        totalOrphans,
+        lastUpdatedAt,
+        orderedByUpdatedAt,
+        trackedMapSize: orphanMessages.size,
+    };
+    orphanIndexMetaByMap.set(orphanMessages, synced);
+    return synced;
+}
+
 function normalizePromptKey(prompt: string): string {
     return String(prompt ?? '').trim();
 }
@@ -168,44 +203,106 @@ function maybeLog(event: unknown): void {
 }
 
 function pruneOrphans(state: TracerState, now = Date.now()): void {
-    // TTL eviction.
-    for (const [parentUuid, bucket] of state.orphanMessages) {
+    const orphanMessages = state.orphanMessages;
+    if (orphanMessages.size === 0) {
+        const meta = orphanIndexMetaByMap.get(orphanMessages);
+        if (meta) {
+            meta.totalOrphans = 0;
+            meta.lastUpdatedAt = -Infinity;
+            meta.orderedByUpdatedAt = true;
+            meta.trackedMapSize = 0;
+        }
+        return;
+    }
+
+    const meta = syncOrphanIndexMeta(orphanMessages);
+
+    if (meta.orderedByUpdatedAt) {
+        // Map iteration order matches oldest-updatedAt first on monotonic clocks:
+        // TTL eviction stops at the first live bucket and cap eviction pops from the front in O(1).
+        for (const [parentUuid, bucket] of orphanMessages) {
+            if (now - bucket.updatedAt > ORPHAN_TTL_MS) {
+                orphanMessages.delete(parentUuid);
+                meta.totalOrphans -= bucket.messages.length;
+            } else {
+                break;
+            }
+        }
+
+        if (meta.totalOrphans > MAX_TOTAL_ORPHANS) {
+            for (const [parentUuid, bucket] of orphanMessages) {
+                if (meta.totalOrphans <= MAX_TOTAL_ORPHANS) break;
+                orphanMessages.delete(parentUuid);
+                meta.totalOrphans -= bucket.messages.length;
+            }
+        }
+
+        meta.trackedMapSize = orphanMessages.size;
+        if (orphanMessages.size === 0) {
+            meta.totalOrphans = 0;
+            meta.lastUpdatedAt = -Infinity;
+        }
+        return;
+    }
+
+    // Fallback when timestamps are non-monotonic or map was mutated externally.
+    for (const [parentUuid, bucket] of orphanMessages) {
         if (now - bucket.updatedAt > ORPHAN_TTL_MS) {
-            state.orphanMessages.delete(parentUuid);
+            orphanMessages.delete(parentUuid);
+            meta.totalOrphans -= bucket.messages.length;
         }
     }
 
-    let total = 0;
-    for (const bucket of state.orphanMessages.values()) {
-        total += bucket.messages.length;
+    if (meta.totalOrphans <= MAX_TOTAL_ORPHANS) {
+        meta.trackedMapSize = orphanMessages.size;
+        return;
     }
 
-    if (total <= MAX_TOTAL_ORPHANS) return;
-
     // Global cap: drop oldest buckets first.
-    const buckets = [...state.orphanMessages.entries()]
+    const buckets = [...orphanMessages.entries()]
         .map(([parentUuid, bucket]) => ({ parentUuid, updatedAt: bucket.updatedAt, count: bucket.messages.length }))
         .sort((a, b) => a.updatedAt - b.updatedAt);
 
     for (const bucket of buckets) {
-        if (total <= MAX_TOTAL_ORPHANS) break;
-        state.orphanMessages.delete(bucket.parentUuid);
-        total -= bucket.count;
+        if (meta.totalOrphans <= MAX_TOTAL_ORPHANS) break;
+        orphanMessages.delete(bucket.parentUuid);
+        meta.totalOrphans -= bucket.count;
     }
+    meta.trackedMapSize = orphanMessages.size;
 }
 
 function addOrphan(state: TracerState, parentUuid: string, message: NormalizedMessage): void {
     const now = Date.now();
-    pruneOrphans(state, now);
+    const orphanMessages = state.orphanMessages;
+    const meta = syncOrphanIndexMeta(orphanMessages);
 
-    const bucket = state.orphanMessages.get(parentUuid) ?? { updatedAt: now, messages: [] };
+    let bucket = orphanMessages.get(parentUuid);
+    if (bucket) {
+        orphanMessages.delete(parentUuid);
+        if (now - bucket.updatedAt > ORPHAN_TTL_MS) {
+            meta.totalOrphans -= bucket.messages.length;
+            bucket = { updatedAt: now, messages: [] };
+        }
+    } else {
+        bucket = { updatedAt: now, messages: [] };
+    }
+
     bucket.updatedAt = now;
     bucket.messages.push(message);
+    meta.totalOrphans += 1;
     state.telemetry.orphanBuffered += 1;
     if (bucket.messages.length > MAX_ORPHANS_PER_PARENT) {
-        bucket.messages.splice(0, bucket.messages.length - MAX_ORPHANS_PER_PARENT);
+        const overflow = bucket.messages.length - MAX_ORPHANS_PER_PARENT;
+        bucket.messages.splice(0, overflow);
+        meta.totalOrphans -= overflow;
     }
-    state.orphanMessages.set(parentUuid, bucket);
+    orphanMessages.set(parentUuid, bucket);
+    if (now < meta.lastUpdatedAt) {
+        meta.orderedByUpdatedAt = false;
+    } else {
+        meta.lastUpdatedAt = now;
+    }
+    meta.trackedMapSize = orphanMessages.size;
 
     pruneOrphans(state, now);
 }
@@ -289,6 +386,11 @@ function processOrphans(state: TracerState, parentUuid: string, sidechainId: str
     
     // Remove from orphan map
     state.orphanMessages.delete(parentUuid);
+    const meta = orphanIndexMetaByMap.get(state.orphanMessages);
+    if (meta && meta.trackedMapSize === state.orphanMessages.size + 1) {
+        meta.totalOrphans = Math.max(0, meta.totalOrphans - bucket.messages.length);
+        meta.trackedMapSize = state.orphanMessages.size;
+    }
     state.telemetry.orphanFlushed += bucket.messages.length;
     
     // Process each orphan

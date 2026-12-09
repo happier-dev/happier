@@ -21,27 +21,119 @@ type OrphanToolResultState = {
   orphanToolResults: Map<string, OrphanToolResultBucket>;
 };
 
+type OrphanToolResultIndexMeta = {
+  totalResults: number;
+  lastUpdatedAt: number;
+  orderedByUpdatedAt: boolean;
+  trackedMapSize: number;
+};
+
+const orphanToolResultMetaByMap = new WeakMap<Map<string, OrphanToolResultBucket>, OrphanToolResultIndexMeta>();
+const bucketKeyIndexByBucket = new WeakMap<OrphanToolResultBucket, Map<string, number>>();
+
+function syncOrphanToolResultMeta(
+  orphanToolResults: Map<string, OrphanToolResultBucket>,
+): OrphanToolResultIndexMeta {
+  const existing = orphanToolResultMetaByMap.get(orphanToolResults);
+  if (existing && existing.trackedMapSize === orphanToolResults.size) {
+    return existing;
+  }
+  let totalResults = 0;
+  let lastUpdatedAt = -Infinity;
+  let orderedByUpdatedAt = true;
+  for (const bucket of orphanToolResults.values()) {
+    totalResults += bucket.results.length;
+    if (bucket.updatedAt < lastUpdatedAt) {
+      orderedByUpdatedAt = false;
+    } else {
+      lastUpdatedAt = bucket.updatedAt;
+    }
+  }
+  const synced: OrphanToolResultIndexMeta = {
+    totalResults,
+    lastUpdatedAt,
+    orderedByUpdatedAt,
+    trackedMapSize: orphanToolResults.size,
+  };
+  orphanToolResultMetaByMap.set(orphanToolResults, synced);
+  return synced;
+}
+
+function getBucketKeyIndex(bucket: OrphanToolResultBucket): Map<string, number> {
+  const existing = bucketKeyIndexByBucket.get(bucket);
+  if (existing && existing.size === bucket.results.length) {
+    return existing;
+  }
+  const rebuilt = new Map<string, number>();
+  for (let i = 0; i < bucket.results.length; i += 1) {
+    rebuilt.set(bucket.results[i]!.key, i);
+  }
+  bucketKeyIndexByBucket.set(bucket, rebuilt);
+  return rebuilt;
+}
+
 function pruneOrphanToolResults(state: OrphanToolResultState, now: number): void {
-  for (const [toolUseId, bucket] of state.orphanToolResults) {
+  const orphanToolResults = state.orphanToolResults;
+  if (orphanToolResults.size === 0) {
+    const meta = orphanToolResultMetaByMap.get(orphanToolResults);
+    if (meta) {
+      meta.totalResults = 0;
+      meta.lastUpdatedAt = -Infinity;
+      meta.orderedByUpdatedAt = true;
+      meta.trackedMapSize = 0;
+    }
+    return;
+  }
+
+  const meta = syncOrphanToolResultMeta(orphanToolResults);
+
+  if (meta.orderedByUpdatedAt) {
+    for (const [toolUseId, bucket] of orphanToolResults) {
+      if (now - bucket.updatedAt > ORPHAN_TOOL_RESULT_TTL_MS) {
+        orphanToolResults.delete(toolUseId);
+        meta.totalResults -= bucket.results.length;
+      } else {
+        break;
+      }
+    }
+
+    if (meta.totalResults > MAX_TOTAL_ORPHAN_TOOL_RESULTS) {
+      for (const [toolUseId, bucket] of orphanToolResults) {
+        if (meta.totalResults <= MAX_TOTAL_ORPHAN_TOOL_RESULTS) break;
+        orphanToolResults.delete(toolUseId);
+        meta.totalResults -= bucket.results.length;
+      }
+    }
+
+    meta.trackedMapSize = orphanToolResults.size;
+    if (orphanToolResults.size === 0) {
+      meta.totalResults = 0;
+      meta.lastUpdatedAt = -Infinity;
+    }
+    return;
+  }
+
+  for (const [toolUseId, bucket] of orphanToolResults) {
     if (now - bucket.updatedAt > ORPHAN_TOOL_RESULT_TTL_MS) {
-      state.orphanToolResults.delete(toolUseId);
+      orphanToolResults.delete(toolUseId);
+      meta.totalResults -= bucket.results.length;
     }
   }
 
-  let total = 0;
-  for (const bucket of state.orphanToolResults.values()) {
-    total += bucket.results.length;
+  if (meta.totalResults <= MAX_TOTAL_ORPHAN_TOOL_RESULTS) {
+    meta.trackedMapSize = orphanToolResults.size;
+    return;
   }
-  if (total <= MAX_TOTAL_ORPHAN_TOOL_RESULTS) return;
 
-  const buckets = [...state.orphanToolResults.entries()].sort(
+  const buckets = [...orphanToolResults.entries()].sort(
     (a, b) => a[1].updatedAt - b[1].updatedAt
   );
   for (const [toolUseId, bucket] of buckets) {
-    state.orphanToolResults.delete(toolUseId);
-    total -= bucket.results.length;
-    if (total <= MAX_TOTAL_ORPHAN_TOOL_RESULTS) break;
+    orphanToolResults.delete(toolUseId);
+    meta.totalResults -= bucket.results.length;
+    if (meta.totalResults <= MAX_TOTAL_ORPHAN_TOOL_RESULTS) break;
   }
+  meta.trackedMapSize = orphanToolResults.size;
 }
 
 export function bufferOrphanToolResult(params: Readonly<{
@@ -52,24 +144,48 @@ export function bufferOrphanToolResult(params: Readonly<{
 }>): void {
   const { state, toolUseId, result } = params;
   const now = typeof params.now === 'number' ? params.now : Date.now();
+  const orphanToolResults = state.orphanToolResults;
+  const meta = syncOrphanToolResultMeta(orphanToolResults);
 
-  pruneOrphanToolResults(state, now);
-
-  const bucket = state.orphanToolResults.get(toolUseId) ?? { updatedAt: now, results: [] };
+  let bucket = orphanToolResults.get(toolUseId);
+  if (bucket) {
+    orphanToolResults.delete(toolUseId);
+    if (now - bucket.updatedAt > ORPHAN_TOOL_RESULT_TTL_MS) {
+      meta.totalResults -= bucket.results.length;
+      bucket = { updatedAt: now, results: [] };
+    }
+  } else {
+    bucket = { updatedAt: now, results: [] };
+  }
   bucket.updatedAt = now;
 
-  const existingIndex = bucket.results.findIndex((existing) => existing.key === result.key);
-  if (existingIndex === -1) {
+  const keyIndex = getBucketKeyIndex(bucket);
+  const existingIndex = keyIndex.get(result.key);
+  if (existingIndex === undefined) {
+    keyIndex.set(result.key, bucket.results.length);
     bucket.results.push(result);
+    meta.totalResults += 1;
   } else if (result.toolResult.toolOutputAvailability?.status === 'expired') {
     bucket.results[existingIndex] = result;
   }
 
   if (bucket.results.length > MAX_ORPHAN_TOOL_RESULTS_PER_TOOL) {
-    bucket.results.splice(0, bucket.results.length - MAX_ORPHAN_TOOL_RESULTS_PER_TOOL);
+    const overflow = bucket.results.length - MAX_ORPHAN_TOOL_RESULTS_PER_TOOL;
+    bucket.results.splice(0, overflow);
+    meta.totalResults -= overflow;
+    keyIndex.clear();
+    for (let i = 0; i < bucket.results.length; i += 1) {
+      keyIndex.set(bucket.results[i]!.key, i);
+    }
   }
 
-  state.orphanToolResults.set(toolUseId, bucket);
+  orphanToolResults.set(toolUseId, bucket);
+  if (now < meta.lastUpdatedAt) {
+    meta.orderedByUpdatedAt = false;
+  } else {
+    meta.lastUpdatedAt = now;
+  }
+  meta.trackedMapSize = orphanToolResults.size;
   pruneOrphanToolResults(state, now);
 }
 
@@ -82,6 +198,11 @@ export function drainOrphanToolResults(params: Readonly<{
   if (!bucket) return null;
 
   state.orphanToolResults.delete(toolUseId);
+  const meta = orphanToolResultMetaByMap.get(state.orphanToolResults);
+  if (meta && meta.trackedMapSize === state.orphanToolResults.size + 1) {
+    meta.totalResults = Math.max(0, meta.totalResults - bucket.results.length);
+    meta.trackedMapSize = state.orphanToolResults.size;
+  }
   return [...bucket.results].sort((a, b) => {
     if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
     return a.key.localeCompare(b.key);
