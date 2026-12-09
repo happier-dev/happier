@@ -40,6 +40,13 @@ export type MutableAcpToolCallRecord = {
 
 const TERMINAL_STATUSES = new Set<AcpToolLifecycleStatus>(['completed', 'failed', 'cancelled']);
 const GENERIC_TOOL_IDENTITIES = new Set(['', 'unknown', 'other', 'tool']);
+const STATUS_RANK: Readonly<Record<AcpToolLifecycleStatus, number>> = {
+    pending: 0,
+    running: 1,
+    completed: 2,
+    failed: 2,
+    cancelled: 2,
+};
 
 function hasOwn(value: object, key: PropertyKey): boolean {
     return Object.prototype.hasOwnProperty.call(value, key);
@@ -102,8 +109,16 @@ export function createMutableAcpToolCallRecord(
     };
 }
 
+function valuesEqual(left: unknown, right: unknown): boolean {
+    if (Object.is(left, right)) return true;
+    if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) {
+        return false;
+    }
+    return isDeepStrictEqual(left, right);
+}
+
 function assignIfChanged<T>(record: MutableAcpToolCallRecord, key: keyof MutableAcpToolCallRecord, value: T): boolean {
-    if (isDeepStrictEqual(record[key], value)) {
+    if (valuesEqual(record[key], value)) {
         return false;
     }
     (record as Record<keyof MutableAcpToolCallRecord, unknown>)[key] = value;
@@ -121,10 +136,11 @@ export function mergeAcpToolObservation(
         changed = assignIfChanged(record, 'name', patch.name) || changed;
     }
     if (patch.toolMetadata !== undefined) {
-        changed = assignIfChanged(record, 'toolMetadata', Object.freeze({
+        const mergedMetadata = Object.freeze({
             ...record.toolMetadata,
             ...patch.toolMetadata,
-        })) || changed;
+        });
+        changed = assignIfChanged(record, 'toolMetadata', mergedMetadata) || changed;
     }
 
     if (
@@ -168,26 +184,25 @@ export function mergeAcpToolObservation(
         record.hasError = true;
     }
     if (hasOwn(patch, 'content') && patch.content !== undefined) {
-        const content = patch.content === null ? undefined : Object.freeze([...patch.content]);
-        changed = assignIfChanged(record, 'content', content) || changed;
+        const nextContent = patch.content === null ? undefined : patch.content;
+        if (!valuesEqual(record.content, nextContent)) {
+            record.content = nextContent === undefined ? undefined : Object.freeze([...nextContent]);
+            changed = true;
+        }
     }
     if (hasOwn(patch, 'locations') && patch.locations !== undefined) {
-        const locations = patch.locations === null ? undefined : Object.freeze([...patch.locations]);
-        changed = assignIfChanged(record, 'locations', locations) || changed;
+        const nextLocations = patch.locations === null ? undefined : patch.locations;
+        if (!valuesEqual(record.locations, nextLocations)) {
+            record.locations = nextLocations === undefined ? undefined : Object.freeze([...nextLocations]);
+            changed = true;
+        }
     }
 
     const nextStatus = normalizeStatus(patch.status);
     if (nextStatus !== null) {
-        const rank: Record<AcpToolLifecycleStatus, number> = {
-            pending: 0,
-            running: 1,
-            completed: 2,
-            failed: 2,
-            cancelled: 2,
-        };
         const currentIsTerminal = isAcpToolTerminalStatus(record.status);
         const nextIsTerminal = isAcpToolTerminalStatus(nextStatus);
-        if ((currentIsTerminal && nextIsTerminal) || (!currentIsTerminal && rank[nextStatus] >= rank[record.status])) {
+        if ((currentIsTerminal && nextIsTerminal) || (!currentIsTerminal && STATUS_RANK[nextStatus] >= STATUS_RANK[record.status])) {
             changed = assignIfChanged(record, 'status', nextStatus) || changed;
         }
     }
@@ -257,7 +272,7 @@ export function claimAcpToolResultPublication(
         record.resultPublished
         && record.publishedResultIsError === result.isError
         && record.publishedResultToolName === result.toolName
-        && isDeepStrictEqual(record.publishedResultOutput, output)
+        && valuesEqual(record.publishedResultOutput, output)
     ) {
         return false;
     }

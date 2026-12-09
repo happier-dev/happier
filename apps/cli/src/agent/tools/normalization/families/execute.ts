@@ -2,6 +2,10 @@ import { parseHappierToolsShellBridgeCommand } from '@happier-dev/protocol/tools
 
 type UnknownRecord = Record<string, unknown>;
 
+const RETURN_CODE_TAG_RE = /<return-code>\s*([0-9]+)\s*<\/return-code>/i;
+const OUTPUT_TAG_RE = /<output>\s*([\s\S]*?)\s*<\/output>/i;
+const LEADING_NEWLINES_RE = /^(?:\r?\n)+/;
+
 function asRecord(value: unknown): UnknownRecord | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as UnknownRecord;
@@ -58,8 +62,11 @@ function stripShellWrapper(argv: string[]): string | null {
 }
 
 function extractTaggedReturnCodeOutput(value: string): { stdout?: string; exit_code?: number } | null {
-    const returnCodeMatch = value.match(/<return-code>\s*([0-9]+)\s*<\/return-code>/i);
-    const outputMatch = value.match(/<output>\s*([\s\S]*?)\s*<\/output>/i);
+    // Both tagged forms require a closing tag (`</return-code>` or `</output>`).
+    if (value.indexOf('</') === -1) return null;
+
+    const returnCodeMatch = RETURN_CODE_TAG_RE.exec(value);
+    const outputMatch = OUTPUT_TAG_RE.exec(value);
 
     const exitCode =
         returnCodeMatch && returnCodeMatch[1]
@@ -72,7 +79,7 @@ function extractTaggedReturnCodeOutput(value: string): { stdout?: string; exit_c
 
     if (exitCode == null && stdout == null) return null;
     return {
-        stdout: stdout != null ? stdout.replace(/^(?:\r?\n)+/, '') : undefined,
+        stdout: stdout != null ? stdout.replace(LEADING_NEWLINES_RE, '') : undefined,
         exit_code: Number.isFinite(exitCode as number) ? (exitCode as number) : undefined,
     };
 }

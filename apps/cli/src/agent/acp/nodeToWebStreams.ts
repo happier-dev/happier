@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
 import { getHolderReplayRange, setHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
 
+const STREAM_DESTROYED_RE = /stream was destroyed/i;
+
 export function isClosedNodeStreamWriteError(error: unknown): boolean {
     if (!(error instanceof Error) || !('code' in error)) return false;
     return error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED';
@@ -21,7 +23,7 @@ export function nodeToWebStreams(
     const isBenignWriteError = (error: unknown): boolean => {
         const e = error as { message?: unknown };
         const message = typeof e?.message === 'string' ? e.message : '';
-        return isClosedNodeStreamWriteError(error) || /stream was destroyed/i.test(message);
+        return isClosedNodeStreamWriteError(error) || STREAM_DESTROYED_RE.test(message);
     };
 
 
@@ -75,27 +77,41 @@ export function nodeToWebStreams(
     };
     stdin.on('error', onStdinError);
 
+    let activeStdinDrainHandler: (() => void) | null = null;
+    const onStdinDrain = (): void => {
+        const handler = activeStdinDrainHandler;
+        if (handler) {
+            activeStdinDrainHandler = null;
+            handler();
+        }
+    };
+    stdin.on('drain', onStdinDrain);
+
     const writeChunk = (chunk: Uint8Array) => {
-            try {
-                capture?.stdinStream.write(Buffer.from(chunk));
-            } catch {
-                // ignore capture failures
+            if (capture) {
+                try {
+                    capture.stdinStream.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+                } catch {
+                    // ignore capture failures
+                }
             }
             return new Promise<void>((resolve, reject) => {
                 let drained = false;
                 let wrote = false;
                 let settled = false;
-                const clearActiveWriteErrorHandler = () => {
+                const clearActiveHandlers = () => {
                     if (activeStdinWriteErrorHandler === onWriteError) {
                         activeStdinWriteErrorHandler = null;
+                    }
+                    if (activeStdinDrainHandler === onDrain) {
+                        activeStdinDrainHandler = null;
                     }
                 };
 
                 const onWriteError = (error: unknown) => {
                     if (settled) return;
                     settled = true;
-                    stdin.off('drain', onDrain);
-                    clearActiveWriteErrorHandler();
+                    clearActiveHandlers();
                     if (!isBenignWriteError(error)) {
                         logger.debug(`[nodeToWebStreams] Error writing to stdin:`, error);
                     }
@@ -112,14 +128,13 @@ export function nodeToWebStreams(
                     if (!wrote) return;
                     if (settled) return;
                     settled = true;
-                    stdin.off('drain', onDrain);
-                    clearActiveWriteErrorHandler();
+                    clearActiveHandlers();
                     resolve();
                 };
 
-                // Register the drain handler up-front to avoid missing a synchronous `drain` emission
-                // from custom Writable implementations (or odd edge cases).
-                stdin.once('drain', onDrain);
+                // Arm the single persistent drain router before calling stdin.write()
+                // to capture synchronous drain emissions without per-write EventEmitter churn.
+                activeStdinDrainHandler = onDrain;
 
                 let ok = false;
                 ok = stdin.write(chunk, (err) => {
@@ -132,8 +147,7 @@ export function nodeToWebStreams(
                     if (ok) {
                         if (!settled) {
                             settled = true;
-                            stdin.off('drain', onDrain);
-                            clearActiveWriteErrorHandler();
+                            clearActiveHandlers();
                             resolve();
                         }
                         return;
@@ -141,19 +155,20 @@ export function nodeToWebStreams(
 
                     if (drained && !settled) {
                         settled = true;
-                        stdin.off('drain', onDrain);
-                        clearActiveWriteErrorHandler();
+                        clearActiveHandlers();
                         resolve();
                     }
                 });
 
                 drained = drained || ok;
                 if (ok) {
-                    // No drain will be emitted for this write; remove the listener immediately.
-                    stdin.off('drain', onDrain);
+                    // No drain will be emitted for this write; disarm immediately.
+                    if (activeStdinDrainHandler === onDrain) {
+                        activeStdinDrainHandler = null;
+                    }
                     if (wrote && !settled) {
                         settled = true;
-                        clearActiveWriteErrorHandler();
+                        clearActiveHandlers();
                         resolve();
                     }
                 }
@@ -163,14 +178,20 @@ export function nodeToWebStreams(
     const closeWritable = () => {
             return new Promise<void>((resolve) => {
                 safeCloseCapture(capture?.stdinStream);
+                activeStdinWriteErrorHandler = null;
+                activeStdinDrainHandler = null;
                 stdin.off('error', onStdinError);
+                stdin.off('drain', onStdinDrain);
                 stdin.end(resolve);
             });
         };
 
     const abortWritable = (reason: unknown) => {
             safeCloseCapture(capture?.stdinStream);
+            activeStdinWriteErrorHandler = null;
+            activeStdinDrainHandler = null;
             stdin.off('error', onStdinError);
+            stdin.off('drain', onStdinDrain);
             stdin.destroy(reason instanceof Error ? reason : new Error(String(reason)));
         };
 
@@ -217,13 +238,19 @@ export function nodeToWebStreams(
 
             const onData = (chunk: Buffer) => {
                 if (cancelled) return;
-                try {
-                    capture?.stdoutStream.write(chunk);
-                } catch {
-                    // ignore capture failures
+                if (capture) {
+                    try {
+                        capture.stdoutStream.write(chunk);
+                    } catch {
+                        // ignore capture failures
+                    }
                 }
                 if (closed) return;
-                const bytes = new Uint8Array(chunk);
+                // Distinct Uint8Array view over the chunk's backing buffer (zero-copy)
+                // so replay-range WeakMap metadata stays isolated per enqueued view.
+                const bytes = Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)
+                    ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                    : new Uint8Array(chunk);
                 const replay = getHolderReplayRange(chunk);
                 controller.enqueue(replay ? setHolderReplayRange(bytes, replay) : bytes);
             };

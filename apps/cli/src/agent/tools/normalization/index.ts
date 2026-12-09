@@ -33,37 +33,76 @@ import {
 
 type UnknownRecord = Record<string, unknown>;
 
+const EMPTY_RECORD: Readonly<UnknownRecord> = Object.freeze({});
+const TITLE_WEB_FETCH_RE = /^web(?:[\s_-]*fetch)\b/;
+const TITLE_WEB_SEARCH_RE = /^web(?:[\s_-]*search)\b/;
+const TITLE_READ_RE = /^read(?:[\s_-]*file)?\b/;
+const TITLE_WRITE_RE = /^write(?:[\s_-]*file)?\b/;
+const TITLE_EDIT_RE = /^edit(?:[\s_-]*file)?\b/;
+const TITLE_DELETE_RE = /^delete(?:[\s_-]*file)?\b/;
+const GLOB_META_RE = /[*?[\]{}]/;
+
 function asRecord(value: unknown): UnknownRecord | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as UnknownRecord;
 }
 
+function inferToolNameFromTitle(record: UnknownRecord): string | null {
+    const titleCandidate =
+        typeof (record as any).title === 'string'
+            ? String((record as any).title)
+            : typeof (record as any)?.toolCall?.title === 'string'
+                ? String((record as any).toolCall.title)
+                : null;
+    const descriptionCandidate =
+        typeof (record as any).description === 'string'
+            ? String((record as any).description)
+            : typeof (record as any)?._acp?.title === 'string'
+                ? String((record as any)._acp.title)
+                : null;
+
+    for (let i = 0; i < 2; i += 1) {
+        const candidate = i === 0 ? titleCandidate : descriptionCandidate;
+        if (typeof candidate !== 'string') continue;
+        const t = candidate.trim().toLowerCase();
+        if (!t) continue;
+        if (TITLE_WEB_FETCH_RE.test(t) || t === 'webfetch') return 'WebFetch';
+        if (TITLE_WEB_SEARCH_RE.test(t) || t === 'websearch') return 'WebSearch';
+        if (TITLE_READ_RE.test(t) || t === 'readfile') return 'Read';
+        if (TITLE_WRITE_RE.test(t) || t === 'writefile') return 'Write';
+        if (TITLE_EDIT_RE.test(t) || t === 'editfile') return 'Edit';
+        if (TITLE_DELETE_RE.test(t) || t === 'deletefile') return 'Delete';
+    }
+    return null;
+}
+
 function mergeHappierMeta(input: unknown, meta: ToolHappierMetaV3): UnknownRecord {
-    const record = asRecord(input) ?? {};
-    const currentHappier = asRecord(record._happier) ?? {};
-    const legacyHappy = asRecord((record as any)._happy) ?? {};
-    return { ...record, _happier: { ...legacyHappy, ...currentHappier, ...meta } };
+    const record = asRecord(input) ?? EMPTY_RECORD;
+    const currentHappier = asRecord(record._happier);
+    const legacyHappy = asRecord((record as any)._happy);
+    return {
+        ...record,
+        _happier: currentHappier || legacyHappy
+            ? { ...(legacyHappy ?? EMPTY_RECORD), ...(currentHappier ?? EMPTY_RECORD), ...meta }
+            : { ...meta },
+    };
 }
 
 function withCommonErrorMessage(normalized: UnknownRecord): UnknownRecord {
     const existing = typeof (normalized as any).errorMessage === 'string' ? String((normalized as any).errorMessage) : null;
     if (existing && existing.trim().length > 0) return normalized;
 
-    const candidates: Array<unknown> = [
-        (normalized as any).error,
-        // Many tool results use `stderr` or `message` to convey failures.
-        (normalized as any).stderr,
-        (normalized as any).message,
-        (normalized as any).text,
-    ];
-
     let chosen: string | null = null;
-    for (const c of candidates) {
-        if (typeof c === 'string' && c.trim().length > 0) {
-            chosen = c.trim();
-            break;
-        }
-    }
+    const errVal = (normalized as any).error;
+    const stderrVal = (normalized as any).stderr;
+    const msgVal = (normalized as any).message;
+    const textVal = (normalized as any).text;
+    if (typeof errVal === 'string' && errVal.trim().length > 0) chosen = errVal.trim();
+    else if (typeof stderrVal === 'string' && stderrVal.trim().length > 0) chosen = stderrVal.trim();
+    else if (typeof msgVal === 'string' && msgVal.trim().length > 0) chosen = msgVal.trim();
+    else if (typeof textVal === 'string' && textVal.trim().length > 0) chosen = textVal.trim();
+
+    if (!chosen) return normalized;
 
     const isError =
         (normalized as any).isError === true ||
@@ -74,10 +113,8 @@ function withCommonErrorMessage(normalized: UnknownRecord): UnknownRecord {
         (typeof (normalized as any).exitCode === 'number' && Number.isFinite((normalized as any).exitCode) && (normalized as any).exitCode !== 0);
 
     // Only promote message/text as an errorMessage when the result indicates failure.
-    if (!isError && chosen === (normalized as any).message) chosen = null;
-    if (!isError && chosen === (normalized as any).text) chosen = null;
+    if (!isError && (chosen === msgVal || chosen === textVal)) return normalized;
 
-    if (!chosen) return normalized;
     return { ...normalized, errorMessage: chosen };
 }
 
@@ -92,38 +129,13 @@ export function canonicalizeToolNameV2(opts: {
     const shellBridgeCanonical = isShellToolNameAlias(name)
         ? resolveCanonicalToolNameFromHappierToolsShellBridge(opts.toolInput) : null;
     if (shellBridgeCanonical) return shellBridgeCanonical;
-    const record = asRecord(opts.toolInput) ?? {};
-    const titleCandidate =
-        typeof (record as any).title === 'string'
-            ? String((record as any).title)
-            : typeof (record as any)?.toolCall?.title === 'string'
-                ? String((record as any).toolCall.title)
-                : null;
-    const descriptionCandidate =
-        typeof (record as any).description === 'string'
-            ? String((record as any).description)
-            : typeof (record as any)?._acp?.title === 'string'
-                ? String((record as any)._acp.title)
-                : null;
-    const inferredFromTitle = (() => {
-        const candidates = [titleCandidate, descriptionCandidate].filter((value): value is string => typeof value === 'string');
-        for (const candidate of candidates) {
-            const t = candidate.trim().toLowerCase();
-            if (!t) continue;
-            if (/^web(?:[\s_-]*fetch)\b/.test(t) || t === 'webfetch') return 'WebFetch';
-            if (/^web(?:[\s_-]*search)\b/.test(t) || t === 'websearch') return 'WebSearch';
-            if (/^read(?:[\s_-]*file)?\b/.test(t) || t === 'readfile') return 'Read';
-            if (/^write(?:[\s_-]*file)?\b/.test(t) || t === 'writefile') return 'Write';
-            if (/^edit(?:[\s_-]*file)?\b/.test(t) || t === 'editfile') return 'Edit';
-            if (/^delete(?:[\s_-]*file)?\b/.test(t) || t === 'deletefile') return 'Delete';
-        }
-        return null;
-    })();
+    const record = asRecord(opts.toolInput) ?? EMPTY_RECORD;
 
     // Some providers (notably Codex ACP) may emit tool events with toolName="unknown" but with enough
     // shape to infer the canonical tool. Prefer conservative inference to avoid silently dropping
     // important tool types from fixtures and UI rendering.
     if (lower === 'unknown') {
+        const inferredFromTitle = inferToolNameFromTitle(record);
         if (inferredFromTitle) return inferredFromTitle;
         const hasLocationHint =
             typeof (record as any).path === 'string' ||
@@ -146,15 +158,20 @@ export function canonicalizeToolNameV2(opts: {
     if (isShellToolNameAlias(name)) return 'Bash';
 
     // Files.
-    if (lower === 'read' && inferredFromTitle && inferredFromTitle !== 'Read') return inferredFromTitle;
-    if (lower === 'read') return 'Read';
+    if (lower === 'read') {
+        const inferredFromTitle = inferToolNameFromTitle(record);
+        if (inferredFromTitle && inferredFromTitle !== 'Read') return inferredFromTitle;
+        return 'Read';
+    }
     if (lower === 'delete' || lower === 'remove') {
+        const inferredFromTitle = inferToolNameFromTitle(record);
         if (inferredFromTitle === 'Read' || inferredFromTitle === 'Write' || inferredFromTitle === 'Edit') return inferredFromTitle;
         const changes = asRecord((record as any).changes);
         if (changes && Object.keys(changes).length > 0) return 'Patch';
         return 'Delete';
     }
     if (lower === 'write') {
+        const inferredFromTitle = inferToolNameFromTitle(record);
         if (inferredFromTitle === 'Read' || inferredFromTitle === 'Edit' || inferredFromTitle === 'Delete') return inferredFromTitle;
         const callId = opts.callId ?? '';
         const hasTodos = Array.isArray((record as any).todos) && (record as any).todos.length > 0;
@@ -162,6 +179,7 @@ export function canonicalizeToolNameV2(opts: {
         return 'Write';
     }
     if (lower === 'edit') {
+        const inferredFromTitle = inferToolNameFromTitle(record);
         if (inferredFromTitle === 'Read' || inferredFromTitle === 'Delete') return inferredFromTitle;
         if (inferredFromTitle === 'Write') {
             const callId = opts.callId ?? '';
@@ -196,8 +214,6 @@ export function canonicalizeToolNameV2(opts: {
 
     // Search / listing.
     if (lower === 'find') {
-        const record = asRecord(opts.toolInput) ?? {};
-
         const hasFilesystemHints =
             typeof (record as any).pattern === 'string' ||
             typeof (record as any).glob === 'string' ||
@@ -218,18 +234,19 @@ export function canonicalizeToolNameV2(opts: {
 
         if (hasQuery && !hasFilesystemHints) {
             const queryText = String(queryCandidate).trim();
-            const looksGlobLike = /[*?[\]{}]/.test(queryText) || queryText.includes('**');
+            const looksGlobLike = GLOB_META_RE.test(queryText) || queryText.includes('**');
             if (looksGlobLike) return 'Glob';
             return 'CodeSearch';
         }
         return 'Glob';
     }
-    if (lower === 'search' && inferredFromTitle === 'WebSearch') return inferredFromTitle;
-    if (lower === 'search') return 'CodeSearch';
+    if (lower === 'search') {
+        if (inferToolNameFromTitle(record) === 'WebSearch') return 'WebSearch';
+        return 'CodeSearch';
+    }
 
     // Web.
     if (lower === 'fetch') {
-        const record = asRecord(opts.toolInput) ?? {};
         const urlCandidate =
             typeof (record as any).url === 'string'
                 ? (record as any).url
@@ -406,7 +423,7 @@ export function normalizeToolCallInputV2(opts: {
         return withUnrepresentedRaw(withHappier, opts.rawInput);
     }
 
-    const record = asRecord(effectiveRawInput) ?? {};
+    const record = asRecord(effectiveRawInput) ?? EMPTY_RECORD;
     const withHappier = mergeHappierMeta(record, meta);
     return withUnrepresentedRaw(withHappier, opts.rawInput);
 }

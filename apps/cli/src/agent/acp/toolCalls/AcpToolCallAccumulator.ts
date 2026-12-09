@@ -20,6 +20,13 @@ type Tombstone = Readonly<{
     finalizedAtMs: number;
 }>;
 
+type TurnActiveCounts = {
+    total: number;
+    bySidechain: Map<string | null, number>;
+};
+
+const EMPTY_ACTIVE_CALLS: readonly MergedAcpToolCall[] = Object.freeze([]);
+
 function setCallForTurn<T>(calls: Map<string, Map<string, T>>, providerCallKey: string, turnId: string, value: T): void {
     let callsByTurn = calls.get(providerCallKey);
     if (!callsByTurn) {
@@ -33,6 +40,8 @@ export class AcpToolCallAccumulator {
     // Late ACP updates carry no turn identity. Retain correlation for this runtime's
     // lifetime; reset/dispose retire it with the owning Session, never by age/count.
     private readonly active = new Map<string, Map<string, MutableAcpToolCallRecord>>();
+    private readonly activeByTurn = new Map<string, Set<MutableAcpToolCallRecord>>();
+    private readonly activeCountsBySession = new Map<string, Map<string, TurnActiveCounts>>();
     private readonly tombstones = new Map<string, Map<string, Tombstone>>();
     private activeCount = 0;
     private terminalCount = 0;
@@ -54,27 +63,15 @@ export class AcpToolCallAccumulator {
     observe(observation: AcpToolObservation): AcpToolAccumulatorEmission {
         this.assertActive();
         this.assertObservation(observation);
-        const identity = createAcpToolIdentity(observation);
         const providerCallKey = createAcpProviderCallKey(observation);
         const tombstonesByTurn = this.tombstones.get(providerCallKey);
         const tombstone = tombstonesByTurn?.get(observation.turnId);
         const record = tombstone?.record ?? this.active.get(providerCallKey)?.get(observation.turnId);
-        const allSidechainsTurnKey = createAcpTurnIdentity({
-            sessionId: observation.sessionId,
-            turnId: observation.turnId,
-        });
-        const exactSidechainTurnKey = createAcpTurnIdentity(observation);
-        if (
-            (this.closedTurns.has(allSidechainsTurnKey) || this.closedTurns.has(exactSidechainTurnKey))
-            && record === undefined
-        ) {
-            return Object.freeze({ kind: 'ignored', reason: 'closed-beyond-tombstone' });
-        }
-        if (record && observation.revision <= record.revision) {
-            return Object.freeze({ kind: 'ignored', reason: 'stale' });
-        }
 
         if (record) {
+            if (observation.revision <= record.revision) {
+                return Object.freeze({ kind: 'ignored', reason: 'stale' });
+            }
             const changed = mergeAcpToolObservation(record, observation);
             if (!changed) {
                 return Object.freeze({ kind: 'ignored', reason: 'duplicate' });
@@ -98,20 +95,41 @@ export class AcpToolCallAccumulator {
             return this.emitActiveRecord(providerCallKey, record);
         }
 
+        const identity = createAcpToolIdentity(observation);
+        if (this.closedTurns.size > 0) {
+            const allSidechainsTurnKey = createAcpTurnIdentity({
+                sessionId: observation.sessionId,
+                turnId: observation.turnId,
+            });
+            if (
+                this.closedTurns.has(allSidechainsTurnKey)
+                || this.closedTurns.has(createAcpTurnIdentity(observation))
+            ) {
+                return Object.freeze({ kind: 'ignored', reason: 'closed-beyond-tombstone' });
+            }
+        }
+
         const created = createMutableAcpToolCallRecord(observation, identity);
         mergeAcpToolObservation(created, observation);
-        setCallForTurn(this.active, providerCallKey, observation.turnId, created);
-        this.activeCount += 1;
+        this.indexActiveRecord(providerCallKey, created);
         return this.emitActiveRecord(providerCallKey, created);
     }
 
     terminalizeTurn(input: TerminalizeAcpToolTurnInput): readonly AcpToolAccumulatorEmission[] {
         this.assertActive();
         const emissions: AcpToolAccumulatorEmission[] = [];
-        const records = [...this.active.values()].flatMap((callsByTurn) => [...callsByTurn.values()])
-            .filter((record) => record.sessionId === input.sessionId
-                && record.turnId === input.turnId
-                && (input.sidechainId === undefined || record.sidechainId === input.sidechainId));
+        const turnRecords = this.activeByTurn.get(input.turnId);
+        const records: MutableAcpToolCallRecord[] = [];
+        if (turnRecords) {
+            for (const record of turnRecords) {
+                if (
+                    record.sessionId === input.sessionId
+                    && (input.sidechainId === undefined || record.sidechainId === input.sidechainId)
+                ) {
+                    records.push(record);
+                }
+            }
+        }
 
         const retained = input.status === 'completed' && input.retainToolCallIds
             ? new Set(input.retainToolCallIds) : null;
@@ -159,20 +177,38 @@ export class AcpToolCallAccumulator {
         toolCallId: string;
     }>): string | null {
         const providerCallKey = createAcpProviderCallKey(input);
-        let newest: Tombstone | null = null;
-        const matchingCalls = [this.tombstones.get(providerCallKey), this.active.get(providerCallKey)];
-        for (const callsByTurn of matchingCalls) {
-            if (!callsByTurn) continue;
-            for (const entry of callsByTurn.values()) {
-                const record = 'record' in entry ? entry.record : entry;
-                const finalizedAtMs = 'record' in entry ? entry.finalizedAtMs : record.observedAtMs;
-                if (newest === null || finalizedAtMs > newest.finalizedAtMs
-                    || (finalizedAtMs === newest.finalizedAtMs && record.revision > newest.record.revision)) {
-                    newest = { record, finalizedAtMs };
+        let newestRecord: MutableAcpToolCallRecord | null = null;
+        let newestFinalizedAtMs = -Infinity;
+
+        const tombstonesByTurn = this.tombstones.get(providerCallKey);
+        if (tombstonesByTurn) {
+            for (const entry of tombstonesByTurn.values()) {
+                if (
+                    newestRecord === null
+                    || entry.finalizedAtMs > newestFinalizedAtMs
+                    || (entry.finalizedAtMs === newestFinalizedAtMs && entry.record.revision > newestRecord.revision)
+                ) {
+                    newestRecord = entry.record;
+                    newestFinalizedAtMs = entry.finalizedAtMs;
                 }
             }
         }
-        return newest?.record.turnId ?? null;
+
+        const activeByTurn = this.active.get(providerCallKey);
+        if (activeByTurn) {
+            for (const record of activeByTurn.values()) {
+                if (
+                    newestRecord === null
+                    || record.observedAtMs > newestFinalizedAtMs
+                    || (record.observedAtMs === newestFinalizedAtMs && record.revision > newestRecord.revision)
+                ) {
+                    newestRecord = record;
+                    newestFinalizedAtMs = record.observedAtMs;
+                }
+            }
+        }
+
+        return newestRecord?.turnId ?? null;
     }
 
     countActiveCalls(input: Readonly<{
@@ -181,18 +217,10 @@ export class AcpToolCallAccumulator {
         sidechainId?: string | null;
     }>): number {
         if (this.activeCount === 0) return 0;
-        let count = 0;
-        for (const callsByTurn of this.active.values()) {
-            const record = callsByTurn.get(input.turnId);
-            if (
-                record
-                && record.sessionId === input.sessionId
-                && (input.sidechainId === undefined || record.sidechainId === input.sidechainId)
-            ) {
-                count += 1;
-            }
-        }
-        return count;
+        const turnCounts = this.activeCountsBySession.get(input.sessionId)?.get(input.turnId);
+        if (!turnCounts) return 0;
+        if (input.sidechainId === undefined) return turnCounts.total;
+        return turnCounts.bySidechain.get(input.sidechainId) ?? 0;
     }
 
     listActiveCalls(input: Readonly<{
@@ -200,16 +228,25 @@ export class AcpToolCallAccumulator {
         turnId: string;
         sidechainId?: string | null;
     }>): readonly MergedAcpToolCall[] {
-        if (this.activeCount === 0) return Object.freeze([]);
-        return Object.freeze([...this.active.values()].flatMap((callsByTurn) => [...callsByTurn.values()])
-            .filter((record) => record.sessionId === input.sessionId
-                && record.turnId === input.turnId
-                && (input.sidechainId === undefined || record.sidechainId === input.sidechainId))
-            .map(snapshotAcpToolCall));
+        if (this.activeCount === 0) return EMPTY_ACTIVE_CALLS;
+        const turnRecords = this.activeByTurn.get(input.turnId);
+        if (!turnRecords || turnRecords.size === 0) return EMPTY_ACTIVE_CALLS;
+        const snapshots: MergedAcpToolCall[] = [];
+        for (const record of turnRecords) {
+            if (
+                record.sessionId === input.sessionId
+                && (input.sidechainId === undefined || record.sidechainId === input.sidechainId)
+            ) {
+                snapshots.push(snapshotAcpToolCall(record));
+            }
+        }
+        return snapshots.length === 0 ? EMPTY_ACTIVE_CALLS : Object.freeze(snapshots);
     }
 
     reset(): void {
         this.active.clear();
+        this.activeByTurn.clear();
+        this.activeCountsBySession.clear();
         this.tombstones.clear();
         this.closedTurns.clear();
         this.activeCount = 0;
@@ -224,6 +261,57 @@ export class AcpToolCallAccumulator {
         this.disposed = true;
     }
 
+    private indexActiveRecord(providerCallKey: string, record: MutableAcpToolCallRecord): void {
+        setCallForTurn(this.active, providerCallKey, record.turnId, record);
+        let byTurn = this.activeByTurn.get(record.turnId);
+        if (!byTurn) {
+            byTurn = new Set();
+            this.activeByTurn.set(record.turnId, byTurn);
+        }
+        byTurn.add(record);
+
+        let bySession = this.activeCountsBySession.get(record.sessionId);
+        if (!bySession) {
+            bySession = new Map();
+            this.activeCountsBySession.set(record.sessionId, bySession);
+        }
+        let turnCounts = bySession.get(record.turnId);
+        if (!turnCounts) {
+            turnCounts = { total: 0, bySidechain: new Map() };
+            bySession.set(record.turnId, turnCounts);
+        }
+        turnCounts.total += 1;
+        turnCounts.bySidechain.set(record.sidechainId, (turnCounts.bySidechain.get(record.sidechainId) ?? 0) + 1);
+        this.activeCount += 1;
+    }
+
+    private unindexActiveRecord(providerCallKey: string, record: MutableAcpToolCallRecord): void {
+        const activeByTurn = this.active.get(providerCallKey);
+        activeByTurn?.delete(record.turnId);
+        if (activeByTurn?.size === 0) this.active.delete(providerCallKey);
+
+        const turnRecords = this.activeByTurn.get(record.turnId);
+        if (turnRecords) {
+            turnRecords.delete(record);
+            if (turnRecords.size === 0) this.activeByTurn.delete(record.turnId);
+        }
+
+        const bySession = this.activeCountsBySession.get(record.sessionId);
+        const turnCounts = bySession?.get(record.turnId);
+        if (bySession && turnCounts) {
+            turnCounts.total -= 1;
+            const nextSide = (turnCounts.bySidechain.get(record.sidechainId) ?? 1) - 1;
+            if (nextSide <= 0) turnCounts.bySidechain.delete(record.sidechainId);
+            else turnCounts.bySidechain.set(record.sidechainId, nextSide);
+            if (turnCounts.total <= 0) {
+                bySession.delete(record.turnId);
+                if (bySession.size === 0) this.activeCountsBySession.delete(record.sessionId);
+            }
+        }
+
+        this.activeCount -= 1;
+    }
+
     private emitActiveRecord(providerCallKey: string, record: MutableAcpToolCallRecord): AcpToolAccumulatorEmission {
         if (!isAcpToolTerminalStatus(record.status)) {
             return Object.freeze({
@@ -233,10 +321,7 @@ export class AcpToolCallAccumulator {
             });
         }
 
-        const activeByTurn = this.active.get(providerCallKey);
-        activeByTurn?.delete(record.turnId);
-        if (activeByTurn?.size === 0) this.active.delete(providerCallKey);
-        this.activeCount -= 1;
+        this.unindexActiveRecord(providerCallKey, record);
         const result = snapshotAcpToolResult(record);
         const publishResult = claimAcpToolResultPublication(record, result);
         setCallForTurn(this.tombstones, providerCallKey, record.turnId, Object.freeze({

@@ -86,6 +86,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
       let pendingFragments: Uint8Array[] = [];
       let pendingRange: HolderReplayRange | undefined;
       let multiline: MultilineJsonState | null = null;
+      let seenDecodedBytes = false;
 
       const drop = (reason: DroppedStdoutLine['reason'], line: string) => {
         params.onDroppedLine?.({ reason, line });
@@ -96,8 +97,9 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         range?: HolderReplayRange,
         parsedObject?: unknown,
         rawLineBytesWithNewline?: Uint8Array,
+        alreadyNonEmpty?: boolean,
       ): void => {
-        if (!line.trim()) {
+        if (!alreadyNonEmpty && !line.trim()) {
           if (range) params.acceptDiscardedRange?.(range);
           return;
         }
@@ -136,7 +138,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         try {
           const parsed = JSON.parse(trimmed);
           if (typeof parsed !== 'object' || parsed === null) return false;
-          enqueueLine(JSON.stringify(parsed), range, parsed);
+          enqueueLine(JSON.stringify(parsed), range, parsed, undefined, true);
           return true;
         } catch {
           return false;
@@ -148,10 +150,15 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         pendingRange = joinHolderReplayRanges(pendingRange, range);
       };
       const finishLine = (): Readonly<{ text: string; rawBytes: Uint8Array; range?: HolderReplayRange }> => {
-        const bytes = pendingFragments.length === 1 ? pendingFragments[0]! : Buffer.concat(pendingFragments);
+        const len = pendingFragments.length;
         const range = pendingRange;
-        pendingFragments = [];
         pendingRange = undefined;
+        if (len === 0) {
+          return { text: '', rawBytes: new Uint8Array(0), range };
+        }
+        const bytes = len === 1 ? pendingFragments[0]! : Buffer.concat(pendingFragments);
+        pendingFragments = [];
+        seenDecodedBytes = true;
         return { text: decoder.decode(bytes, { stream: true }), rawBytes: bytes, range };
       };
 
@@ -177,15 +184,21 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         }
 
         const trimmed = line.trim();
-        const startsObject = trimmed.startsWith('{');
-        const startsArray = !startsObject && trimmed.startsWith('[');
+        if (trimmed.length === 0) {
+          if (range) params.acceptDiscardedRange?.(range);
+          return;
+        }
+        const firstCode = trimmed.charCodeAt(0);
+        const startsObject = firstCode === 0x7b /* { */;
+        const startsArray = !startsObject && firstCode === 0x5b /* [ */;
         if (startsObject || startsArray) {
-          const couldBeComplete = (startsObject && trimmed.endsWith('}')) || (startsArray && trimmed.endsWith(']'));
+          const lastCode = trimmed.charCodeAt(trimmed.length - 1);
+          const couldBeComplete = (startsObject && lastCode === 0x7d /* } */) || (startsArray && lastCode === 0x5d /* ] */);
           if (couldBeComplete) {
             try {
               const parsed = JSON.parse(trimmed);
               if (typeof parsed === 'object' && parsed !== null) {
-                enqueueLine(line, range, parsed, rawLineBytesWithNewline);
+                enqueueLine(line, range, parsed, rawLineBytesWithNewline, true);
                 return;
               }
             } catch {
@@ -206,7 +219,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
           return;
         }
 
-        enqueueLine(line, range, undefined, rawLineBytesWithNewline);
+        enqueueLine(line, range, undefined, rawLineBytesWithNewline, true);
       };
 
       const readPendingMultiline = (): MultilineJsonState | null => multiline;
@@ -221,22 +234,44 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
           // LF is one byte. Keep incomplete records in bytes until we know the
           // raw extent of the line, including a UTF-8 scalar split across frames.
           const range = getHolderReplayRange(value);
-          const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+          const bytes = Buffer.isBuffer(value)
+            ? value
+            : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
           let start = 0;
-          const append = (end: number) => {
-            appendFragment(bytes.subarray(start, end), range && {
-              holderInstanceId: range.holderInstanceId,
-              start: { sequence: range.start.sequence, byteOffset: range.start.byteOffset + start },
-              end: { sequence: range.end.sequence, byteOffset: range.start.byteOffset + end },
-            });
+          const sliceRange = (end: number): HolderReplayRange | undefined => range && {
+            holderInstanceId: range.holderInstanceId,
+            start: { sequence: range.start.sequence, byteOffset: range.start.byteOffset + start },
+            end: { sequence: range.end.sequence, byteOffset: range.start.byteOffset + end },
           };
+
           for (let newline = bytes.indexOf(10); newline !== -1; newline = bytes.indexOf(10, start)) {
-            append(newline + 1);
-            const line = finishLine();
-            handleLine(line.text.slice(0, -1), line.range, line.rawBytes);
+            if (pendingFragments.length === 0) {
+              const lineRange = sliceRange(newline + 1);
+              const rawLineBytesWithNewline = bytes.subarray(start, newline + 1);
+              // Single-chunk fast path: decode the line directly without pendingFragments/Buffer.concat/slice(0, -1).
+              const canFastUtf8 =
+                newline > start
+                && bytes[newline - 1]! < 0x80
+                && (seenDecodedBytes || bytes[start]! !== 0xef);
+              let text: string;
+              if (canFastUtf8) {
+                seenDecodedBytes = true;
+                text = bytes.toString('utf8', start, newline);
+              } else {
+                seenDecodedBytes = true;
+                text = decoder.decode(rawLineBytesWithNewline, { stream: true }).slice(0, -1);
+              }
+              handleLine(text, lineRange, rawLineBytesWithNewline);
+            } else {
+              appendFragment(bytes.subarray(start, newline + 1), sliceRange(newline + 1));
+              const line = finishLine();
+              handleLine(line.text.slice(0, -1), line.range, line.rawBytes);
+            }
             start = newline + 1;
           }
-          if (start < bytes.length) append(bytes.length);
+          if (start < bytes.length) {
+            appendFragment(bytes.subarray(start, bytes.length), sliceRange(bytes.length));
+          }
         }
 
         const last = finishLine();

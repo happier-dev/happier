@@ -1,5 +1,6 @@
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { Disposable, PluginDiagnosticData } from '@happier-dev/plugin-sdk';
@@ -62,22 +63,45 @@ type PendingEvent = {
 const BUFFER_LIMITS = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates;
 const HOST_ID_MAX = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.hostIndexedIdMaxCodeUnits;
 const PROVIDER_ID_MAX = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.providerIdMaxCodeUnits;
+const TOOL_NAME_MAX = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.toolNameMaxCodeUnits;
+const FILE_PATH_MAX = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.filePathMaxCodeUnits;
+const DESCRIPTION_MAX = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.descriptionMaxCodeUnits;
+const SAFE_INTEGER_MAX = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.safeIntegerMax;
 const DEFAULT_LISTENER_DISPOSAL_TIMEOUT_MS = 5_000;
 
+function hasOwn(value: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key in record) {
+    if (hasOwn(record, key) && !allowed.has(key)) return false;
+  }
+  return true;
+}
+
 function isSafeNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= SAFE_INTEGER_MAX;
+}
+
+function isExactStringBounded(value: unknown, maxCodeUnits: number): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxCodeUnits) return false;
+  const first = value.charCodeAt(0);
+  const last = value.charCodeAt(value.length - 1);
+  if (first <= 32 || last <= 32) return false;
+  // Pure ASCII non-whitespace boundaries cannot be trimmed; non-ASCII boundaries check trim() for Unicode whitespace.
+  if (first < 128 && last < 128) return true;
+  return value.trim() === value;
 }
 
 function isExactHostId(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > HOST_ID_MAX) return false;
-  // Fast-path ASCII non-whitespace boundary check before calling trim().
-  if (value.charCodeAt(0) <= 32 || value.charCodeAt(value.length - 1) <= 32) return false;
-  return value.trim() === value;
+  return isExactStringBounded(value, HOST_ID_MAX);
 }
 
 function isOpaqueProviderId(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > PROVIDER_ID_MAX) return false;
-  if (value.charCodeAt(0) > 32) return true;
+  const first = value.charCodeAt(0);
+  if (first > 32 && first < 128) return true;
   return value.trim().length > 0;
 }
 
@@ -99,27 +123,87 @@ const MESSAGE_DELTA_ALLOWED_KEYS = new Set([
   'sidechainId',
 ]);
 
+const TOOL_CALL_ALLOWED_KEYS = new Set([
+  'sequence',
+  'sessionId',
+  'emittedAtMs',
+  'kind',
+  'turnId',
+  'agentTurnId',
+  'toolCallId',
+  'toolName',
+  'input',
+  'sidechainId',
+]);
+
+const TOOL_PROGRESS_ALLOWED_KEYS = new Set([
+  'sequence',
+  'sessionId',
+  'emittedAtMs',
+  'kind',
+  'turnId',
+  'agentTurnId',
+  'toolCallId',
+  'progress',
+  'sidechainId',
+]);
+
+const TOOL_RESULT_ALLOWED_KEYS = new Set([
+  'sequence',
+  'sessionId',
+  'emittedAtMs',
+  'kind',
+  'turnId',
+  'agentTurnId',
+  'toolCallId',
+  'output',
+  'isError',
+  'sidechainId',
+]);
+
+const TURN_PROGRESS_ALLOWED_KEYS = new Set([
+  'sequence',
+  'sessionId',
+  'emittedAtMs',
+  'kind',
+  'turnId',
+  'agentTurnId',
+  'retry',
+]);
+
+const FILE_EDIT_ALLOWED_KEYS = new Set([
+  'sequence',
+  'sessionId',
+  'emittedAtMs',
+  'kind',
+  'turnId',
+  'agentTurnId',
+  'editId',
+  'path',
+  'description',
+  'diff',
+  'oldContent',
+  'newContent',
+  'sidechainId',
+]);
+
 /**
- * Exact structural fast path for high-frequency `message-delta` tokens.
- * Any unrecognized key or non-matching shape falls back to the canonical Zod schema
- * so validation semantics remain 100% identical while skipping 28-arm union dispatch per token.
+ * Fail-closed structural fast path for high-frequency turn streaming events
+ * (`message-delta`, `tool-call`, `tool-progress`, `tool-result`, `turn-progress`, `file-edit`).
+ * Any unrecognized key, non-canonical scalar, or invalid strict-JSON payload delegates
+ * to the canonical Zod schema so validation semantics stay 100% identical while skipping
+ * 28-arm union dispatch on every streamed token and tool update.
  */
 export function parseAgentSessionRuntimeEventFast(
   event: unknown,
 ): Readonly<{ success: true; data: AgentSessionRuntimeEvent } | { success: false }> {
   if (event !== null && typeof event === 'object' && !Array.isArray(event)) {
     const record = event as Record<string, unknown>;
-    if (record.kind === 'message-delta') {
-      const keys = Object.keys(record);
-      let exactShape = true;
-      for (let i = 0; i < keys.length; i += 1) {
-        if (!MESSAGE_DELTA_ALLOWED_KEYS.has(keys[i]!)) {
-          exactShape = false;
-          break;
-        }
-      }
+    const kind = record.kind;
+
+    if (kind === 'message-delta') {
       if (
-        exactShape
+        hasOnlyAllowedKeys(record, MESSAGE_DELTA_ALLOWED_KEYS)
         && isSafeNonNegativeInt(record.sequence)
         && isExactHostId(record.sessionId)
         && isSafeNonNegativeInt(record.emittedAtMs)
@@ -143,6 +227,157 @@ export function parseAgentSessionRuntimeEventFast(
         if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
         if (record.messageId !== undefined) normalized.messageId = record.messageId;
         if (record.phase !== undefined) normalized.phase = record.phase;
+        if (record.sidechainId !== undefined) normalized.sidechainId = record.sidechainId;
+        return { success: true, data: normalized as AgentSessionRuntimeEvent };
+      }
+    } else if (kind === 'tool-progress') {
+      if (
+        hasOnlyAllowedKeys(record, TOOL_PROGRESS_ALLOWED_KEYS)
+        && isSafeNonNegativeInt(record.sequence)
+        && isExactHostId(record.sessionId)
+        && isSafeNonNegativeInt(record.emittedAtMs)
+        && isOpaqueProviderId(record.toolCallId)
+        && hasOwn(record, 'progress')
+        && record.progress !== undefined
+        && (record.turnId === undefined || isExactHostId(record.turnId))
+        && (record.agentTurnId === undefined || isOpaqueProviderId(record.agentTurnId))
+        && (record.sidechainId === undefined || isExactHostId(record.sidechainId))
+      ) {
+        try {
+          const progress = normalizeStrictJsonValue(record.progress);
+          const normalized: Record<string, unknown> = {
+            sequence: record.sequence,
+            sessionId: record.sessionId,
+            emittedAtMs: record.emittedAtMs,
+            kind: 'tool-progress',
+            toolCallId: record.toolCallId,
+            progress,
+          };
+          if (record.turnId !== undefined) normalized.turnId = record.turnId;
+          if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
+          if (record.sidechainId !== undefined) normalized.sidechainId = record.sidechainId;
+          return { success: true, data: normalized as AgentSessionRuntimeEvent };
+        } catch {
+          // Delegate to canonical Zod schema below.
+        }
+      }
+    } else if (kind === 'tool-call') {
+      if (
+        hasOnlyAllowedKeys(record, TOOL_CALL_ALLOWED_KEYS)
+        && isSafeNonNegativeInt(record.sequence)
+        && isExactHostId(record.sessionId)
+        && isSafeNonNegativeInt(record.emittedAtMs)
+        && isOpaqueProviderId(record.toolCallId)
+        && isExactStringBounded(record.toolName, TOOL_NAME_MAX)
+        && hasOwn(record, 'input')
+        && record.input !== undefined
+        && (record.turnId === undefined || isExactHostId(record.turnId))
+        && (record.agentTurnId === undefined || isOpaqueProviderId(record.agentTurnId))
+        && (record.sidechainId === undefined || isExactHostId(record.sidechainId))
+      ) {
+        try {
+          const input = normalizeStrictJsonValue(record.input);
+          const normalized: Record<string, unknown> = {
+            sequence: record.sequence,
+            sessionId: record.sessionId,
+            emittedAtMs: record.emittedAtMs,
+            kind: 'tool-call',
+            toolCallId: record.toolCallId,
+            toolName: record.toolName,
+            input,
+          };
+          if (record.turnId !== undefined) normalized.turnId = record.turnId;
+          if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
+          if (record.sidechainId !== undefined) normalized.sidechainId = record.sidechainId;
+          return { success: true, data: normalized as AgentSessionRuntimeEvent };
+        } catch {
+          // Delegate to canonical Zod schema below.
+        }
+      }
+    } else if (kind === 'tool-result') {
+      if (
+        hasOnlyAllowedKeys(record, TOOL_RESULT_ALLOWED_KEYS)
+        && isSafeNonNegativeInt(record.sequence)
+        && isExactHostId(record.sessionId)
+        && isSafeNonNegativeInt(record.emittedAtMs)
+        && isOpaqueProviderId(record.toolCallId)
+        && hasOwn(record, 'output')
+        && record.output !== undefined
+        && (record.isError === undefined || typeof record.isError === 'boolean')
+        && (record.turnId === undefined || isExactHostId(record.turnId))
+        && (record.agentTurnId === undefined || isOpaqueProviderId(record.agentTurnId))
+        && (record.sidechainId === undefined || isExactHostId(record.sidechainId))
+      ) {
+        try {
+          const output = normalizeStrictJsonValue(record.output);
+          const normalized: Record<string, unknown> = {
+            sequence: record.sequence,
+            sessionId: record.sessionId,
+            emittedAtMs: record.emittedAtMs,
+            kind: 'tool-result',
+            toolCallId: record.toolCallId,
+            output,
+          };
+          if (record.turnId !== undefined) normalized.turnId = record.turnId;
+          if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
+          if (record.isError !== undefined) normalized.isError = record.isError;
+          if (record.sidechainId !== undefined) normalized.sidechainId = record.sidechainId;
+          return { success: true, data: normalized as AgentSessionRuntimeEvent };
+        } catch {
+          // Delegate to canonical Zod schema below.
+        }
+      }
+    } else if (kind === 'turn-progress') {
+      if (
+        record.retry === undefined
+        && hasOnlyAllowedKeys(record, TURN_PROGRESS_ALLOWED_KEYS)
+        && isSafeNonNegativeInt(record.sequence)
+        && isExactHostId(record.sessionId)
+        && isSafeNonNegativeInt(record.emittedAtMs)
+        && isExactHostId(record.turnId)
+        && (record.agentTurnId === undefined || isOpaqueProviderId(record.agentTurnId))
+      ) {
+        const normalized: Record<string, unknown> = {
+          sequence: record.sequence,
+          sessionId: record.sessionId,
+          emittedAtMs: record.emittedAtMs,
+          turnId: record.turnId,
+          kind: 'turn-progress',
+        };
+        if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
+        return { success: true, data: normalized as AgentSessionRuntimeEvent };
+      }
+    } else if (kind === 'file-edit') {
+      if (
+        hasOnlyAllowedKeys(record, FILE_EDIT_ALLOWED_KEYS)
+        && isSafeNonNegativeInt(record.sequence)
+        && isExactHostId(record.sessionId)
+        && isSafeNonNegativeInt(record.emittedAtMs)
+        && isOpaqueProviderId(record.editId)
+        && typeof record.path === 'string'
+        && record.path.length <= FILE_PATH_MAX
+        && (record.turnId === undefined || isExactHostId(record.turnId))
+        && (record.agentTurnId === undefined || isOpaqueProviderId(record.agentTurnId))
+        && (record.description === undefined || (typeof record.description === 'string' && record.description.length <= DESCRIPTION_MAX))
+        && (record.diff === undefined || typeof record.diff === 'string')
+        && (record.oldContent === undefined || typeof record.oldContent === 'string')
+        && (record.newContent === undefined || typeof record.newContent === 'string')
+        && (record.sidechainId === undefined || isExactHostId(record.sidechainId))
+      ) {
+        const normalized: Record<string, unknown> = {
+          sequence: record.sequence,
+          sessionId: record.sessionId,
+          emittedAtMs: record.emittedAtMs,
+          kind: 'file-edit',
+          editId: record.editId,
+          path: record.path,
+        };
+        if (record.turnId !== undefined) normalized.turnId = record.turnId;
+        if (record.agentTurnId !== undefined) normalized.agentTurnId = record.agentTurnId;
+        if (record.description !== undefined) normalized.description = record.description;
+        if (record.diff !== undefined) normalized.diff = record.diff;
+        if (record.oldContent !== undefined) normalized.oldContent = record.oldContent;
+        if (record.newContent !== undefined) normalized.newContent = record.newContent;
         if (record.sidechainId !== undefined) normalized.sidechainId = record.sidechainId;
         return { success: true, data: normalized as AgentSessionRuntimeEvent };
       }

@@ -1,13 +1,48 @@
-import { ChangeConfidenceSchema, ChangeEvidenceSourceSchema, FileChangeKindSchema, RepositoryCheckpointTurnMetadataSchema } from '@happier-dev/protocol/sessions/changes/schemas';
+import { RepositoryCheckpointTurnMetadataSchema } from '@happier-dev/protocol/sessions/changes/schemas';
 import type { TurnChangeSet } from '@happier-dev/protocol';
 import { deriveCanonicalPatchFileDiffs } from '@happier-dev/protocol/tools/v2/patch';
 
 import type { PendingNormalizedToolChange } from './normalizedToolChangeTypes';
 
+type FileChangeKind = TurnChangeSet['files'][number]['changeKind'];
+type ChangeEvidenceSource = TurnChangeSet['files'][number]['source'];
+type ChangeConfidence = TurnChangeSet['files'][number]['confidence'];
+
+const FILE_CHANGE_KINDS = new Set<string>(Object.keys({
+    added: true,
+    modified: true,
+    deleted: true,
+    renamed: true,
+    copied: true,
+    unknown: true,
+} satisfies Record<FileChangeKind, true>));
+
+const CHANGE_EVIDENCE_SOURCES = new Set<string>(Object.keys({
+    provider_native: true,
+    provider_tool: true,
+    canonical_diff_tool: true,
+    canonical_patch_tool: true,
+    scm_checkpoint: true,
+    scm_reconciled: true,
+    inferred: true,
+} satisfies Record<ChangeEvidenceSource, true>));
+
+const CHANGE_CONFIDENCES = new Set<string>(Object.keys({
+    exact: true,
+    strong: true,
+    best_effort: true,
+} satisfies Record<ChangeConfidence, true>));
+
+const FILE_PATH_KEYS = ['file_path', 'filePath', 'path'] as const;
+const NOTEBOOK_PATH_KEYS = ['notebook_path', 'notebookPath'] as const;
+
 function readStringField(input: Record<string, unknown>, keys: string | readonly string[]): string | null {
-    const candidates = Array.isArray(keys) ? keys : [keys];
-    for (const key of candidates) {
-        const value = input[key];
+    if (typeof keys === 'string') {
+        const value = input[keys];
+        return typeof value === 'string' && value.trim().length > 0 ? value : null;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+        const value = input[keys[i]!];
         if (typeof value === 'string' && value.trim().length > 0) {
             return value;
         }
@@ -37,62 +72,81 @@ function normalizeChangeToolName(toolName: string): string {
 function readCanonicalDiffFiles(input: Record<string, unknown>): ReadonlyArray<Readonly<{
     filePath: string;
     previousFilePath?: string | null;
-    changeKind?: TurnChangeSet['files'][number]['changeKind'];
+    changeKind?: FileChangeKind;
     unifiedDiff?: string;
     oldText?: string;
     newText?: string;
     binary?: boolean;
-    source?: TurnChangeSet['files'][number]['source'];
-    confidence?: TurnChangeSet['files'][number]['confidence'];
+    source?: ChangeEvidenceSource;
+    confidence?: ChangeConfidence;
     provider?: string;
     agentTurnId?: string | null;
     providerMessageId?: string | null;
     description?: string;
 }>> {
     const rawFiles = input.files;
-    if (!Array.isArray(rawFiles)) return [];
-    return rawFiles
-        .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
-        .flatMap((entry) => {
-            const filePath = readStringField(entry, ['file_path', 'filePath', 'path']);
-            if (!filePath) return [];
-            const changeKind = FileChangeKindSchema.safeParse(entry.change_kind ?? entry.changeKind).success
-                ? FileChangeKindSchema.parse(entry.change_kind ?? entry.changeKind)
-                : undefined;
-            const source = ChangeEvidenceSourceSchema.safeParse(entry.source).success
-                ? ChangeEvidenceSourceSchema.parse(entry.source)
-                : undefined;
-            const confidence = ChangeConfidenceSchema.safeParse(entry.confidence).success
-                ? ChangeConfidenceSchema.parse(entry.confidence)
-                : undefined;
-            return [{
-                filePath,
-                previousFilePath: typeof entry.previous_file_path === 'string'
-                    ? entry.previous_file_path
-                    : typeof entry.previousFilePath === 'string'
-                        ? entry.previousFilePath
-                        : undefined,
-                changeKind,
-                unifiedDiff: typeof entry.unified_diff === 'string' ? entry.unified_diff : undefined,
-                oldText: typeof entry.oldText === 'string' ? entry.oldText : typeof entry.old_text === 'string' ? entry.old_text : undefined,
-                newText: typeof entry.newText === 'string' ? entry.newText : typeof entry.new_text === 'string' ? entry.new_text : undefined,
-                binary: typeof entry.binary === 'boolean' ? entry.binary : undefined,
-                source,
-                confidence,
-                provider: typeof entry.provider === 'string' && entry.provider.trim().length > 0 ? entry.provider : undefined,
-                agentTurnId: typeof entry.provider_turn_id === 'string'
-                    ? entry.provider_turn_id
-                    : typeof entry.agentTurnId === 'string'
-                        ? entry.agentTurnId
-                        : undefined,
-                providerMessageId: typeof entry.provider_message_id === 'string'
-                    ? entry.provider_message_id
-                    : typeof entry.providerMessageId === 'string'
-                        ? entry.providerMessageId
-                        : undefined,
-                description: typeof entry.description === 'string' ? entry.description : undefined,
-            }];
+    if (!Array.isArray(rawFiles) || rawFiles.length === 0) return [];
+    const out: Array<Readonly<{
+        filePath: string;
+        previousFilePath?: string | null;
+        changeKind?: FileChangeKind;
+        unifiedDiff?: string;
+        oldText?: string;
+        newText?: string;
+        binary?: boolean;
+        source?: ChangeEvidenceSource;
+        confidence?: ChangeConfidence;
+        provider?: string;
+        agentTurnId?: string | null;
+        providerMessageId?: string | null;
+        description?: string;
+    }>> = [];
+
+    for (let i = 0; i < rawFiles.length; i += 1) {
+        const rawEntry = rawFiles[i];
+        if (!rawEntry || typeof rawEntry !== 'object') continue;
+        const entry = rawEntry as Record<string, unknown>;
+        const filePath = readStringField(entry, FILE_PATH_KEYS);
+        if (!filePath) continue;
+        const rawChangeKind = entry.change_kind ?? entry.changeKind;
+        const changeKind = typeof rawChangeKind === 'string' && FILE_CHANGE_KINDS.has(rawChangeKind)
+            ? rawChangeKind as FileChangeKind
+            : undefined;
+        const source = typeof entry.source === 'string' && CHANGE_EVIDENCE_SOURCES.has(entry.source)
+            ? entry.source as ChangeEvidenceSource
+            : undefined;
+        const confidence = typeof entry.confidence === 'string' && CHANGE_CONFIDENCES.has(entry.confidence)
+            ? entry.confidence as ChangeConfidence
+            : undefined;
+        out.push({
+            filePath,
+            previousFilePath: typeof entry.previous_file_path === 'string'
+                ? entry.previous_file_path
+                : typeof entry.previousFilePath === 'string'
+                    ? entry.previousFilePath
+                    : undefined,
+            changeKind,
+            unifiedDiff: typeof entry.unified_diff === 'string' ? entry.unified_diff : undefined,
+            oldText: typeof entry.oldText === 'string' ? entry.oldText : typeof entry.old_text === 'string' ? entry.old_text : undefined,
+            newText: typeof entry.newText === 'string' ? entry.newText : typeof entry.new_text === 'string' ? entry.new_text : undefined,
+            binary: typeof entry.binary === 'boolean' ? entry.binary : undefined,
+            source,
+            confidence,
+            provider: typeof entry.provider === 'string' && entry.provider.trim().length > 0 ? entry.provider : undefined,
+            agentTurnId: typeof entry.provider_turn_id === 'string'
+                ? entry.provider_turn_id
+                : typeof entry.agentTurnId === 'string'
+                    ? entry.agentTurnId
+                    : undefined,
+            providerMessageId: typeof entry.provider_message_id === 'string'
+                ? entry.provider_message_id
+                : typeof entry.providerMessageId === 'string'
+                    ? entry.providerMessageId
+                    : undefined,
+            description: typeof entry.description === 'string' ? entry.description : undefined,
         });
+    }
+    return out;
 }
 
 function readHappierMetadata(input: Record<string, unknown>): Extract<PendingNormalizedToolChange, { kind: 'canonical-diff' }>['turnMetadata'] | undefined {
@@ -100,7 +154,9 @@ function readHappierMetadata(input: Record<string, unknown>): Extract<PendingNor
         ? input._happier as Record<string, unknown>
         : null;
     if (!meta) return undefined;
-    const repositoryCheckpointParse = RepositoryCheckpointTurnMetadataSchema.safeParse(meta.repositoryCheckpoint);
+    const repositoryCheckpointParse = meta.repositoryCheckpoint !== undefined
+        ? RepositoryCheckpointTurnMetadataSchema.safeParse(meta.repositoryCheckpoint)
+        : null;
     const seqRange = meta.seqRange && typeof meta.seqRange === 'object'
         ? meta.seqRange as Record<string, unknown>
         : null;
@@ -118,7 +174,7 @@ function readHappierMetadata(input: Record<string, unknown>): Extract<PendingNor
         ...(typeof meta.provider === 'string' && meta.provider.trim().length > 0 ? { provider: meta.provider } : {}),
         ...(startSeqInclusive != null && endSeqInclusive != null ? { seqRange: { startSeqInclusive, endSeqInclusive } } : {}),
         ...(status ? { status } : {}),
-        ...(repositoryCheckpointParse.success ? { repositoryCheckpoint: repositoryCheckpointParse.data } : {}),
+        ...(repositoryCheckpointParse?.success ? { repositoryCheckpoint: repositoryCheckpointParse.data } : {}),
     };
     return Object.keys(turnMetadata).length > 0 ? turnMetadata : undefined;
 }
@@ -160,7 +216,7 @@ export function derivePendingNormalizedToolChange(
     }
 
     if (normalizedToolName === 'Edit') {
-        const filePath = readStringField(input, ['file_path', 'filePath', 'path']);
+        const filePath = readStringField(input, FILE_PATH_KEYS);
         const oldText = typeof input.old_string === 'string' ? input.old_string : null;
         const newText = typeof input.new_string === 'string' ? input.new_string : null;
         if (!filePath || oldText == null || newText == null) return null;
@@ -173,7 +229,7 @@ export function derivePendingNormalizedToolChange(
     }
 
     if (normalizedToolName === 'Write') {
-        const filePath = readStringField(input, ['file_path', 'filePath', 'path']);
+        const filePath = readStringField(input, FILE_PATH_KEYS);
         if (!filePath) return null;
         return {
             kind: 'placeholder-diff',
@@ -183,7 +239,7 @@ export function derivePendingNormalizedToolChange(
     }
 
     if (normalizedToolName === 'MultiEdit') {
-        const filePath = readStringField(input, ['file_path', 'filePath', 'path']);
+        const filePath = readStringField(input, FILE_PATH_KEYS);
         if (!filePath) return null;
         const edits = readEditArray(input);
         if (edits.length === 1) {
@@ -216,7 +272,7 @@ export function derivePendingNormalizedToolChange(
     }
 
     if (normalizedToolName === 'NotebookEdit') {
-        const filePath = readStringField(input, ['notebook_path', 'notebookPath']) ?? readStringField(input, ['file_path', 'filePath', 'path']);
+        const filePath = readStringField(input, NOTEBOOK_PATH_KEYS) ?? readStringField(input, FILE_PATH_KEYS);
         if (!filePath) return null;
         return {
             kind: 'placeholder-diff',

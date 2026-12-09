@@ -74,28 +74,31 @@ export class LegacyAcpToolRuntime {
     handleRawUpdate(updateValue: unknown): AcpToolAccumulatorEmission {
         this.assertActive();
         const parsedInput = parseRawAcpToolUpdate(updateValue);
-        const turnId = this.resolveCorrelationTurnId(parsedInput);
+        const { turnId, known } = this.resolveCorrelationTurnAndKnown(parsedInput);
         const extractedInput = extractToolInput(parsedInput as SessionUpdate);
         const extractedOutput = extractToolOutput(parsedInput as SessionUpdate);
-        const knownBefore = this.readCallInTurn(parsedInput.toolCallId, turnId);
-        const waiting = knownBefore ? this.permissionWaiting.has(knownBefore.localId) : false;
-        let update = parseRawAcpToolUpdate({
-            ...parsedInput,
-            ...(Object.prototype.hasOwnProperty.call(parsedInput, 'rawInput') || extractedInput === undefined
-                || (knownBefore?.rawInput !== undefined && parsedInput.input === undefined)
-                ? {}
-                : { rawInput: extractedInput }),
-            ...(Object.prototype.hasOwnProperty.call(parsedInput, 'rawOutput') || extractedOutput === undefined
-                ? {}
-                : { rawOutput: extractedOutput }),
-            ...(waiting && parsedInput.status === 'in_progress' ? { status: 'pending' } : {}),
-        });
-        const known = this.readCallInTurn(update.toolCallId, turnId);
+        const waiting = known ? this.permissionWaiting.has(known.localId) : false;
+
+        const needsRawInput = !Object.prototype.hasOwnProperty.call(parsedInput, 'rawInput')
+            && extractedInput !== undefined
+            && !(known?.rawInput !== undefined && parsedInput.input === undefined);
+        const needsRawOutput = !Object.prototype.hasOwnProperty.call(parsedInput, 'rawOutput')
+            && extractedOutput !== undefined;
+        const needsPendingStatus = waiting && parsedInput.status === 'in_progress';
+
+        let update = (needsRawInput || needsRawOutput || needsPendingStatus)
+            ? {
+                ...parsedInput,
+                ...(needsRawInput ? { rawInput: extractedInput } : {}),
+                ...(needsRawOutput ? { rawOutput: extractedOutput } : {}),
+                ...(needsPendingStatus ? { status: 'pending' } : {}),
+            }
+            : parsedInput;
+
         const rawInput = Object.prototype.hasOwnProperty.call(update, 'rawInput')
             ? update.rawInput
             : known?.rawInput;
         const title = typeof update.title === 'string' ? update.title : known?.title;
-        const inferenceInput = buildAcpToolNameResolverInput(rawInput, title, update.kind ?? known?.kind);
         const knownSemanticName = known?.toolName && !isGenericToolName(known.toolName)
             ? known.toolName
             : null;
@@ -105,23 +108,28 @@ export class LegacyAcpToolRuntime {
                 : this.options.transport.extractToolNameFromId?.(update.toolCallId)
                     ?? inferGenericToolNameFromInput(rawInput)
                     ?? 'other');
-        const resolved = this.options.transport.determineToolName?.(
-            baseName,
-            update.toolCallId,
-            inferenceInput,
-            {
-                nativeToolName: typeof update.kind === 'string' ? update.kind : known?.kind ?? baseName,
-                recentPromptHadChangeTitle: false,
-                toolCallCountSincePrompt: this.activeCallCount() + (known ? 0 : 1),
-            },
-        ) ?? baseName;
-        const resolvedName = typeof resolved === 'string' ? resolved : resolved.toolName;
-        if (typeof resolved !== 'string') update = { ...update, rawInput: resolved.input };
+        const activeBefore = this.activeCallCount();
+        let resolvedName = baseName;
+        if (this.options.transport.determineToolName) {
+            const inferenceInput = buildAcpToolNameResolverInput(rawInput, title, update.kind ?? known?.kind);
+            const resolved = this.options.transport.determineToolName(
+                baseName,
+                update.toolCallId,
+                inferenceInput,
+                {
+                    nativeToolName: typeof update.kind === 'string' ? update.kind : known?.kind ?? baseName,
+                    recentPromptHadChangeTitle: false,
+                    toolCallCountSincePrompt: activeBefore + (known ? 0 : 1),
+                },
+            ) ?? baseName;
+            resolvedName = typeof resolved === 'string' ? resolved : resolved.toolName;
+            if (typeof resolved !== 'string') update = { ...update, rawInput: resolved.input };
+        }
         const semanticName = isGenericToolName(resolvedName)
             && !isGenericToolName(baseName)
             ? baseName
             : resolvedName;
-        const wasActive = this.activeCallCount() > 0;
+        const wasActive = activeBefore > 0;
         const emission = observeRawAcpToolUpdate({
             accumulator: this.accumulator,
             update,
@@ -309,19 +317,26 @@ export class LegacyAcpToolRuntime {
         }
     }
 
-    private resolveCorrelationTurnId(update: ReturnType<typeof parseRawAcpToolUpdate>): string {
+    private resolveCorrelationTurnAndKnown(
+        update: ReturnType<typeof parseRawAcpToolUpdate>,
+    ): Readonly<{ turnId: string; known: MergedAcpToolCall | null }> {
         const currentTurnId = this.options.turnId();
-        if (update.sessionUpdate !== 'tool_call_update') {
-            return currentTurnId;
+        const currentKnown = this.readCallInTurn(update.toolCallId, currentTurnId);
+        if (update.sessionUpdate !== 'tool_call_update' || currentKnown !== null) {
+            return { turnId: currentTurnId, known: currentKnown };
         }
-        if (this.readCallInTurn(update.toolCallId, currentTurnId)) {
-            return currentTurnId;
-        }
-        return this.accumulator.findNewestRetainedTurnId({
+        const retainedTurnId = this.accumulator.findNewestRetainedTurnId({
             sessionId: this.options.sessionId(),
             sidechainId: this.options.sidechainId,
             toolCallId: update.toolCallId,
-        }) ?? currentTurnId;
+        });
+        if (retainedTurnId === null || retainedTurnId === currentTurnId) {
+            return { turnId: currentTurnId, known: null };
+        }
+        return {
+            turnId: retainedTurnId,
+            known: this.readCallInTurn(update.toolCallId, retainedTurnId),
+        };
     }
 
     private readCallInTurn(toolCallId: string, turnId: string): MergedAcpToolCall | null {

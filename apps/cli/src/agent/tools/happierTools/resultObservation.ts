@@ -1,14 +1,24 @@
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec, getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
+import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { isShellToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
+import type { ActionId } from '@happier-dev/protocol';
 
-import { HAPPIER_BUILT_IN_TOOLS } from './catalog';
 import { parseMcpToolName } from '../normalization/families/mcp';
 import {
     extractCanonicalInputFromHappierToolsShellBridge,
     resolveCanonicalToolNameFromHappierToolsShellBridge,
 } from '../normalization/happierToolsShellBridgeCanonicalization';
+
+// Index declared MCP tool bindings once without materializing HAPPIER_BUILT_IN_TOOLS
+// or all ~1,275 ActionSpecs on unrelated Bash/Read/Edit tool calls.
+const readBuiltInMcpToolActionIds = memoizeActionSpecValue(() => {
+    const byToolName = new Map<string, ActionId>();
+    for (const [toolName, actionId] of listActionSpecMcpToolBindings()) {
+        byToolName.set(toolName, actionId);
+    }
+    return byToolName;
+});
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
@@ -44,11 +54,15 @@ function resolveObservationCall(toolName: string, input: unknown) {
     if (mcp && mcp.serverId !== 'happier') return null;
     const localName = mcp?.toolId ?? name;
     const args = shellBridge ? extractCanonicalInputFromHappierToolsShellBridge(input) : input;
-    const id = ActionIdSchema.safeParse(localName === 'action_execute'
-        ? asRecord(args)?.actionId
-        : HAPPIER_BUILT_IN_TOOLS.find(tool => tool.name === localName)?.actionId);
-    if (!id.success) return null;
-    return { spec: getActionSpec(id.data), args, wrapped: localName === 'action_execute' };
+    if (localName === 'action_execute') {
+        const rawActionId = asRecord(args)?.actionId;
+        if (typeof rawActionId !== 'string' || rawActionId.length === 0) return null;
+        const spec = findActionSpec(rawActionId);
+        return spec ? { spec, args, wrapped: true } : null;
+    }
+    const actionId = readBuiltInMcpToolActionIds().get(localName);
+    if (!actionId) return null;
+    return { spec: getActionSpec(actionId), args, wrapped: false };
 }
 
 /** Rebuild from semantic operands: native display/raw/bridge copies may contain private input. */

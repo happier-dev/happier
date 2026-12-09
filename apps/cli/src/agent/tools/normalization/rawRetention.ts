@@ -1,13 +1,16 @@
-import { isDeepStrictEqual } from 'node:util';
-
 import { truncateDeep } from '../redaction/redact';
 
 type UnknownRecord = Record<string, unknown>;
 const represented = Symbol('represented');
 const DEFAULT_MAX_STRING = 2_000;
+const DEFAULT_MAX_ARRAY = 50;
 const DEFAULT_MAX_OBJECT_KEYS = 200;
 const DEFAULT_MAX_DEPTH = 6;
 const PRIMITIVE_STRING_CANONICAL_SLOTS = ['value', 'stdout', 'message', 'text', 'content', 'output'] as const;
+
+function hasOwn(value: object, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(value, key);
+}
 
 function asRecord(value: unknown): UnknownRecord | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -19,90 +22,206 @@ function truncateStringDefault(value: string): string {
     return `${value.slice(0, DEFAULT_MAX_STRING)}…(truncated ${value.length - DEFAULT_MAX_STRING} chars)`;
 }
 
-function remainingRawAgainstCanonical(
-    boundedRaw: unknown,
-    rawCanonical: unknown,
-    canonicalDepth: number,
+function inspectRecordKeyLimit(record: UnknownRecord): Readonly<{
+    truncatedCount: number;
+    allowedKeys: Set<string> | null;
+}> {
+    let count = 0;
+    for (const key in record) {
+        if (!hasOwn(record, key)) continue;
+        count += 1;
+        if (count > DEFAULT_MAX_OBJECT_KEYS) {
+            const keys = Object.keys(record);
+            return {
+                truncatedCount: keys.length - DEFAULT_MAX_OBJECT_KEYS,
+                allowedKeys: new Set(keys.slice(0, DEFAULT_MAX_OBJECT_KEYS)),
+            };
+        }
+    }
+    return { truncatedCount: 0, allowedKeys: null };
+}
+
+function boundedStringsEqual(raw: string, canonical: string): boolean {
+    if (raw === canonical) return true;
+    if (raw.length <= DEFAULT_MAX_STRING && canonical.length <= DEFAULT_MAX_STRING) return false;
+    return truncateStringDefault(raw) === truncateStringDefault(canonical);
+}
+
+function boundedValuesEqual(raw: unknown, canonical: unknown, depth: number): boolean {
+    if (depth > DEFAULT_MAX_DEPTH) return true;
+    if (Object.is(raw, canonical)) return true;
+
+    if (typeof raw === 'string' && typeof canonical === 'string') {
+        return boundedStringsEqual(raw, canonical);
+    }
+
+    if (typeof raw !== 'object' || raw === null || typeof canonical !== 'object' || canonical === null) {
+        return false;
+    }
+
+    const rawIsArray = Array.isArray(raw);
+    if (rawIsArray !== Array.isArray(canonical)) return false;
+
+    if (rawIsArray) {
+        const left = raw as readonly unknown[];
+        const right = canonical as readonly unknown[];
+        if (left.length !== right.length) return false;
+        const limit = left.length <= DEFAULT_MAX_ARRAY ? left.length : DEFAULT_MAX_ARRAY;
+        for (let i = 0; i < limit; i += 1) {
+            if (!boundedValuesEqual(left[i], right[i], depth + 1)) return false;
+        }
+        return true;
+    }
+
+    const leftRecord = raw as UnknownRecord;
+    const rightRecord = canonical as UnknownRecord;
+    const leftInfo = inspectRecordKeyLimit(leftRecord);
+    const rightInfo = inspectRecordKeyLimit(rightRecord);
+    if (leftInfo.truncatedCount !== rightInfo.truncatedCount) return false;
+
+    let leftKept = 0;
+    let rightKept = 0;
+    for (const key in rightRecord) {
+        if (!hasOwn(rightRecord, key)) continue;
+        if (rightInfo.allowedKeys !== null && !rightInfo.allowedKeys.has(key)) continue;
+        if (rightInfo.truncatedCount > 0 && key === '_truncatedKeys') continue;
+        rightKept += 1;
+    }
+
+    for (const key in leftRecord) {
+        if (!hasOwn(leftRecord, key)) continue;
+        if (leftInfo.allowedKeys !== null && !leftInfo.allowedKeys.has(key)) continue;
+        if (leftInfo.truncatedCount > 0 && key === '_truncatedKeys') continue;
+        leftKept += 1;
+        const rightHasKey = rightInfo.allowedKeys !== null
+            ? rightInfo.allowedKeys.has(key)
+            : hasOwn(rightRecord, key);
+        if (!rightHasKey) return false;
+        if (!boundedValuesEqual(leftRecord[key], rightRecord[key], depth + 1)) return false;
+    }
+    return leftKept === rightKept;
+}
+
+function remainingRawAgainstCanonicalDirect(
+    rawValue: unknown,
+    canonicalValue: unknown,
+    depth: number,
 ): unknown | typeof represented {
-    if (canonicalDepth > DEFAULT_MAX_DEPTH) {
-        return boundedRaw === '[truncated depth]' ? represented : boundedRaw;
+    if (depth > DEFAULT_MAX_DEPTH) {
+        return represented;
     }
 
-    if (typeof boundedRaw === 'string' && typeof rawCanonical === 'string') {
-        return boundedRaw === truncateStringDefault(rawCanonical) ? represented : boundedRaw;
+    if (typeof rawValue === 'string') {
+        if (typeof canonicalValue === 'string' && boundedStringsEqual(rawValue, canonicalValue)) {
+            return represented;
+        }
+        return truncateStringDefault(rawValue);
     }
 
-    if (
-        (typeof rawCanonical !== 'object' || rawCanonical === null)
-        && (typeof boundedRaw !== 'object' || boundedRaw === null)
-    ) {
-        return Object.is(boundedRaw, rawCanonical) ? represented : boundedRaw;
+    if (typeof rawValue !== 'object' || rawValue === null) {
+        if (Object.is(rawValue, canonicalValue)) return represented;
+        return rawValue;
     }
 
-    const rawRecord = asRecord(boundedRaw);
-    const canonicalRecord = asRecord(rawCanonical);
+    if (Object.is(rawValue, canonicalValue)) {
+        return represented;
+    }
+
+    const rawRecord = asRecord(rawValue);
+    const canonicalRecord = asRecord(canonicalValue);
     if (rawRecord && canonicalRecord) {
-        const canonicalKeys = Object.keys(canonicalRecord);
-        const truncatedCount = canonicalKeys.length > DEFAULT_MAX_OBJECT_KEYS
-            ? canonicalKeys.length - DEFAULT_MAX_OBJECT_KEYS
-            : 0;
-        const allowedCanonicalKeys = truncatedCount > 0
-            ? new Set(canonicalKeys.slice(0, DEFAULT_MAX_OBJECT_KEYS))
-            : null;
+        const canonicalInfo = inspectRecordKeyLimit(canonicalRecord);
+        const { truncatedCount: canonicalTruncatedCount, allowedKeys: allowedCanonicalKeys } = canonicalInfo;
 
         let remaining: UnknownRecord | null = null;
+        let seenRawKeys = 0;
+        let rawTotalKeys = 0;
+        let rawHasTruncatedKeysProp = false;
+        let rawTruncatedKeysPropValue: unknown;
+
         for (const key in rawRecord) {
-            if (!Object.prototype.hasOwnProperty.call(rawRecord, key)) continue;
+            if (!hasOwn(rawRecord, key)) continue;
+            rawTotalKeys += 1;
+            if (seenRawKeys >= DEFAULT_MAX_OBJECT_KEYS) continue;
+            seenRawKeys += 1;
+            if (key === '_truncatedKeys') {
+                rawHasTruncatedKeysProp = true;
+                rawTruncatedKeysPropValue = rawRecord[key];
+                continue;
+            }
             const value = rawRecord[key];
             let residual: unknown | typeof represented;
-            if (truncatedCount > 0 && key === '_truncatedKeys') {
-                residual = Object.is(value, truncatedCount) ? represented : value;
-            } else if (allowedCanonicalKeys !== null) {
+            if (allowedCanonicalKeys !== null) {
                 residual = allowedCanonicalKeys.has(key)
-                    ? remainingRawAgainstCanonical(value, canonicalRecord[key], canonicalDepth + 1)
-                    : value;
-            } else if (Object.prototype.hasOwnProperty.call(canonicalRecord, key)) {
-                residual = remainingRawAgainstCanonical(value, canonicalRecord[key], canonicalDepth + 1);
+                    ? remainingRawAgainstCanonicalDirect(value, canonicalRecord[key], depth + 1)
+                    : truncateDeep(value, undefined, depth + 1);
+            } else if (hasOwn(canonicalRecord, key)) {
+                residual = remainingRawAgainstCanonicalDirect(value, canonicalRecord[key], depth + 1);
             } else {
-                residual = value;
+                residual = truncateDeep(value, undefined, depth + 1);
             }
             if (residual !== represented) {
                 if (remaining === null) remaining = {};
                 remaining[key] = residual;
             }
         }
+
+        const rawTruncatedCount = rawTotalKeys > DEFAULT_MAX_OBJECT_KEYS
+            ? rawTotalKeys - DEFAULT_MAX_OBJECT_KEYS
+            : 0;
+        if (rawTruncatedCount > 0 || rawHasTruncatedKeysProp) {
+            const effectiveValue = rawTruncatedCount > 0 ? rawTruncatedCount : rawTruncatedKeysPropValue;
+            let residual: unknown | typeof represented;
+            if (canonicalTruncatedCount > 0) {
+                residual = Object.is(effectiveValue, canonicalTruncatedCount)
+                    ? represented
+                    : (rawTruncatedCount > 0 ? rawTruncatedCount : truncateDeep(effectiveValue, undefined, depth + 1));
+            } else if (allowedCanonicalKeys !== null) {
+                residual = allowedCanonicalKeys.has('_truncatedKeys')
+                    ? remainingRawAgainstCanonicalDirect(effectiveValue, canonicalRecord._truncatedKeys, depth + 1)
+                    : (rawTruncatedCount > 0 ? rawTruncatedCount : truncateDeep(effectiveValue, undefined, depth + 1));
+            } else if (hasOwn(canonicalRecord, '_truncatedKeys')) {
+                residual = remainingRawAgainstCanonicalDirect(effectiveValue, canonicalRecord._truncatedKeys, depth + 1);
+            } else {
+                residual = rawTruncatedCount > 0 ? rawTruncatedCount : truncateDeep(effectiveValue, undefined, depth + 1);
+            }
+            if (residual !== represented) {
+                if (remaining === null) remaining = {};
+                remaining._truncatedKeys = residual;
+            }
+        }
+
         return remaining !== null ? remaining : represented;
     }
 
-    const boundedCanonical = truncateDeep(rawCanonical, undefined, canonicalDepth);
-    return isDeepStrictEqual(boundedRaw, boundedCanonical) ? represented : boundedRaw;
+    if (boundedValuesEqual(rawValue, canonicalValue, depth)) {
+        return represented;
+    }
+    return truncateDeep(rawValue, undefined, depth);
 }
 
-function matchesPrimitiveCanonicalSlot(canonical: UnknownRecord, boundedRaw: unknown): boolean {
-    const canonicalKeys = Object.keys(canonical);
-    const allowedKeys = canonicalKeys.length > DEFAULT_MAX_OBJECT_KEYS
-        ? new Set(canonicalKeys.slice(0, DEFAULT_MAX_OBJECT_KEYS))
-        : null;
+function matchesPrimitiveCanonicalSlot(canonical: UnknownRecord, raw: unknown): boolean {
+    const { allowedKeys } = inspectRecordKeyLimit(canonical);
     const hasCanonicalSlot = (key: string): boolean => (
-        allowedKeys !== null ? allowedKeys.has(key) : Object.prototype.hasOwnProperty.call(canonical, key)
+        allowedKeys !== null ? allowedKeys.has(key) : hasOwn(canonical, key)
     );
 
-    if (typeof boundedRaw === 'string') {
+    if (typeof raw === 'string') {
         for (const slotKey of PRIMITIVE_STRING_CANONICAL_SLOTS) {
             if (!hasCanonicalSlot(slotKey)) continue;
             const candidate = canonical[slotKey];
-            if (typeof candidate === 'string' && truncateStringDefault(candidate) === boundedRaw) {
+            if (typeof candidate === 'string' && boundedStringsEqual(raw, candidate)) {
                 return true;
             }
         }
         if (hasCanonicalSlot('file')) {
             const fileRecord = asRecord(canonical.file);
             if (fileRecord) {
-                const fileKeys = Object.keys(fileRecord);
-                const hasContent = fileKeys.length > DEFAULT_MAX_OBJECT_KEYS
-                    ? fileKeys.slice(0, DEFAULT_MAX_OBJECT_KEYS).includes('content')
-                    : Object.prototype.hasOwnProperty.call(fileRecord, 'content');
-                if (hasContent && typeof fileRecord.content === 'string' && truncateStringDefault(fileRecord.content) === boundedRaw) {
+                const { allowedKeys: fileAllowedKeys } = inspectRecordKeyLimit(fileRecord);
+                const hasContent = fileAllowedKeys !== null
+                    ? fileAllowedKeys.has('content')
+                    : hasOwn(fileRecord, 'content');
+                if (hasContent && typeof fileRecord.content === 'string' && boundedStringsEqual(raw, fileRecord.content)) {
                     return true;
                 }
             }
@@ -111,22 +230,20 @@ function matchesPrimitiveCanonicalSlot(canonical: UnknownRecord, boundedRaw: unk
     }
 
     if (!hasCanonicalSlot('value')) return false;
-    const candidate = truncateDeep(canonical.value, undefined, 1);
-    return isDeepStrictEqual(candidate, boundedRaw);
+    return boundedValuesEqual(raw, canonical.value, 1);
 }
 
 /** Keep only raw facts absent from the canonical shape, under the existing raw bounds. */
 export function withUnrepresentedRaw(canonical: UnknownRecord, raw: unknown): UnknownRecord {
-    const boundedRaw = truncateDeep(raw);
-    if (!asRecord(boundedRaw)) {
+    if (!asRecord(raw)) {
         // Primitive results have no field identity. Only these canonical output slots
         // represent their value; equal values in unrelated metadata do not.
-        if (matchesPrimitiveCanonicalSlot(canonical, boundedRaw)) {
+        if (matchesPrimitiveCanonicalSlot(canonical, raw)) {
             return canonical;
         }
-        return { ...canonical, _raw: boundedRaw };
+        return { ...canonical, _raw: typeof raw === 'string' ? truncateStringDefault(raw) : truncateDeep(raw) };
     }
 
-    const residual = remainingRawAgainstCanonical(boundedRaw, canonical, 0);
+    const residual = remainingRawAgainstCanonicalDirect(raw, canonical, 0);
     return residual === represented ? canonical : { ...canonical, _raw: residual };
 }
