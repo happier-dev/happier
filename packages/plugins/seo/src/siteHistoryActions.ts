@@ -3,7 +3,7 @@ import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, de
     defineProtocolUnion, growthRowSchema } from '@happier-dev/plugin-sdk/protocol';
 import { deleteSiteHistory, openSeoDatabase, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
 import { exportSiteHistoryPage, finalizeGrowthHistoryImport, importGrowthHistoryPage } from './growthHistoryTransfer.js';
-import { readSite, text } from './sites.js';
+import { mutateHistory, readSite, settleAdmittedHistoryWork, text } from './sites.js';
 
 const localInput = { siteId: text, expectedMachineId: text };
 export const historyExportInput = defineProtocolObject({ ...localInput, table: text,
@@ -21,10 +21,13 @@ async function requireLocalMachine(siteId: string, expectedMachineId: string, co
 }
 
 export async function exportHistory(input: ReturnType<typeof historyExportInput.parse>, context: PluginInvocationContext) {
-    await requireLocalMachine(input.siteId, input.expectedMachineId, context);
-    if (!SEO_HISTORY_ORDER.includes(input.table as SeoHistoryTable)) throw new PluginError({ code: 'seo_history_table_invalid' });
-    return exportSiteHistoryPage(await openSeoDatabase(context), input.siteId, input.table as SeoHistoryTable,
-        input.after, context.signal);
+    await settleAdmittedHistoryWork(input.siteId, context.signal);
+    return mutateHistory(input.siteId, context, async () => {
+        await requireLocalMachine(input.siteId, input.expectedMachineId, context);
+        if (!SEO_HISTORY_ORDER.includes(input.table as SeoHistoryTable)) throw new PluginError({ code: 'seo_history_table_invalid' });
+        return exportSiteHistoryPage(await openSeoDatabase(context), input.siteId, input.table as SeoHistoryTable,
+            input.after, context.signal);
+    });
 }
 
 export async function beginHistoryImport(input: ReturnType<typeof historyLocalInput.parse>, context: PluginInvocationContext) {

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -242,4 +242,35 @@ it('imports a moved site in retryable pages before Cloud cutover', async () => {
     expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([first]);
     expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([second]);
     expect(await store.importCloudPage(siteId, 4, [first])).toMatchObject({ error: 'placement_conflict' });
+});
+
+it('keeps Cloud history in place while a hosted crawl is still admitted', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(account.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const dueAt = new Date();
+    const automation = await db.automation.create({ data: {
+        accountId: account.id, name: 'Hosted crawl', templateCiphertext: 'sealed',
+    } });
+    const trigger = await db.automationTrigger.create({ data: {
+        automationId: automation.id, kind: 'schedule', scheduleKind: 'once', revision: 1,
+        nextRunAt: dueAt, scheduledAt: dueAt,
+    } });
+    const run = await db.automationRun.create({ data: {
+        accountId: account.id, automationId: automation.id, triggerId: trigger.id,
+        causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: 1,
+        causeOccurredAt: dueAt, causeScheduledFor: dueAt,
+        occurrenceKey: randomBytes(32).toString('base64url'),
+        cloudSiteId: siteId, cloudJobKind: 'seo_crawl', state: 'running',
+        scheduledAt: dueAt, dueAt,
+    } });
+
+    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
+        .toMatchObject({ ok: false, error: 'growth_site_busy' });
+    expect(await store.readPlacement(siteId)).toMatchObject({ revision: 1, placement: { kind: 'cloud' } });
+
+    await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded' } });
+    expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'source' }))
+        .toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
 });

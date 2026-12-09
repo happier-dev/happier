@@ -2,7 +2,7 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readSite, removeMachineSite, saveSiteInput, siteInput, text } from './sites.js';
+import { readSite, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
@@ -41,16 +41,20 @@ function unavailableResource(): never {
 export type { AuditResult } from './accountActions.js';
 
 const keywordMetricInput = defineProtocolObject({ keyword: text }, { policy: 'closed' });
+const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
+    (input: I, context: PluginInvocationContext) => trackAdmittedHistoryWork(input.siteId, () => run(input, context));
+const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
+    (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
 const cwvSyncAction = { ...writesLocal, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
     confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it on this machine.' },
-    hostAccess: ['crux-api'], run: (input: ReturnType<typeof cwvInput.parse>, context: PluginInvocationContext) => syncCrux(input, context, publish) };
+    hostAccess: ['crux-api'], run: trackMachineHistoryAction((input: ReturnType<typeof cwvInput.parse>, context: PluginInvocationContext) => syncCrux(input, context, publish)) };
 
 const actions = {
     [ids.searchSync]: { ...writesLocal, title: 'Sync search performance', inputSchema: searchSyncInput,
         confirmation: { title: 'Sync Bing Webmaster', body: 'Read site performance and update local search history.' },
         hostAccess: [BING_PURPOSE, 'bing-api'],
         connectedAccountPurposeBindings: [{ path: 'bingAccount', purpose: BING_PURPOSE }],
-        run: (input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish) },
+        run: trackMachineHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
     [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
         resultSchema: searchReportResult, run: reportSearchPerformance },
     [ids.gscInspect]: { ...safe, title: 'Inspect a URL in Search Console', inputSchema: gscInspectInput,
@@ -60,13 +64,13 @@ const actions = {
     [ids.cwvCruxSync]: cwvSyncAction,
     [ids.cwvLabRun]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Measure lab performance', inputSchema: labInput,
         confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
-        hostAccess: ['psi-api'], run: (input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext) => runLab(input, context, publish) },
+        hostAccess: ['psi-api'], run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext) => runLab(input, context, publish)) },
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: suggestRedirects },
     [ids.indexNowSubmit]: { ...global, surfaces: ['ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'externalSideEffect' as const,
         title: 'Submit public URLs to IndexNow', inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] },
         confirmation: { title: 'Submit public URLs', body: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' },
-        hostAccess: ['indexnow-api'], run: submitIndexNow },
+        hostAccess: ['indexnow-api'], run: trackMachineHistoryAction(submitIndexNow) },
     [ids.indexNowReceipts]: { ...safe, title: 'Read IndexNow submission receipts', inputSchema: indexNowReceiptsInput,
         cli: { path: ['seo', 'indexnow', 'receipts'] }, run: readIndexNowReceipts },
     [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: siteInput,
@@ -112,7 +116,7 @@ const actions = {
     [ids.crawlRun]: { ...writesLocal, title: 'Crawl a site', inputSchema: crawlInput,
         confirmation: { title: 'Crawl site', body: 'Read the site and record a new crawl on the home machine.' },
         operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const, presentation: { onStart: 'current' as const } },
-        run: (value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish) },
+        run: trackHistoryAction((value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish)) },
     [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { value: site } = await readSite(siteId, context);
@@ -136,6 +140,7 @@ const actions = {
     [ids.auditLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Audit local crawl history', inputSchema: gscAuditInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginInvocationContext): Promise<AuditResult> {
+            return trackMachineHistoryWork(value.siteId, context, async () => {
             const { siteId } = value;
             const { db, site } = await history(siteId, context);
             const snapshot = await readAuditSnapshot(siteId, db, context.signal, value.crawlId);
@@ -153,6 +158,7 @@ const actions = {
                 site.keywordAttachments?.length ? auditKeywordTargets(site.id, snapshot.pages, context) : []]);
             return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], extensions,
                 sourceErrors: [...searchErrors, ...sourceErrors] };
+            });
         } },
     [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
         async run(value: ReturnType<typeof pagesInput.parse>, context: PluginInvocationContext) {
@@ -166,7 +172,7 @@ const actions = {
     [ids.gscSync]: { ...writesLocal, title: 'Sync Search Console', inputSchema: gscSyncInput,
         confirmation: { title: 'Sync Search Console', body: "Read Search Console data and update the site's local history." },
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
-        run: (value: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext) => syncSearch(value, context, publish) },
+        run: trackHistoryAction((value: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext) => syncSearch(value, context, publish)) },
     [ids.gscReport]: accountDefinition.actions[ids.gscReport],
     [ids.gscReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Search Console report', inputSchema: gscReportInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,

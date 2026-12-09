@@ -83,6 +83,39 @@ export async function readSite(siteId: string, context: SiteActionContext, onHom
 }
 
 const historyMutations = new Map<string, Promise<void>>();
+const admittedHistoryWork = new Map<string, Set<Promise<void>>>();
+
+/** Track an admitted local Action through its network read and final history write. */
+export function trackAdmittedHistoryWork<T>(siteId: string, work: () => Promise<T>): Promise<T> {
+    const result = Promise.resolve().then(work);
+    const settled = result.then(() => {}, () => {});
+    const active = admittedHistoryWork.get(siteId) ?? new Set<Promise<void>>();
+    active.add(settled);
+    admittedHistoryWork.set(siteId, active);
+    void settled.then(() => {
+        active.delete(settled);
+        if (!active.size && admittedHistoryWork.get(siteId) === active) admittedHistoryWork.delete(siteId);
+    });
+    return result;
+}
+
+export function trackMachineHistoryWork<T>(siteId: string, context: PluginInvocationContext, work: () => Promise<T>): Promise<T> {
+    return trackAdmittedHistoryWork(siteId, async () => {
+        const placement = await context.services.growthPlacement?.read(siteId, { signal: context.signal });
+        if (placement && placement.placement.kind !== 'machine') {
+            throw new PluginError({ code: 'seo_history_machine_unavailable' });
+        }
+        return work();
+    });
+}
+
+/** A move snapshots only after Actions admitted before its placement transition settle. */
+export async function settleAdmittedHistoryWork(siteId: string, signal: AbortSignal): Promise<void> {
+    const active = admittedHistoryWork.get(siteId);
+    if (!active?.size) return;
+    await Promise.all(active);
+    signal.throwIfAborted();
+}
 
 export async function mutateHistory<T>(siteId: string, context: PluginInvocationContext, write: () => Promise<T>) {
     const previous = historyMutations.get(siteId) ?? Promise.resolve();

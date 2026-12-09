@@ -293,6 +293,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 && (await siteScheduledSocialRowsInTx(tx, siteId)).some(({ post }) => post.outcome === null)) {
                 return { ok: false, error: 'scheduled_posts_pending' } as const;
             }
+            if (from.kind === 'cloud' && to.kind === 'machine') {
+                const active = await tx.automationRun.findFirst({ where: {
+                    accountId, cloudSiteId: siteId, state: { in: ['claimed', 'running'] },
+                }, select: { id: true } });
+                if (active) return { ok: false, error: 'growth_site_busy' } as const;
+            }
             return { kind: 'moving', from, to, imported: false };
         }, to.kind === 'cloud' ? async tx => {
             await requireHostedGrowthPlacementPlanInTx(tx, accountId, process.env);

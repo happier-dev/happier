@@ -347,6 +347,21 @@ it('lists Account SEO sites and keywords from the Growth page without a Machine'
 });
 
 it('roundtrips retained SEO history through Cloud and reconciles the daily trigger through sites/save', async () => {
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    let startRoot!: () => void;
+    let finishRoot!: () => void;
+    const rootStarted = new Promise<void>(resolve => { startRoot = resolve; });
+    const rootMayFinish = new Promise<void>(resolve => { finishRoot = resolve; });
+    const request: HttpService['request'] = async ({ url }) => {
+        if (url.endsWith('/robots.txt')) return webResponse(url, 'User-agent: *\nAllow: /');
+        if (url.endsWith('/sitemap.xml')) return webResponse(url, '', 404);
+        if (url === 'https://move.example/') {
+            startRoot();
+            await rootMayFinish;
+            return webResponse(url, '<title>Admitted crawl</title><h1>Included in move</h1>');
+        }
+        return webResponse(url, '', 404);
+    };
     const machine = { kind: 'machine' as const, machineId: 'history' };
     const cloud = { kind: 'cloud' as const };
     let revision = 1;
@@ -394,6 +409,7 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
         async listGscRows() { return []; },
     };
     const { site, host, action, sqlite, triggers, fail } = await hostFixture('https://move.example', {
+        request, sitemapPageLimit: 1,
         growthPlacementService: placementService,
         siteOptions: { syncGscDaily: true,
             workspaceTarget: { machineId: 'history', directory: '/work/site' },
@@ -404,14 +420,23 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-04',2,5,0.4,3,124)`, [site.id]);
     await sqlite.db.execute(`INSERT INTO search_daily VALUES (?,'gsc','https://move.example','2026-12-03',1,3,0.33,4,123)`, [site.id]);
     fail.dailyTrigger = true;
-    await expect(action('sites/move', { siteId: site.id, destination: cloud }))
-        .rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+    const crawl = action(SEO_ACTION_IDS.crawlRun, { siteId: site.id });
+    await rootStarted;
+    const moving = action('sites/move', { siteId: site.id, destination: cloud });
+    const moveResult = moving.then(() => null, error => error);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    finishRoot();
+    await expect(crawl).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(moveResult)
+        .resolves.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
     expect(current).toEqual(cloud);
     fail.dailyTrigger = false;
     const result = await action('sites/move', { siteId: site.id, destination: cloud });
     expect(result).toMatchObject({ placement: cloud });
     expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
         value: expect.objectContaining({ table: 'search_daily' }) })]));
+    expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
+        value: expect.objectContaining({ table: 'crawls', row: expect.objectContaining({ state: 'succeeded' }) }) })]));
     await expect(host.invokeAction('gsc/report', { siteId: site.id },
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
         .resolves.toMatchObject({ daily: expect.arrayContaining([expect.objectContaining({ date: '2026-12-05', impressions: 10 })]) });
@@ -423,6 +448,29 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     expect(await sqlite.db.query("SELECT clicks,synced_at FROM search_daily WHERE site_id=? AND date='2026-12-05'", [site.id]))
         .toEqual([{ clicks: 4, synced_at: 125 }]);
     expect(triggers.size).toBe(1);
+});
+
+it('exports a Search Console sync admitted before the site move', async () => {
+    const { site, action, searchBoundary } = await hostFixture('https://gsc-move.example');
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    searchBoundary.afterRequest = async input => {
+        if (JSON.stringify(input.dimensions) === '["date"]') {
+            started.resolve();
+            await release.promise;
+        }
+    };
+    const syncing = action(SEO_ACTION_IDS.gscSync, { siteId: site.id, connectedAccount });
+    await started.promise;
+    const exporting = action(SEO_ACTION_IDS.historyExport,
+        { siteId: site.id, expectedMachineId: 'history', table: 'search_daily', after: null });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    release.resolve();
+    await expect(syncing).resolves.toMatchObject({ dailyRows: 1 });
+    await expect(exporting).resolves.toMatchObject({ rows: [expect.objectContaining({
+        kind: 'seoHistory', value: expect.objectContaining({ table: 'search_daily' }),
+    })] });
 });
 
 function webResponse(url: string, body: string, status = 200, headers: Record<string, string> = {}) {
@@ -472,6 +520,12 @@ it('stores weekly field periods and lab runs independently with a typed quota re
         });
         expect(vendorRequest).toHaveBeenCalledTimes(6);
     } finally { vi.unstubAllEnvs(); }
+});
+
+it('does not admit a Machine-only history writer after Cloud cutover', async () => {
+    const { site, action } = await hostFixture(fixtureOrigin, { cloudPlacement: true });
+    await expect(action('cwv/lab-run', { siteId: site.id, formFactor: 'PHONE', runner: 'local' }))
+        .rejects.toMatchObject({ code: 'seo_history_machine_unavailable' });
 });
 
 it('retains the independent medians of three local Lighthouse passes with the latest known deploy', async () => {
