@@ -7,8 +7,9 @@ import type { ConsoleParameterInput } from './consoleParameters.js';
 export type ConsoleSelection = Readonly<{ start: number; end: number }>;
 export type SelectedStatement = Readonly<{ sql: string; range: ConsoleSelection }>;
 /** Ranges are supplied by P1's dialect lexer. This function only applies editor selection. */
-export function selectConsoleStatements(text: string, selection: ConsoleSelection, mode: 'read' | 'write', ranges: readonly ConsoleSelection[]): readonly SelectedStatement[] {
+export function selectConsoleStatements(text: string, selection: ConsoleSelection, mode: 'read' | 'write', readRanges: () => readonly ConsoleSelection[]): readonly SelectedStatement[] {
     if (selection.start !== selection.end && mode === 'read') return [{ sql: text.slice(selection.start, selection.end), range: selection }];
+    const ranges = readRanges();
     const chosen = mode === 'write'
         ? selection.start === selection.end ? ranges : ranges.filter(range => range.end > selection.start && range.start < selection.end)
             .map(range => ({ start: Math.max(range.start, selection.start), end: Math.min(range.end, selection.end) }))
@@ -36,7 +37,7 @@ export function projectConsoleParameterSlots(text: string, selection: ConsoleSel
     engine: string, layout = readConsoleStatementLayout(text, engine)): readonly (readonly ConsoleParameterSlot[])[] {
     const withDefaultInput = (slot: DatabaseStatementParameterSlotV1): ConsoleParameterSlot => ({ ...slot, defaultInput: { type: 'text', text: '' } });
     const byStart = new Map(layout.map(statement => [statement.start, statement]));
-    return selectConsoleStatements(text, selection, mode, layout).map(({ sql, range }) => {
+    return selectConsoleStatements(text, selection, mode, () => layout).map(({ sql, range }) => {
         const whole = byStart.get(range.start);
         if (whole?.end === range.end) return whole.parameterSlots.map(withDefaultInput);
         const fragment = readConsoleStatementLayout(sql, engine);

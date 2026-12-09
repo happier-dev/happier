@@ -57,7 +57,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 const { engine, target } = instance.target(targetKey);
                 const selected = selection.get('selection');
                 const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode,
-                    instance.statementRanges(sql, engine));
+                    () => instance.statementRanges(sql, engine));
                 if (!statements.length) return null;
                 void flushDraft();
                 const inputsByStatement = parameterInputs.get('parameters');

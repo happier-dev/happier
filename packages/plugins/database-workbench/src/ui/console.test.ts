@@ -111,6 +111,19 @@ it('binds only the parameters used by the current Console statement', async () =
     } } });
 });
 
+it.each(['run', 'explain'] as const)('prepares %s for the selected SQL while the remaining draft is unfinished', async (action) => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({ consoleState: () => text, target: () => ({ ...descriptor, engine: 'postgresql' }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
+    const fragment = 'select 1;';
+    await console.setText(`${fragment}\nselect 'unfinished`);
+    console.setSelection({ start: 0, end: fragment.length });
+
+    await expect(console[action]().controller.prepare({ signal: new AbortController().signal }))
+        .resolves.toMatchObject({ input: { statement: { sql: fragment, parameters: [] } } });
+});
+
 it('prepares current SQL only when the host control asks and keeps parameters out of history', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     let dispatched = 0;
