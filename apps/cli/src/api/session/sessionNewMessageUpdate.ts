@@ -52,16 +52,18 @@ function mapSessionTurnLifecycleToConnectedServiceEvent(value: unknown): Connect
     if (event === 'task_complete') {
         return 'assistant_message_end';
     }
-    const runtimeEvent = AgentSessionRuntimeEventSchema.safeParse(value);
-    if (runtimeEvent.success) {
-        if (runtimeEvent.data.kind === 'turn-start') return 'prompt_or_steer';
-        if (runtimeEvent.data.kind === 'turn-cancelled'
-            || runtimeEvent.data.kind === 'turn-failed'
-            || runtimeEvent.data.kind === 'runtime-ended') {
-            return 'turn_cancelled';
-        }
-        if (runtimeEvent.data.kind === 'turn-complete') {
-            return 'assistant_message_end';
+    if (value !== null && typeof value === 'object' && typeof (value as { kind?: unknown }).kind === 'string') {
+        const runtimeEvent = AgentSessionRuntimeEventSchema.safeParse(value);
+        if (runtimeEvent.success) {
+            if (runtimeEvent.data.kind === 'turn-start') return 'prompt_or_steer';
+            if (runtimeEvent.data.kind === 'turn-cancelled'
+                || runtimeEvent.data.kind === 'turn-failed'
+                || runtimeEvent.data.kind === 'runtime-ended') {
+                return 'turn_cancelled';
+            }
+            if (runtimeEvent.data.kind === 'turn-complete') {
+                return 'assistant_message_end';
+            }
         }
     }
     return null;
@@ -106,8 +108,10 @@ export function handleSessionNewMessageUpdate(params: {
     }
 
     const rawInputAdmissionReceipt = params.update.body.message.inputAdmissionReceipt;
-    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.safeParse(rawInputAdmissionReceipt);
-    if (rawInputAdmissionReceipt != null && !inputAdmissionReceipt.success) {
+    const inputAdmissionReceipt = rawInputAdmissionReceipt == null
+        ? null
+        : SessionInputAdmissionReceiptV1Schema.safeParse(rawInputAdmissionReceipt);
+    if (inputAdmissionReceipt !== null && !inputAdmissionReceipt.success) {
         return {
             handled: true,
             lastObservedMessageSeq: params.lastObservedMessageSeq,
@@ -197,21 +201,24 @@ export function handleSessionNewMessageUpdate(params: {
     const historyReplayProvenance = readSessionHistoryReplayProvenance(params.update);
     const isLocallyAuthoredTranscriptObservation = localId !== null
         && params.consumeLocallyAuthoredTranscriptObservationLocalId?.(localId) === true;
+    const admittedReceipt = inputAdmissionReceipt?.success ? inputAdmissionReceipt.data : undefined;
     const bodyWithTransportFields = {
         ...(bodyWithLocalId as any),
-        inputAdmissionReceipt: inputAdmissionReceipt.success ? inputAdmissionReceipt.data : undefined,
-        callerInputConstraints: inputAdmissionReceipt.success ? inputAdmissionReceipt.data.callerInputConstraints : undefined,
+        inputAdmissionReceipt: admittedReceipt,
+        callerInputConstraints: admittedReceipt?.callerInputConstraints,
         // Authored plaintext/E2EE body fields never establish requester identity.
-        actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
-            requestRef: readPendingLocalId(localId),
-            persona: params.serverId ? { serverId: params.serverId, sessionId: params.sessionId } : null,
-            messageRole: params.update.body.message.messageRole,
-            inputAdmissionReceipt: rawInputAdmissionReceipt,
-            inputAuthority: readSessionInputAuthority(body && typeof body === 'object' && 'meta' in body ? body.meta : undefined, 'stored'),
-            origin: params.serverId && hasMessageId && readCommittedUserMessageSeq(msgSeq) !== null
-                ? { kind: 'session', session: { serverId: params.serverId, sessionId: params.sessionId }, messageId }
-                : null,
-        }),
+        actionRequestAttributionV1: admittedReceipt === undefined
+            ? undefined
+            : deriveSessionInputActionRequestAttributionV1({
+                requestRef: readPendingLocalId(localId),
+                persona: params.serverId ? { serverId: params.serverId, sessionId: params.sessionId } : null,
+                messageRole: params.update.body.message.messageRole,
+                inputAdmissionReceipt: admittedReceipt,
+                inputAuthority: readSessionInputAuthority(body && typeof body === 'object' && 'meta' in body ? body.meta : undefined, 'stored'),
+                origin: params.serverId && hasMessageId && readCommittedUserMessageSeq(msgSeq) !== null
+                    ? { kind: 'session', session: { serverId: params.serverId, sessionId: params.sessionId }, messageId }
+                    : null,
+            }),
         // Attach server timestamps so downstream consumers can make clock-safe decisions.
         ...(transportCreatedAt === undefined ? {} : {
             createdAt: historyReplayProvenance?.sourceCreatedAt ?? transportCreatedAt,
@@ -219,14 +226,14 @@ export function handleSessionNewMessageUpdate(params: {
         }),
     };
     const isTranscriptObservation = historyReplayProvenance !== null || isLocallyAuthoredTranscriptObservation;
-    if (!isTranscriptObservation) {
+    if (!isTranscriptObservation && params.onConnectedServiceTurnLifecycleEvent) {
         const messageType = (bodyWithTransportFields as { type?: unknown }).type;
         if (
             messageType === 'task_started'
             || messageType === 'assistant_message_end'
             || messageType === 'turn_cancelled'
         ) {
-            params.onConnectedServiceTurnLifecycleEvent?.(messageType);
+            params.onConnectedServiceTurnLifecycleEvent(messageType);
         }
     }
     if (!isTranscriptObservation) {
@@ -235,20 +242,23 @@ export function handleSessionNewMessageUpdate(params: {
             typeof msgSeq === 'number' && Number.isFinite(msgSeq) ? msgSeq : null,
         );
     }
-    const connectedServiceTurnLifecycleEvent = mapSessionTurnLifecycleToConnectedServiceEvent(bodyWithTransportFields);
     // Recovery proof must come from a provider outcome observed after this runtime's
     // initial/catch-up watermark. Replayed socket rows are transcript state, not a new
     // provider outcome for the currently selected credential epoch.
-    if (!isTranscriptObservation && connectedServiceTurnLifecycleEvent && isStrictlyNewMessageSeq) {
-        params.onConnectedServiceTurnLifecycleEvent?.(connectedServiceTurnLifecycleEvent);
+    if (!isTranscriptObservation && isStrictlyNewMessageSeq && params.onConnectedServiceTurnLifecycleEvent) {
+        const connectedServiceTurnLifecycleEvent = mapSessionTurnLifecycleToConnectedServiceEvent(bodyWithTransportFields);
+        if (connectedServiceTurnLifecycleEvent) {
+            params.onConnectedServiceTurnLifecycleEvent(connectedServiceTurnLifecycleEvent);
+        }
     }
 
     params.debugLargeJson('[SOCKET] [UPDATE] Received update:', bodyWithTransportFields);
     let shouldMarkReceivedMessageId = !hasMessageId;
 
-    // Try to parse as user message first.
-    const userResult = UserMessageSchema.safeParse(bodyWithTransportFields);
-    if (userResult.success) {
+    // Try to parse as user message first (UserMessageSchema requires role === 'user').
+    const rawRole = (bodyWithTransportFields as { role?: unknown })?.role;
+    const userResult = rawRole === 'user' ? UserMessageSchema.safeParse(bodyWithTransportFields) : null;
+    if (userResult?.success) {
         if (!isTranscriptObservation) {
             params.onConnectedServiceTurnLifecycleEvent?.('prompt_or_steer');
         }
@@ -309,8 +319,7 @@ export function handleSessionNewMessageUpdate(params: {
             }
         }
 
-        const rawRole = (bodyWithTransportFields as any)?.role;
-        if (rawRole === 'user') {
+        if (rawRole === 'user' && userResult && !userResult.success) {
             params.debug('[SOCKET] [UPDATE] Dropping user prompt delivery: unable to coerce into a UserMessage', {
                 issues: userResult.error.issues.map((i) => ({
                     code: i.code,

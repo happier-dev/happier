@@ -24,18 +24,14 @@ type TrackTransferFrameResult =
   | Readonly<{ kind: 'max-bytes-exceeded' }>;
 
 function buildLogicalTransferKey(identity: TransferRelayLogicalIdentity): string {
-  const participants = [...identity.participants].sort();
-  return JSON.stringify([
-    identity.namespace,
-    identity.userId,
-    participants[0],
-    participants[1],
-    identity.transferId,
-  ]);
+  const [a, b] = identity.participants;
+  const p0 = a <= b ? a : b;
+  const p1 = a <= b ? b : a;
+  return `${identity.namespace.length}:${identity.namespace}|${identity.userId.length}:${identity.userId}|${p0.length}:${p0}|${p1.length}:${p1}|${identity.transferId}`;
 }
 
 function buildAccountingScopeKey(identity: TransferRelayLogicalIdentity, scopeKey: string): string {
-  return JSON.stringify([identity.namespace, scopeKey]);
+  return `${identity.namespace.length}:${identity.namespace}|${scopeKey}`;
 }
 
 class TransferRelayLifecycle {

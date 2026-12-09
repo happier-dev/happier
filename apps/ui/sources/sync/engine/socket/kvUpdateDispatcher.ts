@@ -21,10 +21,34 @@ type KvSubscription = Readonly<{
     listener: (changes: readonly KvKeyChange[]) => void;
 }>;
 const subscriptions = new Set<KvSubscription>();
+let subscriptionsSnapshot: readonly KvSubscription[] | null = null;
+
+function getSubscriptionsSnapshot(): readonly KvSubscription[] {
+    if (subscriptionsSnapshot !== null) return subscriptionsSnapshot;
+    const list: KvSubscription[] = [];
+    for (const sub of subscriptions) list.push(sub);
+    subscriptionsSnapshot = list;
+    return list;
+}
+
 // The Account-change cursor of the latest socket push per credential and key. The catch-up page that
-// carries the same write is then not delivered a second time.
-const pushedCursorByKey = new Map<string, number>();
-const pushedKey = (token: string, key: string) => `${token}\u0000${key}`;
+// carries the same write is then not delivered a second time. Two-level Map avoids concatenating raw
+// bearer tokens into per-key strings on every KV update.
+const pushedCursorByTokenAndKey = new Map<string, Map<string, number>>();
+function readPushedCursor(token: string, key: string): number {
+    return pushedCursorByTokenAndKey.get(token)?.get(key) ?? -1;
+}
+function recordPushedCursor(token: string, key: string, cursor: number): void {
+    let byKey = pushedCursorByTokenAndKey.get(token);
+    if (!byKey) {
+        byKey = new Map<string, number>();
+        pushedCursorByTokenAndKey.set(token, byKey);
+    }
+    const prev = byKey.get(key);
+    if (prev === undefined || cursor > prev) {
+        byKey.set(key, cursor);
+    }
+}
 // Explicit allow-list of KV keys whose live updates are consumed solely via socket push
 // prefix subscribers (no /v2/changes feed-only consumer). Feed-backed and unknown keys
 // (such as `workspace:usage-coach:suppressions`) stay excluded so their wakes still read /v2/changes.
@@ -101,18 +125,30 @@ export function subscribeKvPrefixChanges(
 ): () => void {
     const subscription = { prefix, listener, ...scope };
     subscriptions.add(subscription);
-    return () => { subscriptions.delete(subscription); };
+    subscriptionsSnapshot = null;
+    return () => {
+        if (subscriptions.delete(subscription)) {
+            subscriptionsSnapshot = null;
+        }
+    };
 }
 
 function readChanges(value: unknown): KvSocketChange[] {
     if (!Array.isArray(value)) return [];
-    return value.filter((change): change is KvSocketChange => {
-        if (typeof change !== 'object' || change === null) return false;
-        return 'key' in change && typeof change.key === 'string'
+    const out: KvSocketChange[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+        const change = value[i];
+        if (typeof change !== 'object' || change === null) continue;
+        if ('key' in change && typeof change.key === 'string'
             && 'value' in change && (typeof change.value === 'string' || change.value === null)
-            && 'version' in change && typeof change.version === 'number' && Number.isInteger(change.version);
-    });
+            && 'version' in change && typeof change.version === 'number' && Number.isInteger(change.version)) {
+            out.push(change as KvSocketChange);
+        }
+    }
+    return out;
 }
+
+const WILDCARD_KV_KEY_CHANGE: readonly KvKeyChange[] = Object.freeze([Object.freeze({ key: null, version: null })]);
 
 /**
  * The changes catch-up delivers KV keys the socket did not push (the page was hidden, the app was in the
@@ -127,15 +163,33 @@ export function dispatchKvFeedChanges(params: Readonly<{
     const credentials = params.credentials;
     const token = credentials?.token;
     if (!credentials || !token) return;
-    const fresh = params.keys?.filter(key => (pushedCursorByKey.get(pushedKey(token, key)) ?? -1) < params.cursor);
-    if (fresh?.length === 0) return;
+    let fresh: string[] | null = null;
+    if (params.keys !== null) {
+        fresh = [];
+        for (let i = 0; i < params.keys.length; i += 1) {
+            const key = params.keys[i]!;
+            if (readPushedCursor(token, key) < params.cursor) fresh.push(key);
+        }
+        if (fresh.length === 0) return;
+    }
     invalidateAccountKvBulkReads(credentials);
-    for (const subscription of [...subscriptions]) {
+    if (subscriptions.size === 0) return;
+    const snapshot = getSubscriptionsSnapshot();
+    for (let s = 0; s < snapshot.length; s += 1) {
+        const subscription = snapshot[s]!;
         if (!subscriptions.has(subscription) || !subscription.shouldContinue() || subscription.credentials.token !== token) continue;
-        const matching: KvKeyChange[] = fresh
-            ? fresh.filter(key => key.startsWith(subscription.prefix)).map(key => ({ key, version: null }))
-            : [{ key: null, version: null }];
-        if (matching.length > 0) subscription.listener(matching);
+        if (fresh === null) {
+            subscription.listener(WILDCARD_KV_KEY_CHANGE);
+            continue;
+        }
+        let matching: KvKeyChange[] | null = null;
+        for (let i = 0; i < fresh.length; i += 1) {
+            const key = fresh[i]!;
+            if (key.startsWith(subscription.prefix)) {
+                (matching ??= []).push({ key, version: null });
+            }
+        }
+        if (matching !== null) subscription.listener(matching);
     }
 }
 
@@ -155,26 +209,45 @@ export async function dispatchKvBatchUpdate(params: Readonly<{
     const token = params.credentials?.token;
     if (params.credentials && changes.length > 0) invalidateAccountKvBulkReads(params.credentials);
     if (token && params.credentials && params.cursor !== undefined) {
-        for (const change of changes) {
-            const id = pushedKey(token, change.key);
-            pushedCursorByKey.set(id, Math.max(pushedCursorByKey.get(id) ?? -1, params.cursor));
+        let allSelfContained = Array.isArray(rawChanges) && changes.length > 0 && changes.length === rawChanges.length;
+        for (let i = 0; i < changes.length; i += 1) {
+            const key = changes[i]!.key;
+            recordPushedCursor(token, key, params.cursor);
+            if (allSelfContained && !isSelfContainedPushedKvKey(key)) {
+                allSelfContained = false;
+            }
         }
-        if (Array.isArray(rawChanges) && changes.length > 0 && changes.length === rawChanges.length
-            && changes.every(change => isSelfContainedPushedKvKey(change.key))) {
+        if (allSelfContained) {
             recordPushedSelfContainedKvCursor(params.credentials, params.cursor);
         }
     }
     // Notify other domains before the effectful todo handler can yield or fail.
-    for (const subscription of [...subscriptions]) {
-        if (!params.shouldContinue()) return;
-        if (!subscriptions.has(subscription) || !subscription.shouldContinue()
-            || subscription.credentials.token !== params.credentials?.token) continue;
-        const matching = changes.filter(change => change.key.startsWith(subscription.prefix));
-        if (matching.length > 0) subscription.listener(matching);
+    if (changes.length > 0 && subscriptions.size > 0) {
+        const snapshot = getSubscriptionsSnapshot();
+        for (let s = 0; s < snapshot.length; s += 1) {
+            if (!params.shouldContinue()) return;
+            const subscription = snapshot[s]!;
+            if (!subscriptions.has(subscription) || !subscription.shouldContinue()
+                || subscription.credentials.token !== token) continue;
+            let matching: KvSocketChange[] | null = null;
+            for (let i = 0; i < changes.length; i += 1) {
+                const change = changes[i]!;
+                if (change.key.startsWith(subscription.prefix)) {
+                    (matching ??= []).push(change);
+                }
+            }
+            if (matching !== null) subscription.listener(matching);
+        }
     }
     if (!params.shouldContinue()) return;
-    const todoChanges = changes.filter(change => change.key.startsWith('todo.'));
-    if (todoChanges.length === 0) return;
+    let todoChanges: KvSocketChange[] | null = null;
+    for (let i = 0; i < changes.length; i += 1) {
+        const change = changes[i]!;
+        if (change.key.startsWith('todo.')) {
+            (todoChanges ??= []).push(change);
+        }
+    }
+    if (todoChanges === null) return;
     await handleTodoKvBatchUpdate({
         kvUpdate: { changes: todoChanges },
         applyTodoSocketUpdates: async scopedChanges => {

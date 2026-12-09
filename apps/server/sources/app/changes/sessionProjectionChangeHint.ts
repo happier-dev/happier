@@ -67,12 +67,23 @@ export function mergeSessionCoalescedHint(
     const workflowOriginSince = readSessionWorkflowOriginUnchangedSinceCursorV1(previous);
     const teamCountsSince = readSessionTeamSharedResourcesUnchangedSinceCursorV1(previous);
     const previousCursor = current?.cursor ?? 0;
-    const incomingActivation = SessionPendingActivationCoalescedHintV1Schema.safeParse({
-        requestId: next.pendingActivationRequestId, pendingVersion: next.pendingVersion, afterCursor: cursor,
-    });
-    const retainedActivation = SessionPendingActivationCoalescedHintV1Schema.safeParse(previous.pendingActivationHint
-        ?? { requestId: previous.pendingActivationRequestId, pendingVersion: previous.pendingVersion, afterCursor: previousCursor });
-    const activation = incomingActivation.success ? incomingActivation.data : retainedActivation.data;
+    const incomingActivation = next.pendingActivationRequestId !== undefined && next.pendingVersion !== undefined
+        ? SessionPendingActivationCoalescedHintV1Schema.safeParse({
+            requestId: next.pendingActivationRequestId, pendingVersion: next.pendingVersion, afterCursor: cursor,
+        })
+        : null;
+    let activation = incomingActivation?.success ? incomingActivation.data : undefined;
+    if (activation === undefined) {
+        const previousActivationCandidate = previous.pendingActivationHint !== undefined
+            ? previous.pendingActivationHint
+            : previous.pendingActivationRequestId !== undefined && previous.pendingVersion !== undefined
+                ? { requestId: previous.pendingActivationRequestId, pendingVersion: previous.pendingVersion, afterCursor: previousCursor }
+                : undefined;
+        if (previousActivationCandidate !== undefined) {
+            const retainedActivation = SessionPendingActivationCoalescedHintV1Schema.safeParse(previousActivationCandidate);
+            if (retainedActivation.success) activation = retainedActivation.data;
+        }
+    }
     const usageLimitWaitChangedAt = next.usageLimitWaitChanged === true ? cursor
         : isCursor(previous.usageLimitWaitChangedAtCursor) ? previous.usageLimitWaitChangedAtCursor : undefined;
     const merged = {
@@ -156,13 +167,14 @@ export function retainSessionSourceChangeHint(hint: unknown): unknown {
     return retained;
 }
 
+const WITHDRAWN_SOURCE_HINT_SQL_KEYS = [...new Set([...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS])]
+    .map(key => `'${key}'`).join(', ');
+
 /** PostgreSQL form of the generic source invalidation before cursor coalescence. */
 export function sessionSourceChangeHintSql(existing: string): string {
-    const withdrawn = [...new Set([...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS])]
-        .map(key => `'${key}'`).join(', ');
     return `(CASE WHEN ${existing}->>'lifecycle' = 'deleted' THEN ${existing}
         ELSE (CASE WHEN jsonb_typeof(${existing}) = 'object'
-            THEN ${existing} - ARRAY[${withdrawn}]::text[] - CASE
+            THEN ${existing} - ARRAY[${WITHDRAWN_SOURCE_HINT_SQL_KEYS}]::text[] - CASE
                 WHEN ${existing}->>'kind' = 'workflow-run-delivery' THEN ARRAY['kind']::text[]
                 ELSE ARRAY[]::text[] END
             ELSE '{}'::jsonb END) || jsonb_build_object('followReceiverAvailabilityChanged', false)

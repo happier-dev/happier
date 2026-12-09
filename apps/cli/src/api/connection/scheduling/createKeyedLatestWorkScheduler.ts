@@ -86,7 +86,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   const notifySettleWaiters = (key: TKey): void => {
     for (const check of [...(settleWaiters.get(key) ?? [])]) check();
   };
-  const readyQueue: TKey[] = [];
+  const readyQueue = new Set<TKey>();
   const maxConcurrent = normalizePositiveInteger(options.maxConcurrent);
   const minKeyIntervalMs = normalizeNonNegativeMs(options.minKeyIntervalMs);
   const maxKeys = options.maxKeys === undefined ? null : normalizePositiveInteger(options.maxKeys);
@@ -94,6 +94,9 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   const maxPendingPayloadAgeMs = options.maxPendingPayloadAgeMs === undefined
     ? null
     : normalizeNonNegativeMs(options.maxPendingPayloadAgeMs);
+  const trackTouchOrder = maxKeys !== null || maxKeyAgeMs !== null;
+  let maxObservedTouchMs = Number.NEGATIVE_INFINITY;
+  let entriesOrderedByTouch = true;
   const now = options.now ?? Date.now;
   const isConnected = options.isConnected ?? (() => true);
   const shouldRetry = options.shouldRetry ?? (() => options.backoff !== undefined);
@@ -122,8 +125,21 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   }
 
   function removeFromReadyQueue(key: TKey): void {
-    const index = readyQueue.indexOf(key);
-    if (index >= 0) readyQueue.splice(index, 1);
+    readyQueue.delete(key);
+  }
+
+  function touchEntry(key: TKey, entry: Entry<TPayload>, nowMs: number): void {
+    entry.lastTouchedAtMs = nowMs;
+    if (!trackTouchOrder) return;
+    if (nowMs < maxObservedTouchMs) {
+      entriesOrderedByTouch = false;
+      return;
+    }
+    maxObservedTouchMs = nowMs;
+    if (entriesOrderedByTouch) {
+      entries.delete(key);
+      entries.set(key, entry);
+    }
   }
 
   function maybeDeleteEntry(key: TKey, entry: Entry<TPayload>): void {
@@ -139,6 +155,8 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   }
 
   function pruneExpiredEntries(nowMs: number): void {
+    if (maxPendingPayloadAgeMs === null && maxKeyAgeMs === null) return;
+    const canStopEarlyOnKeyAge = maxPendingPayloadAgeMs === null && maxKeyAgeMs !== null && entriesOrderedByTouch;
     for (const [key, entry] of entries) {
       if (entry.inFlight) continue;
       if (entry.pending && maxPendingPayloadAgeMs !== null && nowMs - entry.pending.enqueuedAtMs > maxPendingPayloadAgeMs) {
@@ -153,6 +171,10 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
         entry.queued = false;
         removeFromReadyQueue(key);
         entries.delete(key);
+        continue;
+      }
+      if (canStopEarlyOnKeyAge && nowMs - entry.lastTouchedAtMs <= maxKeyAgeMs) {
+        break;
       }
     }
   }
@@ -160,13 +182,22 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   function evictForMaxKeys(protectedKey?: TKey): boolean {
     while (maxKeys !== null && entries.size > maxKeys) {
       let oldestKey: TKey | null = null;
-      let oldestTouchedAt = Number.POSITIVE_INFINITY;
-      for (const [key, entry] of entries) {
-        if (protectedKey !== undefined && key === protectedKey) continue;
-        if (entry.inFlight) continue;
-        if (entry.lastTouchedAtMs < oldestTouchedAt) {
-          oldestTouchedAt = entry.lastTouchedAtMs;
+      if (entriesOrderedByTouch) {
+        for (const [key, entry] of entries) {
+          if (protectedKey !== undefined && key === protectedKey) continue;
+          if (entry.inFlight) continue;
           oldestKey = key;
+          break;
+        }
+      } else {
+        let oldestTouchedAt = Number.POSITIVE_INFINITY;
+        for (const [key, entry] of entries) {
+          if (protectedKey !== undefined && key === protectedKey) continue;
+          if (entry.inFlight) continue;
+          if (entry.lastTouchedAtMs < oldestTouchedAt) {
+            oldestTouchedAt = entry.lastTouchedAtMs;
+            oldestKey = key;
+          }
         }
       }
       if (!oldestKey) return false;
@@ -184,7 +215,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   function getOrCreateEntry(key: TKey, nowMs: number): Entry<TPayload> | null {
     const existing = entries.get(key);
     if (existing) {
-      existing.lastTouchedAtMs = nowMs;
+      touchEntry(key, existing, nowMs);
       return existing;
     }
     const created: Entry<TPayload> = {
@@ -195,6 +226,10 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
       lastRunAtMs: null,
       lastTouchedAtMs: nowMs,
     };
+    if (trackTouchOrder) {
+      if (nowMs < maxObservedTouchMs) entriesOrderedByTouch = false;
+      else maxObservedTouchMs = nowMs;
+    }
     entries.set(key, created);
     if (!evictForMaxKeys(key)) {
       entries.delete(key);
@@ -206,7 +241,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   function queueReady(key: TKey, entry: Entry<TPayload>): void {
     if (entry.queued) return;
     entry.queued = true;
-    readyQueue.push(key);
+    readyQueue.add(key);
   }
 
   function scheduleTimer(key: TKey, entry: Entry<TPayload>, delayMs: number): void {
@@ -240,7 +275,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
       return;
     }
     const nowMs = now();
-    entry.lastTouchedAtMs = nowMs;
+    touchEntry(key, entry, nowMs);
     if (maxPendingPayloadAgeMs !== null && nowMs - entry.pending.enqueuedAtMs > maxPendingPayloadAgeMs) {
       clearEntryTimer(entry);
       dropPending(key, entry, 'pending_payload_stale');
@@ -263,9 +298,11 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
 
   function drainQueue(): void {
     if (disposed) return;
-    while (activeCount < maxConcurrent && readyQueue.length > 0) {
-      const key = readyQueue.shift();
-      if (!key) continue;
+    while (activeCount < maxConcurrent && readyQueue.size > 0) {
+      const next = readyQueue.values().next();
+      if (next.done) break;
+      const key = next.value;
+      readyQueue.delete(key);
       const entry = entries.get(key);
       if (!entry) continue;
       entry.queued = false;
@@ -289,7 +326,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
         await options.run(key, pending.payload);
         options.backoff?.recordSuccess(key);
         entry.lastRunAtMs = now();
-        entry.lastTouchedAtMs = entry.lastRunAtMs;
+        touchEntry(key, entry, entry.lastRunAtMs);
         emit('succeeded', key);
       } catch (error) {
         emit('failed', key);
@@ -359,7 +396,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
 
       const resultType = entry.pending || entry.inFlight || entry.timer || entry.queued ? 'coalesced' : 'accepted';
       entry.pending = { payload, enqueuedAtMs: nowMs };
-      entry.lastTouchedAtMs = nowMs;
+      touchEntry(key, entry, nowMs);
       emit(resultType, key);
       scheduleKey(key, { force: false });
       return { type: resultType };
@@ -374,7 +411,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
       return await waitForKeySettled(key, timeoutMs);
     },
     flushAll: async (timeoutMs) => {
-      for (const [key, entry] of entries) {
+      for (const [key, entry] of [...entries]) {
         if (entry.pending) {
           clearEntryTimer(entry);
           scheduleKey(key, { force: true });
@@ -402,19 +439,18 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
     },
     dispose: () => {
       disposed = true;
-      for (const [key, entry] of entries) {
+      for (const [, entry] of entries) {
         clearEntryTimer(entry);
         entry.pending = null;
         entry.queued = false;
-        removeFromReadyQueue(key);
       }
-      readyQueue.length = 0;
+      readyQueue.clear();
       entries.clear();
       for (const key of [...settleWaiters.keys()]) notifySettleWaiters(key);
     },
     notifyConnectivityChanged: () => {
       if (disposed || !isConnected()) return;
-      for (const key of entries.keys()) {
+      for (const key of [...entries.keys()]) {
         scheduleKey(key, { force: false });
       }
     },

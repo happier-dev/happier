@@ -72,14 +72,51 @@ type RelayAuthorizationTrustRoot = Readonly<{
 }>;
 
 const streamStateByKey = new Map<MachineLiveStreamKey, MachineLiveStreamRelayState>();
+const streamKeysByBrowserSessionId = new Map<string, Set<MachineLiveStreamKey>>();
+const streamKeysByViewerSocketId = new Map<string, Set<MachineLiveStreamKey>>();
 const pendingStartAdmissionsByKey = new Map<MachineLiveStreamKey, Promise<void>>();
 const VIEWER_SOCKET_REQUIRED_REASON = 'viewer_socket_required';
 
+function readBrowserSessionId(state: MachineLiveStreamRelayState): string | null {
+    const payload = state.startRequest.authorization?.payload;
+    return payload?.v === 2 && payload.sessionBrowserAccess?.sessionId ? payload.sessionBrowserAccess.sessionId : null;
+}
+
+function addStreamSecondaryIndexes(key: MachineLiveStreamKey, state: MachineLiveStreamRelayState): void {
+    const sessionId = readBrowserSessionId(state);
+    if (sessionId) {
+        let keys = streamKeysByBrowserSessionId.get(sessionId);
+        if (!keys) { keys = new Set(); streamKeysByBrowserSessionId.set(sessionId, keys); }
+        keys.add(key);
+    }
+    if (state.viewerSocketId) {
+        let keys = streamKeysByViewerSocketId.get(state.viewerSocketId);
+        if (!keys) { keys = new Set(); streamKeysByViewerSocketId.set(state.viewerSocketId, keys); }
+        keys.add(key);
+    }
+}
+
+function removeStreamSecondaryIndexes(key: MachineLiveStreamKey, state: MachineLiveStreamRelayState): void {
+    const sessionId = readBrowserSessionId(state);
+    if (sessionId) {
+        const keys = streamKeysByBrowserSessionId.get(sessionId);
+        keys?.delete(key);
+        if (keys?.size === 0) streamKeysByBrowserSessionId.delete(sessionId);
+    }
+    if (state.viewerSocketId) {
+        const keys = streamKeysByViewerSocketId.get(state.viewerSocketId);
+        keys?.delete(key);
+        if (keys?.size === 0) streamKeysByViewerSocketId.delete(state.viewerSocketId);
+    }
+}
+
 /** The existing committed Session transition retires open-ended Browser access. */
 export function retireSessionBrowserLiveStreamsAfterAccessChange(sessionId: string): void {
-    for (const state of [...streamStateByKey.values()]) {
-        const payload = state.startRequest.authorization?.payload;
-        if (payload?.v === 2 && payload.sessionBrowserAccess?.sessionId === sessionId) {
+    const keys = streamKeysByBrowserSessionId.get(sessionId);
+    if (!keys || keys.size === 0) return;
+    for (const key of [...keys]) {
+        const state = streamStateByKey.get(key);
+        if (state && readBrowserSessionId(state) === sessionId) {
             void state.retireAfterSessionAccessChange?.();
         }
     }
@@ -92,7 +129,7 @@ function buildStreamKey(input: Readonly<{
 }>): MachineLiveStreamKey {
     // Machine ids are global. Both the custodian source and its admitted guest viewer
     // address the same state; socket authority is checked against that admitted state.
-    return JSON.stringify([input.sourceMachineId, input.targetMachineId, input.streamId]);
+    return `${input.sourceMachineId.length}:${input.sourceMachineId}|${input.targetMachineId.length}:${input.targetMachineId}|${input.streamId}`;
 }
 
 function readMachineId(socket: Socket): string {
@@ -407,6 +444,7 @@ function createState(input: Readonly<{
         ...(input.retireAfterSessionAccessChange ? { retireAfterSessionAccessChange: input.retireAfterSessionAccessChange } : {}),
     };
     streamStateByKey.set(input.key, next);
+    addStreamSecondaryIndexes(input.key, next);
     return next;
 }
 
@@ -638,51 +676,60 @@ function drainRelayQueue(input: Readonly<{
     undeliverableSocket?: Socket;
     onCapFailure: (frame: MachineLiveStreamFrameV1, reasonCode: string) => void;
 }>): void {
-    while (input.state.queuedFrames.length > 0) {
-        const nextFrame = input.state.queuedFrames[0]!;
-        const mediaFrame = nextFrame.payloadKind !== 'metadata';
-        if (mediaFrame && input.state.availableWindowFrames <= 0) return;
-        if (input.state.awaitingKeyframe && nextFrame.payloadKind === 'image_delta') return;
-        const frameBytes = getFrameBytes(nextFrame);
-        if (frameBytes > input.state.availableWindowBytes) return;
-        // Decide and record the aggregate/time budget once at its forwarding effect.
-        const recorded = input.state.meter.recordFrame(meterFrame(nextFrame), input.nowMs);
-        if (!recorded.ok) {
-            input.onCapFailure(nextFrame, recorded.reasonCode);
-            return;
-        }
-        input.state.queuedFrames.shift();
-        const envelope = createFrameEnvelope(input.state, nextFrame);
-        const delivered = emitToConsumer({
-            io: input.io,
-            userId: input.userId,
-            sourceMachineId: input.state.sourceMachineId,
-            targetMachineId: input.state.targetMachineId,
-            viewerSocketId: input.state.viewerSocketId,
-            envelope,
-        });
-        if (!delivered.delivered) {
-            input.state.framesDropped += 1;
-            input.state.bytesDropped += frameBytes;
-            if (input.undeliverableSocket) {
-                emitViewerSocketRequired({
-                    socket: input.undeliverableSocket,
-                    envelope,
-                    streamId: nextFrame.streamId,
-                });
+    const queue = input.state.queuedFrames;
+    let head = 0;
+    try {
+        while (head < queue.length) {
+            const nextFrame = queue[head]!;
+            const mediaFrame = nextFrame.payloadKind !== 'metadata';
+            if (mediaFrame && input.state.availableWindowFrames <= 0) return;
+            if (input.state.awaitingKeyframe && nextFrame.payloadKind === 'image_delta') return;
+            const frameBytes = getFrameBytes(nextFrame);
+            if (frameBytes > input.state.availableWindowBytes) return;
+            // Decide and record the aggregate/time budget once at its forwarding effect.
+            const recorded = input.state.meter.recordFrame(meterFrame(nextFrame), input.nowMs);
+            if (!recorded.ok) {
+                input.onCapFailure(nextFrame, recorded.reasonCode);
+                return;
             }
-            return;
+            head += 1;
+            const envelope = createFrameEnvelope(input.state, nextFrame);
+            const delivered = emitToConsumer({
+                io: input.io,
+                userId: input.userId,
+                sourceMachineId: input.state.sourceMachineId,
+                targetMachineId: input.state.targetMachineId,
+                viewerSocketId: input.state.viewerSocketId,
+                envelope,
+            });
+            if (!delivered.delivered) {
+                input.state.framesDropped += 1;
+                input.state.bytesDropped += frameBytes;
+                if (input.undeliverableSocket) {
+                    emitViewerSocketRequired({
+                        socket: input.undeliverableSocket,
+                        envelope,
+                        streamId: nextFrame.streamId,
+                    });
+                }
+                return;
+            }
+            // Retain accounting only, never payloads. Byte credit bounds metadata
+            // entries; image credit bounds media entries, including empty images.
+            if (frameBytes > 0 || mediaFrame) input.state.inFlightFrames.push({
+                sequence: nextFrame.sequence, bytes: frameBytes, media: mediaFrame,
+            });
+            if (mediaFrame) input.state.availableWindowFrames -= 1;
+            input.state.availableWindowBytes -= frameBytes;
+            input.state.bytesRelayed = recorded.metering.bytesSent;
+            input.state.framesRelayed = recorded.metering.framesSent;
+            if (!input.state.awaitingKeyframe && head >= queue.length) input.state.bandwidthPressure = false;
         }
-        // Retain accounting only, never payloads. Byte credit bounds metadata
-        // entries; image credit bounds media entries, including empty images.
-        if (frameBytes > 0 || mediaFrame) input.state.inFlightFrames.push({
-            sequence: nextFrame.sequence, bytes: frameBytes, media: mediaFrame,
-        });
-        if (mediaFrame) input.state.availableWindowFrames -= 1;
-        input.state.availableWindowBytes -= frameBytes;
-        input.state.bytesRelayed = recorded.metering.bytesSent;
-        input.state.framesRelayed = recorded.metering.framesSent;
-        if (!input.state.awaitingKeyframe && input.state.queuedFrames.length === 0) input.state.bandwidthPressure = false;
+    } finally {
+        if (head > 0) {
+            if (head >= queue.length) queue.length = 0;
+            else queue.splice(0, head);
+        }
     }
 }
 
@@ -797,6 +844,8 @@ export function machineLiveStreamRelayHandler(
     };
 
     const removeStream = (streamKey: MachineLiveStreamKey): void => {
+        const existing = streamStateByKey.get(streamKey);
+        if (existing) removeStreamSecondaryIndexes(streamKey, existing);
         streamStateByKey.delete(streamKey);
         socketStreamKeys.delete(streamKey);
     };
@@ -852,8 +901,11 @@ export function machineLiveStreamRelayHandler(
     };
 
     const closeStreamsForViewerSocket = (viewerSocketId: string): void => {
-        for (const [streamKey, state] of [...streamStateByKey.entries()]) {
-            if (readViewerAccountId(state) !== userId || state.viewerSocketId !== viewerSocketId) continue;
+        const keys = streamKeysByViewerSocketId.get(viewerSocketId);
+        if (!keys || keys.size === 0) return;
+        for (const streamKey of [...keys]) {
+            const state = streamStateByKey.get(streamKey);
+            if (!state || readViewerAccountId(state) !== userId || state.viewerSocketId !== viewerSocketId) continue;
             emitToMachine({
                 io: ctx.io,
                 machineId: state.sourceMachineId,
@@ -1284,7 +1336,9 @@ export function machineLiveStreamRelayHandler(
                 return;
             }
             state.expiresAtMs = expiresAtMs;
+            removeStreamSecondaryIndexes(streamKey, state);
             state.startRequest = startRequest;
+            addStreamSecondaryIndexes(streamKey, state);
             if (!isSourceSocket) emitToMachine({ io: ctx.io, machineId: state.sourceMachineId, envelope });
             emitToConsumer({
                 io: ctx.io, userId, sourceMachineId: state.sourceMachineId, targetMachineId: state.targetMachineId,

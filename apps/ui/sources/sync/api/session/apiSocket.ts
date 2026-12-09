@@ -394,6 +394,7 @@ class ApiSocket {
     private encryption: Encryption | null = null;
     private liveStreamTransport: ReturnType<typeof createMachineLiveStreamSocketTransport> | null = null;
     private messageHandlers: Map<string, Set<SyncSocketMessageHandler>> = new Map();
+    private messageHandlerSnapshots: Map<string, readonly SyncSocketMessageHandler[]> = new Map();
     private reconnectedListeners: Set<() => void | Promise<unknown>> = new Set();
     private sessionConsumptionAdmittedListeners = new Set<(event: Readonly<{ serverId: string; sessionIds: readonly string[] }>) => void>();
     private statusListeners: Set<(status: ApiSocketStatus) => void> = new Set();
@@ -743,10 +744,25 @@ class ApiSocket {
     // Message Handling
     //
 
+    private getMessageHandlerSnapshot(event: string): readonly SyncSocketMessageHandler[] | undefined {
+        const cached = this.messageHandlerSnapshots.get(event);
+        if (cached) return cached;
+        const handlers = this.messageHandlers.get(event);
+        if (!handlers || handlers.size === 0) return undefined;
+        const snapshot: SyncSocketMessageHandler[] = [];
+        for (const handler of handlers) snapshot.push(handler);
+        this.messageHandlerSnapshots.set(event, snapshot);
+        return snapshot;
+    }
+
     onMessage(event: string, handler: SyncSocketMessageHandler) {
         const handlers = this.messageHandlers.get(event) ?? new Set<SyncSocketMessageHandler>();
+        const prevSize = handlers.size;
         handlers.add(handler);
         this.messageHandlers.set(event, handlers);
+        if (handlers.size !== prevSize) {
+            this.messageHandlerSnapshots.delete(event);
+        }
         return () => this.offMessage(event, handler);
     }
 
@@ -755,7 +771,9 @@ class ApiSocket {
         if (!handlers) {
             return;
         }
-        handlers.delete(handler);
+        if (handlers.delete(handler)) {
+            this.messageHandlerSnapshots.delete(event);
+        }
         if (handlers.size === 0) {
             this.messageHandlers.delete(event);
         }
@@ -1769,8 +1787,8 @@ class ApiSocket {
         const roleKey = socketRole.clientType === 'user-scoped'
             ? socketRole.clientType
             : socketRole.clientType === 'session-scoped'
-                ? JSON.stringify([socketRole.clientType, socketRole.sessionId, socketRole.machineId ?? null])
-                : JSON.stringify([socketRole.clientType, socketRole.machineId]);
+                ? `${socketRole.clientType}:${socketRole.sessionId.length}:${socketRole.sessionId}:${socketRole.machineId ?? ''}`
+                : `${socketRole.clientType}:${socketRole.machineId.length}:${socketRole.machineId}`;
         const key = `${transportEndpoint}|${config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
         return { key, socketRole, transportEndpoint, homeCarrier, carrier, token: config.token };
     }
@@ -2056,8 +2074,11 @@ class ApiSocket {
         const liveStreamTransport = createMachineLiveStreamSocketTransport({
             emit: (wire) => socket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire),
             deliver: (decoded) => {
-                for (const handler of Array.from(this.messageHandlers.get(MACHINE_LIVE_STREAM_SOCKET_EVENT) ?? [])) {
-                    this.observeSubscriberResult(handler(decoded, messageContext));
+                const liveHandlers = this.getMessageHandlerSnapshot(MACHINE_LIVE_STREAM_SOCKET_EVENT);
+                if (liveHandlers) {
+                    for (let i = 0; i < liveHandlers.length; i += 1) {
+                        this.observeSubscriberResult(liveHandlers[i]!(decoded, messageContext));
+                    }
                 }
             },
             isCurrent: () => this.socket === socket && this.config === installedConfig && installedConfig?.isCurrent?.() !== false,
@@ -2189,15 +2210,17 @@ class ApiSocket {
                 },
             );
         }
+        let installedAccountId: string | undefined;
+        if (socketRole.clientType === 'user-scoped' && installedConfig) {
+            try { installedAccountId = parseToken(installedConfig.token); } catch { /* No Account binding. */ }
+        }
         const onApplicationMessage = (event: string, data: unknown) => {
             if (this.socket !== socket || this.config !== installedConfig || installedConfig?.isCurrent?.() === false) return;
             if (event === 'update') {
                 this.accountEncryptionObservation?.update(data);
-                if (socketRole.clientType === 'user-scoped' && installedConfig) {
-                    let accountId: string | undefined;
-                    try { accountId = parseToken(installedConfig.token); } catch { /* No Account binding. */ }
-                    if (accountId && messageContext.serverId) applyUiActionAutomationUpdateV1({
-                        serverId: messageContext.serverId, accountId, body: readRecord(data).body,
+                if (installedAccountId && messageContext.serverId) {
+                    applyUiActionAutomationUpdateV1({
+                        serverId: messageContext.serverId, accountId: installedAccountId, body: readRecord(data).body,
                     });
                 }
             }
@@ -2217,16 +2240,23 @@ class ApiSocket {
                 }
                 observeStatusDemandEphemeral(data);
             }
-            const handlers = this.messageHandlers.get(event);
+            const handlers = this.getMessageHandlerSnapshot(event);
+            if (!syncPerformanceTelemetry.isEnabled()) {
+                if (!handlers || handlers.length === 0) return;
+                for (let i = 0; i < handlers.length; i += 1) {
+                    this.observeSubscriberResult(handlers[i]!(data, messageContext));
+                }
+                return;
+            }
             syncPerformanceTelemetry.measure(
                 'sync.socket.event',
-                { handlers: handlers?.size ?? 0 },
+                { handlers: handlers?.length ?? 0 },
                 () => {
-                    if (!handlers || handlers.size === 0) {
+                    if (!handlers || handlers.length === 0) {
                         return;
                     }
-                    for (const handler of Array.from(handlers)) {
-                        this.observeSubscriberResult(handler(data, messageContext));
+                    for (let i = 0; i < handlers.length; i += 1) {
+                        this.observeSubscriberResult(handlers[i]!(data, messageContext));
                     }
                 },
             );

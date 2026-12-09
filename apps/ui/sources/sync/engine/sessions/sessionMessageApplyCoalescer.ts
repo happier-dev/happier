@@ -35,6 +35,8 @@ type SessionQueueState = {
 
 type RealtimeFanoutCoalescerActivityKind = 'enqueue' | 'immediate' | 'flush' | 'drop';
 
+const ALWAYS_CONTINUE = () => true;
+
 function recordCoalescerFanoutActivity(
     kind: RealtimeFanoutCoalescerActivityKind,
     sessionId: string,
@@ -75,33 +77,67 @@ export function createSessionMessageApplyCoalescer(params: Readonly<{
     }
 
     function createQueuedMessages(messages: readonly NormalizedMessage[], options?: SessionMessageApplyOptions): QueuedMessage[] {
-        const shouldContinue = options?.shouldContinue ?? (() => true);
+        const shouldContinue = options?.shouldContinue ?? ALWAYS_CONTINUE;
         const callbacks = options?.callbacks ?? params;
-        return messages.map((message) => ({ message, shouldContinue, callbacks }));
-    }
-
-    function takeCurrentMessages(entries: readonly QueuedMessage[]): NormalizedMessage[] {
-        const messages: NormalizedMessage[] = [];
-        for (const entry of entries) {
-            if (entry.shouldContinue()) {
-                messages.push(entry.message);
-            }
+        const queued = new Array<QueuedMessage>(messages.length);
+        for (let i = 0; i < messages.length; i += 1) {
+            queued[i] = { message: messages[i]!, shouldContinue, callbacks };
         }
-        return messages;
+        return queued;
     }
 
-    function applyOriginatingEntries(sessionId: string, entries: readonly QueuedMessage[]): void {
-        const current = entries.filter(entry => entry.shouldContinue());
-        const first = current[0];
-        if (!first) return;
-        const messages = current.map(entry => entry.message);
+    function applyDirectBatch(
+        sessionId: string,
+        messages: NormalizedMessage[],
+        callbacks: SessionMessageApplyCallbacks,
+        shouldContinue?: () => boolean,
+    ): void {
+        if (messages.length === 0) return;
+        callbacks.applyBatch(sessionId, messages);
+        callbacks.onBatchApplied?.(sessionId, messages);
+        if (callbacks.onDurableBatchApplied && (!shouldContinue || shouldContinue())) {
+            callbacks.onDurableBatchApplied(sessionId, messages);
+        }
+        markStreamingMessagesAppliedForSessionUiTelemetry({ sessionId, messages, source: 'socketMessage' });
+    }
+
+    function applyOriginatingEntries(sessionId: string, entries: readonly QueuedMessage[]): number {
+        const messages: NormalizedMessage[] = [];
+        let firstCallbacks: SessionMessageApplyCallbacks | null = null;
+        let firstDurableCallbacks: SessionMessageApplyCallbacks | null = null;
+        let durableMessages: NormalizedMessage[] | null = null;
+        let allDurable = true;
+
+        for (let i = 0; i < entries.length; i += 1) {
+            const entry = entries[i]!;
+            if (!entry.shouldContinue()) continue;
+            const msg = entry.message;
+            if (firstCallbacks === null) firstCallbacks = entry.callbacks;
+            if (entry.callbacks.onDurableBatchApplied) {
+                if (firstDurableCallbacks === null) firstDurableCallbacks = entry.callbacks;
+                if (!allDurable) {
+                    durableMessages!.push(msg);
+                }
+            } else if (allDurable) {
+                allDurable = false;
+                durableMessages = firstDurableCallbacks ? messages.slice() : [];
+            }
+            messages.push(msg);
+        }
+        if (firstCallbacks === null) return 0;
+
         // Surviving entries share this session's one current Home carrier. Preserve one store
         // publication while retaining the originating Home authority, not the latest socket event.
-        first.callbacks.applyBatch(sessionId, messages);
-        first.callbacks.onBatchApplied?.(sessionId, messages);
-        const durable = current.filter(entry => entry.callbacks.onDurableBatchApplied && entry.shouldContinue());
-        durable[0]?.callbacks.onDurableBatchApplied?.(sessionId, durable.map(entry => entry.message));
+        firstCallbacks.applyBatch(sessionId, messages);
+        firstCallbacks.onBatchApplied?.(sessionId, messages);
+        if (firstDurableCallbacks?.onDurableBatchApplied) {
+            const finalDurable = allDurable ? messages : durableMessages!;
+            if (finalDurable.length > 0) {
+                firstDurableCallbacks.onDurableBatchApplied(sessionId, finalDurable);
+            }
+        }
         markStreamingMessagesAppliedForSessionUiTelemetry({ sessionId, messages, source: 'socketMessage' });
+        return messages.length;
     }
 
     function clearFlushTimer(state: SessionQueueState): void {
@@ -118,14 +154,21 @@ export function createSessionMessageApplyCoalescer(params: Readonly<{
         options?: SessionMessageApplyOptions,
     ): void {
         if (messages.length === 0) return;
-        if (options?.shouldContinue && !options.shouldContinue()) return;
-        if (maxBatchSize <= 0) {
+        const shouldContinue = options?.shouldContinue;
+        if (shouldContinue && !shouldContinue()) return;
+        const callbacks = options?.callbacks ?? params;
+        const telemetryEnabled = syncPerformanceTelemetry.isEnabled();
+        if (maxBatchSize <= 0 || messages.length <= maxBatchSize) {
             recordCoalescerFanoutActivity('immediate', sessionId, messages.length, 0);
+            if (!telemetryEnabled) {
+                applyDirectBatch(sessionId, messages, callbacks, shouldContinue);
+                return;
+            }
             syncPerformanceTelemetry.measure(
                 'sync.socket.messages.coalesce.immediate',
                 { messages: messages.length },
                 () => {
-                    applyOriginatingEntries(sessionId, createQueuedMessages(messages, options));
+                    applyDirectBatch(sessionId, messages, callbacks, shouldContinue);
                 },
             );
             return;
@@ -134,13 +177,17 @@ export function createSessionMessageApplyCoalescer(params: Readonly<{
         for (let i = 0; i < messages.length; i += maxBatchSize) {
             const batch = messages.slice(i, i + maxBatchSize);
             recordCoalescerFanoutActivity('immediate', sessionId, batch.length, 0);
-            syncPerformanceTelemetry.measure(
-                'sync.socket.messages.coalesce.immediate',
-                { messages: batch.length },
-                () => {
-                    applyOriginatingEntries(sessionId, createQueuedMessages(batch, options));
-                },
-            );
+            if (!telemetryEnabled) {
+                applyDirectBatch(sessionId, batch, callbacks, shouldContinue);
+            } else {
+                syncPerformanceTelemetry.measure(
+                    'sync.socket.messages.coalesce.immediate',
+                    { messages: batch.length },
+                    () => {
+                        applyDirectBatch(sessionId, batch, callbacks, shouldContinue);
+                    },
+                );
+            }
         }
     }
 
@@ -165,17 +212,22 @@ export function createSessionMessageApplyCoalescer(params: Readonly<{
         clearFlushTimer(state);
 
         const maxBatchSize = Math.max(1, Math.trunc(config.maxBatchSize));
-        const batch = state.queued.splice(0, maxBatchSize);
-        const currentMessages = takeCurrentMessages(batch);
-        recordCoalescerFanoutActivity('flush', sessionId, currentMessages.length, state.queued.length);
-        syncPerformanceTelemetry.measure(
-            'sync.socket.messages.coalesce.flush',
-            { messages: batch.length, remaining: state.queued.length },
-            () => {
-                if (currentMessages.length === 0) return;
-                applyOriginatingEntries(sessionId, batch);
-            },
-        );
+        const batch = state.queued.length <= maxBatchSize
+            ? state.queued.splice(0, state.queued.length)
+            : state.queued.splice(0, maxBatchSize);
+        if (!syncPerformanceTelemetry.isEnabled()) {
+            applyOriginatingEntries(sessionId, batch);
+        } else {
+            let appliedCount = 0;
+            syncPerformanceTelemetry.measure(
+                'sync.socket.messages.coalesce.flush',
+                { messages: batch.length, remaining: state.queued.length },
+                () => {
+                    appliedCount = applyOriginatingEntries(sessionId, batch);
+                },
+            );
+            recordCoalescerFanoutActivity('flush', sessionId, appliedCount, state.queued.length);
+        }
 
         if (state.queued.length === 0) {
             queues.delete(sessionId);
@@ -202,11 +254,14 @@ export function createSessionMessageApplyCoalescer(params: Readonly<{
         const config = params.getConfig();
         const maxBatchSize = Math.max(1, Math.trunc(config.maxBatchSize));
         const windowMs = Math.max(0, Math.trunc(config.windowMs));
-        syncPerformanceTelemetry.count('sync.socket.messages.coalesce.enqueue', {
-            messages: messages.length,
-            windowMs,
-            maxBatchSize,
-        });
+        const telemetryEnabled = syncPerformanceTelemetry.isEnabled();
+        if (telemetryEnabled) {
+            syncPerformanceTelemetry.count('sync.socket.messages.coalesce.enqueue', {
+                messages: messages.length,
+                windowMs,
+                maxBatchSize,
+            });
+        }
 
         if (!config.enabled || windowMs <= 0) {
             applyImmediate(sessionId, messages, maxBatchSize, options);
@@ -215,13 +270,15 @@ export function createSessionMessageApplyCoalescer(params: Readonly<{
 
         const state = getOrCreateQueue(sessionId);
         state.queued.push(...createQueuedMessages(messages, options));
-        recordCoalescerFanoutActivity('enqueue', sessionId, messages.length, state.queued.length);
-        syncPerformanceTelemetry.count('sync.socket.messages.coalesce.queued', {
-            messages: messages.length,
-            queued: state.queued.length,
-            windowMs,
-            maxBatchSize,
-        });
+        if (telemetryEnabled) {
+            recordCoalescerFanoutActivity('enqueue', sessionId, messages.length, state.queued.length);
+            syncPerformanceTelemetry.count('sync.socket.messages.coalesce.queued', {
+                messages: messages.length,
+                queued: state.queued.length,
+                windowMs,
+                maxBatchSize,
+            });
+        }
 
         if (state.queued.length >= maxBatchSize) {
             flush(sessionId);

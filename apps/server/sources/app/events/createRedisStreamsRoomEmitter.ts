@@ -21,22 +21,28 @@ function writeToRedisStream(params: Readonly<{
     client: RedisStreamsClient;
     streamName: string;
     maxLen: number;
-    payload: Record<string, string>;
+    namespace: string;
+    type: string;
+    data: string;
 }>): Promise<unknown> {
-    const fields: Array<string | number> = [
+    return params.client.xadd(
         params.streamName,
         "MAXLEN",
         "~",
         params.maxLen,
         "*",
-    ];
-
-    for (const [key, value] of Object.entries(params.payload)) {
-        fields.push(key, value);
-    }
-
-    return params.client.xadd(...(fields as [string, ...Array<string | number>]));
+        "uid",
+        "emitter",
+        "nsp",
+        params.namespace,
+        "type",
+        params.type,
+        "data",
+        params.data,
+    );
 }
+
+const EMPTY_STRING_LIST: readonly string[] = [];
 
 export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
     public readonly sessionDeliveryMode = "forward_only" as const;
@@ -54,8 +60,12 @@ export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
     }
 
     public to(room: string | string[]) {
-        const rooms = new Set(Array.isArray(room) ? room : [room]);
-        return this.createBroadcastOperator(rooms, new Set());
+        const rooms = typeof room === "string"
+            ? [room]
+            : room.length <= 1
+                ? room
+                : [...new Set(room)];
+        return this.createBroadcastOperator(rooms, EMPTY_STRING_LIST);
     }
 
     /**
@@ -72,16 +82,13 @@ export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
                 client: this.client,
                 streamName: this.streamName,
                 maxLen: this.maxLen,
-                payload: {
-                    uid: "emitter",
-                    nsp: this.namespace,
-                    // Socket.IO's existing server-side event packet. The receiving
-                    // API node resolves its own exact sockets and credential facts.
-                    type: "9",
-                    data: JSON.stringify({
-                        packet: [eventName, payload],
-                    }),
-                },
+                namespace: this.namespace,
+                // Socket.IO's existing server-side event packet. The receiving
+                // API node resolves its own exact sockets and credential facts.
+                type: "9",
+                data: JSON.stringify({
+                    packet: [eventName, payload],
+                }),
             });
         } catch (error) {
             log(
@@ -91,22 +98,19 @@ export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
         }
     }
 
-    private createBroadcastOperator(rooms: Set<string>, exceptRooms: Set<string>): SocketRoomBroadcastOperator {
+    private createBroadcastOperator(rooms: readonly string[], exceptRooms: readonly string[]): SocketRoomBroadcastOperator {
         return {
             disconnectSockets: (close: boolean) => {
                 void writeToRedisStream({
                     client: this.client,
                     streamName: this.streamName,
                     maxLen: this.maxLen,
-                    payload: {
-                        uid: "emitter",
-                        nsp: this.namespace,
-                        type: "6",
-                        data: JSON.stringify({
-                            opts: { rooms: [...rooms], except: [...exceptRooms], flags: {} },
-                            close,
-                        }),
-                    },
+                    namespace: this.namespace,
+                    type: "6",
+                    data: JSON.stringify({
+                        opts: { rooms, except: exceptRooms, flags: {} },
+                        close,
+                    }),
                 }).catch((error) => {
                     log(
                         { module: "websocket", level: "warn", streamName: this.streamName },
@@ -119,23 +123,20 @@ export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
                     client: this.client,
                     streamName: this.streamName,
                     maxLen: this.maxLen,
-                    payload: {
-                        uid: "emitter",
-                        nsp: this.namespace,
-                        type: "3",
-                        data: JSON.stringify({
-                            packet: {
-                                type: 2,
-                                nsp: this.namespace,
-                                data: [eventName, payload],
-                            },
-                            opts: {
-                                rooms: [...rooms],
-                                except: [...exceptRooms],
-                                flags: {},
-                            },
-                        }),
-                    },
+                    namespace: this.namespace,
+                    type: "3",
+                    data: JSON.stringify({
+                        packet: {
+                            type: 2,
+                            nsp: this.namespace,
+                            data: [eventName, payload],
+                        },
+                        opts: {
+                            rooms,
+                            except: exceptRooms,
+                            flags: {},
+                        },
+                    }),
                 }).catch((error) => {
                     log(
                         { module: "websocket", level: "warn", streamName: this.streamName },
@@ -144,9 +145,10 @@ export class RedisStreamsRoomEmitter implements SocketRoomEmitter {
                 });
             },
             except: (roomToExclude: string) => {
-                const nextExceptRooms = new Set(exceptRooms);
-                nextExceptRooms.add(roomToExclude);
-                return this.createBroadcastOperator(new Set(rooms), nextExceptRooms);
+                const nextExceptRooms = exceptRooms.includes(roomToExclude)
+                    ? exceptRooms
+                    : [...exceptRooms, roomToExclude];
+                return this.createBroadcastOperator(rooms, nextExceptRooms);
             },
         };
     }

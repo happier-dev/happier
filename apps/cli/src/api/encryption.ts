@@ -8,6 +8,9 @@ import { packSessionDataKeyBundle, parseSessionDataKeyValue, readSessionDataKeyB
 import { stringifySerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 import type { Base64Variant } from '@happier-dev/protocol';
 
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
 /**
  * Encode a Uint8Array to base64 string
  * @param buffer - The buffer to encode
@@ -73,7 +76,7 @@ export function libsodiumDecryptForSecretKey(
  * @returns The encrypted data
  */
 function encryptLegacyWithNonce(data: unknown, secret: Uint8Array, nonce: Uint8Array): Uint8Array {
-  return encryptLegacyBytes(new TextEncoder().encode(stringifySerializedJsonValue(data)), secret, nonce);
+  return encryptLegacyBytes(utf8Encoder.encode(stringifySerializedJsonValue(data)), secret, nonce);
 }
 
 function encryptLegacyBytes(plaintext: Uint8Array, secret: Uint8Array, nonce: Uint8Array): Uint8Array {
@@ -112,8 +115,8 @@ export function decryptLegacyResult(data: Uint8Array, secret: Uint8Array): Decry
     || secret.length !== tweetnacl.secretbox.keyLength) {
     return { status: 'unsupported' };
   }
-  const nonce = data.slice(0, tweetnacl.secretbox.nonceLength);
-  const encrypted = data.slice(tweetnacl.secretbox.nonceLength);
+  const nonce = data.subarray(0, tweetnacl.secretbox.nonceLength);
+  const encrypted = data.subarray(tweetnacl.secretbox.nonceLength);
   const decrypted = tweetnacl.secretbox.open(encrypted, nonce, secret);
   if (!decrypted) {
     return { status: 'authentication_failed' };
@@ -128,7 +131,7 @@ export function decryptLegacyResult(data: Uint8Array, secret: Uint8Array): Decry
  * @returns The encrypted data bundle (nonce + ciphertext + auth tag)
  */
 function encryptWithDataKeyAndNonce(data: unknown, dataKey: Uint8Array, nonce: Uint8Array): Uint8Array {
-  return encryptDataKeyBytes(new TextEncoder().encode(serializeSessionDataKeyValue(data)), dataKey, nonce, 0);
+  return encryptDataKeyBytes(utf8Encoder.encode(serializeSessionDataKeyValue(data)), dataKey, nonce, 0);
 }
 
 function encryptDataKeyBytes(plaintext: Uint8Array, dataKey: Uint8Array, nonce: Uint8Array, version: 0 | 1): Uint8Array {
@@ -137,10 +140,9 @@ function encryptDataKeyBytes(plaintext: Uint8Array, dataKey: Uint8Array, nonce: 
   }
   const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
 
-  const encrypted = Buffer.concat([
-    cipher.update(plaintext),
-    cipher.final()
-  ]);
+  const updated = cipher.update(plaintext);
+  const finalChunk = cipher.final();
+  const encrypted = finalChunk.length === 0 ? updated : Buffer.concat([updated, finalChunk]);
 
   const authTag = cipher.getAuthTag();
 
@@ -204,15 +206,14 @@ export function decryptWithDataKeyResult(bundle: Uint8Array, dataKey: Uint8Array
     const decipher = createDecipheriv('aes-256-gcm', dataKey, parts.nonce);
     decipher.setAuthTag(parts.authTag);
 
-    decrypted = Buffer.concat([
-      decipher.update(parts.ciphertext),
-      decipher.final()
-    ]);
+    const updated = decipher.update(parts.ciphertext);
+    const finalChunk = decipher.final();
+    decrypted = finalChunk.length === 0 ? updated : Buffer.concat([updated, finalChunk]);
 
   } catch {
     return { status: 'authentication_failed' };
   }
-  return parts.version === 1 ? decodeContentValue(decrypted, gunzipSync) : parseSessionDataKeyValue(new TextDecoder().decode(decrypted));
+  return parts.version === 1 ? decodeContentValue(decrypted, gunzipSync) : parseSessionDataKeyValue(utf8Decoder.decode(decrypted));
 }
 
 export function encrypt(

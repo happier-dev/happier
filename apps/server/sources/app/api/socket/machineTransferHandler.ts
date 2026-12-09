@@ -17,8 +17,10 @@ const MACHINE_TRANSFER_MAX_ACTIVE_TRANSFERS_ERROR =
 const admittedMachineTransfers = new Set<string>();
 
 function buildAdmittedTransferKey(identity: TransferRelayLogicalIdentity): string {
-  const participants = [...identity.participants].sort();
-  return JSON.stringify([identity.userId, participants[0], participants[1], identity.transferId]);
+  const [a, b] = identity.participants;
+  const p0 = a <= b ? a : b;
+  const p1 = a <= b ? b : a;
+  return `${identity.userId.length}:${identity.userId}|${p0.length}:${p0}|${p1.length}:${p1}|${identity.transferId}`;
 }
 
 type MachineTransferScopeKey = string;

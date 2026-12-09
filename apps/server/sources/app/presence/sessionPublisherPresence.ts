@@ -96,12 +96,14 @@ async function lockSessionRowInTx(tx: Tx, sessionId: string): Promise<void> {
     }
 }
 
+const StoredSessionInputMachineTargetV1Schema = createStoredReadSchema(SessionInputMachineTargetV1Schema);
+
 async function hasInstalledMachineTerminalCustodyInTx(tx: Tx, params: Readonly<{
     binding: SessionPublisherBinding;
     installedMachineCustody: InstalledMachineTerminalCustody;
     session: Readonly<{ accountId: string; runtimeMachineTarget: unknown }>;
 }>): Promise<boolean> {
-    const target = createStoredReadSchema(SessionInputMachineTargetV1Schema).safeParse(params.session.runtimeMachineTarget);
+    const target = StoredSessionInputMachineTargetV1Schema.safeParse(params.session.runtimeMachineTarget);
     if (!target.success || target.data.accountId !== params.session.accountId
         || target.data.sessionId !== params.binding.sessionId || target.data.machineId !== params.binding.machineId
         || target.data.installationId !== params.installedMachineCustody.installationId
@@ -918,16 +920,30 @@ export function createSessionPublisherPresence(options: Readonly<{
                 }))?.active === true;
                 if (heartbeat) await lockSessionRowInTx(tx, registration.binding.sessionId);
                 else await acquireSessionAccountCursorLocksInTx(tx, [registration.binding.sessionId]);
-                const session = await tx.session.findUnique({
-                    where: { id: registration.binding.sessionId },
-                    select: withSessionContentSelect({
-                        ...sessionActivityBadgeSelect,
-                        lastActiveAt: true,
-                        publisherGeneration: true,
-                        publisherGenerationLastActiveAt: true,
-                        updatedAt: true,
-                    }),
-                }).then(decodeSessionStoredContent);
+                // An already-active heartbeat only extends the liveness fence and never
+                // flips active or badge inputs, so skip wide stored-content columns.
+                const session = heartbeat
+                    ? await tx.session.findUnique({
+                        where: { id: registration.binding.sessionId },
+                        select: {
+                            active: true,
+                            archivedAt: true,
+                            lastActiveAt: true,
+                            publisherGeneration: true,
+                            publisherGenerationLastActiveAt: true,
+                            updatedAt: true,
+                        },
+                    })
+                    : await tx.session.findUnique({
+                        where: { id: registration.binding.sessionId },
+                        select: withSessionContentSelect({
+                            ...sessionActivityBadgeSelect,
+                            lastActiveAt: true,
+                            publisherGeneration: true,
+                            publisherGenerationLastActiveAt: true,
+                            updatedAt: true,
+                        }),
+                    }).then(decodeSessionStoredContent);
                 if (!session) return { status: "rejected", reason: "not_found" };
                 if (session.archivedAt !== null) return { status: "rejected", reason: "archived" };
                 if (
@@ -978,10 +994,12 @@ export function createSessionPublisherPresence(options: Readonly<{
                     committedFence,
                     activeAt: committedFence,
                     recipientCursors,
-                    badgeAttentionChanged: didSessionActivityBadgeSignalChange(
-                        session satisfies SessionActivityBadgeInputs,
-                        { ...session, active: true },
-                    ),
+                    badgeAttentionChanged: session.active
+                        ? false
+                        : didSessionActivityBadgeSignalChange(
+                            session as SessionActivityBadgeInputs,
+                            { ...(session as SessionActivityBadgeInputs), active: true },
+                        ),
                 });
             });
             if (result.status === "touched") {
