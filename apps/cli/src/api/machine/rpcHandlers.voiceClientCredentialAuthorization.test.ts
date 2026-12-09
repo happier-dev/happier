@@ -239,10 +239,7 @@ async function createHarness(overrides: Readonly<{
         status: 'pending', createdAt: 1, updatedAt: 1 },
     } };
   });
-  const service = createMachineVoiceClientCredentialAuthorizationService({
-    machineId: 'machine-1',
-    currentInstallReviewPrincipal: createRegistryInstallReviewPrincipalReader({ happyHomeDir: fixture.happyHomeDir }),
-    getAccountSettingsSnapshot: () => overrides.accountSettingsSnapshot === undefined
+  const getAccountSettingsSnapshot = vi.fn(() => overrides.accountSettingsSnapshot === undefined
       ? {
           source: 'network' as const,
           scopeKey: 'account-scope',
@@ -271,12 +268,17 @@ async function createHarness(overrides: Readonly<{
             },
           }),
         } satisfies ActiveAccountSettingsSnapshot
-      : overrides.accountSettingsSnapshot,
+      : overrides.accountSettingsSnapshot);
+  const service = createMachineVoiceClientCredentialAuthorizationService({
+    machineId: 'machine-1',
+    currentInstallReviewPrincipal: createRegistryInstallReviewPrincipalReader({ happyHomeDir: fixture.happyHomeDir }),
+    getAccountSettingsSnapshot,
     ensureAccountSettingsSnapshot: async () => undefined,
   });
   return {
     service,
     requesterRequest,
+    getAccountSettingsSnapshot,
     fixture,
     materialization,
   };
@@ -323,7 +325,7 @@ describe('Voice client raw credential authorization RPC', () => {
   });
 
   it('inspects the current host-derived subject and exact normalized disclosure without creating a request', async () => {
-    const { service, requesterRequest, fixture } = await createHarness();
+    const { service, requesterRequest, fixture, getAccountSettingsSnapshot } = await createHarness();
 
     const inspected = await service.inspect({
       contribution,
@@ -362,6 +364,7 @@ describe('Voice client raw credential authorization RPC', () => {
       },
     });
     expect(requesterRequest).not.toHaveBeenCalled();
+    expect(getAccountSettingsSnapshot).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(inspected)).not.toContain('password');
     expect(JSON.stringify(inspected)).not.toContain('token=secret');
     expect(fixture.registry.resolveVoiceProviderRuntimeLifecycle?.(contribution)?.isCurrent()).toBe(true);
@@ -434,7 +437,7 @@ describe('Voice client raw credential authorization RPC', () => {
   });
 
   it('requests only the exact daemon-derived subject for the current installed contribution', async () => {
-    const { service, requesterRequest, materialization } = await createHarness();
+    const { service, requesterRequest, materialization, getAccountSettingsSnapshot } = await createHarness();
 
     await expect(service.request({
       contribution,
@@ -443,6 +446,7 @@ describe('Voice client raw credential authorization RPC', () => {
       authorization: { subject: { contribution, credentialSlotId: 'api_key' } },
       pendingRequest: { id: 'request-1' },
     });
+    expect(getAccountSettingsSnapshot).toHaveBeenCalledTimes(1);
     expect(requesterRequest).toHaveBeenCalledWith(expect.objectContaining({
       pluginId: contribution.pluginId,
       capability: 'credentials.materialize.raw',
