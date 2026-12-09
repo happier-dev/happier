@@ -15,6 +15,7 @@ type StoredSnapshot = Readonly<{ scope: ServerAccountScope; key: ConnectedAccoun
     catalog: ConnectedAccountCatalogSnapshotV1; value: ConnectedAccountCatalogValueSnapshot<ConnectedAccountCatalogKeyV1> }>;
 const snapshots = new Map<string, StoredSnapshot>();
 const listeners = new Set<() => void>();
+const OMIT_UNDEFINED_MEMBERS = Object.freeze({ omitUndefinedObjectMembers: true as const });
 const loading = Object.freeze({ status: 'loading', value: null, revision: 'absent', stale: true } as const);
 const snapshotKey = (scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1) => `${serverAccountScopeKeySuffix(scope)}:${key}`;
 function admitCatalogRecord(record: ConnectedAccountCatalogRecordV1): ConnectedAccountCatalogRecordV1 {
@@ -58,7 +59,7 @@ export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, 
     const old = snapshots.get(addressedKey)?.value;
     let next: ConnectedAccountCatalogValueSnapshot<ConnectedAccountCatalogKeyV1>;
     if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.record.key === key) {
-        const value = old?.value && JSON.stringify(old.value) === JSON.stringify(catalog.record.value) ? old.value : catalog.record.value;
+        const value = old?.value && sameStrictJsonValue(old.value, catalog.record.value, OMIT_UNDEFINED_MEMBERS) ? old.value : catalog.record.value;
         next = { status: catalog.status, value, revision: retainCatalogRevision(catalog, old?.revision), stale: false,
             ...(catalog.status === 'partial' ? { diagnostics: catalog.diagnostics } : {}) };
     } else {
@@ -69,7 +70,7 @@ export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, 
         next = { status: reason === 'loading' ? 'loading' : 'unavailable', value: withdraw ? null : old?.value ?? null,
             revision: retainCatalogRevision({ status: 'unavailable' }, old?.revision), stale: true, reason };
     }
-    if (old && JSON.stringify(old) === JSON.stringify(next)) next = old;
+    if (old && sameStrictJsonValue(old, next, OMIT_UNDEFINED_MEMBERS)) next = old;
     snapshots.set(addressedKey, { scope, key, catalog, value: next });
     if (next === old) return;
     for (const listener of [...listeners]) listener();

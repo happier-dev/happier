@@ -14,7 +14,6 @@ import {
     actionOperationAddressKey,
     actionOperationMachineAddressKey,
     actionOperationRequestAddressKey,
-    actionOperationSessionAddressKey,
     normalizeActionOperationServerId,
     type ActionOperationAddress,
     type ActionOperationSessionAddress,
@@ -85,14 +84,17 @@ export type InboxActionOperationEntry = Readonly<{
     attempts?: readonly ActionOperationProjection[];
 }>;
 
+function encodeWorkItemKeyPart(value: string | null | undefined): string {
+    return value == null ? '-' : `${value.length}:${value}`;
+}
+
 /**
  * One work item: the same Action on the same Machine, Session and Workflow cause. Its repeated failures are one
  * Needs you row ("Failed 3×", UI refinements ruling 2026-11-21), counted once by the Inbox and its badge.
  */
 export function readActionOperationWorkItemKey(operation: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>): string {
     const { snapshot } = operation;
-    return JSON.stringify([operation.serverId, snapshot.scope.accountId, snapshot.scope.machineId,
-        snapshot.scope.sessionId ?? null, snapshot.actionId, snapshot.originRunId ?? null]);
+    return `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}|${encodeWorkItemKeyPart(snapshot.scope.machineId)}|${encodeWorkItemKeyPart(snapshot.scope.sessionId)}|${encodeWorkItemKeyPart(snapshot.actionId)}|${encodeWorkItemKeyPart(snapshot.originRunId)}`;
 }
 
 export type ActionOperationActivitySummary = Readonly<{
@@ -215,9 +217,11 @@ export function compareProjectServiceActionOperations(a: ActionOperationProjecti
 function isUnseen(
     state: ActionOperationStoreSnapshot,
     operation: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>,
+    operationKey?: string,
 ): boolean {
     if (!isActionOperationTerminal(operation.snapshot.state)) return false;
-    const key = actionOperationAddressKey({ serverId: operation.serverId, operationId: operation.snapshot.operationId });
+    if (state.seenAtByOperationKey.size === 0) return true;
+    const key = operationKey ?? actionOperationAddressKey({ serverId: operation.serverId, operationId: operation.snapshot.operationId });
     const seen = state.seenAtByOperationKey.get(key);
     // Setup attempts have distinct operation IDs. A correction to an acknowledged receipt stays acknowledged.
     if (seen && operation.snapshot.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1) return false;
@@ -341,6 +345,45 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     const sessionCache = createScopedListCache();
     const attemptsCache = createScopedListCache();
     const serviceCache = createScopedListCache();
+    let sessionIndexState: ActionOperationStoreSnapshot | null = null;
+    let sessionIndexByServerAndSession: Map<string, ActionOperationProjection[]> | null = null;
+    let sessionIndexByServerAccountAndSession: Map<string, ActionOperationProjection[]> | null = null;
+
+    const ensureSessionIndex = (state: ActionOperationStoreSnapshot) => {
+        if (sessionIndexState === state && sessionIndexByServerAndSession && sessionIndexByServerAccountAndSession) {
+            return { byServer: sessionIndexByServerAndSession, byServerAccount: sessionIndexByServerAccountAndSession };
+        }
+        const byServer = new Map<string, ActionOperationProjection[]>();
+        const byServerAccount = new Map<string, ActionOperationProjection[]>();
+        const append = (map: Map<string, ActionOperationProjection[]>, key: string, operation: ActionOperationProjection) => {
+            const list = map.get(key);
+            if (list) list.push(operation);
+            else map.set(key, [operation]);
+        };
+        const all = selectAll(state);
+        for (let i = 0; i < all.length; i += 1) {
+            const operation = all[i]!;
+            const { snapshot } = operation;
+            const scopeSessionId = snapshot.scope.sessionId;
+            const spawnSessionId = snapshot.domainRef?.kind === 'spawnAttempt'
+                ? snapshot.domainRef.destinationSessionId
+                : undefined;
+            if (scopeSessionId) {
+                const serverKey = `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(scopeSessionId)}`;
+                append(byServer, serverKey, operation);
+                append(byServerAccount, `${serverKey}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}`, operation);
+            }
+            if (spawnSessionId && spawnSessionId !== scopeSessionId) {
+                const serverKey = `${encodeWorkItemKeyPart(operation.serverId)}|${encodeWorkItemKeyPart(spawnSessionId)}`;
+                append(byServer, serverKey, operation);
+                append(byServerAccount, `${serverKey}|${encodeWorkItemKeyPart(snapshot.scope.accountId)}`, operation);
+            }
+        }
+        sessionIndexState = state;
+        sessionIndexByServerAndSession = byServer;
+        sessionIndexByServerAccountAndSession = byServerAccount;
+        return { byServer, byServerAccount };
+    };
 
     const readProjection = (state: ActionOperationStoreSnapshot, key: string, operation: QualifiedActionOperation): ActionOperationProjection => {
         const displayTitle = state.displayTitleByOperationKey.get(key);
@@ -369,18 +412,28 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
 
     const selectAll = (state: ActionOperationStoreSnapshot): readonly ActionOperationProjection[] => {
         if (state === previousState) return previousAll;
-        const next = Array.from(state.operationsByKey.entries())
-            .filter(([key, operation]) => shouldIncludeOperation(state, key, operation))
-            .map(([key, operation]) => readProjection(state, key, operation))
-            .sort(compareOperations);
+        const next: ActionOperationProjection[] = [];
+        for (const [key, operation] of state.operationsByKey) {
+            if (shouldIncludeOperation(state, key, operation)) {
+                next.push(readProjection(state, key, operation));
+            }
+        }
+        next.sort(compareOperations);
         const nextAll = next.length === 0
             ? EMPTY_OPERATIONS
             : hasSameItems(previousAll, next) ? previousAll : Object.freeze(next);
-        const active = nextAll.filter((operation) => !isActionOperationTerminal(operation.snapshot.state));
+        const active: ActionOperationProjection[] = [];
+        for (let i = 0; i < nextAll.length; i += 1) {
+            const operation = nextAll[i]!;
+            if (!isActionOperationTerminal(operation.snapshot.state)) active.push(operation);
+        }
         if (state.operationsByKey.size === 0) {
             sessionCache.clear();
             attemptsCache.clear();
             serviceCache.clear();
+            sessionIndexState = null;
+            sessionIndexByServerAndSession = null;
+            sessionIndexByServerAccountAndSession = null;
         }
         previousState = state;
         previousAll = nextAll;
@@ -623,13 +676,16 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     const selectForSession = (state: ActionOperationStoreSnapshot, address: ActionOperationSessionAddress) => {
         const normalizedServerId = normalizeActionOperationServerId(address.serverId);
         if (!normalizedServerId || address.accountId === null || address.accountId === '') return EMPTY_OPERATIONS;
-        const cacheKey = actionOperationSessionAddressKey({ ...address, serverId: normalizedServerId });
-        return sessionCache.read(state, cacheKey, () => selectAll(state).filter((operation) => (
-            operation.serverId === normalizedServerId && (operation.snapshot.scope.sessionId === address.sessionId
-                || operation.snapshot.domainRef?.kind === 'spawnAttempt'
-                    && operation.snapshot.domainRef.destinationSessionId === address.sessionId)
-            && (address.accountId === undefined || operation.snapshot.scope.accountId === address.accountId)
-        )));
+        const baseKey = `${encodeWorkItemKeyPart(normalizedServerId)}|${encodeWorkItemKeyPart(address.sessionId)}`;
+        const cacheKey = address.accountId === undefined
+            ? `${baseKey}|*`
+            : `${baseKey}|${encodeWorkItemKeyPart(address.accountId)}`;
+        return sessionCache.read(state, cacheKey, () => {
+            const index = ensureSessionIndex(state);
+            return (address.accountId === undefined
+                ? index.byServer.get(baseKey)
+                : index.byServerAccount.get(cacheKey)) ?? EMPTY_OPERATIONS;
+        });
     };
 
     const selectInbox = (state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[] => {
@@ -705,7 +761,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             const observation = readOperationObservation(state, key, operation);
             const section = classifyActionOperationSection(snapshot, observation, readFollowUpAttention(state, operation));
             if (section === 'inProgress' && observation === 'available') activeCount += 1;
-            if (section !== 'recent' || isUnseen(state, operation)) hasAttention = true;
+            if (section !== 'recent' || isUnseen(state, operation, key)) hasAttention = true;
         }
         previousActivitySummaryState = state;
         if (
@@ -724,7 +780,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         for (const [key, operation] of state.operationsByKey) {
             if (!shouldIncludeOperation(state, key, operation)) continue;
             const snapshot = operation.snapshot;
-            if (snapshot.state === 'failed' && isUnseen(state, operation)) {
+            if (snapshot.state === 'failed' && isUnseen(state, operation, key)) {
                 failedWorkItems.add(readActionOperationWorkItemKey(operation));
             } else if (
                 (snapshot.state === 'succeeded' && readFollowUpAttention(state, operation) !== null)

@@ -10,6 +10,7 @@ import {
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { skillUsageObservedSinceV1 } from '@happier-dev/protocol/prompts/library/skills/skillUsageV1';
 import { isMigratedReachRuleIdV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { resolveArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
@@ -37,6 +38,7 @@ import { readSkillRegistryMembershipV1 } from '@happier-dev/protocol/prompts/lib
 import { withUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 
 const SKILL_ARTIFACT_KINDS: readonly string[] = Object.freeze(['prompt_bundle.v2']);
+const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 export type SkillsLibraryStatus = 'loading' | 'ready' | 'unavailable';
 export type SkillsLibrary = Readonly<{
@@ -279,9 +281,14 @@ export function useSkillsLibrary(
   const { binding, ready } = useMountedActionExecution(scope);
   const accountLifetime = binding ? readServerAccountScopeOwnerLifetime(binding) : null;
   const readsActiveScope = areServerAccountScopesEqual(scope, activeScope);
-  // Select the reference-stable revisions map so unrelated global store ticks stay O(1).
+  // Select the reference-stable revisions map so unrelated global store ticks stay O(1),
+  // and narrow to exact skill ids whenever a targeted demand specifies `skillIds`.
+  const artifactSkillRevisionsScope = React.useMemo<StorageSubscriptionScope | undefined>(
+    () => (!readsActiveScope ? EMPTY_STORAGE_SCOPE : selectedIds ? { artifactSkillRevisions: selectedIds } : undefined),
+    [readsActiveScope, selectedIds],
+  );
   const artifactSkillRevisions = useStorage(state =>
-    readsActiveScope ? state.artifactSkillRevisions : EMPTY_SKILL_REVISIONS);
+    readsActiveScope ? state.artifactSkillRevisions : EMPTY_SKILL_REVISIONS, artifactSkillRevisionsScope);
   const sourceRevisions = React.useMemo<readonly string[]>(() => {
     if (!readsActiveScope) return emptyStrings;
     const list = selectedIds
@@ -290,16 +297,24 @@ export function useSkillsLibrary(
     return list.length <= 1 ? list : [...list].sort();
   }, [artifactSkillRevisions, readsActiveScope, selectedIds]);
   const sourceKey = React.useMemo(() => JSON.stringify(sourceRevisions), [sourceRevisions]);
+  const inventoryUnreadyScope = React.useMemo<StorageSubscriptionScope | undefined>(
+    () => (!readsActiveScope ? EMPTY_STORAGE_SCOPE : selectedIds ? { artifacts: selectedIds } : undefined),
+    [readsActiveScope, selectedIds],
+  );
   const inventoryUnreadyCount = useStorage(state => {
+    if (!readsActiveScope) return 0;
     if (!selectedIds) return state.artifactInventoryUnreadyCount;
     let count = 0;
     for (let index = 0; index < selectedIds.length; index += 1) {
       if (state.artifacts[selectedIds[index]!]?.isDecrypted === false) count += 1;
     }
     return count;
-  });
-  const inventoryReady = useStorage(state => selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
-    && state.artifactInventoryUnreadyCount === 0);
+  }, inventoryUnreadyScope);
+  const inventoryReady = useStorage(
+    state => readsActiveScope && selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
+      && state.artifactInventoryUnreadyCount === 0,
+    !readsActiveScope || selectedIds !== undefined ? EMPTY_STORAGE_SCOPE : undefined,
+  );
   const inventoryComplete = inventoryReady && areServerAccountScopesEqual(scope, activeScope);
   const rules = usePromptLibraryCatalogSelection('skill-rules', readRules, scope, demand);
   const rulesError = usePromptLibraryCatalogSelection('skill-rules', readRulesError, scope, demand);

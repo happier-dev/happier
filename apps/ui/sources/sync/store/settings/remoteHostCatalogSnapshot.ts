@@ -16,6 +16,7 @@ export type RemoteHostCatalogSnapshot = Readonly<{
 }>;
 const snapshots = new Map<string, RemoteHostCatalogSnapshot>();
 const listeners = new Set<() => void>();
+const OMIT_UNDEFINED_MEMBERS = Object.freeze({ omitUndefinedObjectMembers: true as const });
 const loading: RemoteHostCatalogSnapshotV1 = Object.freeze({ status: 'loading' });
 function publish(next: RemoteHostCatalogSnapshot): void {
     const key = serverAccountScopeKeySuffix(next.scope);
@@ -52,13 +53,13 @@ export function applyRemoteHostCatalogSnapshot(scope: ServerAccountScope, catalo
         const byId = new Map(previous?.data?.map(host => [host.id, host]) ?? []);
         const hosts = catalog.hosts.map(host => {
             const old = byId.get(host.id);
-            return old && JSON.stringify(old) === JSON.stringify(host) ? old : host;
+            return old && sameStrictJsonValue(old, host, OMIT_UNDEFINED_MEMBERS) ? old : host;
         });
         data = previous?.data && hosts.length === previous.data.length
             && hosts.every((host, index) => host === previous.data![index]) ? previous.data : Object.freeze(hosts);
         catalog = { ...catalog, hosts: data };
     }
-    if (previous && JSON.stringify(previous.catalog) === JSON.stringify(catalog)) catalog = previous.catalog;
+    if (previous && sameStrictJsonValue(previous.catalog, catalog, OMIT_UNDEFINED_MEMBERS)) catalog = previous.catalog;
     // Historical cleanup has its own status; it does not retire an admitted destination.
     publish({ scope, catalog, data, stale: catalog.status !== 'ready' });
 }

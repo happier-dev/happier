@@ -190,6 +190,24 @@ function getOrCreateEntry(key: string): InternalEntry {
     return created;
 }
 
+let cachedRetryDateTimeFormatCtor: (typeof Intl.DateTimeFormat) | null = null;
+let cachedRetryDateTimeFormat: Intl.DateTimeFormat | null = null;
+
+/** Hermes-safe cached default-locale timestamp formatter for provider retry notices. */
+export function formatQualifiedQuotaRetryAtMs(timestampMs: number): string {
+    const DateTimeFormatCtor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+    if (typeof DateTimeFormatCtor === 'function') {
+        if (cachedRetryDateTimeFormatCtor !== DateTimeFormatCtor || cachedRetryDateTimeFormat === null) {
+            cachedRetryDateTimeFormatCtor = DateTimeFormatCtor;
+            cachedRetryDateTimeFormat = new DateTimeFormatCtor();
+        }
+        return cachedRetryDateTimeFormat.format(timestampMs);
+    }
+    cachedRetryDateTimeFormatCtor = null;
+    cachedRetryDateTimeFormat = null;
+    return new Date(timestampMs).toLocaleString();
+}
+
 function readProviderBackoffRetryAtMs(snapshot: QualifiedConnectedAccountQuotaSnapshotV4 | null): number | undefined {
     return snapshot?.diagnostics?.find(diagnostic => diagnostic.kind === 'provider_http'
         && diagnostic.code === 'provider_backoff' && diagnostic.retryAtMs !== undefined)?.retryAtMs;
@@ -208,7 +226,7 @@ function publish(key: string, entry: InternalEntry): void {
         refreshing: entry.refreshing || entry.producerRefreshPending,
         error: backoffRetryAtMs === null ? entry.error : t('connectedServices.errors.quotaRefreshRetryAt', {
             error: t('connectedServices.errors.quotaRefreshRateLimited'),
-            time: new Date(backoffRetryAtMs).toLocaleString(),
+            time: formatQualifiedQuotaRetryAtMs(backoffRetryAtMs),
         }),
         backoffRetryAtMs,
         read: entry.loadAttempted && !entry.loading,
@@ -372,7 +390,7 @@ async function runLoad(
                     entry.error = typeof diagnostic?.retryAtMs === 'number' && diagnostic.retryAtMs > Date.now()
                         ? t('connectedServices.errors.quotaRefreshRetryAt', {
                             error,
-                            time: new Date(diagnostic.retryAtMs).toLocaleString(),
+                            time: formatQualifiedQuotaRetryAtMs(diagnostic.retryAtMs),
                         })
                         : error;
                 }

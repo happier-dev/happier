@@ -3,7 +3,10 @@ import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/cata
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
+
+const OMIT_UNDEFINED_MEMBERS = Object.freeze({ omitUndefinedObjectMembers: true as const });
 import { ACP_REGISTRY_ICONS_MONOCHROME_V1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { admitCatalogBrandMark } from '@/components/ui/media/catalogBrandMark';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
@@ -63,7 +66,7 @@ export function applyAcpCatalogSnapshot(requestedScope: ServerAccountScope, cata
         const oldDefinitions = new Map(previous?.data?.definitions.map(definition => [definition.id, definition]) ?? []);
         const definitions = catalog.record.definitions.map(definition => {
             const old = oldDefinitions.get(definition.id);
-            return old && JSON.stringify(old) === JSON.stringify(definition) ? old : definition;
+            return old && sameStrictJsonValue(old, definition, OMIT_UNDEFINED_MEMBERS) ? old : definition;
         });
         data = previous?.data && previous.data.definitions.length === definitions.length
             && definitions.every((definition, index) => definition === previous.data!.definitions[index])
@@ -72,11 +75,11 @@ export function applyAcpCatalogSnapshot(requestedScope: ServerAccountScope, cata
     }
     const revision = retainCatalogRevision(catalog, previous?.revision);
     if (staleRead && (catalog.status === 'ready' || catalog.status === 'partial')) catalog = loading;
-    if (previous && JSON.stringify(previous.catalog) === JSON.stringify(catalog)) catalog = previous.catalog;
+    if (previous && sameStrictJsonValue(previous.catalog, catalog, OMIT_UNDEFINED_MEMBERS)) catalog = previous.catalog;
     const stale = catalog.status !== 'ready';
     const retainedCleanup = cleanup ?? previous?.cleanup;
     if (previous?.catalog === catalog && previous.data === data && previous.stale === stale && previous.revision === revision
-        && JSON.stringify(previous.cleanup) === JSON.stringify(retainedCleanup)) return;
+        && sameStrictJsonValue(previous.cleanup, retainedCleanup, OMIT_UNDEFINED_MEMBERS)) return;
     snapshots.set(key, Object.freeze({ scope, catalog, data, stale,
         brandMarks: projectBrandMarks(data, previous),
         revision,

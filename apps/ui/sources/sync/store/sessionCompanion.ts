@@ -6,6 +6,7 @@ import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/s
 import { HIDDEN_SESSION_COMPANION_PREFERENCE_V1 } from '@/components/sessions/companion/state/sessionCompanionPreference';
 import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from '../domains/state/persistentUiState';
 import { getStorage, useStorage } from '../domains/state/storageStore';
+import type { StorageSubscriptionScope } from '../domains/state/storageSubscriptions';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import { resolveSessionLocalPreferenceRealm } from '../domains/settings/sessionLocalPreferenceKey';
 import { normalizeSessionId } from '../domains/session/normalizeSessionId';
@@ -45,17 +46,18 @@ function overlayInteraction(stored: AuthoredPreference | undefined, interaction:
     return { ...HIDDEN_SESSION_COMPANION_PREFERENCE_V1, ...stored, items: stored?.items ?? [], visible: interaction?.visible ?? false, collapsed: interaction?.collapsed ?? false };
 }
 
+const EMPTY_COMPANION_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const COMPANION_LOCAL_SETTINGS_KEYS = Object.freeze(['sessionCompanionPreferencesBySessionV1'] as const);
+const EXPLICIT_SERVER_COMPANION_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profileScope: true,
+    localSettings: COMPANION_LOCAL_SETTINGS_KEYS,
+});
+
 function readRawSlot(state: CompanionState, sessionId: string | null, activeServerId: string | null | undefined, explicitServerId?: string | null): Readonly<{ storageKey: string | null; stored: AuthoredPreference | undefined }> {
     const normalizedSessionId = sessionId ? normalizeSessionId(sessionId) : null;
     if (!normalizedSessionId) return { storageKey: null, stored: undefined };
     const resolvedServerId = normalizeTrimmedString(explicitServerId)
-        || (resolveSessionListLookupSessionServerScopeFromState({
-            sessions: state.sessions as Record<string, { serverId?: unknown } | null>,
-            sessionListIndexByServerId: state.sessionListIndexByServerId,
-            sessionListRowsByServerId: state.sessionListRowsByServerId,
-            ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
-            concurrentSessionListCacheByServerId: state.concurrentSessionListCacheByServerId,
-        }, normalizedSessionId)?.serverId ?? null);
+        || (resolveSessionListLookupSessionServerScopeFromState(state, normalizedSessionId)?.serverId ?? null);
     const realm = resolveSessionLocalPreferenceRealm({ activeScope: state.profileScope, activeServerId, targetServerId: resolvedServerId });
     const storageKey = realm ? buildRealmQualifiedSessionCompanionPreferenceKey(realm, normalizedSessionId) : null;
     return { storageKey, stored: storageKey ? state.localSettings.sessionCompanionPreferencesBySessionV1?.[storageKey] : undefined };
@@ -69,8 +71,19 @@ export function readSessionCompanionPreferenceSlotFromState(state: CompanionStat
 
 export function useSessionCompanionPreferenceSlot(sessionId: string | null, serverId?: string | null): SessionCompanionPreferenceSlot {
     const activeServer = useActiveServerSnapshot();
+    const normalizedSessionId = sessionId ? normalizeSessionId(sessionId) : null;
+    const normalizedExplicitServerId = normalizeTrimmedString(serverId);
+    const subscriptionScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!normalizedSessionId) return EMPTY_COMPANION_SCOPE;
+        if (normalizedExplicitServerId) return EXPLICIT_SERVER_COMPANION_SCOPE;
+        return {
+            profileScope: true,
+            localSettings: COMPANION_LOCAL_SETTINGS_KEYS,
+            sessions: [normalizedSessionId],
+        };
+    }, [normalizedSessionId, normalizedExplicitServerId]);
     // Keep selector snapshots stable; compose the separately keyed interaction subscription afterward.
-    const slot = useStorage(useShallow(state => readRawSlot(state, sessionId, activeServer.serverId, serverId)));
+    const slot = useStorage(useShallow(state => readRawSlot(state, sessionId, activeServer.serverId, serverId)), subscriptionScope);
     const interaction = usePersistentUiStateValue(interactionState, slot.storageKey);
     return React.useMemo(() => ({ ...slot, stored: overlayInteraction(slot.stored, interaction) }), [slot, interaction]);
 }

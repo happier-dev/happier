@@ -133,7 +133,9 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
     const credentials = params.authority.context.credentials;
     if (!credentials) throw new Error('Session request requires credentials');
     const currentness = params.accountCurrentnessSource ?? createOperationAccountCurrentnessSource({ credentials,
-        request: params.authority.request, serverId: params.authority.scope.serverId });
+        request: params.authority.request,
+        ...(params.authority.readTransport ? { readTransport: params.authority.readTransport } : {}),
+        serverId: params.authority.scope.serverId });
     const assertCurrent = () => {
         currentness.assertCurrent();
         if (params.signal?.aborted) throw params.signal.reason ?? new SessionSnapshotReadError('cancelled');

@@ -5,7 +5,23 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { AiLaunchProfile, AiLaunchProfileReadDiagnostic, LegacyProfileRecordPreparationV1 } from '@happier-dev/protocol/profiles/read';
 import type { LegacyProfileTransferResultV1, ProfileTransferSourceCleanupResultV1 } from '@happier-dev/protocol/profiles/transferLegacyProfilesV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createRowInventoryReceiptOrdering } from './rowInventoryReceiptOrdering';
+
+const OMIT_UNDEFINED_MEMBERS = Object.freeze({ omitUndefinedObjectMembers: true as const });
+
+function sameArtifactsById(
+    left: ReadonlyMap<string, ArtifactSharingResourceV1> | undefined,
+    right: ReadonlyMap<string, ArtifactSharingResourceV1>,
+): boolean {
+    if (!left) return false;
+    if (left === right) return true;
+    if (left.size !== right.size) return false;
+    for (const [id, value] of right) {
+        if (!left.has(id) || !sameStrictJsonValue(left.get(id), value, OMIT_UNDEFINED_MEMBERS)) return false;
+    }
+    return true;
+}
 
 export type ProfileCatalogLegacyProjection = Readonly<{
     legacyProfiles?: readonly AiLaunchProfile[];
@@ -78,16 +94,15 @@ export function applyProfileCatalogSnapshot(scope: ServerAccountScope, catalog: 
         const byId = new Map(previous?.data?.map(row => [row.record.id, row]) ?? []);
         const rows = catalog.records.map(row => {
             const old = byId.get(row.record.id);
-            return old && JSON.stringify(old) === JSON.stringify(row) ? old : row;
+            return old && sameStrictJsonValue(old, row, OMIT_UNDEFINED_MEMBERS) ? old : row;
         });
         data = previous?.data && rows.length === previous.data.length
             && rows.every((row, index) => row === previous.data![index]) ? previous.data : Object.freeze(rows);
         catalog = { ...catalog, records: data };
     }
-    if (previous && JSON.stringify(previous.catalog) === JSON.stringify(catalog)) catalog = previous.catalog;
+    if (previous && sameStrictJsonValue(previous.catalog, catalog, OMIT_UNDEFINED_MEMBERS)) catalog = previous.catalog;
     const previousArtifacts = previous?.artifactsById;
-    const sameArtifacts = previousArtifacts && previousArtifacts.size === artifactsById.size
-        && [...artifactsById].every(([id, value]) => JSON.stringify(previousArtifacts.get(id)) === JSON.stringify(value));
+    const sameArtifacts = sameArtifactsById(previousArtifacts, artifactsById);
     const ready = catalog.status === 'ready' || catalog.status === 'partial';
     const legacyProfiles = refused ? undefined : ready ? legacy.legacyProfiles : previous?.legacyProfiles;
     const legacyDiagnostics = refused ? undefined : ready ? legacy.legacyDiagnostics : previous?.legacyDiagnostics;
@@ -98,13 +113,13 @@ export function applyProfileCatalogSnapshot(scope: ServerAccountScope, catalog: 
         : previous?.dataComplete ?? false;
     publish({ scope, catalog: fresh ? catalog : loading, data, dataComplete, stale: !fresh || catalog.status !== 'ready',
         artifactsById: refused ? emptyArtifacts : !ready ? previousArtifacts ?? emptyArtifacts
-            : sameArtifacts ? previousArtifacts : artifactsById,
+            : sameArtifacts ? previousArtifacts! : artifactsById,
         source: refused ? null : catalog.status === 'ready' || catalog.status === 'partial'
             ? catalog.source ?? null : previous?.source ?? null,
-        legacyProfiles: previous && JSON.stringify(previous.legacyProfiles) === JSON.stringify(legacyProfiles) ? previous.legacyProfiles : legacyProfiles,
-        legacyDiagnostics: previous && JSON.stringify(previous.legacyDiagnostics) === JSON.stringify(legacyDiagnostics) ? previous.legacyDiagnostics : legacyDiagnostics,
-        transfer: previous && JSON.stringify(previous.transfer) === JSON.stringify(transfer) ? previous.transfer : transfer,
-        cleanup: previous && JSON.stringify(previous.cleanup) === JSON.stringify(cleanup) ? previous.cleanup : cleanup });
+        legacyProfiles: previous && sameStrictJsonValue(previous.legacyProfiles, legacyProfiles, OMIT_UNDEFINED_MEMBERS) ? previous.legacyProfiles : legacyProfiles,
+        legacyDiagnostics: previous && sameStrictJsonValue(previous.legacyDiagnostics, legacyDiagnostics, OMIT_UNDEFINED_MEMBERS) ? previous.legacyDiagnostics : legacyDiagnostics,
+        transfer: previous && sameStrictJsonValue(previous.transfer, transfer, OMIT_UNDEFINED_MEMBERS) ? previous.transfer : transfer,
+        cleanup: previous && sameStrictJsonValue(previous.cleanup, cleanup, OMIT_UNDEFINED_MEMBERS) ? previous.cleanup : cleanup });
 }
 export function invalidateProfileCatalog(scope: ServerAccountScope): void { beginProfileCatalogLoad(scope); }
 /** A durable row receipt updates last-known display data, never census/runtime authority. */

@@ -76,8 +76,10 @@ export async function refreshSessionListProjection(params: Readonly<{
     const snapshotRead = createSessionReadObservation();
     const retirementFence = captureSessionListRetirementFence();
     let readCurrent = true;
+    const readTransport = params.read.authority?.readTransport ?? params.read.activeReadTransport;
     const currentness = params.currentnessSource ?? createOperationAccountCurrentnessSource({
-        credentials: params.read.activeCredentials, request: params.read.activeRequest, serverId,
+        credentials: params.read.activeCredentials, request: params.read.activeRequest,
+        ...(readTransport ? { readTransport } : {}), serverId,
     });
     const isReadScopeCurrent = () => readCurrent && params.isScopeCurrent();
     const isCurrent = () => isReadScopeCurrent()
