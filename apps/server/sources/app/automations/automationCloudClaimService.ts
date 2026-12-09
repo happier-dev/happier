@@ -4,6 +4,7 @@ import { resolveWorkerLeaseExpiresAt, workerLeaseActiveWhere, workerLeaseExpired
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { disableAutomationInTx } from './automationCrudService';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx } from '@/app/growth/growthStore';
@@ -84,10 +85,20 @@ async function readActiveHostedSqlCountsInTx(tx: Tx, accountId: string, now: Dat
     return { total: Number(row?.total ?? 0), tenant: Number(row?.tenant ?? 0) };
 }
 
+function retiresManualSocialSchedule(input: Readonly<{
+    state: string; errorCode: string | null;
+    run?: Readonly<{ cloudJobKind: string | null; causeKind: string }>;
+}>) {
+    return input.run?.cloudJobKind === 'social_publish' && input.run.causeKind === 'manual'
+        && (input.state === 'succeeded' || (input.state === 'outcome_uncertain'
+            && input.errorCode === 'social_outcome_unknown'));
+}
+
 async function settleCloudRunInTx(params: {
     tx: Tx; runId: string; accountId: string;
     previousState: 'queued' | 'claimed' | 'running'; state: 'cancelled' | 'failed' | 'succeeded' | 'outcome_uncertain';
     errorCode: string | null; now: Date; revision: number;
+    run?: Readonly<{ automationId: string; causeKind: string; cloudJobKind: string | null }>;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
 }) {
     const updated = await params.tx.automationRun.updateMany({
@@ -101,6 +112,10 @@ async function settleCloudRunInTx(params: {
     if (updated.count !== 1) return false;
     await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state: params.state, now: params.now });
+    if (retiresManualSocialSchedule(params)) {
+        await disableAutomationInTx(params.tx, { accountId: params.accountId,
+            automationId: params.run.automationId });
+    }
     return true;
 }
 
@@ -185,7 +200,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId,
                         previousState, state: settledState,
                         errorCode: settledState === 'outcome_uncertain' ? 'cloud_effect_outcome_unknown' : errorCode,
-                        now, revision: run.revision });
+                        now, revision: run.revision, run });
                     return { kind: 'skip' as const };
                 }
             }
@@ -316,9 +331,13 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         const run = await tx.automationRun.findFirst({ where: { id: params.runId, cloudJobKind: { not: null },
             claimedByWorkerId: params.workerId, attempt: params.attempt, state: 'running',
             leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true, revision: true,
-            cloudDataViewId: true, cloudDataViewRevision: true, startedAt: true, cloudJobKind: true, cloudSiteId: true } });
+            cloudDataViewId: true, cloudDataViewRevision: true, startedAt: true, cloudJobKind: true,
+            cloudSiteId: true, automationId: true, causeKind: true } });
         if (!run) return false;
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId] });
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId],
+            ...(retiresManualSocialSchedule({ state: params.outcome.kind,
+                errorCode: params.outcome.errorCode ?? null, run })
+                ? { automationIds: [run.automationId] } : {}) });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, 'content');
         if (fence.status !== 'ready') return false;
         const retainProjection = params.projection && run.cloudDataViewId && run.cloudDataViewRevision !== null
@@ -340,7 +359,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         }
         const settled = await settleCloudRunInTx({ tx, runId: params.runId, accountId: run.accountId,
             previousState: 'running', state: outcome.kind, errorCode: outcome.errorCode ?? null,
-            now, revision: run.revision, projection: retainProjection ? params.projection : undefined });
+            now, revision: run.revision, run, projection: retainProjection ? params.projection : undefined });
         if (!settled && params.crawl) throw new Error('Cloud crawl lost its Run while settling');
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         return settled;

@@ -435,7 +435,7 @@ describe('Cloud Automation occurrence', () => {
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
     });
 
-    it.each(['now', 'rest'] as const)('claims a manual Cloud Social Post %s Run before its scheduled time without a Machine', async mode => {
+    it.each(['now', 'rest', 'unknown'] as const)('retires a manual Cloud Social Post %s Run before its scheduled time without a Machine', async mode => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain',
             plan: 'pro', planSource: 'manual' } });
@@ -473,12 +473,34 @@ describe('Cloud Automation occurrence', () => {
         const run = await runAutomationNow({ accountId: account.id, automationId: automation.id });
         expect(run).toMatchObject({ state: 'queued', cloudJobKind: 'social_publish',
             cloudScheduledPostId: scheduledPostId });
-        const claim = await claimNextCloudAutomationRun({ workerId: randomUUID() });
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
         expect(claim).toMatchObject({ runId: run?.id, jobKind: 'social_publish',
             scheduledPostId, siteId, causeScheduledFor: scheduledAt, manual: true });
         expect(await store.readScheduledSocialPost(scheduledPostId)).toMatchObject({ value: {
-            outcome: mode === 'now' ? null : expect.objectContaining({ status: 'partial' }),
+            outcome: mode === 'rest' ? expect.objectContaining({ status: 'partial' }) : null,
         } });
+        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId,
+            attempt: claim!.attempt })).toBe(true);
+        if (mode !== 'rest') {
+            expect(await settleCloudAutomationRun({ runId: claim!.runId, workerId,
+                attempt: claim!.attempt, outcome: mode === 'unknown'
+                    ? { kind: 'outcome_uncertain', errorCode: 'social_outcome_unknown' }
+                    : { kind: 'succeeded' } })).toBe(true);
+        } else {
+            const published = { ...saved, outcome: { status: 'published',
+                posts: [{ id: 'published-1', url: 'https://x.com/alice/status/published-1' },
+                    { id: 'published-2', url: 'https://x.com/alice/status/published-2' }] } };
+            expect(await store.putScheduledSocialPost(published, 2)).toMatchObject({ ok: true });
+            await db.automationRun.update({ where: { id: claim!.runId }, data: {
+                leaseExpiresAt: new Date(0), claimedByWorkerId: 'stopped-worker',
+            } });
+            expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        }
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
+            select: { state: true } })).toEqual({ state: mode === 'unknown' ? 'outcome_uncertain' : 'succeeded' });
+        expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },
+            select: { enabled: true } })).toEqual({ enabled: false });
     });
 
     it('admits a due Cloud site with zero Machines and freezes the exact job target on the Run', async () => {
