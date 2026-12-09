@@ -328,6 +328,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         }
 
         const unregisterProvider = Modal.registerProvider({
+            isRoot: reportToParent === null,
             showModal,
             hideModal,
             hideAllModals,
@@ -357,7 +358,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                 }
             }
         };
-    }, [active, showModal, hideModal, hideAllModals, updateCustomModalProps]);
+    }, [active, reportToParent, showModal, hideModal, hideAllModals, updateCustomModalProps]);
 
     const topVisibleIndex = findLastIndex(state.modals, modal => modal.visible && !isSuspended(modal, routeHref));
     const presentingModal = topVisibleIndex >= 0;

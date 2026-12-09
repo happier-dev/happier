@@ -514,6 +514,7 @@ describe('AuthContext with the production connection manager', () => {
         const presentationUpdates: { id: string; props: Record<string, unknown> }[] = [];
         // Only dialog presentation and human input are external. The real manager owns pending dialog resolution.
         const releasePresentation = entrypoint.startsWith('delete') ? Modal.registerProvider({
+            isRoot: true,
             showModal: config => {
                 const id = `account-dialog-${presentations.length}`;
                 presentations.push({ id, config });

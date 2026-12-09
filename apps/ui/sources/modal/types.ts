@@ -205,6 +205,8 @@ export type CustomModalChromeConfig = CustomModalChromeCardConfig | CustomModalC
 
 export interface CustomModalConfig<P extends CustomModalInjectedProps = any> extends BaseModalConfig {
     type: 'custom';
+    /** Use the app's root host when the dialog must outlive its presenting route. */
+    host?: 'root';
     component: ComponentType<P>;
     props?: CustomModalCallerProps<P>;
     /**

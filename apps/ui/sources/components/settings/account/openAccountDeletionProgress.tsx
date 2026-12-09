@@ -11,7 +11,7 @@ function AccountDeletionProgress({ setChrome, ...presentation }: CustomModalInje
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'none', title: presentation.title, phonePresentation: 'sheet' });
     }, [presentation.title, setChrome]);
-    return <SurfaceStateCard {...presentation} size="card" accessibilitySemantics="status" />;
+    return <SurfaceStateCard {...presentation} size="card" accessibilitySemantics="status" testID="account-deletion-feedback" />;
 }
 
 /** Auth owns the mutation; one modal projects its pending and terminal outcomes. */
@@ -20,6 +20,7 @@ export function openAccountDeletionProgress() {
         title: t('settingsAccount.deleteAccountPendingTitle'), reason: t('settingsAccount.deleteAccountPendingBody'),
         action: undefined, secondaryAction: undefined };
     const id = Modal.show({
+        host: 'root',
         component: AccountDeletionProgress,
         props: pending,
         chrome: { kind: 'card', header: 'none', title: pending.title, phonePresentation: 'sheet' },

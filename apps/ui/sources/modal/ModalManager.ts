@@ -1,8 +1,10 @@
+import { findLast } from '@/utils/findLast';
 import { Platform, Alert } from 'react-native';
 import { t } from '@/text';
 import { AlertButton, type ModalShowConfig, CustomModalConfig, IModal, type CustomModalShowConfig, type CustomModalComponentType, type CustomModalInjectedProps, type CustomModalCallerProps, type ConfirmModalToggle, type ConfirmModalToggleDecision } from './types';
 
 type ModalProviderFunctions = Readonly<{
+    isRoot?: boolean;
     showModal: (config: ModalShowConfig) => string;
     hideModal: (id: string) => void;
     hideAllModals: () => void;
@@ -53,6 +55,7 @@ class ModalManagerClass implements IModal {
         this.providerRegistrations = [{
             id: this.createProviderRegistrationId(),
             functions: {
+                isRoot: true,
                 showModal,
                 hideModal,
                 hideAllModals,
@@ -237,7 +240,10 @@ class ModalManagerClass implements IModal {
     }
 
     show<C extends CustomModalComponentType<any>>(config: CustomModalShowConfig<C>): string {
-        if (!this.showModalFn) {
+        const showModal = config.host === 'root'
+            ? findLast(this.providerRegistrations, registration => registration.functions.isRoot === true)?.functions.showModal
+            : this.showModalFn;
+        if (!showModal) {
             console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
             return '';
         }
@@ -247,7 +253,7 @@ class ModalManagerClass implements IModal {
             ...(config as unknown as Omit<CustomModalConfig<CustomModalInjectedProps>, 'id' | 'type'>),
         };
 
-        return this.showModalFn(modalConfig as ModalShowConfig);
+        return showModal(modalConfig as ModalShowConfig);
     }
 
     update<P extends CustomModalInjectedProps>(

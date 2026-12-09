@@ -373,6 +373,33 @@ describe('ModalProvider', () => {
         expect(screen.findAllByType(DummyModalA)).toHaveLength(1);
     });
 
+    it('keeps an app-lifetime dialog mounted while its presenting route host retires', async () => {
+        const { ModalProvider } = await import('./ModalProvider');
+        const { Modal } = await import('./ModalManager');
+        let setRouteFocused: React.Dispatch<React.SetStateAction<boolean>> | undefined;
+        function App() {
+            const [focused, setFocused] = React.useState(false);
+            setRouteFocused = setFocused;
+            return React.createElement(ModalProvider, null,
+                React.createElement(ModalProvider, { active: focused }));
+        }
+        const screen = await renderScreen(React.createElement(App));
+        act(() => setRouteFocused?.(true));
+        let id = '';
+        act(() => {
+            id = Modal.show({ component: DummyModalWithLabel, props: { label: 'pending' }, host: 'root' });
+        });
+        const pending = screen.findByType(DummyModalWithLabel);
+        act(() => setRouteFocused?.(false));
+        expect(screen.findAllByType(DummyModalWithLabel)).toHaveLength(1);
+        act(() => Modal.update(id, { label: 'completed' }));
+        const completed = screen.findByType(DummyModalWithLabel);
+        expect(completed).toBe(pending);
+        expect(completed.props.label).toBe('completed');
+        act(() => Modal.hide(id));
+        expect(completed.props.visible).toBe(false);
+    });
+
     it('synchronously settles custom modal host ownership after restoring the outer provider', async () => {
         const { ModalProvider } = await import('./ModalProvider');
         const { Modal } = await import('./ModalManager');
