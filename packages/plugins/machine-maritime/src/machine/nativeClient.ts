@@ -39,6 +39,8 @@ function nativePower(status: string) {
 }
 
 export function createMaritimeNativeClient(request: typeof fetch, signal: AbortSignal, observedAt: number) {
+  const confirmedRunning = new Set<string>();
+  const resourceKey = (resource: MaritimeResource) => `${resource.kind}:${resource.machineId}`;
   async function http(path: string, method = 'GET', body?: unknown) {
     signal.throwIfAborted();
     const response = await request(origin + path, { method, redirect: 'error', signal,
@@ -102,24 +104,35 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
   async function power(resource: MaritimeResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
     const box = resource.kind === 'agent-box';
     if (intent !== 'suspend' && intent !== 'resume' && !(box && (intent === 'start' || intent === 'stop'))) return { kind: 'refused', code: 'maritime_intent_unsupported' };
+    if (intent === 'suspend' || intent === 'stop') confirmedRunning.delete(resourceKey(resource));
     const native = await read(resource);
-    if (!native) return { kind: 'refused', code: 'maritime_resource_absent' };
+    if (!native) { confirmedRunning.delete(resourceKey(resource)); return { kind: 'refused', code: 'maritime_resource_absent' }; }
     const target = intent === 'suspend' ? 'suspended' : intent === 'stop' ? 'stopped' : 'running';
-    if (nativePower(native.status) === target) return { kind: 'confirmed' };
+    if (nativePower(native.status) === target) {
+      if (target === 'running') confirmedRunning.add(resourceKey(resource));
+      return { kind: 'confirmed' };
+    }
     const action = intent === 'suspend' ? 'sleep' : intent === 'stop' ? 'stop' : box ? 'start' : 'wake';
     requireSuccess(await http(pathOf(resource) + '/' + action, 'POST'));
     // Start/wake can return a transitional status. Only the native observation confirms readiness.
     const settled = await read(resource);
-    return settled && nativePower(settled.status) === target ? { kind: 'confirmed' } : { kind: 'unknown', code: 'maritime_power_unconfirmed' };
+    if (settled && nativePower(settled.status) === target) {
+      if (target === 'running') confirmedRunning.add(resourceKey(resource));
+      return { kind: 'confirmed' };
+    }
+    return { kind: 'unknown', code: 'maritime_power_unconfirmed' };
   }
   async function awake(resource: MaritimeResource) {
+    if (confirmedRunning.has(resourceKey(resource))) return;
     if ((await power(resource, 'resume')).kind !== 'confirmed') throw new MaritimeNativeError({ code: 'maritime_guest_unavailable' });
   }
-  async function waitForExecution(response: Response) {
+  const EXECUTION_POLL_RAMP_MS = [100, 200, 400, 800, 1000] as const;
+  async function waitForExecution(response: Response, attempt: number) {
     // Detached executions have a GET status endpoint, no event stream. Poll only
     // while consuming that execution; respect Retry-After when the API supplies it.
     const seconds = Number(response.headers.get('retry-after'));
-    const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
+    const fallback = EXECUTION_POLL_RAMP_MS[Math.min(attempt, EXECUTION_POLL_RAMP_MS.length - 1)]!;
+    const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : fallback;
     await sleepWithSignal(delay, signal);
   }
   async function run(resource: MaritimeResource, argv: readonly string[], timeoutMs?: number | null) {
@@ -133,11 +146,12 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
     if (box && result.status === 'running') {
       const executionId = result.executionId;
       if (!executionId) throw invalid();
+      let pollAttempt = 0;
       do {
         response = await http(pathOf(resource) + '/exec/' + encodeURIComponent(executionId));
         result = executionSchema.parse(await json(response));
         if (result.executionId !== executionId) throw invalid();
-        if (result.status === 'running') await waitForExecution(response);
+        if (result.status === 'running') await waitForExecution(response, pollAttempt++);
       } while (result.status === 'running');
     }
     if (box && result.status !== 'completed') throw new MaritimeNativeError({ code: 'maritime_execution_unconfirmed' });
@@ -197,6 +211,7 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
       if (recovered.kind !== 'bound') return { kind: 'unknown', code: 'maritime_acquisition_unconfirmed' };
       return destroy({ resource: recovered.resource.value });
     }
+    confirmedRunning.delete(resourceKey(input.resource));
     const response = await http(pathOf(input.resource), 'DELETE');
     if (response.status !== 404) requireSuccess(response);
     if (signal.aborted) return { kind: 'unknown', code: 'maritime_delete_unconfirmed' };

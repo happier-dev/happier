@@ -115,35 +115,40 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
     if (entry) updates.set(planned.set[i]!.name, entry.value);
   }
 
-  async function apply(keys: readonly string[], effect: () => Promise<void>): Promise<boolean> {
-    if (keys.length === 0) return false;
+  async function apply(keys: readonly string[], effect: () => Promise<void>): Promise<{ ok: boolean; failureCode?: FailureCode }> {
+    if (keys.length === 0) return { ok: false };
     try {
       await effect();
-      return true;
+      return { ok: true };
     } catch (error) {
-      for (const key of keys) planned.fail(key, mutationFailureCode(error));
-      return false;
+      return { ok: false, failureCode: mutationFailureCode(error) };
     }
   }
 
   const updatedKeys = [...updates.keys()];
   const removedKeys = planned.remove.map(row => row.key);
-  const updated = await apply(updatedKeys, () => createRailwayProjectOperations(railwayRequest(context), context.signal)
-    .upsertServiceVariables({ ...coordinates, variables: Object.fromEntries(updates), skipDeploys: true }));
-  const removed = await apply(removedKeys, async () => {
-    // Railway's VariableDeleteInput has no deploy suppression. Commit only this
-    // service's key deletions using Railway's direct EnvironmentConfig patch.
-    const result = await graphql(
-      `mutation($environmentId: String!, $patch: EnvironmentConfig!) {
-        environmentPatchCommit(environmentId: $environmentId, patch: $patch, skipDeploys: true)
-      }`,
-      { environmentId: coordinates.environmentId,
-        patch: { services: { [coordinates.serviceId]: { variables: Object.fromEntries(removedKeys.map(key => [key, null])) } } } },
-    );
-    if (typeof result.environmentPatchCommit !== 'string' || !result.environmentPatchCommit) {
-      throw new RailwayNativeError('railway_invalid_response');
-    }
-  });
+  const [updateOutcome, removeOutcome] = await Promise.all([
+    apply(updatedKeys, () => createRailwayProjectOperations(railwayRequest(context), context.signal)
+      .upsertServiceVariables({ ...coordinates, variables: Object.fromEntries(updates), skipDeploys: true })),
+    apply(removedKeys, async () => {
+      // Railway's VariableDeleteInput has no deploy suppression. Commit only this
+      // service's key deletions using Railway's direct EnvironmentConfig patch.
+      const result = await graphql(
+        `mutation($environmentId: String!, $patch: EnvironmentConfig!) {
+          environmentPatchCommit(environmentId: $environmentId, patch: $patch, skipDeploys: true)
+        }`,
+        { environmentId: coordinates.environmentId,
+          patch: { services: { [coordinates.serviceId]: { variables: Object.fromEntries(removedKeys.map(key => [key, null])) } } } },
+      );
+      if (typeof result.environmentPatchCommit !== 'string' || !result.environmentPatchCommit) {
+        throw new RailwayNativeError('railway_invalid_response');
+      }
+    }),
+  ]);
+  if (updateOutcome.failureCode) for (const key of updatedKeys) planned.fail(key, updateOutcome.failureCode);
+  if (removeOutcome.failureCode) for (const key of removedKeys) planned.fail(key, removeOutcome.failureCode);
+  const updated = updateOutcome.ok;
+  const removed = removeOutcome.ok;
 
   // The merge call acknowledges with a Boolean and the patch returns an ID.
   // Observe once to capture new ownership and verify removals before recording them.

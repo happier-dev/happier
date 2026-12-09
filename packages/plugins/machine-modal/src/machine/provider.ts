@@ -138,6 +138,13 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       const parsed = ModalLaunchV1Schema.safeParse(input);
       if (!parsed.success || !hasExactModalCpuEncoding(parsed.data.resources.cpu)) return failure('modal_launch_invalid');
       const launch = { ...parsed.data, appReference: parsed.data.appReference.trim(), imageReference: parsed.data.imageReference.trim() };
+      // Start read-only prepared image lookup alongside App lookup; preserve exact App -> cancel -> existing -> Image precedence.
+      const preparedImageRead = launch.preparedImageId
+        ? client.images.fromId(launch.preparedImageId).then(
+          value => ({ ok: true as const, value }),
+          error => ({ ok: false as const, error }),
+        )
+        : null;
       let app: App;
       try {
         app = await client.apps.fromName(launch.appReference, { createIfMissing: false });
@@ -158,8 +165,10 @@ export function createModalNativeProvider(client: ModalNativeClient) {
       if (signal?.aborted) return failure('modal_operation_cancelled');
       let image: Image;
       try {
-        if (launch.preparedImageId) {
-          image = await client.images.fromId(launch.preparedImageId);
+        if (preparedImageRead) {
+          const resolved = await preparedImageRead;
+          if (!resolved.ok) return failure('modal_image_invalid', resolved.error);
+          image = resolved.value;
         } else image = client.images.fromRegistry(launch.imageReference);
       } catch (error) {
         return failure('modal_image_invalid', error);
