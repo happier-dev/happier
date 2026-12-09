@@ -8387,7 +8387,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     )).toBe(false);
   });
 
-  it('lets concurrent /new commands use deterministic Sessions and settles the binding CAS loser visibly without a claim row', async () => {
+  it('settles a distinct concurrent /new as rotationBusy before it can spawn a Session', async () => {
     let releaseFirst!: () => void;
     let firstSpawned!: () => void;
     const firstHeld = new Promise<void>(resolve => { releaseFirst = resolve; });
@@ -8427,15 +8427,28 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       releaseFirst();
     }
     await firstAdmission;
-    expect(creationKeys).toEqual([
-      'channel-new:binding-1:telegram:update:9001', 'channel-new:binding-1:telegram:update:9002',
-    ]);
-    expect(record(harness.rows.get('binding-1')!.value.payload).target).toMatchObject({ sessionId: 'session-3' });
-    expect(harness.send.mock.calls.map(([request]) => sentUserTextRequest(request).text)).toEqual(['second']);
-    expect([...harness.rows.values()].some(row => row.value['record-kind'] === 'session-rotation')).toBe(false);
+    await ingestConversationProviderObservationForInvocation(second, harness.context);
+    expect(creationKeys).toEqual(['channel-new:binding-1:telegram:update:9001']);
+    expect(record(harness.rows.get('binding-1')!.value.payload).target).toMatchObject({ sessionId: 'session-2' });
+    expect(harness.send.mock.calls.map(([request]) => sentUserTextRequest(request).text)).toEqual(['first']);
+    const competing = [...harness.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation'
+      && obligationOccurrenceId(harness.rows, row) === 'telegram:update:9002');
+    expect(competing?.value.payload).toMatchObject({
+      disposition: 'rotationBusy', lifecycle: { phase: 'terminal' },
+    });
+    expect([...harness.rows.values()].some(row => row.deleted !== true && row.value['record-kind'] === 'session-rotation')).toBe(false);
     const replies = [...harness.rows.values()].filter(row => row.value['record-kind'] === 'outward-delivery');
     expect(replies).toHaveLength(2);
     expect(replies.every(row => record(record(row.value.payload).source).controlKind === 'newSession')).toBe(true);
+
+    await ingestConversationProviderObservationForInvocation(observation({
+      messageRevision: 'concurrent:3', occurrenceId: 'telegram:update:9003', messageText: '/new after',
+    }), harness.context);
+    expect(creationKeys).toEqual([
+      'channel-new:binding-1:telegram:update:9001',
+      'channel-new:binding-1:telegram:update:9003',
+    ]);
+    expect(record(harness.rows.get('binding-1')!.value.payload).target).toMatchObject({ sessionId: 'session-3' });
   });
 
   it.each([false, true])('rejoins an uncertain /new prompt after crash-safe target rotation without a second target write (overlapping: %s)', async (overlapping) => {
@@ -8511,10 +8524,6 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       const pendingPrompts = [...harness.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
       expect(JSON.stringify(pendingPrompts)).toContain('investigate incident');
     }
-    expect([...harness.rows.values()].some(
-      (row) => row.deleted !== true && row.value['record-kind'] === 'session-rotation',
-    )).toBe(false);
-
     replaceBindingPermissionCeiling(harness.rows, 'yolo');
 
     await expect(ingestConversationProviderObservationForInvocation(input, harness.context)).resolves.toBeUndefined();
@@ -8549,15 +8558,17 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     expect(obligation?.value.payload).toMatchObject({ lifecycle: { phase: 'terminal' }, disposition: 'rotated' });
   });
 
-  it('keeps concurrent pending /new commands independently replayable without a binding claim', async () => {
+  it('replays a pending /new with the same creation key and keeps its distinct competitor terminal', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(1_000);
-      let spawnCount = 0;
+      const creationKeys: JsonValue[] = [];
       const harness = createIngressHarness({
-        execute: async (actionId) => {
+        execute: async (actionId, input) => {
           if (actionId !== 'session.spawn_new') throw new Error(`Unexpected Action ${actionId}.`);
-          spawnCount += 1;
+          const key = record(input).creationKey;
+          if (typeof key !== 'string') throw new Error('Expected deterministic Session creation key.');
+          creationKeys.push(key);
           return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
         },
       });
@@ -8576,31 +8587,37 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       await expect(ingestConversationProviderObservationForInvocation(first, harness.context))
         .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
       await expect(ingestConversationProviderObservationForInvocation(competing, harness.context))
-        .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
+        .resolves.toBeUndefined();
       vi.setSystemTime(60_000);
       await expect(ingestConversationProviderObservationForInvocation(competing, harness.context))
+        .resolves.toBeUndefined();
+      await expect(ingestConversationProviderObservationForInvocation(first, harness.context))
         .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled', retryable: true });
 
-      expect(spawnCount).toBe(3);
+      expect(creationKeys).toEqual([
+        'channel-new:binding-1:telegram:update:9001',
+        'channel-new:binding-1:telegram:update:9001',
+      ]);
       expect(harness.send).not.toHaveBeenCalled();
       const competingObligation = [...harness.rows.values()].find((row) => (
         row.value['record-kind'] === 'ingress-obligation'
           && obligationOccurrenceId(harness.rows, row) === 'telegram:update:9002'
       ));
       expect(competingObligation?.value.payload).toMatchObject({
-        lifecycle: { phase: 'retryDue', attemptCount: 2, dueAt: expect.any(Number) },
-        disposition: null,
+        lifecycle: { phase: 'terminal', attemptCount: 1, dueAt: null },
+        disposition: 'rotationBusy',
       });
-      expect(record(record(competingObligation?.value.payload ?? {}).lifecycle).dueAt).toBeGreaterThan(60_000);
       const claim = [...harness.rows.values()].find(
         (row) => row.deleted !== true && row.value['record-kind'] === 'session-rotation',
       );
-      expect(claim).toBeUndefined();
+      expect(claim?.value.payload).toMatchObject({ commandOccurrenceId: 'telegram:update:9001' });
       const responseCustody = [...harness.rows.values()].find((row) => (
         row.value['record-kind'] === 'outward-delivery'
           && record(record(row.value.payload).source).controlKind === 'newSession'
       ));
-      expect(responseCustody).toBeUndefined();
+      expect(responseCustody?.value.payload).toMatchObject({
+        content: { text: 'Another /new command is already in progress.' },
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -8770,6 +8787,8 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
         code: 'agent_isolation_unavailable',
         retryable: false,
       }));
+      expect([...harness.rows.values()].some(row => row.deleted !== true
+        && row.value['record-kind'] === 'session-rotation')).toBe(false);
 
       // Subsequent due-work runs must NOT re-dispatch the blocked refusal.
       vi.setSystemTime(600_000);
@@ -8858,7 +8877,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     );
     expect(obligation?.value.payload).toMatchObject({
       lifecycle: { phase: 'terminal' },
-      disposition: 'rejected',
+      disposition: 'rotationSuperseded',
     });
     expect([...harness.rows.values()].filter(row => row.value['record-kind'] === 'outward-delivery'))
       .toEqual([expect.objectContaining({ value: expect.objectContaining({ payload: expect.objectContaining({

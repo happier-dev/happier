@@ -479,6 +479,7 @@ type IngressDispatchAuthority = Readonly<{
 const INGRESS_RECOVERY_DELAY_MS = 0;
 const NEW_SESSION_CONTROL_RESPONSE_TEXT = {
   started: 'Started a new Session.',
+  busy: 'Another /new command is already in progress.',
   changed: 'A new Session was created, but this conversation changed before it could be linked. The current conversation was kept; the unlinked Session is available in Happier.',
 } as const;
 
@@ -1597,7 +1598,7 @@ export async function deriveConversationCheckpointRowId(input: Readonly<{
   });
 }
 
-/** Historical claim identity retained only for cleanup of existing rotation rows. */
+/** The binding-scoped rotation claim uses the same identity for admission and cleanup. */
 export async function deriveConversationSessionRotationRowId(input: Readonly<{
   routingIdentityKey: string;
   connectionId: string;
@@ -2487,12 +2488,16 @@ async function putIngressObligationLifecycle(input: Readonly<{
   context: PluginInvocationContext;
   obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
   value: JsonRecord;
+  releaseRotationClaim?: Pick<StateRow, 'rowId' | 'revision'>;
   /** A returned boundary result proved no admission occurred, so aborted caller work may still repair its counter. */
   knownNoEffectCleanup?: boolean;
 }>): Promise<Readonly<{ row: StateRow; value: IngressObligationRecord }>> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   const result = await collection.batch([
     { kind: 'put', value: input.value, expectedRevision: input.obligation.row.revision },
+    ...(input.releaseRotationClaim === undefined ? [] : [{
+      kind: 'delete' as const, rowId: input.releaseRotationClaim.rowId, expectedRevision: input.releaseRotationClaim.revision,
+    }]),
   ], input.knownNoEffectCleanup === true ? undefined : { signal: input.context.signal });
   if (result.status === 'conflict') {
     const current = await readIngressLifecycleConflict({ ...input, expectedRevision: input.obligation.row.revision, result,
@@ -2953,11 +2958,12 @@ async function writeNewSessionControlResponseCustody(input: Readonly<{
 async function settleNewSessionTerminal(input: Readonly<{
   context: PluginInvocationContext;
   obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
-  disposition: Extract<IngressDisposition, 'rejected' | 'rotated'>;
+  disposition: Extract<IngressDisposition, 'rejected' | 'rotationBusy' | 'rotationSuperseded' | 'rotated'>;
   sessionInput?: IngressObligationPayload['sessionInput'];
+  claim?: Pick<StateRow, 'rowId' | 'revision'>;
 }>): Promise<boolean> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const result = await collection.batch([
+  const operations: PluginCollectionMutation<JsonRecord>[] = [
     {
       kind: 'put',
       value: terminalIngressObligationValue({
@@ -2968,8 +2974,88 @@ async function settleNewSessionTerminal(input: Readonly<{
       }),
       expectedRevision: input.obligation.row.revision,
     },
-  ], { signal: input.context.signal });
+  ];
+  if (input.claim !== undefined) operations.push({
+    kind: 'delete', rowId: input.claim.rowId, expectedRevision: input.claim.revision,
+  });
+  const result = await collection.batch(operations, { signal: input.context.signal });
   return result.status === 'updated';
+}
+
+/** One binding admits one distinct rotation before any Session creation. */
+async function claimNewSessionRotation(input: Readonly<{
+  context: PluginInvocationContext;
+  authority: IngressDispatchAuthority;
+  binding: IngressDispatchAuthority['bindings'][number];
+  obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
+  commandOccurrenceId: string;
+  creationKey: string;
+  initialPromptIdempotencyKey: string | null;
+  expectedOldSessionId: string;
+}>): Promise<
+  | Readonly<{ kind: 'ready'; claim?: Pick<StateRow, 'rowId' | 'revision'> }>
+  | Readonly<{ kind: 'busy' | 'superseded' | 'conflict' }>
+> {
+  const { context, authority, binding, obligation, commandOccurrenceId, creationKey, expectedOldSessionId } = input;
+  const rowId = await deriveConversationSessionRotationRowId({
+    routingIdentityKey: authority.connection.value.payload.routingIdentityKey,
+    connectionId: authority.connection.value.id,
+    bindingId: binding.value.id,
+  });
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  const readClaim = async () => {
+    const row = readStateRow(await collection.get(rowId, { signal: context.signal }));
+    if (row === undefined) return undefined;
+    const payload = own(row.value, 'payload');
+    const occurrence = isJsonRecord(payload) ? own(payload, 'commandOccurrenceId') : undefined;
+    if (!isJsonRecord(payload) || typeof occurrence !== 'string'
+      || own(row.value, CHANNEL_STATE_FIELD.recordKind) !== CHANNEL_STATE_RECORD_KIND.sessionRotation
+      || own(row.value, CHANNEL_STATE_FIELD.bindingId) !== binding.value.id
+      || own(payload, 'creationKey') !== createConversationNewSessionCreationKey({
+        bindingId: binding.value.id, commandOccurrenceId: occurrence,
+      })) return { kind: 'conflict' } as const;
+    if (occurrence !== commandOccurrenceId) return { kind: 'busy' } as const;
+    return own(payload, 'expectedOldSessionId') === expectedOldSessionId
+      ? { kind: 'ready', claim: row } as const : { kind: 'conflict' } as const;
+  };
+  const retained = await readClaim();
+  if (retained !== undefined) return retained;
+  if (binding.value.payload.target.kind !== 'session') return { kind: 'superseded' };
+  if (binding.value.payload.target.sessionId !== expectedOldSessionId) {
+    // A pre-claim-version attempt may have already stamped its retargeted
+    // authority on the obligation. It rejoins the same Session creation key.
+    return binding.value.payload.authorityEpoch === obligation.value.payload.sourceAuthority.bindingAuthorityEpoch
+      ? { kind: 'ready' } : { kind: 'superseded' };
+  }
+  const now = Date.now();
+  const value = {
+    id: rowId,
+    v: 1,
+    [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.sessionRotation,
+    [CHANNEL_STATE_FIELD.bindingId]: binding.value.id,
+    [CHANNEL_STATE_FIELD.createdAt]: now,
+    [CHANNEL_STATE_FIELD.updatedAt]: now,
+    payload: { commandOccurrenceId, expectedOldSessionId, creationKey,
+      initialPromptIdempotencyKey: input.initialPromptIdempotencyKey, revision: 1 },
+  };
+  const guards = [authority.connection, binding, ...authority.parentBindings ?? [], obligation].map(({ row }) => ({
+    kind: 'assert' as const, rowId: row.rowId, expectedRevision: row.revision,
+  }));
+  const write = (expectedRevision: number | 'absent') => collection.batch([
+    ...guards, { kind: 'put', value, expectedRevision },
+  ], { signal: context.signal });
+  let written = await write('absent');
+  if (written.status === 'conflict') {
+    const tombstone = written.conflicts.find(conflict => conflict.rowId === rowId && conflict.deleted);
+    if (typeof tombstone?.revision === 'number') written = await write(tombstone.revision);
+  }
+  if (written.status !== 'updated') return await readClaim() ?? { kind: 'conflict' };
+  const revision = written.results.find(entry => entry.rowId === rowId && !entry.deleted)?.revision;
+  return revision === undefined ? { kind: 'conflict' } : { kind: 'ready', claim: { rowId, revision } };
+}
+
+function newSessionPromptIdempotencyKey(obligationId: string): string {
+  return `channels:new:v1:${obligationId}`;
 }
 
 /** Every Channels Session binding restores its canonical target before admitting input. */
@@ -3005,14 +3091,12 @@ async function admitNewSessionInitialPrompt(input: Readonly<{
   target: FrozenSessionTarget;
   obligation: IngressObligationRecord;
   observation: ConversationObservationV1;
+  initialPrompt: string | undefined;
   providerDisplayName?: string | null;
 }>): Promise<Readonly<{ ready: boolean; sessionInput?: IngressObligationPayload['sessionInput'] }>> {
-  const newSession = input.target.newSession;
-  if (newSession === null) return { ready: true };
-  const command = newSession.initialPrompt === undefined ? classifyConversationCommand(input.observation.message.text) : undefined;
-  const initialPrompt = newSession.initialPrompt ?? (command?.kind === 'newSession' ? command.initialPrompt : undefined);
+  const { initialPrompt } = input;
   if (initialPrompt === undefined) return { ready: true };
-  const promptIdempotencyKey = `channels:new:v1:${input.obligation.id}`;
+  const promptIdempotencyKey = newSessionPromptIdempotencyKey(input.obligation.id);
   const binding = input.authority.bindings[0];
   if (binding === undefined || binding.value.payload.target.kind !== 'session') return { ready: false };
   const fullText = input.observation;
@@ -3109,9 +3193,34 @@ async function dispatchNewSessionRotation(input: Readonly<{
   if (authorityBeforeSpawn === undefined) return retryRotation('authority_before_spawn_unavailable');
   const creationKey = createConversationNewSessionCreationKey({ bindingId: input.bindingId, commandOccurrenceId });
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const bindingBeforeSpawn = authorityBeforeSpawn.bindings[0]?.value.payload;
+  const binding = authorityBeforeSpawn.bindings[0];
+  if (binding === undefined) return retryRotation('rotation_binding_unavailable');
+  const command = target.newSession.initialPrompt === undefined
+    ? classifyConversationCommand(input.observation.message.text) : undefined;
+  const initialPrompt = target.newSession.initialPrompt ?? (command?.kind === 'newSession' ? command.initialPrompt : undefined);
+  const admission = await claimNewSessionRotation({
+    context: input.context, authority: authorityBeforeSpawn, binding, obligation,
+    commandOccurrenceId, creationKey, expectedOldSessionId: target.sessionId,
+    initialPromptIdempotencyKey: initialPrompt === undefined ? null : newSessionPromptIdempotencyKey(obligation.value.id),
+  });
+  if (admission.kind === 'busy') {
+    const custody = await writeNewSessionControlResponseCustody({
+      context: input.context, authority: authorityBeforeSpawn, obligation,
+      content: NEW_SESSION_CONTROL_RESPONSE_TEXT.busy,
+    });
+    if (custody !== 'checkpointSafe') return custody;
+  }
+  if (admission.kind === 'busy' || admission.kind === 'superseded') {
+    return await settleNewSessionTerminal({
+      context: input.context, obligation,
+      disposition: admission.kind === 'busy' ? 'rotationBusy' : 'rotationSuperseded',
+    }) ? 'checkpointSafe' : 'unsettled';
+  }
+  if (admission.kind !== 'ready') return retryRotation('rotation_claim_conflict');
+  const { claim } = admission;
+  const bindingBeforeSpawn = binding.value.payload;
   let attestedContext: Readonly<{ externalPrincipalId: string; sourceMessageId: string }> | undefined;
-  if (bindingBeforeSpawn?.parentBindingId !== undefined && bindingBeforeSpawn.target.kind === 'session'
+  if (bindingBeforeSpawn.parentBindingId !== undefined && bindingBeforeSpawn.target.kind === 'session'
     && bindingBeforeSpawn.allowedPrincipalIds.length === 1 && shell.actor.kind === 'human'
     && shell.actor.principalId === bindingBeforeSpawn.allowedPrincipalIds[0]) {
     const session = await input.context.services.sessions.get(bindingBeforeSpawn.target.sessionId, { signal: input.context.signal });
@@ -3139,13 +3248,20 @@ async function dispatchNewSessionRotation(input: Readonly<{
       context: input.context,
       obligation: input.obligation,
       disposition: 'rejected',
+      ...(claim === undefined ? {} : { claim }),
     }) ? 'checkpointSafe' : 'unsettled';
   }
-  const spawned = await input.context.services.actions.execute(
-    'session.spawn_new',
-    projectSessionSpawnNewActionInputV2(spawnInput.data),
-    { signal: input.context.signal },
-  );
+  let spawned: PluginActionResultById['session.spawn_new'] | ActionApprovalRequestCreatedResult;
+  try {
+    spawned = await input.context.services.actions.execute(
+      'session.spawn_new',
+      projectSessionSpawnNewActionInputV2(spawnInput.data),
+      { signal: input.context.signal },
+    );
+  } catch (error) {
+    if (claim === undefined || !isPluginError(error) || error.retryable) throw error;
+    return await settleFailedIngressDueWork({ context: input.context, obligation, error, rotationClaim: claim });
+  }
   assertNotAborted(input.context.signal);
   // A policy deferral or retryable refusal means no Session was spawned for
   // this occurrence, so the rotation stays unsettled and its checkpoint does
@@ -3156,6 +3272,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
       context: input.context,
       obligation: input.obligation,
       disposition: 'rejected',
+      ...(claim === undefined ? {} : { claim }),
     }) ? 'checkpointSafe' : 'unsettled';
   }
 
@@ -3252,6 +3369,9 @@ async function dispatchNewSessionRotation(input: Readonly<{
         rowId: current.connection.row.rowId,
         expectedRevision: current.connection.row.revision,
       },
+      ...(claim === undefined ? [] : [{
+        kind: 'assert' as const, rowId: claim.rowId, expectedRevision: claim.revision,
+      }]),
       { kind: 'put', value: bindingValue, expectedRevision: currentBinding.row.revision },
       {
         kind: 'put',
@@ -3286,7 +3406,8 @@ async function dispatchNewSessionRotation(input: Readonly<{
     return await settleNewSessionTerminal({
       context: input.context,
       obligation: input.obligation,
-      disposition: 'rejected',
+      disposition: 'rotationSuperseded',
+      ...(claim === undefined ? {} : { claim }),
     }) ? 'checkpointSafe' : 'unsettled';
   }
 
@@ -3296,6 +3417,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
     target,
     obligation: obligation.value,
     observation: input.observation,
+    initialPrompt,
     providerDisplayName: input.source.providerDisplayName,
   });
   if (!promptAdmitted.ready) return 'unsettled';
@@ -3310,6 +3432,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
     context: input.context,
     obligation,
     disposition: 'rotated',
+    ...(claim === undefined ? {} : { claim }),
     ...(promptAdmitted.sessionInput === undefined ? {} : { sessionInput: promptAdmitted.sessionInput }),
   }) ? 'checkpointSafe' : 'unsettled';
 }
@@ -5217,6 +5340,7 @@ async function settleFailedIngressDueWork(input: Readonly<{
   context: PluginInvocationContext;
   error: unknown;
   obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
+  rotationClaim?: Pick<StateRow, 'rowId' | 'revision'>;
 }>): Promise<IngressCheckpointOutcome> {
   assertNotAborted(input.context.signal);
   input.context.services.logger.warn('[Channels] ingress dispatch failed', {
@@ -5239,6 +5363,7 @@ async function settleFailedIngressDueWork(input: Readonly<{
       context: input.context,
       obligation: current,
       value: blockedIngressObligationValue({ obligation: current.value, now: Date.now() }),
+      ...(input.rotationClaim === undefined ? {} : { releaseRotationClaim: input.rotationClaim }),
     });
     return 'checkpointSafe';
   }
