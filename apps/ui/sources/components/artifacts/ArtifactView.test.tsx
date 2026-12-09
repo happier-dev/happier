@@ -24,8 +24,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import type { CodeEditorProps } from '@/components/ui/code/editor/codeEditorTypes';
-import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, flattenWidgetLayoutWidgetsV1, projectOverviewPresetV1, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
-import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, projectOverviewPresetV1, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1723,50 +1722,17 @@ describe('dashboard Artifacts', () => {
             body: JSON.stringify(layout), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     }
-    function seedProject(projectKey: string) {
-        getStorage().setState({ profileScope: scope, settingsScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, {
-            workspaceRefs: [{ id: 'checkout-1', serverId: 'home', machineId: 'machine', projectKey, rootPath: '/src/happier', createdAtMs: 1 }],
-        }) });
-    }
-    const widgetIds = () => flattenWidgetLayoutWidgetsV1(WidgetLayoutItemsV1Schema.parse(projectOverviewPresetV1().items)).map(widget => widget.instance.id);
-
-    it.each(['pane', 'page'] as const)('shows a named dashboard as its widgets with Open in Project, never as editable or commentable text (%s)', async presentation => {
-        seedProject('happier-app');
+    // A dashboard is browserListed:false and addressedReadAllowed:false: the Artifact view refuses it, held or cold,
+    // and offers no toolbar. It is opened and deleted on the page that owns it (its Project, or Usage and the other core pages).
+    it('refuses a held dashboard with the typed refusal and offers no toolbar', async () => {
         const row = dashboardRow({ kind: 'project', projectId: 'happier-app', layoutId: 'release' }, 'Release review');
-        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation={presentation} />);
+        getStorage().getState().addArtifact(row);
+        const screen = await renderScreen(<ArtifactDetailContent id={row.id} artifact={row} />);
         try {
-            await flushHookEffects();
-            expect(screen.findByTestId('artifact:dashboard')).not.toBeNull();
-            for (const id of widgetIds()) expect(screen.findByTestId(`artifact:dashboard.widget:${id}`)).not.toBeNull();
-            // Its stored layout is never offered as a text document.
-            expect(screen.findByTestId('artifact:body') === null).toBe(true);
-            expect(screen.findByTestId('artifact:dashboard.unattached') === null).toBe(true);
-            expect(screen.findByTestId('artifact:edit') === null).toBe(true);
-            expect(screen.findByTestId('artifact:comments') === null).toBe(true);
-            expect(screen.findByTestId('artifact:share')).not.toBeNull();
-            const { router } = await import('expo-router');
-            await act(async () => { screen.findByTestId('artifact:dashboard.open')?.props.onPress(); });
-            await vi.waitFor(() => expect(vi.mocked(router.push)).toHaveBeenCalledWith(expect.stringMatching(/^\/projects\/checkout-1\/overview\?.*layoutId=release/)));
-        } finally {
-            await screen.unmount();
-        }
-    });
-
-    it('shows an orphaned default dashboard by its widgets, says it is not attached to a Project, and offers no Open action', async () => {
-        seedProject('another-project');
-        const row = dashboardRow({ kind: 'project', projectId: 'forgotten-project' });
-        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation="page" />);
-        try {
-            await flushHookEffects();
-            const header = screen.tree.root.findByProps({ testID: 'artifact:header' }).props;
-            expect(header.title).toBe('Overview');
-            // Its header names what it is, a dashboard, never a Document.
-            expect(header.meta[0]).toMatchObject({ key: 'kind', text: 'artifacts.browser.kindOne.dashboard' });
-            for (const id of widgetIds()) expect(screen.findByTestId(`artifact:dashboard.widget:${id}`)).not.toBeNull();
-            expect(screen.findByTestId('artifact:dashboard.open') === null).toBe(true);
-            expect(screen.findByTestId('artifact:dashboard.unattached')).not.toBeNull();
-            expect(screen.findByTestId('artifact:edit') === null).toBe(true);
-            expect(screen.findByTestId('artifact:comments') === null).toBe(true);
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:bodyFailed')).not.toBeNull());
+            expect(screen.findByTestId('artifact:bodyFailed-diagnostic-artifact_kind_internal')).not.toBeNull();
+            for (const id of ['artifact:actions', 'artifact:delete', 'artifact:share', 'artifact:history', 'artifact:edit', 'artifact:body'])
+                expect(screen.findByTestId(id), id).toBeNull();
         } finally {
             await screen.unmount();
         }
@@ -1783,7 +1749,7 @@ describe('dashboard Artifacts', () => {
         }
     });
 
-    it('sends a typed edit link for a dashboard it has not opened yet to its view once its header arrives', async () => {
+    it('refuses a dashboard that arrives on a cold read, with no toolbar', async () => {
         const header = { kind: 'widget-area-layout.v1', v: 1, title: 'Overview' };
         const { served } = await setup('document', undefined, false, request => request.path === '/v1/artifacts/document'
             ? Response.json({ id: 'document', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
@@ -1791,11 +1757,12 @@ describe('dashboard Artifacts', () => {
                 header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: '{"v":1}' }),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER })
             : undefined, true);
-        const screen = await renderScreen(<OpenView id="document" edit />);
+        const screen = await renderScreen(<OpenView id="document" />);
         try {
             await vi.waitFor(() => expect(served.requests.some(request => request.path === '/v1/artifacts/document')).toBe(true));
-            await vi.waitFor(() => expect(screen.tree.root.findAllByType('Redirect').map(node => node.props.href)).toContain('/artifacts/document'));
-            expect(screen.findByTestId('artifact-editor:body:source')).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:bodyFailed-diagnostic-artifact_kind_internal')).not.toBeNull());
+            for (const id of ['artifact:actions', 'artifact:delete', 'artifact:share', 'artifact:body'])
+                expect(screen.findByTestId(id), id).toBeNull();
         } finally {
             await screen.unmount();
         }

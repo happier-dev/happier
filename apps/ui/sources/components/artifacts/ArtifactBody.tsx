@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { WIDGET_DEFINITION_ARTIFACT_KIND_V1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
+import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
@@ -8,7 +8,6 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
 import { isArtifactTextDocument, readArtifactCodeLanguage } from './artifactBrowserModel';
-import { ArtifactDashboardBody } from './ArtifactDashboardBody';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactWidgetBody } from './ArtifactWidgetBody';
@@ -39,8 +38,6 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         preview={props.prepared?.htmlPreview} onRetry={props.onRetry} />;
     if ((artifact.rawHeader ?? artifact.header)?.kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return <ArtifactWidgetBody
         artifactId={artifact.id} bodyVersion={artifact.bodyVersion} />;
-    if ((artifact.rawHeader ?? artifact.header)?.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1) return <ArtifactDashboardBody
-        artifact={artifact} onRetry={props.onRetry} />;
     if (artifact.body !== null && typeof artifact.body === 'object') return <ArtifactBinaryBody
         artifactId={artifact.id} reference={artifact.body} name={artifact.title || t('artifacts.untitled')} readBytes={sync.fetchArtifactBinary}
         initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} />;

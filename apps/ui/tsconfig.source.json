@@ -841,7 +841,6 @@
     "sources/components/approvals/approvalsTestHelpers.ts",
     "sources/components/artifacts/ArtifactBody.tsx",
     "sources/components/artifacts/ArtifactCardPreview.tsx",
-    "sources/components/artifacts/ArtifactDashboardBody.tsx",
     "sources/components/artifacts/ArtifactEditor.tsx",
     "sources/components/artifacts/ArtifactFolderTree.tsx",
     "sources/components/artifacts/ArtifactHtmlBody.tsx",
