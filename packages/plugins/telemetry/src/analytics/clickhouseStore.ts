@@ -112,7 +112,8 @@ export function createClickHouseAnalyticsStore(options: {
     retentionDays?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> } {
+}): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
+    clearAccount(accountId: string): Promise<void> } {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -444,6 +445,12 @@ export function createClickHouseAnalyticsStore(options: {
                 await request('ALTER TABLE analytics_events DELETE WHERE partition = {partition:String} SETTINGS mutations_sync = 1',
                     { partition });
                 options.publish?.(partition);
+            });
+        },
+        async clearAccount(accountId) {
+            return serializeClear(async () => {
+                await request('ALTER TABLE analytics_events DELETE WHERE startsWith(partition, {prefix:String}) SETTINGS mutations_sync = 1',
+                    { prefix: `hosted:${accountId}:` });
             });
         },
         async close() { await pendingClear; },

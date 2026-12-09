@@ -28,7 +28,8 @@ import { loadDeploymentTargetRowsInTx, projectDeploymentTargetHeader, readDeploy
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
-import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { resolveProjectSourceAudienceInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { eraseHostedAnalyticsForEnvironmentInTx } from './hostedAnalyticsService';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
     'serverId' | 'environmentId' | 'expectedRevision' | 'requestKey' | 'detachKeepRunning'>;
@@ -390,6 +391,7 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     }
     const revision = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
         source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
+    if (typeof revision !== 'number') return revision;
     await saveRepeatKey(tx, key, `${digest}:${revision}:0:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
     return { ok: true as const, environmentId: loaded.row.id, revision, detached: input.detachKeepRunning === true };
 }
@@ -401,8 +403,13 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     now: Date; detachKeepRunning?: boolean; knownAccountIds?: readonly string[];
     revokeAppMachines?: () => Promise<void>; transferredLinkIds?: readonly string[];
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
-}>): Promise<number> {
+}>): Promise<number | DeploymentFailure> {
     const { environment, now } = input;
+    const clearedAnalytics = await eraseHostedAnalyticsForEnvironmentInTx(tx, {
+        environmentId: environment.id, source: sourceOwner(input.source),
+        sourceCreatorAccountId: input.source.createdByAccountId,
+    }, process.env);
+    if (!clearedAnalytics) return deploymentFailure('deployment_conflict');
     const knownAccountIds = input.knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [input.source]);
     const revokeAppMachines = input.revokeAppMachines ?? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: environment.id,
