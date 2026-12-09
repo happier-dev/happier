@@ -1,7 +1,9 @@
+import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
-import { createMachineFixture, renderHook } from '@/dev/testkit';
+import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 
@@ -15,8 +17,14 @@ vi.mock('react-native-reanimated/lib/module/publicGlobals', async () => (await i
 vi.mock('@/components/sessions/new/components/NewSessionPathSelectionContent', () => ({
     NewSessionPathSelectionContent: () => null,
 }));
+// The open Machine popover is store-subscribed (A5, 3ac1dfedeb6): its props reach the
+// content component only once the popover content is mounted.
+const observedMachineContentProps = vi.hoisted(() => [] as Array<Record<string, any>>);
 vi.mock('@/components/sessions/new/components/NewSessionMachineSelectionContent', () => ({
-    NewSessionMachineSelectionContent: () => null,
+    NewSessionMachineSelectionContent: (props: Record<string, any>) => {
+        observedMachineContentProps.push(props);
+        return null;
+    },
 }));
 vi.mock('@/components/sessions/new/components/NewSessionResumeSelectionContent', () => ({
     NewSessionResumeSelectionContent: () => null,
@@ -97,6 +105,21 @@ async function renderResumePopoverContent(overrides: Partial<HookParams>) {
 
 type UseNewSessionInputPopovers = typeof import('./useNewSessionInputPopovers').useNewSessionInputPopovers;
 type HookParams = Parameters<UseNewSessionInputPopovers>[0];
+
+async function mountMachinePopoverContent(
+    config: AgentInputContentPopoverConfig,
+    requestClose: () => void,
+): Promise<{ props: Record<string, any>; unmount: () => Promise<void> }> {
+    const renderContent = config.renderContent;
+    if (typeof renderContent !== 'function') throw new Error('Expected machine popover renderContent');
+    function PopoverHost() {
+        return <>{renderContent({ maxHeight: 420, requestClose })}</>;
+    }
+    const screen = await renderScreen(<PopoverHost />);
+    const props = observedMachineContentProps.at(-1);
+    if (!props) throw new Error('Expected the mounted Machine selection content');
+    return { props, unmount: screen.unmount };
+}
 
 function createParams(overrides: Partial<HookParams> = {}): HookParams {
     const selectedMachine = createMachineFixture({
@@ -181,6 +204,7 @@ function createParams(overrides: Partial<HookParams> = {}): HookParams {
 
 describe('useNewSessionInputPopovers', () => {
     beforeEach(() => {
+        observedMachineContentProps.length = 0;
         resumeIdPickerModal.open.mockReset();
         resumeIdPickerModal.open.mockResolvedValue(null);
     });
@@ -230,15 +254,13 @@ describe('useNewSessionInputPopovers', () => {
             initialProps: params,
         });
 
-        const renderContent = hook.getCurrent().machinePopover.renderContent;
-        if (typeof renderContent !== 'function') throw new Error('Expected machine popover renderContent');
-        const content = renderContent({ maxHeight: 420, requestClose: vi.fn() });
-        const element = content as { props?: Readonly<Record<string, unknown>> };
+        const content = await mountMachinePopoverContent(hook.getCurrent().machinePopover, vi.fn());
 
-        expect(element.props?.poolGroups).toBe(params.machinePoolGroups);
-        expect(element.props?.onSelectPool).toEqual(expect.any(Function));
+        expect(content.props.poolGroups).toBe(params.machinePoolGroups);
+        expect(content.props.onSelectPool).toEqual(expect.any(Function));
         expect(hook.getCurrent().machinePopover.onRequestClose).toEqual(expect.any(Function));
 
+        await content.unmount();
         await hook.unmount();
     });
 
@@ -282,11 +304,8 @@ describe('useNewSessionInputPopovers', () => {
             initialProps: params,
         });
 
-        const renderContent = hook.getCurrent().machinePopover.renderContent;
-        if (typeof renderContent !== 'function') throw new Error('Expected machine popover renderContent');
-        const content = renderContent({ maxHeight: 420, requestClose });
-        const element = content as { props?: Readonly<Record<string, unknown>> };
-        const temporaryComputers = element.props?.temporaryComputers as ReadonlyArray<{
+        const content = await mountMachinePopoverContent(hook.getCurrent().machinePopover, requestClose);
+        const temporaryComputers = content.props.temporaryComputers as ReadonlyArray<{
             workspace: { kind: string } | null;
             onSelect: (
                 workspace: { kind: 'choose_on_endpoint' | 'endpoint_home' },
@@ -298,6 +317,7 @@ describe('useNewSessionInputPopovers', () => {
         temporaryComputers[0]?.onSelect({ kind: 'choose_on_endpoint' }, undefined);
         expect(requestClose).toHaveBeenCalledOnce();
 
+        await content.unmount();
         await hook.unmount();
     });
 
@@ -315,11 +335,11 @@ describe('useNewSessionInputPopovers', () => {
             placementCandidates: { rows: [{ index: 0, title: 'happier', subtitle: 'Machine 1', candidate: {} as never }] as never, onSelect: onSelectCandidate },
         });
         const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), { initialProps: params });
-        const machineContent = hook.getCurrent().machinePopover.renderContent;
         const pathContent = hook.getCurrent().pathPopover.renderContent;
-        if (typeof machineContent !== 'function' || typeof pathContent !== 'function') throw new Error('Expected popover renderContent');
+        if (typeof pathContent !== 'function') throw new Error('Expected path popover renderContent');
         const closeMachine = vi.fn();
-        const machine = (machineContent({ maxHeight: 420, requestClose: closeMachine }) as { props: Record<string, any> }).props;
+        const machineContent = await mountMachinePopoverContent(hook.getCurrent().machinePopover, closeMachine);
+        const machine = machineContent.props;
         expect(machine.favoriteMachines).toEqual([favorite]);
         expect(machine.onToggleFavorite).toBe(toggleFavoriteMachine);
         expect(machine.managedMachines).toEqual([]);
@@ -330,6 +350,7 @@ describe('useNewSessionInputPopovers', () => {
         const path = (pathContent({ maxHeight: 420, requestClose: closePath }) as { props: Record<string, any> }).props;
         expect(path.leadingSections).toHaveLength(1);
         expect(path.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId: 'server-a' });
+        await machineContent.unmount();
         await hook.unmount();
     });
 
@@ -341,17 +362,15 @@ describe('useNewSessionInputPopovers', () => {
             initialProps: params,
         });
 
-        const renderContent = hook.getCurrent().machinePopover.renderContent;
-        if (typeof renderContent !== 'function') throw new Error('Expected machine popover renderContent');
-        const content = renderContent({ maxHeight: 420, requestClose: vi.fn() });
-        const element = content as { props?: Readonly<Record<string, unknown>> };
-        const onRefreshMachineRows = element.props?.onRefreshMachines;
+        const content = await mountMachinePopoverContent(hook.getCurrent().machinePopover, vi.fn());
+        const onRefreshMachineRows = content.props.onRefreshMachines;
 
         expect(onRefreshMachineRows).toEqual(expect.any(Function));
         if (typeof onRefreshMachineRows !== 'function') throw new Error('Expected Machine refresh callback');
         onRefreshMachineRows();
         expect(onRefreshMachines).toHaveBeenCalledOnce();
 
+        await content.unmount();
         await hook.unmount();
     });
 
