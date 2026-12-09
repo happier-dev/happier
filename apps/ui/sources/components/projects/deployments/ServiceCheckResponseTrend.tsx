@@ -22,12 +22,13 @@ export const ServiceCheckResponseTrend = React.memo(
   ) {
     const { theme } = useUnistyles();
     const collector = useServiceCheckCollectorTrend(props.scope, props.facts.collectorTrend);
+    const history = collector.kind === 'ready' ? collector.read : null;
     const points = React.useMemo((): HappierSeries['points'] => {
       const trend = props.facts.collectorTrend;
       if (!trend) return props.facts.response24h.map((point) => ({ id: String(point.observedAt), x: point.observedAt, y: point.latencyMs }));
-      return collector.kind === 'ready' ? collector.read.trend.map((interval) => ({ id: JSON.stringify([interval.since, interval.until]),
-        x: interval.until, y: serviceCheckCollectorLatency(trend.config, interval) })) : [];
-    }, [collector, props.facts.collectorTrend, props.facts.response24h]);
+      return history?.trend.map((interval) => ({ id: JSON.stringify([interval.since, interval.until]),
+        x: interval.until, y: serviceCheckCollectorLatency(trend.config, interval) })) ?? [];
+    }, [history, props.facts.collectorTrend, props.facts.response24h]);
     // The response stays ink: a Key flow's history has its own window and its saved result carries the tone; a status
     // failure (a 502) is said by the State column and the cause, not by a normal latency (D8).
     const color = theme.colors.text.secondary;

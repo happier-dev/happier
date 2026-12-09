@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ContextType } from 'react';
 import { TELEMETRY_METRICS_READ_ACTION_ID_V1, type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -13,6 +14,7 @@ import {
   installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { t } from '@/text';
 
 // The real sync owner under the canonical Account/RPC boundary; the collector read is the network edge, supplied
 // through the reader context the way the Action front door would answer it.
@@ -53,10 +55,11 @@ const result = (minutesAgo: number, status: 'up' | 'down', latencyMs: number) =>
 function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlow,
   latest: HealthCheckResultV1 = {
     status: 'down', observedAt: NOW, latencyMs: 1420, evidence,
-  }, presentation?: { scope: { serverId: string; accountId: string }; environmentNames: ReadonlyMap<string, string> }) {
+  }, presentation?: { scope: { serverId: string; accountId: string }; environmentNames: ReadonlyMap<string, string> },
+  automationId = `automation-${kind}`) {
   return {
     kind: 'configuredCheck', key: `check-${kind}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
-    automationId: `automation-${kind}`, triggerId: 'trigger-1',
+    automationId, triggerId: 'trigger-1',
     native: { name: 'Checkout', templateVersion: 1, enabled: true, triggers: [] },
     definitionFacts: { kind: 'available', observerMachineId: 'collector-b', environmentNames: presentation?.environmentNames,
       checks: [{ checkId: 'c1', name: kind === 'keyFlow' ? 'Key flow' : 'HTTP',
@@ -148,6 +151,50 @@ it('opens a Key flow check and reads its trend and routes from its collector onc
   expect(screen.findHostByTestId('services.check.response')).toBeFalsy();
 });
 
+it('keeps the settled Key flow history after a collector refusal and retries the current window', async () => {
+  const scope = { serverId: 'server-1', accountId: 'account-1' };
+  const windows: unknown[] = [];
+  const newer = NOW + 60_000;
+  const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+    async invokeContributedAction(request) {
+      const { until } = request.input as { until: number };
+      windows.push(until);
+      if (windows.length === 2 || windows.length === 4) {
+        return { ok: false, errorCode: 'database_connection_unavailable', error: 'collector database unavailable' };
+      }
+      return { ok: true, result: until === NOW ? read : { ...read,
+        trend: [{ ...read.trend[0]!, since: NOW, until: newer, value: 180, p95: 180 }] } };
+    },
+  }), scope.accountId);
+  const execute = createFrontDoorUiActionExecutor(executor, { serverId: scope.serverId, expectedAccountId: scope.accountId });
+  const reader: ContextType<typeof ServiceCheckCollectorTrendReaderContext> = (input, signal) => readTelemetryCheckHistory(input, execute, { signal });
+  const view = (observedAt: number, automationId?: string) => (
+    <ServiceCheckCollectorTrendReaderContext.Provider value={reader}>
+      <ItemList><ServiceCheckDetail row={row('keyFlow', keyFlow, { status: 'down', observedAt, evidence }, undefined, automationId)}
+        nowMs={observedAt} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>
+  );
+  const screen = await renderScreen(view(NOW));
+  const latency = () => screen.findHostByTestId('services.check.keyFlow.latency')?.findByType(StackedSeriesChart)
+    .props.series[0].points.flatMap(({ y }: { y: number | null }) => y === null ? [] : [y]);
+  expect(latency()).toEqual([310, 330, 1420]);
+
+  await act(async () => screen.update(view(newer)));
+  expect(latency()).toEqual([310, 330, 1420]);
+  expect(screen.getTextContent()).toContain(t('approvals.transientFailureTitle'));
+  expect(windows).toEqual([NOW, newer]);
+
+  await screen.pressByTestIdAsync('services.check.keyFlow.retry');
+  expect(latency()).toEqual([180]);
+  expect(screen.findHostByTestId('services.check.keyFlow.retry')).toBeFalsy();
+  expect(windows).toEqual([NOW, newer, newer]);
+
+  await act(async () => screen.update(view(newer, 'another-saved-check')));
+  expect(latency()).toBeUndefined();
+  expect(screen.getTextContent()).toContain(t('approvals.transientFailureTitle'));
+  expect(windows).toEqual([NOW, newer, newer, newer]);
+});
+
 it('shows Unknown and no response line when the collector recorded no requests', async () => {
   const check = row('keyFlow', keyFlow, { status: 'unknown', observedAt: NOW, evidence });
   const scope = { serverId: 'server-1', accountId: 'account-1' };
@@ -190,9 +237,10 @@ it('keeps historical errors in the graph and Routes when the saved check window 
 
 it('draws separate error traces across a six-hour gap and leaves space through now', async () => {
   const interval = read.trend[0]!;
-  const minute = 60_000;
-  const untils = [NOW - 8 * HOUR, NOW - 8 * HOUR + minute, NOW - 2 * HOUR + minute, NOW - 2 * HOUR + 2 * minute];
-  const history = { ...read, trend: untils.map(until => ({ ...interval, since: until - minute, until })) };
+  // Keep each contiguous stroke resolvable at this chart width.
+  const bucket = HOUR / 4;
+  const untils = [NOW - 8 * HOUR, NOW - 8 * HOUR + bucket, NOW - 2 * HOUR + 2 * bucket, NOW - 2 * HOUR + 3 * bucket];
+  const history = { ...read, trend: untils.map(until => ({ ...interval, since: until - bucket, until })) };
   const screen = await renderScreen(
     <ServiceCheckCollectorTrendReaderContext.Provider value={async () => history}>
       <ItemList><ServiceCheckDetail row={row('keyFlow')} nowMs={NOW} /></ItemList>

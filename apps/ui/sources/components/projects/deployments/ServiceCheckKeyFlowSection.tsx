@@ -7,9 +7,11 @@ import type { TelemetryKeyFlowConfigV1, TelemetryMetricsReadResultV1 } from '@ha
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { getPreferredLanguage, t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -78,6 +80,11 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const read = useServiceCheckCollectorTrend(props.scope, props.trend);
+  const history = read.kind === 'ready' ? read.read : null;
+  const failure = read.kind === 'ready' || read.kind === 'unavailable' ? read.failure : undefined;
+  const reason = failure ? resolveActionExecutionErrorMessage(failure.error, t('common.requestFailed'),
+    { safeToRetry: true, closedCodesOnly: true }) : null;
+  const recovery = failure ? { label: t('common.retry'), testID: 'services.check.keyFlow.retry', onPress: failure.retry } : undefined;
   const [width, setWidth] = React.useState<number | null>(null);
   const config = props.trend.config;
   const threshold = config.threshold;
@@ -91,8 +98,8 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
   const { periodMs } = props.trend;
   const { nowMs } = props;
   const charts = React.useMemo(() => {
-    if (read.kind !== 'ready') return null;
-    const trend = read.read.trend;
+    if (!history) return null;
+    const trend = history.trend;
     const first = trend[0];
     const last = trend.at(-1);
     const axisEnd = Math.max(last?.until ?? nowMs, nowMs);
@@ -115,12 +122,12 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
       points: points(interval => interval.errorRate ?? null) };
     const axisTicks = first ? serviceCheckWindowEnds(first.until, axisEnd, nowMs) : undefined;
     return { latency, errors, axisTicks };
-  }, [color, config, nowMs, periodMs, read, spend]);
+  }, [color, config, history, nowMs, periodMs, spend]);
   const formatValue = routeFlow ? formatServiceCheckLatency : spend ? (value: number) => formatUsageCost(value, 'USD') : String;
   const limitLabel = t(`${m}.keyFlowLimit`);
   // Both trend heads carry one detail line, so the two plots start level beside each other.
   const span = t(`${m}.keyFlowRoutesWindow`);
-  const routes = read.kind === 'ready' ? read.read.routes : [];
+  const routes = history?.routes ?? [];
   const emptyRequestWindow = routeFlow && props.noTrafficInCheckWindow;
   const twoUp = width !== null && width >= CHART_MIN_WIDTH_PX * 2;
   return (
@@ -129,9 +136,14 @@ export function ServiceCheckKeyFlowSection(props: Readonly<{
         action={<Text variant="meta" style={styles.caption}>{source}</Text>}>
         {read.kind === 'loading' || read.kind === 'idle' ? (
           <SurfaceStateCard kind="loading" size="line" title={t(`${m}.keyFlowReading`)} testID="services.check.keyFlow.loading" />
-        ) : read.kind === 'unavailable' ? (
-          <SurfaceStateCard kind="unavailable" size="line" title={t(`${m}.keyFlowUnavailable`)} testID="services.check.keyFlow.unavailable" />
-        ) : charts ? (
+        ) : read.kind === 'unavailable' && reason ? (
+          <SurfaceStateCard kind="unavailable" size="line" title={reason} action={recovery} testID="services.check.keyFlow.unavailable" />
+        ) : null}
+        {history && reason ? (
+          <SurfaceFreshnessLine reason={reason} asOf={history.trend.at(-1)?.until} action={recovery}
+            testID="services.check.keyFlow.stale" />
+        ) : null}
+        {charts ? (
           <View style={[styles.charts, twoUp ? styles.chartsRow : null]} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
             <View style={styles.chart} testID="services.check.keyFlow.latency">
               <ChartHead title={charts.latency.label} latest={emptyRequestWindow ? null : latestOf(charts.latency, formatValue)}

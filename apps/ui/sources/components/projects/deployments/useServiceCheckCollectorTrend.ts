@@ -8,12 +8,13 @@ import { SERVICE_CHECK_RESPONSE_WINDOW_MS, type ServiceCheckCollectorTrend } fro
 import { readTelemetryCheckHistory } from './telemetryMetricSeries';
 
 type CollectorTrend = Awaited<ReturnType<typeof readTelemetryCheckHistory>>;
+type CollectorTrendFailure = Readonly<{ error: unknown; retry: () => void }>;
 
 export type ServiceCheckCollectorTrendRead =
   | Readonly<{ kind: 'idle' }>
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'unavailable' }>
-  | Readonly<{ kind: 'ready'; read: CollectorTrend }>;
+  | Readonly<{ kind: 'unavailable'; failure: CollectorTrendFailure }>
+  | Readonly<{ kind: 'ready'; read: CollectorTrend; failure?: CollectorTrendFailure }>;
 
 export type ServiceCheckCollectorTrendReader = (
   input: Parameters<typeof readTelemetryCheckHistory>[0],
@@ -38,7 +39,6 @@ export function serviceCheckCollectorLatency(config: TelemetryKeyFlowConfigV1,
 
 const IDLE: ServiceCheckCollectorTrendRead = { kind: 'idle' };
 const LOADING: ServiceCheckCollectorTrendRead = { kind: 'loading' };
-const UNAVAILABLE: ServiceCheckCollectorTrendRead = { kind: 'unavailable' };
 
 /**
  * A Key flow check's 24-hour trend, read from the collector that runs it (D33, R2-B) while the surface that draws it is
@@ -49,7 +49,8 @@ export function useServiceCheckCollectorTrend(
   scope: Readonly<{ serverId: string; accountId: string }>,
   trend: ServiceCheckCollectorTrend | null,
 ): ServiceCheckCollectorTrendRead {
-  const [state, setState] = React.useState<Readonly<{ key: string; selectionKey: string; read: ServiceCheckCollectorTrendRead }> | null>(null);
+  const [state, setState] = React.useState<Readonly<{ key: string; selectionKey: string; read: CollectorTrend | null;
+    failure?: Readonly<{ error: unknown }> }> | null>(null);
   const presented = useLayoutPresentationActive();
   const demanded = presented ? trend : null;
   const configKey = demanded ? JSON.stringify(demanded.config) : null;
@@ -57,25 +58,45 @@ export function useServiceCheckCollectorTrend(
   const selectionKey = demanded ? JSON.stringify([scope.serverId, scope.accountId, demanded.collectorMachineId, configKey]) : null;
   const reader = React.useContext(ServiceCheckCollectorTrendReaderContext);
   const latest = React.useRef(demanded);
+  const currentRead = React.useRef<Readonly<{ key: string; run: () => void }> | null>(null);
   latest.current = demanded;
   React.useEffect(() => {
     const selected = latest.current;
-    if (!key || !selected) return;
+    if (!key || !selectionKey || !selected) return;
     const lifetime = captureActiveServerAccountScopeLifetime();
-    const controller = new AbortController();
-    void reader({ scope: { serverId: scope.serverId, accountId: scope.accountId }, collectorMachineId: selected.collectorMachineId,
-      config: selected.config, since: selected.until - SERVICE_CHECK_RESPONSE_WINDOW_MS, until: selected.until }, controller.signal)
-      .then((read) => {
-        if (!controller.signal.aborted && (lifetime?.isCurrent() ?? true)) setState({ key, selectionKey: selectionKey!, read: { kind: 'ready', read } });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && (lifetime?.isCurrent() ?? true)) setState({ key, selectionKey: selectionKey!, read: UNAVAILABLE });
-      });
-    return () => controller.abort();
+    let activeRead: AbortController | null = null;
+    const run = () => {
+      if (activeRead || lifetime?.isCurrent() === false) return;
+      const controller = new AbortController();
+      activeRead = controller;
+      const settle = () => {
+        activeRead = null;
+        return !controller.signal.aborted && (lifetime?.isCurrent() ?? true);
+      };
+      void reader({ scope: { serverId: scope.serverId, accountId: scope.accountId }, collectorMachineId: selected.collectorMachineId,
+        config: selected.config, since: selected.until - SERVICE_CHECK_RESPONSE_WINDOW_MS, until: selected.until }, controller.signal).then(
+        read => { if (settle()) setState({ key, selectionKey, read }); },
+        (error: unknown) => {
+          if (settle()) setState(previous => ({ key, selectionKey,
+            read: previous?.selectionKey === selectionKey ? previous.read : null, failure: { error } }));
+        },
+      );
+    };
+    currentRead.current = { key, run };
+    run();
+    return () => {
+      currentRead.current = null;
+      activeRead?.abort();
+    };
     // The selection and window end decide the read; the scope object's identity does not.
   }, [key, selectionKey, reader, scope.serverId, scope.accountId]);
+  const retry = React.useCallback(() => {
+    const attempt = currentRead.current;
+    if (attempt && attempt.key === key) attempt.run();
+  }, [key]);
   if (!key) return IDLE;
-  if (state?.key === key) return state.read;
-  // A newer window keeps the last settled trend for the same selection until its own read settles.
-  return state?.selectionKey === selectionKey ? state.read : LOADING;
+  if (!state || state.selectionKey !== selectionKey) return LOADING;
+  const failure = state.key === key && state.failure ? { ...state.failure, retry } : undefined;
+  if (state.read) return { kind: 'ready', read: state.read, ...(failure ? { failure } : {}) };
+  return failure ? { kind: 'unavailable', failure } : LOADING;
 }
