@@ -1627,6 +1627,9 @@ export function useDestinationInstanceTitles(
     return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+const PROFILE_SCOPE_ONLY = Object.freeze({ profileScope: true as const });
+
 function selectFocusedSessionPage(route: WorkspaceFocusedRoute | null): Readonly<{ sessionId: string; serverId: string | null }> | null {
     return route?.target.kind === 'session' && route.target.params.id
         ? { sessionId: route.target.params.id, serverId: route.target.params.serverId ?? null } : null;
@@ -1674,11 +1677,27 @@ export function useDestinationInstanceTitleSources(
         return () => { disposed = true; disposers.forEach(dispose => dispose()); };
     }, [accountLifetime, hasProviders, hasProfiles, hasMcp]);
     const runEntries = React.useMemo(() => projections.filter(entry => entry.managedRunId), [projections]);
+    const runProfileScope = useStorage(
+        state => (runEntries.length > 0 ? state.profileScope : null),
+        runEntries.length > 0 ? PROFILE_SCOPE_ONLY : EMPTY_STORAGE_SCOPE,
+    );
+    const unreadRunScope = React.useMemo(() => {
+        if (runEntries.length === 0) return EMPTY_STORAGE_SCOPE;
+        if (!runProfileScope) return PROFILE_SCOPE_ONLY;
+        const runKeys = [...new Set(runEntries.flatMap(entry => {
+            const { ref } = entry.entry;
+            return !ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, runProfileScope.serverId)
+                ? [workflowRunStoreKey(entry.managedRunId!, runProfileScope)] : [];
+        }))];
+        return runKeys.length > 0
+            ? { profileScope: true as const, workflowRunsById: runKeys }
+            : PROFILE_SCOPE_ONLY;
+    }, [runEntries, runProfileScope]);
     const unreadRunIdsKey = useStorage(state => runEntries.length === 0 ? '[]' : JSON.stringify([...new Set(runEntries.flatMap(entry => {
         const { ref } = entry.entry;
         return state.profileScope && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, state.profileScope.serverId))
             && !state.workflowRunsById[workflowRunStoreKey(entry.managedRunId!, state.profileScope)] ? [entry.managedRunId!] : [];
-    }))].sort()));
+    }))].sort()), unreadRunScope);
     React.useEffect(() => {
         if (unreadRunIdsKey === '[]' || !accountLifetime?.isCurrent()) return;
         // Restored chrome demands only the existing Account summary projection. It never

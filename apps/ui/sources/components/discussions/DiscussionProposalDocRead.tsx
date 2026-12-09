@@ -25,6 +25,10 @@ export function DiscussionProposalDocRead(
   }>,
 ) {
   const { artifactId, client, accountLifetime, onRead } = props;
+  const artifactScope = React.useMemo(
+    () => ({ profileScope: true as const, artifacts: [artifactId] as const }),
+    [artifactId],
+  );
   const revisionKey = useStorage((state) => {
     if (!areServerAccountScopesEqual(state.profileScope, client.scope)) return '';
     const artifact = state.artifacts[artifactId];
@@ -38,7 +42,7 @@ export function DiscussionProposalDocRead(
           artifact.publicAudience,
         ])
       : '';
-  });
+  }, artifactScope);
   const [wake, setWake] = React.useState<object | null>(null);
   React.useEffect(
     () =>

@@ -14,6 +14,15 @@ function ObserveSessionContextLayers(props: ObservationProps) {
     return props.children(useSessionContextLayers(props.params));
 }
 
+function ProvideSessionContextLayers(props: Readonly<{ params: LayerParams; children: React.ReactNode }>) {
+    const layers = useSessionContextLayers(props.params);
+    const observation = React.useMemo(
+        () => ({ params: props.params, layers }),
+        [layers, props.params],
+    );
+    return <LayerObservation.Provider value={observation}>{props.children}</LayerObservation.Provider>;
+}
+
 /** Setup's co-mounted Context and Memory consume one observation of this Session's layers. */
 export function SessionContextLayersScope(props: Readonly<{ session: Session; serverId: string; children: React.ReactNode }>) {
     const ownerMetadata = React.useMemo(() => readSessionOwnerMetadataView(props.session), [props.session]);
@@ -21,9 +30,7 @@ export function SessionContextLayersScope(props: Readonly<{ session: Session; se
         ownerMetadata, metadataVersion: props.session.metadataVersion }),
     [props.session.id, props.serverId, ownerMetadata, props.session.metadataVersion]);
     if (resolveSessionInstructionsAccess(props.session) !== 'readable' || !ownerMetadata) return props.children;
-    return <ObserveSessionContextLayers params={params}>{layers =>
-        <LayerObservation.Provider value={{ params, layers }}>{props.children}</LayerObservation.Provider>
-    }</ObserveSessionContextLayers>;
+    return <ProvideSessionContextLayers params={params}>{props.children}</ProvideSessionContextLayers>;
 }
 
 /** Standalone sections still observe through the same hook; a matching Setup already owns it. */

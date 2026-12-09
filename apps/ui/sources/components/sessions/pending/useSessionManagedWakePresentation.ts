@@ -6,6 +6,9 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import { useManagedPendingWakeObservation } from './useManagedPendingWakeObservation';
 import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+const SOCKET_LAST_CONNECTED_SCOPE = Object.freeze({ socketLastConnectedAt: true as const });
+
 /** Acquired once by the presented Session; header and composer consume the same observed wake. */
 export function useSessionManagedWakePresentation(input: Readonly<{
     session: (Pick<Session, 'id' | 'activeAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>
@@ -19,14 +22,25 @@ export function useSessionManagedWakePresentation(input: Readonly<{
     active?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
 }>) {
     const authorization = input.session ? readManagedWakeAuthorization(input.session) : null;
-    const reconnectSignal = useStorage(state => authorization ? state.socketLastConnectedAt : null);
+    const reconnectSignal = useStorage(
+        state => authorization ? state.socketLastConnectedAt : null,
+        authorization ? SOCKET_LAST_CONNECTED_SCOPE : EMPTY_STORAGE_SCOPE,
+    );
     const observation = useManagedPendingWakeObservation({
         sessionId: input.session?.id ?? '', authorization, accountLifetime: input.accountLifetime,
         reconnectSignal,
         ...(input.active ? { active: input.active } : {}),
     });
     const inventoryStatus = useMachineListStatusForServer(authorization ? input.accountLifetime?.scope.serverId ?? '' : '');
-    const resumingAt = useStorage(state => authorization && input.session ? state.sessions[input.session.id]?.resumingAt ?? null : null);
+    const resumingSessionId = authorization ? input.session?.id ?? '' : '';
+    const resumingScope = React.useMemo(
+        () => (resumingSessionId ? { sessions: [resumingSessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [resumingSessionId],
+    );
+    const resumingAt = useStorage(
+        state => resumingSessionId ? state.sessions[resumingSessionId]?.resumingAt ?? null : null,
+        resumingScope,
+    );
     const machineInventoryState = inventoryStatus === 'loading' ? 'loading' as const : 'read' as const;
     const deliveryFailure = React.useMemo(() => resolveSessionDeliveryFailure(input.pendingMessages, input.session, false),
         [input.pendingMessages, input.session?.active, input.session?.activeAt, input.session?.pendingActivationAuthorization,

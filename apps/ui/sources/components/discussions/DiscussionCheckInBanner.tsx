@@ -12,6 +12,7 @@ import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInte
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const NO_COUNTS: readonly number[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 /**
  * A Discussion's held check-in (P1 attention slot, CR6): when the agents here have asked each other
@@ -30,6 +31,14 @@ export function DiscussionCheckInBanner(
   }>,
 ): React.ReactElement | null {
   const { participantSessionIds } = props;
+  const sessionsScope = React.useMemo(
+    () => (participantSessionIds.length > 0 ? { sessions: participantSessionIds } : EMPTY_STORAGE_SCOPE),
+    [participantSessionIds],
+  );
+  const pendingScope = React.useMemo(
+    () => (participantSessionIds.length > 0 ? { sessionPending: participantSessionIds } : EMPTY_STORAGE_SCOPE),
+    [participantSessionIds],
+  );
   const blockedCounts = useStorage(
     useShallow((state) =>
       participantSessionIds.length === 0
@@ -41,6 +50,7 @@ export function DiscussionCheckInBanner(
               : 0;
           }),
     ),
+    sessionsScope,
   );
   const root = useStorage((state) => {
     for (const sessionId of participantSessionIds) {
@@ -50,7 +60,7 @@ export function DiscussionCheckInBanner(
       if (found) return found;
     }
     return null;
-  });
+  }, pendingScope);
   React.useEffect(() => {
     blockedCounts.forEach((count, index) => {
       const sessionId = participantSessionIds[index];

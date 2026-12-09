@@ -155,11 +155,15 @@ function MountedSessionBoardReference(props: Readonly<{
     const acquireBoardContent = mounted?.acquireContent;
     // Whether this viewer may edit is the Session's own access fact, the same one the Board's facts carry, so the
     // menu can hold the editor rows in place (disabled) while those facts load instead of inserting them later.
+    const sessionEditScope = React.useMemo(
+        () => ({ sessions: [address.sessionId] as const }),
+        [address.sessionId],
+    );
     const viewerMayEdit = useStorage(state => {
         const session = state.sessions[address.sessionId];
         return session?.access?.capabilities.editSessionRecords === true
             && areServerProfileIdentifiersEquivalent(session.serverId, address.serverId);
-    });
+    }, sessionEditScope);
     const bodyActive = mounted ? mounted.resolveInlineTranscriptOccurrence(itemId) === occurrence : true;
     // Dispose the body and observation while retaining its last measured slot.
     // The incumbent row visibility owner decides demand; this is not a viewport.

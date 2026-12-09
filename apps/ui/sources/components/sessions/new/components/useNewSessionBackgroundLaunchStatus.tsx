@@ -11,6 +11,7 @@ import { useActiveServerAccountScope, useSession } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 const EMPTY_PENDING: readonly PendingMessage[] = [];
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 /**
  * The composer's line about launches that left it behind: starting, the Session just started with its
@@ -29,8 +30,17 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
     const title = session ? readSessionDisplayTitleField(session).value : null;
     // The launch settles its first message failed with the typed reason: then the Session did not start,
     // and the row says why instead of a success it never had (R75), with the way back to its kept draft.
-    const launchFailure = useStorage((state) => (state.sessionPending[sessionId]?.messages ?? EMPTY_PENDING)
-        .find((message) => message.pendingLaunch?.state === 'failed')?.pendingLaunch) ?? null;
+    const sessionPendingScope = React.useMemo(
+        () => (sessionId ? { sessionPending: [sessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [sessionId],
+    );
+    const launchFailure = useStorage(
+        (state) => (sessionId
+            ? (state.sessionPending[sessionId]?.messages ?? EMPTY_PENDING)
+                .find((message) => message.pendingLaunch?.state === 'failed')?.pendingLaunch
+            : undefined),
+        sessionPendingScope,
+    ) ?? null;
     // The Session's start-failure banner is the one voice for why it did not start; the receipt repeats its words.
     const startFailure = session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true }) : null;

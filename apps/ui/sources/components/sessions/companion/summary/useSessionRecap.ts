@@ -18,6 +18,7 @@ import { getAppliedActiveServerId, subscribeAppliedActiveServer } from '@/sync/r
 import { resolveSessionRecap, type SessionRecap } from './sessionRecap';
 
 const NO_SYNOPSES: readonly SessionSynopsisV1[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
 export type { SessionRecapState } from '@happier-dev/protocol/sessions/awareness/action';
 
 /** The Recap alone, for surfaces that show nothing until one exists (the Summary card). */
@@ -43,15 +44,23 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     const lifetime = activeLifetime && areServerProfileIdentifiersEquivalent(activeLifetime.scope.serverId, serverId)
         ? activeLifetime : null;
     const current = lifetime?.isCurrent() ?? !focusedHome;
+    const sessionScope = React.useMemo(
+        () => (sessionId ? { sessions: [sessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [sessionId],
+    );
+    const transcriptScope = React.useMemo(
+        () => (sessionId ? { sessions: [sessionId] as const, sessionMessages: [sessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [sessionId],
+    );
     const readable = useStorage((state) => {
         const session = sessionId ? state.sessions[sessionId] : undefined;
         return session ? areServerProfileIdentifiersEquivalent(session.serverId ?? appliedServerId, serverId)
             && isSessionContentReadable(readSessionContentAvailability(session)) : null;
-    });
+    }, sessionScope);
     const ownerMetadata = useStorage((state) => {
         const session = sessionId ? state.sessions[sessionId] : undefined;
         return readable && session ? readSessionOwnerMetadataView(session) : null;
-    });
+    }, sessionScope);
     const memoryEnabled = readSessionMemoryEnabledV1(ownerMetadata);
     const currentSynopsisInput = synopsisInput?.serverId === serverId && synopsisInput.sessionId === sessionId
         && (!focusedHome || synopsisInput.lifetime === lifetime) && (synopsisInput.lifetime?.isCurrent() ?? true)
@@ -62,7 +71,7 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     // Capture custody from the compact admitted pointer even when a synopsis supplies the text.
     // Losing that synopsis must never relabel an older Account's retained body with a new lifetime.
     const latestMessage = useStorage((state) => readStoredSessionTranscriptForAddress(state, address,
-        { activeServerId: appliedServerId })?.latestWorkerUpdates?.latestMessage ?? null);
+        { activeServerId: appliedServerId })?.latestWorkerUpdates?.latestMessage ?? null, transcriptScope);
     const workerCustody = React.useMemo(() => ({
         lifetime: focusedHome ? captureActiveServerAccountScopeLifetime() : null,
         backgroundHome: !focusedHome,
@@ -70,9 +79,11 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     const needsFallback = enabled && current && readable === true && !synopsisRecap
         && (workerCustody.lifetime?.isCurrent() ?? workerCustody.backgroundHome);
     const workerMessage = useStorage((state) => needsFallback && latestMessage
-        ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: appliedServerId })?.messagesById[latestMessage.messageId] ?? null : null);
+        ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: appliedServerId })?.messagesById[latestMessage.messageId] ?? null : null,
+        needsFallback && latestMessage ? transcriptScope : EMPTY_STORAGE_SCOPE);
     const transcriptLoaded = useStorage((state) => needsFallback
-        ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: appliedServerId })?.isLoaded ?? false : false);
+        ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: appliedServerId })?.isLoaded ?? false : false,
+        needsFallback ? transcriptScope : EMPTY_STORAGE_SCOPE);
     // Retained rows keep their captured Account lifetime until transcript or owner metadata admission;
     // a scope change alone cannot relabel them as content from the next Account.
     const workerInput = React.useMemo(() => {

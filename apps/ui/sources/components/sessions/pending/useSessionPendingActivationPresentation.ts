@@ -7,6 +7,8 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import { resolvePendingActivationBanner } from './resolvePendingActivationBanner';
 import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
+
 /**
  * One owner of a Session's pending-activation presentation for every consumer (Session composer,
  * Inbox row): the acquired managed wake projection, the person's explicit-stop hold and the in-flight
@@ -28,7 +30,11 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     suppressed?: boolean;
     machineAccessRemoved?: boolean;
 }>) {
-    const resumingAt = useStorage(state => state.sessions[input.sessionId]?.resumingAt ?? null);
+    const resumingScope = React.useMemo(
+        () => (input.sessionId ? { sessions: [input.sessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [input.sessionId],
+    );
+    const resumingAt = useStorage(state => state.sessions[input.sessionId]?.resumingAt ?? null, resumingScope);
     const { session, ownerMetadata, machineReachable, canWrite, pendingMessages, suppressed } = input;
     const deliveryFailure = React.useMemo(() => resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
         [input.machineAccessRemoved, pendingMessages, session.active, session.activeAt, session.pendingActivationAuthorization,

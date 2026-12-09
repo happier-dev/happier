@@ -97,6 +97,7 @@ export function useSessionWorkSources(): SessionWorkSources | null {
 
 const EMPTY_SESSIONS: readonly (SessionPresentationRecord | undefined)[] = Object.freeze([]);
 const EMPTY_STRINGS: readonly (string | null)[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 function mapReportInputs<T>(inputs: readonly (SessionPresentationRecord | undefined)[], serverId: string | null,
     project: (source: SessionRelationRecord) => T): T[] {
@@ -225,12 +226,16 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const relations = useStorage((state) => {
         const key = enabled ? resolveSessionListHomeKey(state.sessionRelationsByServerId, params.serverId) : null;
         return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
-    });
+    }, enabled ? undefined : EMPTY_STORAGE_SCOPE);
     const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId), [relations, params.sessionId]);
+    const reportSessionsScope = React.useMemo(
+        () => (enabled && reportIds.length > 0 ? { sessions: reportIds } : EMPTY_STORAGE_SCOPE),
+        [enabled, reportIds],
+    );
     const reportSessions = useStorage(useShallow((state) => (enabled && reportIds.length > 0) ? reportIds.flatMap(id => {
         const input = readSessionRelationRecord(state.sessions, id, params.serverId, state.sessionListRowsByServerId);
         return input ? [readSessionPresentationRecord(input), 'record' in input ? input.baseSession : undefined] : [];
-    }) : EMPTY_SESSIONS));
+    }) : EMPTY_SESSIONS), reportSessionsScope);
     // Identity also depends on the named machine/workspace, not just the Session record. Only
     // changed displayed facts invalidate Work; unrelated machine or settings updates stay local.
     const reportContexts = useStorage(useShallow(() => (!enabled || reportSessions.length === 0)
@@ -238,15 +243,23 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         : mapReportInputs(reportSessions, params.serverId, input => {
             const display = readSessionPresentationInputDisplay(input);
             return getSessionWorkContextParts(display, display.serverId).locationLabel;
-        })));
+        })), !enabled || reportSessions.length === 0 ? EMPTY_STORAGE_SCOPE : undefined);
     // The lead's own machine and the latest update each report sent it, read where the Work tab shows them.
+    const leadSessionScope = React.useMemo(
+        () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [enabled, params.sessionId],
+    );
     const leadLocation = useStorage((state) => {
         const lead = enabled ? state.sessions[params.sessionId] : undefined;
         return lead ? getSessionWorkContextParts(lead, lead.serverId).locationLabel : null;
-    });
+    }, leadSessionScope);
+    const transcriptScope = React.useMemo(
+        () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
+        [enabled, params.sessionId],
+    );
     const workerUpdateHeadlines = useStorage((state) => (enabled
         ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.latestWorkerUpdates?.session
-        : undefined));
+        : undefined), transcriptScope);
     const ownTriggerRunIds = React.useMemo(
         () => readOwnTriggerRunIds({ sessionId: params.sessionId, runs: managedRuns.runs }),
         [managedRuns.runs, params.sessionId],

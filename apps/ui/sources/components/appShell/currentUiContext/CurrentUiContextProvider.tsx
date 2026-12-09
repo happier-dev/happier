@@ -305,10 +305,32 @@ const selectRouteEntityId = (params: Readonly<Record<string, string | string[] |
 
 const selectFocusedDetailsWorkspace = (value: AppPaneContextValue) => hasActiveDetailsWorkspace(value.state);
 
-function CurrentUiContextProviderContent(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
-    const localCommands = useCurrentUiContextCommandInventory();
-    const publishedLocalCommands = React.useRef<ReturnType<typeof localCommands.read> | null>(null);
-    const localOwner = React.useRef(Object.freeze({})).current;
+type CurrentUiContextNavigationObserverProps = Readonly<{
+    currentMountRecordRef: React.MutableRefObject<CurrentUiContextMountRecord | null>;
+    publishedLocalCommands: React.MutableRefObject<ReturnType<ReturnType<typeof useCurrentUiContextCommandInventory>['read']> | null>;
+    publishSnapshot: (location: CurrentUiContextLocation) => void;
+    replaceMountRecord: (record: CurrentUiContextMountRecord | null) => void;
+    schedulePublication: () => void;
+    syncLocalCommands: () => void;
+}>;
+
+/**
+ * Isolated sibling observer leaf: subscribes to route, modal, pane, tab, session, machine, voice,
+ * settings, and plugin-projection hooks without re-rendering `CurrentUiContextProviderContent` or
+ * reconciling its `{children}` subtree. Rendered after `{children}` so its layout publication runs
+ * after descendant publishers commit.
+ */
+function CurrentUiContextNavigationObserver(
+    props: CurrentUiContextNavigationObserverProps,
+): null {
+    const {
+        currentMountRecordRef,
+        publishedLocalCommands,
+        publishSnapshot,
+        replaceMountRecord,
+        schedulePublication,
+        syncLocalCommands,
+    } = props;
     const mountLifecycleActive = useCurrentUiContextMountLifecycleActive();
     const routeSegments = useCurrentRouteSegments();
     const route = React.useMemo(
@@ -365,6 +387,73 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         });
         return page ? resolvePluginSurfaceDestinationLabel(page.placement, localizePluginText) : null;
     }, [localizePluginText, pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId]);
+
+    const routeScreen = route.segments.join('/');
+    React.useInsertionEffect(() => () => {
+        // A retained screen may publish its next record in a layout effect.
+        // Retire the previous record before that effect can acquire the mount.
+        if (!currentMountRecordRef.current?.enrichment.recordRef) return;
+        replaceMountRecord(null);
+        publishedLocalCommands.current = null;
+        schedulePublication();
+    }, [currentMountRecordRef, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId, publishedLocalCommands, replaceMountRecord, routeEntityId, routeScreen, schedulePublication]);
+
+    const navigation = React.useMemo(() => composeCurrentUiContextSnapshot({
+        route,
+        visibleModalKind,
+        focusedDetailsWorkspace,
+        ...(settingsTitle ? {
+            settings: {
+                title: settingsTitle,
+                ...(pluginSettingsPage ? { pluginSettingsPage: true } : {}),
+            },
+        } : {}),
+        ...(pluginPageLabel ? { pluginPage: { label: pluginPageLabel } } : {}),
+        sessionActive,
+        session,
+        machineActive,
+        machine,
+        privacy: voicePrivacy,
+        mobileTab: activeTab,
+    }).navigation, [
+        activeTab,
+        focusedDetailsWorkspace,
+        machineActive,
+        machine,
+        pluginSettingsPage,
+        pluginPageLabel,
+        route,
+        session,
+        sessionActive,
+        settingsTitle,
+        visibleModalKind,
+        voicePrivacy,
+    ]);
+
+    React.useLayoutEffect(() => {
+        if (mountLifecycleActive) syncLocalCommands();
+        else {
+            publishedLocalCommands.current = null;
+            replaceMountRecord(null);
+        }
+        publishSnapshot({
+            navigation,
+            sessionId: sessionActive ? sessionRouteId : null,
+            sessionAddress: sessionActive ? focusedSessionAddress : null,
+            sessionRouteId: sessionRouteId || null,
+            visibleModalId,
+            modalVisible: visibleModalKind !== null,
+        });
+    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishedLocalCommands, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
+        syncLocalCommands, visibleModalId, visibleModalKind]);
+
+    return null;
+}
+
+function CurrentUiContextProviderContent(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    const localCommands = useCurrentUiContextCommandInventory();
+    const publishedLocalCommands = React.useRef<ReturnType<typeof localCommands.read> | null>(null);
+    const localOwner = React.useRef(Object.freeze({})).current;
 
     const currentMountRecordRef = React.useRef<CurrentUiContextMountRecord | null>(null);
     const committedSnapshotRef = React.useRef<(CurrentUiContextLocation & Readonly<{
@@ -440,15 +529,6 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
             committedSnapshotRef.current = null;
         };
     }, []);
-    const routeScreen = route.segments.join('/');
-    React.useInsertionEffect(() => () => {
-        // A retained screen may publish its next record in a layout effect.
-        // Retire the previous record before that effect can acquire the mount.
-        if (!currentMountRecordRef.current?.enrichment.recordRef) return;
-        replaceMountRecord(null);
-        publishedLocalCommands.current = null;
-        schedulePublication();
-    }, [routeScreen, routeEntityId, pluginRouteIdentity.pluginId, pluginRouteIdentity.localId, replaceMountRecord, schedulePublication]);
     React.useLayoutEffect(() => () => {
         // Only a real insertion-lifetime retirement withdraws the reader.
         // StrictMode/retained layout cleanup leaves authority and subscriptions intact.
@@ -648,54 +728,17 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         createMount,
     }), [createMount]);
 
-    const navigation = React.useMemo(() => composeCurrentUiContextSnapshot({
-        route,
-        visibleModalKind,
-        focusedDetailsWorkspace,
-        ...(settingsTitle ? {
-            settings: {
-                title: settingsTitle,
-                ...(pluginSettingsPage ? { pluginSettingsPage: true } : {}),
-            },
-        } : {}),
-        ...(pluginPageLabel ? { pluginPage: { label: pluginPageLabel } } : {}),
-        sessionActive,
-        session,
-        machineActive,
-        machine,
-        privacy: voicePrivacy,
-        mobileTab: activeTab,
-    }).navigation, [
-        activeTab,
-        focusedDetailsWorkspace,
-        machineActive,
-        machine,
-        pluginSettingsPage,
-        pluginPageLabel,
-        route,
-        session,
-        sessionActive,
-        settingsTitle,
-        visibleModalKind,
-        voicePrivacy,
-    ]);
-
-    React.useLayoutEffect(() => {
-        if (mountLifecycleActive) syncLocalCommands();
-        else {
-            publishedLocalCommands.current = null;
-            replaceMountRecord(null);
-        }
-        publishSnapshot({ navigation, sessionId: sessionActive ? sessionRouteId : null,
-            sessionAddress: sessionActive ? focusedSessionAddress : null,
-            sessionRouteId: sessionRouteId || null,
-            visibleModalId, modalVisible: visibleModalKind !== null });
-    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
-        syncLocalCommands, visibleModalId, visibleModalKind]);
-
     return (
         <CurrentUiContextBridge publisher={mountPublisher} reader={reader}>
             {props.children}
+            <CurrentUiContextNavigationObserver
+                currentMountRecordRef={currentMountRecordRef}
+                publishedLocalCommands={publishedLocalCommands}
+                publishSnapshot={publishSnapshot}
+                replaceMountRecord={replaceMountRecord}
+                schedulePublication={schedulePublication}
+                syncLocalCommands={syncLocalCommands}
+            />
         </CurrentUiContextBridge>
     );
 }

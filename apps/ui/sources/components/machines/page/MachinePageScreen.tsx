@@ -184,8 +184,8 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const phoneBack = usePageBackControl('machine-page-back', goToMachines);
     // The header draws it on its Back line above the name, which "⋯" ends when it is the header's only control (lab b6/390).
     const headerBack = phone && !inheritedBack ? phoneBack : null;
-    const withHeaderBack = (header: React.ReactNode) => headerBack
-        ? <NavigationBackChromeProvider control={headerBack}>{header}</NavigationBackChromeProvider> : header;
+    const withHeaderBack = React.useCallback((header: React.ReactNode) => headerBack
+        ? <NavigationBackChromeProvider control={headerBack}>{header}</NavigationBackChromeProvider> : header, [headerBack]);
     const cockpit = isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience: useSetting('mobileWorkspaceExperienceV1') });
     const scope = useActiveServerAccountScope(serverId);
     // Every tab is a page the column Action selects; a folded tab is never in the bar and opens under its parent,
@@ -195,10 +195,10 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const executeNavigation = useMountedScopeActionCommand(scope);
     const onSelectPage = React.useCallback((id: string) => selectMachineNavigationItem(executeNavigation, navigation.model, id),
         [executeNavigation, navigation.model]);
-    const customize = () => fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ DetailNavigationCustomizer }) => {
+    const customize = React.useCallback(() => fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ DetailNavigationCustomizer }) => {
         Modal.show({ component: DetailNavigationCustomizer,
             props: resolveMachineNavigationCustomizer({ items: navigation.model.items, device: phone ? 'phone' : 'desktop' }) });
-    }), { tag: 'MachinePageScreen.customize' });
+    }), { tag: 'MachinePageScreen.customize' }), [navigation.model.items, phone]);
     const inventoryAttention = useMachinePageInventoryAttentionCount(serverId, machineId, scope?.accountId ?? null);
     const headerBackTitle = t('machine.back');
     const screenOptions = React.useMemo(() => ({
@@ -221,6 +221,37 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
     const machineName = target.machineSentenceName;
     const tabBody = React.useMemo(() => ({ serverId, machineId, machineName, setParams: setTabParams }),
         [machineId, machineName, serverId, setTabParams]);
+    // A wide page draws the tab's accessory at the end of the tab bar (lab `rv` O); a phone keeps it in the body.
+    const BarAccessory = barAccessoriesInBar ? tab.entry.BarAccessory : undefined;
+    // On a phone a page a tab pushes (a service, a category, one process) is its own screen (lab `services/detailp`):
+    // its way back, name and facts own the top, with no Machine header or tabs above them.
+    const pushedOnPhone = phone && isMachinePageTabPushed(tab.params);
+    const machineReady = Boolean(machine) && !target.namePending && !(managedEnrolled.machine && !enrolledDetailId);
+    const chrome = React.useMemo(() => {
+        if (!machineReady) return null;
+        return pushedOnPhone ? <>{rename.editor}</> : (
+            <>
+                {withHeaderBack(<ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />)}
+                {arrival === arrivalTarget ? <MachineArrivalHardening key={arrivalTarget} testID="machine-page.arrival-hardening"
+                    serverId={serverId} machineId={machineId} machineName={machineName} /> : null}
+                {cockpit ? <MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /> : tabs.length > 1 ? (
+                    <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
+                        machineName={target.machineName} inventoryAttentionCount={inventoryAttention.count}
+                        onSelectPage={onSelectPage} customize={customize}
+                        accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
+                            params={tab.params} setParams={setTabParams} /> : null} />
+                ) : null}
+                {rename.editor}
+            </>
+        );
+    }, [BarAccessory, arrival, arrivalTarget, cockpit, customize, inventoryAttention.count, machineId, machineName,
+        machineReady, managedEnrolled, navigation, onSelectPage, pushedOnPhone, rename.editor, rename.saving,
+        rename.start, serverId, setTabParams, tab.entry.id, tab.params, tabs.length, target, withHeaderBack]);
+    const refreshControl = React.useMemo(
+        () => <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />,
+        [handleRefresh, isRefreshing],
+    );
+    const listHost = React.useMemo(() => ({ chrome, refreshControl }), [chrome, refreshControl]);
 
     if (managedEnrolled.machine && !enrolledDetailId) {
         return <Redirect href={machineCollectionHref({ kind: 'managed', managedId: managedEnrolled.machine.id,
@@ -248,27 +279,6 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
         );
     }
 
-    // A wide page draws the tab's accessory at the end of the tab bar (lab `rv` O); a phone keeps it in the body.
-    const BarAccessory = barAccessoriesInBar ? tab.entry.BarAccessory : undefined;
-    // On a phone a page a tab pushes (a service, a category, one process) is its own screen (lab `services/detailp`):
-    // its way back, name and facts own the top, with no Machine header or tabs above them.
-    const pushedOnPhone = phone && isMachinePageTabPushed(tab.params);
-    const chrome = pushedOnPhone ? <>{rename.editor}</> : (
-        <>
-            {withHeaderBack(<ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />)}
-            {arrival === arrivalTarget ? <MachineArrivalHardening key={arrivalTarget} testID="machine-page.arrival-hardening"
-                serverId={serverId} machineId={machineId} machineName={machineName} /> : null}
-            {cockpit ? <MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /> : tabs.length > 1 ? (
-                <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
-                    machineName={target.machineName} inventoryAttentionCount={inventoryAttention.count}
-                    onSelectPage={onSelectPage} customize={customize}
-                    accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
-                        params={tab.params} setParams={setTabParams} /> : null} />
-            ) : null}
-            {rename.editor}
-        </>
-    );
-    const refreshControl = <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />;
     // A page that is too long to mount whole (Storage's Suggestions) draws its own virtualized scroller and leads it with this chrome.
     const ownsScroll = tab.entry.ownsScroll?.(tab.params) === true;
     const bodies = (
@@ -293,7 +303,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
             <Stack.Screen options={screenOptions} />
             {ownsScroll ? (
                 // The page draws its own page list (`VirtualizedItemList`) in the height the page has.
-                <MachinePageListHostContext.Provider value={{ chrome, refreshControl }}>
+                <MachinePageListHostContext.Provider value={listHost}>
                     <View style={styles.ownedScroll}>{bodies}</View>
                 </MachinePageListHostContext.Provider>
             ) : (

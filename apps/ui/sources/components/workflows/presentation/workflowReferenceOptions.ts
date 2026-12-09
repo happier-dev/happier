@@ -47,6 +47,7 @@ export function useWorkflowReferenceTitles(refs: readonly string[], enabled = tr
 }
 
 const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 /**
  * The same names, plus whether a saved reference's header is still being read: a row naming that
@@ -65,13 +66,17 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     const artifactIds = React.useMemo(() => [...new Set(requested.flatMap(({ parsed }) => parsed?.kind === 'artifact' ? [parsed.artifactId] : []))], [requested]);
     const pluginsEnabled = enabled && requested.some(({ parsed }) => parsed?.kind === 'plugin');
     const useStore = getStorage();
+    const headersScope = React.useMemo(
+        () => (enabled && artifactIds.length > 0 ? { settingsScope: true as const, artifacts: artifactIds } : EMPTY_STORAGE_SCOPE),
+        [artifactIds, enabled],
+    );
     const headers = useStorage(useShallow(state => artifactIds.map(id => {
         const artifact = state.artifacts[id];
         const current = enabled && lifetime?.isCurrent() && areAccountSettingsScopesEqual(state.settingsScope, lifetime.scope);
         // undefined: not in the store yet (its read may be in flight); null: read, with no readable header.
         if (current && artifact === undefined) return undefined;
         return current && artifact?.isDecrypted && artifact.ownerAccountId && artifact.access ? artifact.rawHeader ?? null : null;
-    })));
+    })), headersScope);
     const [activeSettledKey, setActiveSettledKey] = React.useState<string | null>(null);
     const addressed = !areServerAccountScopesEqual(activeLifetime?.scope, lifetime?.scope);
     const addressedReadEnabled = enabled && artifactIds.length > 0 && lifetime?.isCurrent() === true && addressed;

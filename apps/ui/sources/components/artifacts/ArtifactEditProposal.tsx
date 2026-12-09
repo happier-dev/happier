@@ -220,11 +220,15 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
       : (acknowledged ?? props.disposition ?? { state: 'open' as const });
   // The Doc's revision as the app already holds it (kept current by sync, as the Doc page reads it): when
   // another edit lands, this suggestion's currency is read again rather than left as it was on mount.
+  const artifactScope = React.useMemo(
+    () => ({ profileScope: true as const, artifacts: [artifactId] as const }),
+    [artifactId],
+  );
   const storedRevisionKey = useStorage((state) => {
     if (!areServerAccountScopesEqual(state.profileScope, client.scope)) return '';
     const stored = state.artifacts[artifactId];
     return stored?.bodyVersion === undefined ? '' : `${stored.headerVersion}:${stored.bodyVersion}`;
-  });
+  }, artifactScope);
   const storedRevision = readRevisionKey(storedRevisionKey);
   const [standaloneRead, setStandaloneRead] = React.useState<Readonly<{
     client: ArtifactActionsClient; artifactId: string; read: AdmittedDocRead;

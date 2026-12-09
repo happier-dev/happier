@@ -41,11 +41,12 @@ export function PluginPageColumnEdges(props: Readonly<{ children: React.ReactNod
 export function PluginAppPageLoadingFrame(props: Readonly<{ testID: string; entryDetail?: boolean }>): React.ReactElement {
     const slot = useDetailsPaneSlotBinding();
     const beside = useDetailsPaneAvailable();
+    const headerValue = React.useMemo<PluginSurfacePageIdentity>(() => ({
+        header: <PluginPageIdentityToolbarRow testID={`${props.testID}-toolbar`} entryDetail={props.entryDetail} />,
+        loadingFrame: props.entryDetail ? 'collection-detail' : 'collection',
+    }), [props.entryDetail, props.testID]);
     const frame = <View style={pluginPageContentFrameStyle}>
-        <PluginSurfacePageHeaderContext.Provider value={{
-            header: <PluginPageIdentityToolbarRow testID={`${props.testID}-toolbar`} entryDetail={props.entryDetail} />,
-            loadingFrame: props.entryDetail ? 'collection-detail' : 'collection',
-        }}>
+        <PluginSurfacePageHeaderContext.Provider value={headerValue}>
             <PluginSurfaceFallback testID={props.testID} state="loading" />
         </PluginSurfacePageHeaderContext.Provider>
     </View>;
