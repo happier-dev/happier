@@ -947,7 +947,9 @@ export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true,
     dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, signal });
 }
 
-async function retainAfterSourcePublication({ stackBaseDir, repoDir, bundleRoot, newest, signal }) {
+export async function retainAfterSourcePublication({ stackBaseDir, repoDir, newest, signal }) {
+  const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
+  if (!existsSync(bundleRoot)) return;
   try { await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, bundleRoot, newest, signal }); }
   catch (error) {
     console.error(`[source-bundle] published graph retained; reclamation failed (${error.code ?? error.message})`);
@@ -1011,7 +1013,7 @@ export async function withSourceBundlePublication({ stackBaseDir, repoDir, outpu
     });
     published = true;
     const retainStarted = performance.now();
-    try { await retainAfterSourcePublication({ stackBaseDir, repoDir, bundleRoot, newest: outputDir, signal }); }
+    try { await retainAfterSourcePublication({ stackBaseDir, repoDir, newest: outputDir, signal }); }
     finally { retainMs = performance.now() - retainStarted; }
     return result;
   } catch (error) {
@@ -1619,15 +1621,13 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
-  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending,
-    repoDir: env.HAPPIER_STACK_REPO_DIR }) };
+  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) };
 }
 
-export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, repoDir }) {
+export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
-  const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
-  await pending.publishSelection(() => withSourceBundlePublicationCustody({
-    bundleRoot, signal: pending.signal, operation: 'activation',
+  return await pending.publishSelection(() => withSourceBundlePublicationCustody({
+    bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal: pending.signal, operation: 'activation',
   }, async () => {
     const previous = new Map();
     try {
@@ -1654,7 +1654,6 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
       throw error;
     }
   }));
-  await retainAfterSourcePublication({ stackBaseDir, repoDir, bundleRoot, signal: pending.signal });
 }
 
 async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, env = process.env, signal }) {

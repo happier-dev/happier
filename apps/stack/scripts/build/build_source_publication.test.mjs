@@ -77,6 +77,22 @@ test('activating a prepared selection reclaims obsolete shared runtimes and pres
     assert.ok(existsSync(selected.entrypoint));
   });
 
+test('final source publication reclaims a superseded preparation when it releases the pending pin',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-final-activation-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const stackBaseDir = join(stacksRoot, 'consumer');
+    const superseded = await completedBundle(stacksRoot, 'superseded', 1000);
+    const serving = await completedBundle(stacksRoot, 'serving', 2000);
+    const pending = await beginPendingSourceStart({ stackBaseDir, repoDir: fixture.root });
+    t.after(() => pending.dispose());
+    await pending.retainPreparation(superseded.directory);
+    assert.deepEqual((await reclaimSourceBundles({ stacksRoot })).sharedRoots, []);
+    assert.equal(await pending.publish(async () => serving.entrypoint), serving.entrypoint);
+    assert.equal(existsSync(superseded.entrypoint), false);
+    assert.ok(existsSync(serving.entrypoint));
+  });
+
 test('maintenance retains unselected compiled, source and web products of the latest two named cuts',
   { skip: process.platform !== 'linux' }, async t => {
     withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: '' });

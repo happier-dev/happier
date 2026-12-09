@@ -248,6 +248,18 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     }
     return await fn();
   }, { lockPath, signal: controller.signal });
+  const publishFinal = async fn => {
+    const result = await publishCurrent(fn);
+    // The marker and serving references are committed. Reclaim after releasing
+    // the pending-start lock, since retention can scan other Stack references.
+    try {
+      const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
+      await retainAfterSourcePublication({ stackBaseDir, repoDir, signal: controller.signal });
+    } catch (error) {
+      console.error(`[source-bundle] published graph retained; reclamation could not load (${error.code ?? error.message})`);
+    }
+    return result;
+  };
   return {
     requestId,
     signal: controller.signal,
@@ -271,7 +283,7 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     // Keep the same request and its retained preparations until final publish.
     publishPreparation: publishCurrent,
     async publish(fn) {
-      return await publishCurrent(async () => {
+      return await publishFinal(async () => {
         const result = await fn();
         close();
         await removeOwnMarker();
@@ -280,7 +292,7 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     },
     // A reload selection hands this request to the Stack's next start.
     async publishSelection(fn) {
-      return await publishCurrent(async () => {
+      return await publishFinal(async () => {
         const result = await fn();
         close();
         const current = await readJsonIfExists(markerPath);
