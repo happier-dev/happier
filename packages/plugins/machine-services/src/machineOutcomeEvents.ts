@@ -11,6 +11,10 @@ import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1, PRO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 
+import { PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1,
+    ProjectScriptFailedEventV1ProtocolSchema, type ProjectScriptFailedObservationV1 } from '@happier-dev/plugin-sdk/events';
+
+type MachineOutcomeFact = MachineServiceObservationV1 | ProjectScriptFailedObservationV1;
 const pluginId = 'happier.machine.services';
 const id = defineProtocolString({ minLength: 1 });
 const target = { v: defineProtocolLiteral(1), serverId: id, machineId: id };
@@ -36,6 +40,9 @@ const descriptors = {
         description: 'Persisted credential health entered or changed an attention state.', schema: ConnectedServiceCredentialHealthEventV1ProtocolSchema },
     'project-setup-finished': { subjectKinds: ['project', 'machine'], scope: 'machine', completionOutcome: 'succeeded', completesActionIds: [PROJECT_PREPARE_ACTION_ID_V1], key: 'projectSetupFinished', title: 'Project setup finished',
         description: 'An accepted Project setup finished.', schema: ProjectSetupSettledEventV1ProtocolSchema },
+    'project-script-failed': { subjectKinds: ['project', 'machine'], scope: 'machine', completionOutcome: 'failed',
+        completesActionIds: [PROJECT_SCRIPT_RUN_ACTION_ID_V1], key: 'projectScriptFailed', title: 'Project script failed',
+        description: 'A Project script process exited unsuccessfully.', schema: ProjectScriptFailedEventV1ProtocolSchema },
     'project-setup-failed': { subjectKinds: ['project', 'machine'], scope: 'machine', completionOutcome: 'failed', completesActionIds: [PROJECT_PREPARE_ACTION_ID_V1], key: 'projectSetupFailed', title: 'Project setup failed',
         description: 'An accepted Project setup failed.', schema: ProjectSetupSettledEventV1ProtocolSchema },
 } as const;
@@ -44,7 +51,7 @@ const isEventId = (value: string): value is EventId => Object.hasOwn(descriptors
 const eventIds = Object.keys(descriptors) as EventId[];
 const usesRetainedSummary = (event: EventId) => descriptors[event].scope === 'backup' || event === 'machine-pressure-changed';
 const setupFor = (event: EventId) => usesRetainedSummary(event) ? accountSetup : machineSetup;
-function projectFact(fact: MachineServiceObservationV1) {
+function projectFact(fact: MachineOutcomeFact) {
     switch (fact.kind) {
         case 'backup': return { serverId: fact.serverId, machineId: fact.machineId, environmentId: fact.environmentId,
             event: fact.state === 'failed' ? 'backup-failed' as const : 'backup-succeeded' as const,
@@ -66,6 +73,9 @@ function projectFact(fact: MachineServiceObservationV1) {
             event: 'connected-account-credential-attention' as const, occurredAt: fact.occurredAt,
             identity: [fact.account.service.pluginId, fact.account.service.localId, fact.account.accountId,
                 fact.status, fact.reason ?? '', String(fact.occurredAt)], payload: fact };
+        case 'projectScriptFailed': return { serverId: fact.serverId, machineId: fact.machineId,
+            event: 'project-script-failed' as const, occurredAt: fact.occurredAt,
+            identity: [fact.settlement.operationId], payload: fact.settlement };
         case 'projectSetupSettled': return { serverId: fact.serverId, machineId: fact.machineId,
             event: fact.settlement.outcome === 'finished' ? 'project-setup-finished' as const : 'project-setup-failed' as const,
             occurredAt: fact.occurredAt, identity: [fact.settlement.operationId], payload: fact.settlement };
@@ -112,7 +122,7 @@ export const machineOutcomeEvents = Object.fromEntries(eventIds.map(event => {
 }));
 
 /** Producer associations become canonical contexts once, before admission. */
-function subjectContextsFor(fact: MachineServiceObservationV1): NonNullable<PluginEventObservationV1['subjectContexts']> {
+function subjectContextsFor(fact: MachineOutcomeFact): NonNullable<PluginEventObservationV1['subjectContexts']> {
     const machineId = fact.kind === 'worktreeRemoved' ? fact.removal.machineId
         : fact.kind === 'worktreeCreated' ? fact.creation.machineId : fact.machineId;
     const contexts: NonNullable<PluginEventObservationV1['subjectContexts']>[number][] = [
@@ -120,7 +130,7 @@ function subjectContextsFor(fact: MachineServiceObservationV1): NonNullable<Plug
     ];
     const project = fact.kind === 'worktreeRemoved' ? fact.removal.project
         : fact.kind === 'worktreeCreated' ? fact.creation.project
-        : fact.kind === 'projectSetupSettled' ? fact.settlement.project : null;
+        : (fact.kind === 'projectSetupSettled' || fact.kind === 'projectScriptFailed') ? fact.settlement.project : null;
     if (project) contexts.push({ role: 'context', subject: {
         kind: 'project', serverId: project.serverId, projectKey: project.projectId,
     } });
@@ -135,11 +145,11 @@ function subjectContextsFor(fact: MachineServiceObservationV1): NonNullable<Plug
 }
 
 /** One projection for ordinary Event sources and finite host publication. */
-export function projectMachineServiceObservation(payload: MachineServiceObservationV1,
+export function projectMachineServiceObservation(payload: MachineOutcomeFact,
     observedAt: number): PluginEventObservationV1 | null {
     const fact = projectFact(payload);
     if (!fact) return null;
-    const originRunId = payload.kind === 'projectSetupSettled' ? payload.settlement.originRunId
+    const originRunId = (payload.kind === 'projectSetupSettled' || payload.kind === 'projectScriptFailed') ? payload.settlement.originRunId
         : payload.kind === 'worktreeRemoved' ? payload.removal.originRunId
         : payload.kind === 'worktreeCreated' ? payload.creation.originRunId
         : payload.kind === 'backup' ? payload.originRunId : undefined;
@@ -171,7 +181,7 @@ function matchesSource(fact: NonNullable<ReturnType<typeof projectFact>>, source
 }
 
 /** Finite publication consumes the same declaration-owned source matching as the observer. */
-export function projectMachineServiceObservationForSource(payload: MachineServiceObservationV1,
+export function projectMachineServiceObservationForSource(payload: MachineOutcomeFact,
     definition: MachineEventSourceDefinition, observedAt: number): PluginEventObservationV1 | null {
     const source = decodeSource(definition);
     const fact = projectFact(payload);
@@ -212,7 +222,7 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
         bucket.delete(sourceInstanceId);
         if (bucket.size === 0) statesByServerEvent.delete(key);
     };
-    const enqueuePrepared = (state: State, payload: MachineServiceObservationV1,
+    const enqueuePrepared = (state: State, payload: MachineOutcomeFact,
         fact: NonNullable<ReturnType<typeof projectFact>>, observation: PluginEventObservationV1, sourceInstanceId: string): boolean => {
         if (!matchesSource(fact, state.source, state.event)) return false;
         if (payload.kind === 'backup' || payload.kind === 'pressure') {
@@ -225,7 +235,7 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
         state.pending.push({ ...observation, sourceInstanceId });
         return true;
     };
-    const enqueue = (state: State, payload: MachineServiceObservationV1, sourceInstanceId: string): boolean => {
+    const enqueue = (state: State, payload: MachineOutcomeFact, sourceInstanceId: string): boolean => {
         const fact = projectFact(payload);
         if (!fact || !matchesSource(fact, state.source, state.event)) return false;
         const observation = projectMachineServiceObservation(payload, now());
@@ -273,7 +283,7 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
         },
         subscribeWake(wake) {
             const retained = summaries.subscribeWake(wake);
-            const live = host.subscribe({ eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } }, async ({ payload }) => {
+            const onObservation = async ({ payload }: { payload: MachineOutcomeFact }) => {
                 const fact = projectFact(payload);
                 if (!fact) return;
                 const observation = projectMachineServiceObservation(payload, now());
@@ -296,8 +306,10 @@ export function createMachineOutcomeEventSourceAdapter(host: BackgroundServiceCo
                     if (toWake.length) await wakeBounded(toWake, wake);
                 }
                 if (completionError !== undefined) throw completionError;
-            });
-            return { dispose() { live.dispose(); retained.dispose(); } };
+            };
+            const scripts = host.subscribe({ eventId: PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, scope: { kind: 'account' } }, onObservation);
+            const live = host.subscribe({ eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } }, onObservation);
+            return { dispose() { scripts.dispose(); live.dispose(); retained.dispose(); } };
         },
     };
 }

@@ -25,7 +25,7 @@ import { PROJECT_ACTION_INPUT_SCHEMAS_V1, ProjectWorkerNoAcceptanceFailureDetail
 import { resolveProjectExecutionChoiceV1, projectExecutionChoicesEqualV1, type ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { assertProjectReceivingPlacement, isReceivingMachineEligibleInPool } from '@/workspaces/execution/projectReceivingPlacement';
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
-import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { ActionExecuteResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -47,6 +47,8 @@ import { resolveHostRequesterAgentPlacementForHost, type HostRequesterExecutionI
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { readAdmittedRequesterAccountReadRuntime, resolveAdmittedRequesterAccountReadRuntime } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
+import { logger } from '@/ui/logger';
+import type { ProjectScriptFailedObservationV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { runTracedExternalActionStage, traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { resolveProjectRequesterSecretInputs, selectProjectRequesterSecretBindings } from './projectSetupRequesterInputs';
 import type { RetainedCheckoutTeardownDataV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -72,7 +74,7 @@ export type ProjectFiniteActionRuntime = ProjectRuntimeAccountAccess & Readonly<
     /** Installed native Account sink consumes only the setup owner's settled safe fact. */
     publishSetupSettlement?: (settlement: ProjectSetupSettlement) => void;
     /** Host-private sink retains the admitted requester's Account and physical operation. */
-    publishMachineServiceObservation?: (observation: import('@happier-dev/protocol/plugins/events/machineServiceObservationV1').MachineServiceObservationV1) => void;
+    publishMachineServiceObservation?: (observation: import('@happier-dev/protocol/plugins/events/machineServiceObservationV1').MachineServiceObservationV1 | ProjectScriptFailedObservationV1) => void;
     /** Installed receiving connection Home, never a profile label or workspace operand. */
     resolveHostHomeServerIdentityId?: (signal?: AbortSignal) => Promise<string | null>;
     /** Captured by the installed Project runtime owner, never an Action operand. */
@@ -1107,6 +1109,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 ...(originRun ? { originRun } : {}),
             });
             const setupState: { settled?: Readonly<{ outcome: ProjectSetupExecutionOutcome; manifest: PreparedProjectSetupPlan['manifest'] }> } = {};
+            let scriptFailureObservation: ProjectScriptFailedObservationV1 | undefined;
             const admitted = await runtime.workerAdmission.execute({ operationId, workspaceRefId: association.workspace.id, requesterAccountId: runtime.accountId,
                 memoryDemand: acceptedMemory, signal: operationSignal,
                 ...(workerBasis ? { relatedWorkspaces: workerBasis.relationships.flatMap(relationship => [
@@ -1348,6 +1351,15 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                                 operation, terminalSessions: runtime.terminalSessions, launch, signal: operationSignal, ...(originRun ? { originRun } : {}) });
                             kind = outcome.kind;
                             if (outcome.kind === 'outcome_uncertain') throw coded(outcome.result.ok ? 'outcome_uncertain' : outcome.result.errorCode);
+                            if (request.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && outcome.kind === 'process_settled'
+                                && !outcome.result.ok && outcome.result.errorCode === 'project_command_step_failed') {
+                                const acceptedOriginRunId = operation.operationAcceptance?.originRunId ?? originRunId;
+                                scriptFailureObservation = { kind: 'projectScriptFailed', serverId: runtime.serverId,
+                                    machineId: runtime.machineId, occurredAt: Date.now(),
+                                    settlement: { project: sourceAssociation.project,
+                                        operationId, errorCode: outcome.result.errorCode,
+                                        ...(acceptedOriginRunId ? { originRunId: acceptedOriginRunId } : {}) } };
+                            }
                             return finish(outcome.result);
                         } catch (error) {
                             if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) kind = 'outcome_uncertain';
@@ -1383,6 +1395,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                     ? ProjectWorkerNoAcceptanceFailureDetailsV1Schema.safeParse({ kind: 'no_worker_can_accept',
                         unavailable: workerUnavailable, reason: admissionResult.data.reason }) : null;
                 return failure(admissionResult.data.reason, details?.success ? details.data : undefined);
+            }
+            if (scriptFailureObservation) {
+                try { runtime.publishMachineServiceObservation?.(scriptFailureObservation); }
+                catch { logger.warn('Project Script Run settlement publication failed', { operationId }); }
             }
             // Release the containing finite reservation before a Service child
             // admits its own setup. A one-slot host must not queue behind itself.

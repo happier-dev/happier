@@ -1,4 +1,5 @@
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, MachineServiceObservationV1Schema,
+  PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, ProjectScriptFailedObservationV1Schema, type ProjectScriptFailedObservationV1,
   MachineWorktreeRemovedHostEventV1Schema, type MachineServiceObservationV1, type MachineWorktreeRemovedHostEventV1 } from './machineServiceObservationV1.js';
 import {
   AgentSessionRuntimeEventSchema,
@@ -84,6 +85,7 @@ type RuntimeHostEventPayloadByIdV1 = {
 };
 
 export type HostEventPayloadByIdV1 = RuntimeHostEventPayloadByIdV1 & Readonly<{
+  [PROJECT_SCRIPT_FAILED_HOST_EVENT_V1]: ProjectScriptFailedObservationV1;
   [MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1]: MachineServiceObservationV1;
   [MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1]: MachineWorktreeRemovedHostEventV1;
   [HAPPIER_ACCOUNT_ENTITIES_INVALIDATED_HOST_EVENT_ID_V1]: AccountEntitiesInvalidatedHostEventV1;
@@ -97,6 +99,7 @@ export type HostEventPayloadByIdV1 = RuntimeHostEventPayloadByIdV1 & Readonly<{
 export type HostEventScopeByIdV1 = {
   readonly [Id in RuntimeHostEventIdV1]: HostEventScopeV1;
 } & Readonly<{
+  [PROJECT_SCRIPT_FAILED_HOST_EVENT_V1]: AutomationHostEventScopeV1;
   [MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1]: AutomationHostEventScopeV1;
   [MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1]: MachineHostEventScopeV1;
   [HAPPIER_ACCOUNT_ENTITIES_INVALIDATED_HOST_EVENT_ID_V1]: AutomationHostEventScopeV1;
@@ -110,6 +113,7 @@ export type HostEventScopeByIdV1 = {
 type HostEventDeliveryScopeByIdV1 = {
   readonly [Id in RuntimeHostEventIdV1]: Readonly<{ kind: 'session'; sessionId: string }>;
 } & Readonly<{
+  [PROJECT_SCRIPT_FAILED_HOST_EVENT_V1]: AutomationHostEventScopeV1;
   [MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1]: AutomationHostEventScopeV1;
   [MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1]: MachineHostEventScopeV1;
   [HAPPIER_ACCOUNT_ENTITIES_INVALIDATED_HOST_EVENT_ID_V1]: AutomationHostEventScopeV1;
@@ -155,6 +159,9 @@ export function parseHostEventPayloadV1<Id extends HostEventIdV1>(
   eventId: Id,
   payload: unknown,
 ): HostEventPayloadByIdV1[Id] {
+  if (eventId === PROJECT_SCRIPT_FAILED_HOST_EVENT_V1) {
+    return ProjectScriptFailedObservationV1Schema.parse(payload) as HostEventPayloadByIdV1[Id];
+  }
   if (eventId === MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1) {
     return MachineServiceObservationV1Schema.parse(payload) as HostEventPayloadByIdV1[Id];
   }

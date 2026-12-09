@@ -1,4 +1,4 @@
-import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1 } from './machineServiceObservationV1.js';
+import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVENT_V1 } from './machineServiceObservationV1.js';
 import { PluginDomainDataKvChangeHintSchema } from '../../changes/pluginDomainDataKv.js';
 import { AccountKvChangeHintV1Schema } from '../../changes/accountKv.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -107,6 +107,7 @@ export type HostSemanticEventKindV1 = typeof AGENT_SESSION_RUNTIME_EVENT_KINDS_V
 export type RuntimeHostEventIdV1 =
   `${typeof HAPPIER_RUNTIME_HOST_EVENT_PREFIX_V1}${HostSemanticEventKindV1}`;
 export type HostEventIdV1 = RuntimeHostEventIdV1
+  | typeof PROJECT_SCRIPT_FAILED_HOST_EVENT_V1
   | typeof MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1
   | typeof MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1
   | typeof HAPPIER_AUTOMATION_RUN_STATE_CHANGED_HOST_EVENT_ID_V1
@@ -221,6 +222,7 @@ export const RUNTIME_HOST_EVENT_IDS_V1 = Object.freeze(ALL_HOST_SEMANTIC_EVENT_K
 
 export const HOST_EVENT_IDS_V1 = Object.freeze([
   ...RUNTIME_HOST_EVENT_IDS_V1,
+  PROJECT_SCRIPT_FAILED_HOST_EVENT_V1,
   MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1,
   MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1,
   HAPPIER_AUTOMATION_RUN_STATE_CHANGED_HOST_EVENT_ID_V1,
@@ -275,6 +277,7 @@ export const AutomationHostEventTargetV1Schema = lazyZodSchema(() => z.strictObj
 
 export const HostEventTargetV1Schema = lazyZodSchema(() => z.union([
   RuntimeHostEventTargetV1Schema,
+  z.strictObject({ eventId: z.literal(PROJECT_SCRIPT_FAILED_HOST_EVENT_V1), scope: AutomationHostEventScopeV1Schema }),
   z.strictObject({ eventId: z.literal(MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1), scope: AutomationHostEventScopeV1Schema }),
   z.strictObject({ eventId: z.literal(MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1), scope: z.strictObject({ kind: z.literal('machine') }) }),
   AutomationHostEventTargetV1Schema,
@@ -319,6 +322,10 @@ export type HostEventCatalogEntryV1 =
     canonicalProducer: 'project-checkout-removal'; sourceProducers: readonly ['project-checkout-removal'];
     payloadType: 'MachineWorktreeRemovedHostEventV1'; privacy: 'machine';
     allowedScopes: readonly ['machine']; realm: 'daemon'; disposition: 'public'; }>
+  | Readonly<{ id: typeof PROJECT_SCRIPT_FAILED_HOST_EVENT_V1;
+    canonicalProducer: 'project-script-settlement'; sourceProducers: readonly ['project-script-settlement'];
+    payloadType: 'ProjectScriptFailedObservationV1'; privacy: 'account';
+    allowedScopes: readonly ['account']; realm: 'daemon'; disposition: 'public'; }>
   | Readonly<{ id: typeof MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1;
     canonicalProducer: 'machine-service-transition'; sourceProducers: readonly ['backup-run-settlement', 'machine-vitals-transition'];
     payloadType: 'MachineServiceObservationV1'; privacy: 'account';
@@ -367,6 +374,10 @@ export const HOST_EVENT_CATALOG_V1: readonly HostEventCatalogEntryV1[] = Object.
     sourceProducers: Object.freeze(['project-checkout-removal'] as const),
     payloadType: 'MachineWorktreeRemovedHostEventV1', privacy: 'machine',
     allowedScopes: Object.freeze(['machine'] as const), realm: 'daemon', disposition: 'public' }),
+  Object.freeze({ id: PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, canonicalProducer: 'project-script-settlement',
+    sourceProducers: Object.freeze(['project-script-settlement'] as const),
+    payloadType: 'ProjectScriptFailedObservationV1', privacy: 'account',
+    allowedScopes: Object.freeze(['account'] as const), realm: 'daemon', disposition: 'public' }),
   Object.freeze({ id: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, canonicalProducer: 'machine-service-transition',
     sourceProducers: Object.freeze(['backup-run-settlement', 'machine-vitals-transition'] as const),
     payloadType: 'MachineServiceObservationV1', privacy: 'account',

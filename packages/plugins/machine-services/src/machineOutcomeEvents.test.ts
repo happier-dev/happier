@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, BackupOutcomeEventV1ProtocolSchema, MachinePressureEventV1ProtocolSchema,
+import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, BackupOutcomeEventV1ProtocolSchema, MachinePressureEventV1ProtocolSchema,
     type HostEventEnvelope } from '@happier-dev/plugin-sdk/events';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import { createMachineOutcomeEventSourceAdapter } from './machineOutcomeEvents.js';
@@ -11,8 +11,8 @@ it('delivers native worktree completion without a configured Event trigger', asy
     let listener: ((event: HostEventEnvelope<typeof MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1>) => void | Promise<void>) | undefined;
     const execute = vi.fn(async () => ({ results: [] }));
     // Authenticated host delivery and Action transport are the external boundaries.
-    const host = { subscribe(_target: unknown, callback: typeof listener) {
-        listener = callback;
+    const host = { subscribe(target: { eventId: string }, callback: typeof listener) {
+        if (target.eventId === MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1) listener = callback;
         return { dispose() {} };
     } } as unknown as BackgroundServiceContext['services']['events']['host'];
     const context = { signal: new AbortController().signal, services: { actions: { execute } } } as unknown as BackgroundServiceContext;
@@ -38,6 +38,37 @@ function definition(event: string): PluginCheckpointedEventSourceDefinitionV1 {
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: { pluginId, machineId: 'machine', materializationId: 'installed' } },
         filter: null, maximumObservationAgeMs: null };
 }
+it('admits a failed Project Script Run as native Action completion without an Event trigger', async () => {
+    type Event = HostEventEnvelope<typeof PROJECT_SCRIPT_FAILED_HOST_EVENT_V1>;
+    let listener: ((event: Event) => void | Promise<void>) | undefined;
+    const execute = vi.fn(async () => ({ results: [] }));
+    const context = { signal: new AbortController().signal, services: { actions: { execute } } } as unknown as BackgroundServiceContext;
+    const host = { subscribe(target: { eventId: string }, callback: typeof listener) {
+        if (target.eventId === PROJECT_SCRIPT_FAILED_HOST_EVENT_V1) listener = callback;
+        return { dispose() {} };
+    } } as unknown as BackgroundServiceContext['services']['events']['host'];
+    const subscription = createMachineOutcomeEventSourceAdapter(host, () => 200, context).subscribeWake!(async () => {});
+    try {
+        expect(listener).toBeDefined();
+        await listener?.({ eventId: PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, scope: { kind: 'account' }, payload: {
+            kind: 'projectScriptFailed', serverId: 'home', machineId: 'machine', occurredAt: 100,
+            settlement: { project: { serverId: 'home', projectId: 'project' }, operationId: 'operation',
+                originRunId: 'origin-run', errorCode: 'project_command_step_failed' },
+        } });
+        expect(execute).toHaveBeenCalledExactlyOnceWith('automation.event.admit', expect.objectContaining({
+            eventRef: { pluginId, localId: 'project-script-failed' }, definitions: [], occurredAt: 100,
+            originRunId: 'origin-run',
+            subjectContexts: [
+                { role: 'context', subject: { kind: 'machine', serverId: 'home', machineId: 'machine' } },
+                { role: 'context', subject: { kind: 'project', serverId: 'home', projectKey: 'project' } },
+            ],
+        }), { signal: context.signal });
+        expect(machineOutcomeEvents['project-script-failed']?.declaration.automation).toMatchObject({
+            completesActionIds: ['projects.script.run'], completionOutcome: 'failed',
+        });
+    } finally { subscription.dispose(); }
+});
+
 it('offers settled machine events and their setup Actions through the existing When catalog', () => {
     for (const [localId, completionOutcome] of [['project-setup-finished', 'succeeded'], ['project-setup-failed', 'failed']] as const) {
         const event = PLUGIN_MANIFEST.contributes.events?.find(row => row.id === localId);
@@ -54,7 +85,7 @@ it('offers settled machine events and their setup Actions through the existing W
 it.each([true, false])('projects a successful removal with Workspace association %s as the exact original worktree fact without requiring a backup Environment', async associated => {
     let listener: ((event: HostEventEnvelope<typeof MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1>) => void | Promise<void>) | undefined;
     // The authenticated host transport is the boundary; delivery and source matching remain real.
-    const host = { subscribe(_target: unknown, callback: typeof listener) { listener = callback; return { dispose() {} }; } } as unknown as BackgroundServiceContext['services']['events']['host'];
+    const host = { subscribe(target: { eventId: string }, callback: typeof listener) { if (target.eventId === MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1) listener = callback; return { dispose() {} }; } } as unknown as BackgroundServiceContext['services']['events']['host'];
     const adapter = createMachineOutcomeEventSourceAdapter(host, () => 200);
     const selected = { ...definition('worktree-removed'), sourceConfig: { v: 1, serverId: 'home', machineId: 'machine' } };
     const decoded = adapter.decode(selected);
@@ -123,7 +154,7 @@ it('projects each matched settled run and pressure transition once, retains arri
     let listener: ((event: HostEventEnvelope<typeof MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1>) => void | Promise<void>) | undefined;
     let disposed = false;
     // Authenticated host-event transport is the boundary; the adapter and schemas remain real.
-    const host = { subscribe(_target: unknown, callback: typeof listener) { listener = callback; return { dispose() { disposed = true; } }; } } as unknown as BackgroundServiceContext['services']['events']['host'];
+    const host = { subscribe(target: { eventId: string }, callback: typeof listener) { if (target.eventId === MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1) listener = callback; return { dispose() { disposed = true; } }; } } as unknown as BackgroundServiceContext['services']['events']['host'];
     const adapter = createMachineOutcomeEventSourceAdapter(host, () => 200);
     const definitions = ['backup-failed', 'backup-succeeded', 'machine-pressure-changed', 'worktree-removed'].map(definition);
     const context = { signal: new AbortController().signal } as BackgroundServiceContext;

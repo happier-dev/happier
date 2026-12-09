@@ -7,7 +7,7 @@ import { readInstallationIdentityIfExistsSync } from '../identity/store';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { readAdmittedRequesterAccountReadRuntime } from "../sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
-import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -56,6 +56,11 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       publishMachineServiceObservation: (payload: Parameters<NonNullable<ProjectFiniteActionRuntime['publishMachineServiceObservation']>>[0]) => {
         if (!observationServerIdentityId) throw Object.assign(new Error('automation_event_host_evidence_unavailable'),
           { code: 'automation_event_host_evidence_unavailable' });
+        if (payload.kind === 'projectScriptFailed') {
+          publishDaemonHostEvent({ eventId: PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, scope: { kind: 'account' },
+            payload: { ...payload, serverId: observationServerIdentityId } }, () => false);
+          return;
+        }
         publishDaemonHostEvent({ eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' },
           payload: { ...payload, serverId: observationServerIdentityId } }, () => false);
       },
@@ -201,7 +206,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         if (!requesterPublisher) return;
         const operationId = observation.kind === 'worktreeCreated' ? observation.creation.operationId
           : observation.kind === 'worktreeRemoved' ? observation.removal.operationId
-          : observation.kind === 'projectSetupSettled' ? observation.settlement.operationId
+          : (observation.kind === 'projectSetupSettled' || observation.kind === 'projectScriptFailed') ? observation.settlement.operationId
           : observation.kind === 'backup' ? observation.operationId : undefined;
         if (!operationId) return;
         const operation = ports.operationRuntime.store.get({ accountId: accountAccess.accountId, machineId: registeredMachineId }, operationId);

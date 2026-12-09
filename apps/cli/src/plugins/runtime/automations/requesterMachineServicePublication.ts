@@ -1,5 +1,5 @@
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { MachineServiceObservationV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import type { MachineServiceObservationV1, ProjectScriptFailedObservationV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { projectMachineServiceObservation, projectMachineServiceObservationForSource, projectNativeEventObservationAdmissionInput } from '@happier-dev/plugins-machine-services/native-events';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -14,7 +14,7 @@ import { createAutomationEventAdoptedDefinitionSetHostV1, createAutomationEventS
 export async function publishRequesterMachineServiceObservation(input: Readonly<{
     publisherCredentials: Pick<StoredCredentials, 'token'>;
     authorization: ExternalActionExecutionAuthorizationV1;
-    observation: MachineServiceObservationV1;
+    observation: MachineServiceObservationV1 | ProjectScriptFailedObservationV1;
 }>): Promise<void> {
     const requester = readRequesterAccountActionContext(input.authorization);
     if (!requester) throw new Error('automation_event_host_evidence_unavailable');

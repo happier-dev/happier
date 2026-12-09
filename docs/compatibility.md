@@ -814,6 +814,13 @@ readers reject the optional fields when present.
 
 ## Action Workflow triggers (unreleased 0.3, implementation in progress)
 
+The finite `projects.script.run` owner publishes a redacted Project script
+failure after the process settles with `project_command_step_failed`. The
+Machine Services event completes that native Action for failed After triggers.
+The standalone daemon Host Event keeps the existing machine-service event
+contract readable. The observation includes the originating Run ID when
+available and excludes command output, arguments and credentials.
+
 The existing trigger union adds `action`: a canonical Action set, `before` or
 `after`, and one optional qualified subject. Before checks optionally select
 `wait` or `notify`; only waiting checks accept `onFailure`. Actor consent uses

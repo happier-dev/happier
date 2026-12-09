@@ -12,6 +12,7 @@ import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConne
 import { ConnectedServiceCredentialRefreshFailureKindV1Schema } from '../../connect/connectedServiceSchemas.js';
 
 export const MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 = '@happier/machine/service-observed' as const;
+export const PROJECT_SCRIPT_FAILED_HOST_EVENT_V1 = '@happier/machine/project-script-failed' as const;
 export const MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1 = '@happier/machine/worktree-removed' as const;
 export const MachineWorktreeRemovedHostEventV1Schema = lazyZodSchema(() => z.strictObject({
   physicalRoot: WorkspaceAddressV1Schema.shape.rootPath,
@@ -95,6 +96,18 @@ const ProjectSetupSettledObservationV1Schema = lazyZodSchema(() => z.strictObjec
   kind: z.literal('projectSetupSettled'), serverId: id(), machineId: id(), occurredAt: timestamp(),
   settlement: ProjectSetupSettledEventV1Schema,
 }));
+export const ProjectScriptFailedEventV1Schema = lazyZodSchema(() => z.strictObject({
+  project: QualifiedProjectTrustProjectV1Schema,
+  operationId: ActionOperationIdentifierV1Schema,
+  originRunId: z.optional(ActionOperationIdentifierV1Schema),
+  errorCode: z.literal('project_command_step_failed'),
+}));
+export const ProjectScriptFailedObservationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('projectScriptFailed'), serverId: id(), machineId: id(), occurredAt: timestamp(),
+  settlement: ProjectScriptFailedEventV1Schema,
+}));
+export type ProjectScriptFailedObservationV1 = z.infer<typeof ProjectScriptFailedObservationV1Schema>;
+export const ProjectScriptFailedEventV1ProtocolSchema = projectZodProtocolSchema(ProjectScriptFailedEventV1Schema);
 export const MachineServiceObservationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   BackupOutcomeEventV1Schema, MachinePressureEventV1Schema, WorktreeRemovedObservationV1Schema, WorktreeCreatedObservationV1Schema,
   GuardStoppedEventV1Schema, ConnectedServiceQuotaEventV1Schema, ConnectedServiceCredentialHealthEventV1Schema, ProjectSetupSettledObservationV1Schema,

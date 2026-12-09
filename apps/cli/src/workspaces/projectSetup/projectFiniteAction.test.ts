@@ -904,6 +904,8 @@ describe('authenticated finite Project Action owner', () => {
 
     it('runs a detected native source without importing a manifest and observes the real nonzero process outcome', async () => {
         const h = await harness();
+        const publish = vi.fn();
+        Object.assign(h.runtime, { publishMachineServiceObservation: publish });
         const selection = { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } as const;
         const script = { source: selection.source };
         const result = await h.rpcInvoke('projects.script.run', { workspace: h.address, selection });
@@ -922,6 +924,10 @@ describe('authenticated finite Project Action owner', () => {
         await expect.poll(() => h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation')?.state).toBe('failed');
         const failed = h.operationRuntime.store.get({ accountId: 'owner', machineId: 'machine' }, 'operation');
         expect(failed).toMatchObject({ state: 'failed', error: { errorCode: 'project_command_step_failed' }, domainRef: { purpose: 'script', sourceWorkspace: h.address, script, exitCode: 7, terminalId: expect.any(String) }, startedAt: running?.startedAt, settledAt: expect.any(Number) });
+        expect(publish.mock.calls).toEqual([[expect.objectContaining({
+            kind: 'projectScriptFailed', machineId: 'machine',
+            settlement: expect.objectContaining({ operationId: 'operation', errorCode: 'project_command_step_failed' }),
+        })]]);
         await expect(access(join(h.root, '.happier/project.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
