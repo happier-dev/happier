@@ -13,9 +13,10 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { BadgeGrid, type BadgeGridItem } from '@/components/ui/layout/BadgeGrid';
-import { useAllMachines, useMachineListByServerId, useSettings } from '@/sync/domains/state/storage';
+import { useAllMachines, useMachineListByServerId, useSessionsReady, useSettings } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMostRecentSessionMachineId } from '@/utils/sessions/recentMachines';
+import { readRecentSessionMachines } from '@/utils/sessions/recentMachines';
+import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useApplySettings } from '@/sync/store/settingsWriters';
 import { isAgentId, getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { getProviderSettingsPlugin } from '@/agents/providers/registry/providerSettingsRegistry';
@@ -301,23 +302,28 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
             .map((machineId: string) => machineMap.get(machineId) ?? null)
             .filter((machine: MachineRecord | null): machine is MachineRecord => machine !== null);
     }, [activeServerMachineIds, machines]);
-    // Default to the machine that ran the most recent session (of any agent); list order is arbitrary.
-    const mostRecentSessionMachineId = useMostRecentSessionMachineId(activeServerMachineIds);
-    const defaultMachineId = mostRecentSessionMachineId ?? activeServerMachines[0]?.id ?? null;
+    const sessionsReady = useSessionsReady();
+    const selectableMachineIds = React.useMemo(
+        () => activeServerMachines.map(machine => machine.id),
+        [activeServerMachines],
+    );
     const {
         machineId: selectedMachineId,
         setMachineId: setSelectedMachineId,
     } = useContextBarSelection({
         selectionKey: `providerSettings.${providerId}`,
-        defaultMachineId,
+        machineScope: {
+            serverId: capabilityServerId,
+            machineIds: selectableMachineIds,
+            resolveDefault: () => {
+                if (!sessionsReady || activeServerMachines.length === 0) return null;
+                const onlineMachines = activeServerMachines.filter(machine => isMachineOnline(machine));
+                const candidates = onlineMachines.length > 0 ? onlineMachines : activeServerMachines;
+                return readRecentSessionMachines(candidates)[0]?.id ?? candidates[0]?.id ?? null;
+            },
+        },
     });
-    React.useEffect(() => {
-        if (selectedMachineId && activeServerMachineIds.includes(selectedMachineId)) {
-            return;
-        }
-        setSelectedMachineId(defaultMachineId);
-    }, [activeServerMachineIds, defaultMachineId, selectedMachineId, setSelectedMachineId]);
-    const primaryMachine = machines.find((m) => m.id === selectedMachineId) ?? null;
+    const primaryMachine = activeServerMachines.find(machine => machine.id === selectedMachineId) ?? null;
     const automaticLoginStatusAgentIds = React.useMemo(
         () => (isAgentAuthProbeSafeForBackgroundChecks(providerId) ? [providerId] : []),
         [providerId],
