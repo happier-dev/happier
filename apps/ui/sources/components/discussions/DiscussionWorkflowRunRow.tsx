@@ -347,7 +347,7 @@ const styles = StyleSheet.create((theme) => ({
 
 
 /** One recorded round wraps the same Discussion rows used outside a round. */
-export function DiscussionWorkflowRoundRow(props: Readonly<{
+export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflowRoundRow(props: Readonly<{
   round: DiscussionWorkflowRound;
   children: React.ReactNode;
   digest: React.ReactNode;
@@ -386,4 +386,4 @@ export function DiscussionWorkflowRoundRow(props: Readonly<{
       {props.round.allPassed ? <Text style={styles.endLine} accessibilityLiveRegion="polite">{t('session.collaboration.discussion.workflowRound.everyonePassed')}</Text> : null}
     </View></View> : null}
   </View>;
-}
+});

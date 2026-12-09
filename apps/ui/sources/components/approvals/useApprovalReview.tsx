@@ -68,7 +68,8 @@ import { useEnvironmentBindingApprovalChoice } from './useEnvironmentBindingAppr
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
-import { readApprovalOriginMachineId, readApprovalSessionEndpointLabels, readApprovalTargetEndpointLabels } from './approvalEndpointLabels';
+import { readApprovalOriginMachineId, readApprovalSessionEndpointLabels } from './approvalEndpointLabels';
+import { formatPathRelativeToHome } from '@/utils/sessions/sessionUtils';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
@@ -427,9 +428,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     : null;
   const handoffTargetActionArgs = parsed?.kind === 'built_in' ? parsed.request.actionArgs : null;
   const handoffTargetServerId = handoffTargetApproval?.serverId ?? approvalServerId;
-  const handoffTargetMachine = useServerScopedMachine(
+  const handoffTargetMachineHomeDir = useServerScopedMachine(
     handoffTargetServerId,
     handoffTargetServerId ? handoffTargetApproval?.machineId ?? '' : '',
+    readMachineHomeDir,
   );
   const handoffTargetMachineLabel = useServerScopedMachineLabel(
     handoffTargetServerId,
@@ -447,16 +449,12 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             }
           : { ...readApprovalSessionEndpointLabels({ session, machine: null }), machineLabel: machineLabel ?? (machineId || null) },
         destination: {
-          ...readApprovalTargetEndpointLabels({
-            machineId: handoffTargetApproval.machineId,
-            machine: handoffTargetMachine,
-            canonicalRoot: handoffTargetApproval.canonicalRoot,
-          }),
           machineLabel: handoffTargetMachineLabel ?? handoffTargetApproval.machineId,
+          pathLabel: formatPathRelativeToHome(handoffTargetApproval.canonicalRoot, handoffTargetMachineHomeDir ?? undefined),
         },
       })
       : null
-  ), [handoffTargetApproval, handoffTargetActionArgs, handoffTargetMachine, handoffTargetMachineLabel, machineLabel, machineId, session, sessionContext]);
+  ), [handoffTargetApproval, handoffTargetActionArgs, handoffTargetMachineHomeDir, handoffTargetMachineLabel, machineLabel, machineId, session, sessionContext]);
   const decide = React.useCallback(
     async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
       triggerConsent?: ApprovalDecisionOptions['triggerConsent']; cancelingChecks?: true }>) => {

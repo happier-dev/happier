@@ -16,11 +16,23 @@ export type DiscussionRightSidebarPanelsStore = Readonly<{
     read: () => DiscussionRightSidebarPanels | null;
 }>;
 
+function areDiscussionRightSidebarPanelsEqual(
+    left: DiscussionRightSidebarPanels | null,
+    right: DiscussionRightSidebarPanels | null,
+): boolean {
+    if (left === right) return true;
+    if (left === null || right === null) return false;
+    return left.discussionParticipants === right.discussionParticipants
+        && left.discussionAgents === right.discussionAgents
+        && left.discussionDetails === right.discussionDetails;
+}
+
 export function createDiscussionRightSidebarPanelsStore(): DiscussionRightSidebarPanelsStore {
     let panels: DiscussionRightSidebarPanels | null = null;
     const listeners = new Set<() => void>();
     return {
         publish: (next) => {
+            if (areDiscussionRightSidebarPanelsEqual(panels, next)) return;
             panels = next;
             for (const listener of listeners) listener();
         },
@@ -45,7 +57,7 @@ export function useDiscussionRightSidebarHosted(): boolean {
 /** The open Discussion's panels, published after each render; withdrawn when it closes. */
 export function usePublishDiscussionRightSidebarPanels(panels: DiscussionRightSidebarPanels | null): void {
     const store = React.useContext(DiscussionRightSidebarPanelsContext);
-    React.useEffect(() => { store?.publish(panels); });
+    React.useEffect(() => { store?.publish(panels); }, [store, panels]);
     React.useEffect(() => () => store?.publish(null), [store]);
 }
 

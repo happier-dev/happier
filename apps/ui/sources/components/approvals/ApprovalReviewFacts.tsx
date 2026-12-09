@@ -66,7 +66,12 @@ import { FieldValue } from '@/components/ui/lists/FieldRow';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readApprovalDocEditProposal } from './actionApprovalReview';
 import { HandoffTargetConsequencesCard, describeHandoffTargetApproval } from './HandoffTargetConsequencesCard';
-import { readApprovalTargetEndpointLabels } from './approvalEndpointLabels';
+import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { formatPathRelativeToHome } from '@/utils/sessions/sessionUtils';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+
+const selectHandoffMachineName = (machine: Machine | null): string | null => getSettledMachineDisplayName(machine);
+const selectHandoffMachineHomeDir = (machine: Machine | null): string | undefined => machine?.metadata?.homeDir ?? undefined;
 import { readResourceProposalApproval } from './resourceProposal/readResourceProposalApproval';
 import { ResourceProposalOperandFacts } from './resourceProposal/ResourceProposalBody';
 import { readResourceProposalTitle } from './resourceProposal/resourceProposalLabels';
@@ -262,13 +267,17 @@ function DomainSetupMachineRow({ machine, serverId, testID }: Readonly<{
 }
 
 function PreparedHandoffTargetFacts(props: Readonly<{ approval: HandoffTargetReplacementApprovalV1; actionArgs: unknown; serverId: string | null }>) {
-  const machine = useServerScopedMachine(props.serverId ?? props.approval.serverId, props.approval.machineId);
+  const targetServerId = props.serverId ?? props.approval.serverId;
+  const machineName = useServerScopedMachine(targetServerId, props.approval.machineId, selectHandoffMachineName);
+  const machineHomeDir = useServerScopedMachine(targetServerId, props.approval.machineId, selectHandoffMachineHomeDir);
   const presentation = describeHandoffTargetApproval({
     approval: props.approval, actionArgs: props.actionArgs,
     // Native proofs carry the destination. Any source reference remains in the Action's canonical fields.
     source: { machineLabel: null, pathLabel: null },
-    destination: readApprovalTargetEndpointLabels({ machineId: props.approval.machineId, machine: machine ?? null,
-      canonicalRoot: props.approval.canonicalRoot }),
+    destination: {
+      machineLabel: machineName ?? props.approval.machineId,
+      pathLabel: formatPathRelativeToHome(props.approval.canonicalRoot, machineHomeDir),
+    },
   });
   return <ItemGroup title={t('sessionHandoff.targetApproval.title')}><SectionContentRow>
     <HandoffTargetConsequencesCard presentation={presentation} />
