@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1, PLUGIN_COLLECTION_REVISION_MAX } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
@@ -1890,7 +1890,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                 throw new PluginCollectionMutationOperationError("collection_mutation_invalid");
             }
             const parsedContent = JSON.parse(encodedContent) as Prisma.InputJsonValue;
-            const rowDbId = existing ? existing.id : randomUUID();
+            const rowDbId = existing ? existing.id : randomBytes(16).toString('base64url');
             if (existing) {
                 rowsToUpdatePut.push({
                     id: existing.id,
