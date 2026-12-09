@@ -46,7 +46,7 @@ describe('published Machine mode authority', async () => {
         payload: { v: 1, activationId: payload.activationId, machineId: payload.machineId,
           activationSigningPublicKey: encodeBase64(signer.publicKey, 'base64url') },
         material: currentOnly ? { type: 'rotated', contentRoot } : { type: 'dataKey', machineKey },
-        writeRule: currentOnly ? 'v2' : 'predecessor',
+        writeRule: currentOnly ? 'current' : 'predecessor',
         randomBytes,
       }),
     };
