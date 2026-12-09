@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -7,6 +8,7 @@ import { buildMissingJavaScriptRuntimeMessage } from '@/packagedRuntime/js/build
 import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolveJavaScriptRuntimeExecutable';
 import { taskkillWindowsProcessTree } from '@/subprocess/supervision/taskkillWindowsProcessTree';
 import { isBun } from '@/utils/runtime';
+import type { WorkspaceChildProcess, WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import {
   createCodeModeBroker,
   ScriptToolRefusal,
@@ -69,6 +71,8 @@ export type RunWorkflowCodeStepParams = Readonly<{
   signal?: AbortSignal;
   runtimeExecutable?: string;
   workerScriptPath?: string;
+  /** Accepted managed Sandbox/target process owner when `placement === 'sandbox'`. */
+  workspaceSource?: Pick<WorkspaceSource, 'kind' | 'resolveExecutable' | 'spawn'>;
 }>;
 
 type WorkerOutboundMessage =
@@ -134,12 +138,9 @@ function validateStructuredOutput(serialized: string):
   return { ok: true, output: record as WorkflowCodeStepOutput };
 }
 
-function terminateChildProcessGroup(child: ChildProcess): NodeJS.Timeout | null {
+function forceKillChildProcessGroup(child: ChildProcess): void {
   const pid = child.pid;
-  if (!pid || child.exitCode !== null || child.signalCode !== null) {
-    return null;
-  }
-
+  if (!pid) return;
   if (process.platform === 'win32') {
     void taskkillWindowsProcessTree({ pid, force: true, tree: true }).catch(() => {
       try {
@@ -148,6 +149,27 @@ function terminateChildProcessGroup(child: ChildProcess): NodeJS.Timeout | null 
         // Process already exited.
       }
     });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Process already exited.
+    }
+  }
+}
+
+function terminateChildProcessGroup(child: ChildProcess): NodeJS.Timeout | null {
+  const pid = child.pid;
+  if (!pid) {
+    return null;
+  }
+
+  if (process.platform === 'win32') {
+    forceKillChildProcessGroup(child);
     return null;
   }
 
@@ -161,17 +183,10 @@ function terminateChildProcessGroup(child: ChildProcess): NodeJS.Timeout | null 
     }
   }
 
+  // Always escalate SIGKILL to the full process group even if the leader exited,
+  // so surviving descendants holding inherited stdio handles cannot hang cancellation.
   const escalationTimer = setTimeout(() => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // Process already exited.
-      }
-    }
+    forceKillChildProcessGroup(child);
   }, 200);
   escalationTimer.unref?.();
   return escalationTimer;
@@ -236,13 +251,31 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     };
   }
 
-  const runtimeExecutable =
-    params.runtimeExecutable ??
-    resolveJavaScriptRuntimeExecutable({
-      isBunRuntime: isBun(),
-      processEnv: env,
-      cwd,
-    });
+  const useManagedWorkspaceProcess = placement === 'sandbox' || params.workspaceSource?.kind === 'target';
+  if (placement === 'sandbox' && !params.workspaceSource) {
+    return {
+      ok: false,
+      errorCode: 'workspace_unavailable',
+      error: 'Managed sandbox workspace process owner is unavailable.',
+      calls: [],
+      logs: '',
+    };
+  }
+
+  const workerScriptPath =
+    typeof params.workerScriptPath === 'string' && params.workerScriptPath.trim().length > 0
+      ? params.workerScriptPath
+      : resolveCliRuntimeAssetPath('scripts', WORKFLOW_CODE_STEP_WORKER_SCRIPT);
+
+  const runtimeExecutable = params.runtimeExecutable ?? (
+    useManagedWorkspaceProcess && params.workspaceSource
+      ? await params.workspaceSource.resolveExecutable('node', env)
+      : resolveJavaScriptRuntimeExecutable({
+          isBunRuntime: isBun(),
+          processEnv: env,
+          cwd,
+        })
+  );
 
   if (!runtimeExecutable) {
     return {
@@ -253,6 +286,10 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       logs: '',
     };
   }
+
+  const workerScriptSource = useManagedWorkspaceProcess
+    ? await readFile(workerScriptPath, 'utf8')
+    : null;
 
   const stepController = new AbortController();
   const broker = createCodeModeBroker({
@@ -269,23 +306,38 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     let pendingOutcome: WorkflowCodeStepResult | null = null;
     let escalationTimer: NodeJS.Timeout | null = null;
 
-    const workerScriptPath =
-      typeof params.workerScriptPath === 'string' && params.workerScriptPath.trim().length > 0
-        ? params.workerScriptPath
-        : resolveCliRuntimeAssetPath('scripts', WORKFLOW_CODE_STEP_WORKER_SCRIPT);
-
-    const child = spawn(runtimeExecutable, [workerScriptPath], {
-      cwd,
-      env,
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    });
+    const localChild: ChildProcess | null = useManagedWorkspaceProcess
+      ? null
+      : spawn(runtimeExecutable, [workerScriptPath], {
+          cwd,
+          env,
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        });
+    const managedChild: WorkspaceChildProcess | null = useManagedWorkspaceProcess && params.workspaceSource
+      ? params.workspaceSource.spawn({
+          command: runtimeExecutable,
+          args: ['-e', workerScriptSource!, '--', '--stdio-ipc'],
+          cwd,
+          env,
+        })
+      : null;
+    const child = (localChild ?? managedChild)!;
 
     const sendToChild = (message: WorkerInboundMessage) => {
-      if (!child.connected) return;
+      if (managedChild) {
+        if (managedChild.stdin.destroyed || managedChild.stdin.writableEnded) return;
+        try {
+          managedChild.stdin.write(JSON.stringify(message) + '\n');
+        } catch {
+          // Child stdin already closed.
+        }
+        return;
+      }
+      if (!localChild?.connected) return;
       try {
-        child.send(message, () => {
+        localChild.send(message, () => {
           // Ignore asynchronous EPIPE if the child failed to spawn or exited early.
         });
       } catch {
@@ -302,11 +354,18 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       if (params.signal) {
         params.signal.removeEventListener('abort', onExternalAbort);
       }
-      if (child.connected) {
+      if (localChild?.connected) {
         try {
-          child.disconnect();
+          localChild.disconnect();
         } catch {
           // Already disconnected.
+        }
+      }
+      if (managedChild && !managedChild.stdin.destroyed) {
+        try {
+          managedChild.stdin.end();
+        } catch {
+          // Already closed.
         }
       }
     };
@@ -318,12 +377,46 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       resolve(result);
     };
 
+    const settleTerminated = () => {
+      if (terminationReason === 'timeout') {
+        finish({
+          ok: false,
+          errorCode: 'code_step_timeout',
+          error: `Code step timed out after ${timeoutMs}ms.`,
+          calls: broker.calls,
+          logs: getLogs(),
+        });
+        return true;
+      }
+      if (terminationReason === 'cancelled') {
+        finish({
+          ok: false,
+          errorCode: 'cancelled',
+          error: params.signal?.reason instanceof Error ? params.signal.reason.message : 'Cancelled.',
+          calls: broker.calls,
+          logs: getLogs(),
+        });
+        return true;
+      }
+      return false;
+    };
+
     const abortAndKill = (reason: 'timeout' | 'cancelled', message: string) => {
       if (terminationReason !== null) return;
       terminationReason = reason;
       stepController.abort(new Error(message));
       sendToChild({ type: 'abort', reason: message });
-      escalationTimer = terminateChildProcessGroup(child);
+      if (managedChild) {
+        void managedChild.terminateTree().catch(() => {
+          try {
+            managedChild.kill('SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        });
+        return;
+      }
+      escalationTimer = terminateChildProcessGroup(localChild!);
     };
 
     const onExternalAbort = () => {
@@ -340,10 +433,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     }, timeoutMs);
     timeoutTimer.unref?.();
 
-    child.stdout?.on('data', (chunk: Buffer) => appendBoundedLog(logState, chunk, maxLogBytes));
-    child.stderr?.on('data', (chunk: Buffer) => appendBoundedLog(logState, chunk, maxLogBytes));
-
-    child.on('message', (rawMessage: unknown) => {
+    const handleWorkerMessage = (rawMessage: unknown) => {
       if (!rawMessage || typeof rawMessage !== 'object') return;
       const message = rawMessage as WorkerOutboundMessage;
 
@@ -407,7 +497,35 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
           logs: getLogs(),
         };
       }
-    });
+    };
+
+    if (managedChild) {
+      let stdoutBuffer = '';
+      managedChild.stdout.setEncoding('utf8');
+      managedChild.stdout.on('data', (chunk: string) => {
+        stdoutBuffer += chunk;
+        let newlineIndex = stdoutBuffer.indexOf('\n');
+        while (newlineIndex !== -1) {
+          const line = stdoutBuffer.slice(0, newlineIndex).trim();
+          stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+          if (line.length > 0) {
+            try {
+              handleWorkerMessage(JSON.parse(line));
+            } catch {
+              appendBoundedLog(logState, Buffer.from(line + '\n', 'utf8'), maxLogBytes);
+            }
+          }
+          newlineIndex = stdoutBuffer.indexOf('\n');
+        }
+      });
+      managedChild.stderr.on('data', (chunk: Buffer | string) => {
+        appendBoundedLog(logState, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk, maxLogBytes);
+      });
+    } else if (localChild) {
+      localChild.stdout?.on('data', (chunk: Buffer) => appendBoundedLog(logState, chunk, maxLogBytes));
+      localChild.stderr?.on('data', (chunk: Buffer) => appendBoundedLog(logState, chunk, maxLogBytes));
+      localChild.on('message', handleWorkerMessage);
+    }
 
     child.once('error', (error) => {
       finish({
@@ -419,27 +537,22 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       });
     });
 
+    child.once('exit', () => {
+      if (terminationReason === null) return;
+      if (localChild) {
+        forceKillChildProcessGroup(localChild);
+        localChild.stdout?.destroy();
+        localChild.stderr?.destroy();
+      } else if (managedChild) {
+        void managedChild.terminateTree().catch(() => undefined);
+        managedChild.stdout.destroy();
+        managedChild.stderr.destroy();
+      }
+      settleTerminated();
+    });
+
     child.once('close', (exitCode, exitSignal) => {
-      if (terminationReason === 'timeout') {
-        finish({
-          ok: false,
-          errorCode: 'code_step_timeout',
-          error: `Code step timed out after ${timeoutMs}ms.`,
-          calls: broker.calls,
-          logs: getLogs(),
-        });
-        return;
-      }
-      if (terminationReason === 'cancelled') {
-        finish({
-          ok: false,
-          errorCode: 'cancelled',
-          error: params.signal?.reason instanceof Error ? params.signal.reason.message : 'Cancelled.',
-          calls: broker.calls,
-          logs: getLogs(),
-        });
-        return;
-      }
+      if (settleTerminated()) return;
       if (pendingOutcome) {
         finish({ ...pendingOutcome, logs: getLogs() });
         return;

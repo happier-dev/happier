@@ -157,6 +157,7 @@ type EncryptedCandidate = Readonly<{
     workflowSubject?: WorkflowRunTriageSubjectIndexV1;
     occurrenceEvidenceEqualityTag: string;
     triggerEvidenceEnvelope: string;
+    terminalSkippedReason?: "overlap_coalesced";
 }>;
 
 type ExistingOccurrenceRow = Readonly<{
@@ -284,7 +285,9 @@ function occurrenceResult(
         ? skipped("bot_paused")
         : run.errorCode === "no_work"
             ? skipped("filtered")
-            : { kind, runId: run.id, checkpointSafe: true };
+            : run.errorCode === "overlap_coalesced"
+                ? skipped("overlap_coalesced")
+                : { kind, runId: run.id, checkpointSafe: true };
 }
 
 function refresh(reason: "definitionStale" | "observationTargetChanged"):
@@ -1067,9 +1070,50 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             });
         }
 
+        const overlapTriggerIds = [...new Set(
+            candidates
+                .filter((candidate) => candidate.workflowSubject?.subjectKey)
+                .map((candidate) => candidate.triggerId),
+        )];
+        const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
+        if (overlapTriggerIds.length > 0) {
+            for (const ids of portableQueryChunks({
+                values: overlapTriggerIds,
+                bindingsPerValue: 1,
+                fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length,
+            })) {
+                const activeRows = await tx.automationRun.findMany({
+                    where: {
+                        triggerId: { in: [...ids] },
+                        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                    },
+                    select: { id: true, triggerId: true, subjectKey: true },
+                });
+                for (const row of activeRows) {
+                    if (!row.triggerId) continue;
+                    const list = activeRunsByTriggerId.get(row.triggerId) ?? [];
+                    list.push({ runId: row.id, subjectKey: row.subjectKey });
+                    activeRunsByTriggerId.set(row.triggerId, list);
+                }
+            }
+        }
+        const settledCandidates: EncryptedCandidate[] = candidates.map((candidate) => {
+            const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
+            if (!subjectKey) return candidate;
+            const overlap = resolveWorkflowOverlapAdmissionV1({
+                triggerKind: "pluginEvent",
+                overlapPolicy: undefined,
+                subjectKey,
+                activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
+            });
+            return overlap.action === "skip"
+                ? { ...candidate, terminalSkippedReason: "overlap_coalesced" as const }
+                : candidate;
+        });
+
         const now = new Date();
         const preloadedTriggers = new Map(
-            candidates.flatMap((candidate) => {
+            settledCandidates.flatMap((candidate) => {
                 const trigger = currentTriggers.get(candidate.triggerId);
                 if (!trigger) return [];
                 return [[trigger.id, {
@@ -1089,7 +1133,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             presetPoolSelections: params.presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,
-            admissions: candidates.map((candidate) => ({
+            admissions: settledCandidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,
                 cause: {
@@ -1107,9 +1151,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 workflowSubject: candidate.workflowSubject,
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
+                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });
-        for (const [index, candidate] of candidates.entries()) {
+        for (const [index, candidate] of settledCandidates.entries()) {
             const admitted = admissions[index]!;
             if (admitted.kind === "ineligible") {
                 assignGroupResult(

@@ -512,6 +512,81 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             executor: actionExecutor,
             buildContext: async execution => ({ ...await resolveWorkflowActionContext(execution),
               workflowActionMachineTransport: input.machineActionDirectTargetTransport }),
+            openCodeModeMcpBroker: async ({ directory, signal }) => {
+              const [
+                { resolveCustomHappierToolsContext },
+                { createSessionCustomMcpClientPool },
+                { createSessionMcpCustomToolsBridge },
+                { bootstrapAccountSettingsContext },
+                { createSavedSecretOperationContext },
+              ] = await Promise.all([
+                import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
+                import('@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool'),
+                import('@/mcp/runtime/sessionMcpToolsBridge'),
+                import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
+                import('@/settings/secrets/savedSecretOperationContext'),
+              ]);
+              const operationContext = savedSecretOperationContext ?? (() => {
+                const base = resolveServerHttpBaseUrl();
+                return createSavedSecretOperationContext({
+                  credentials: params.credentials,
+                  serverHttpBaseUrl: base,
+                  isCurrent: async () => configuration.activeServerId === serverId,
+                });
+              })();
+              let accountSettingsSnapshot = operationContext.readSnapshot();
+              if (!accountSettingsSnapshot) {
+                accountSettingsSnapshot = await bootstrapAccountSettingsContext({
+                  credentials: params.credentials,
+                  mode: 'blocking',
+                  refresh: 'auto',
+                });
+              }
+              const customContext = await resolveCustomHappierToolsContext({
+                credentials: params.credentials,
+                accountSettingsSnapshot,
+                operationContext,
+                machineId: input.machineId,
+                directory,
+                localWorkflow: true,
+                signal,
+              });
+              const pool = createSessionCustomMcpClientPool({
+                processEnv: process.env,
+                ...(customContext.prepareTransport ? { prepareTransport: customContext.prepareTransport } : {}),
+                isCurrent: operationContext.isCurrent,
+                signal,
+              });
+              const servers = new Map(Object.entries(customContext.mcpServers).filter(([source]) => source !== 'happier')
+                .map(([source, config]) => [source, {
+                  id: source,
+                  source,
+                  connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
+                  settings: customContext.settingsByName?.[source],
+                }]));
+              const bridge = createSessionMcpCustomToolsBridge({
+                pool,
+                readServers: () => servers,
+                isConfined: () => false,
+                authorize: async (_callInput, callSignal) => {
+                  callSignal.throwIfAborted();
+                  if (!await operationContext.isCurrent()) {
+                    return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Requester authority is no longer current.' };
+                  }
+                  return { ok: true };
+                },
+              });
+              return {
+                bridge,
+                close: async () => {
+                  try {
+                    await pool.dispose();
+                  } finally {
+                    customContext.cleanup();
+                  }
+                },
+              };
+            },
             prepareResultCapture: async actionId => {
               const native = prepareWorkflowDeploymentResultCapture(actionId);
               if (native) return native;

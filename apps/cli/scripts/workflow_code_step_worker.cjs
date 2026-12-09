@@ -15,11 +15,24 @@
 
 const { Console } = require('node:console');
 
+const useStdioIpc = process.argv.includes('--stdio-ipc') || typeof process.send !== 'function';
 const scriptConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
 const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor;
 const pending = new Map();
 let nextId = 1;
 const abortController = new AbortController();
+
+function sendMessage(payload, cb) {
+  if (useStdioIpc) {
+    process.stdout.write(JSON.stringify(payload) + '\n', cb);
+    return;
+  }
+  if (typeof process.send !== 'function' || !process.connected) {
+    if (cb) cb();
+    return;
+  }
+  process.send(payload, cb);
+}
 
 class WorkerScriptToolRefusal extends Error {
   constructor(code, message, failureCause) {
@@ -31,11 +44,7 @@ class WorkerScriptToolRefusal extends Error {
 }
 
 function sendAndExit(payload) {
-  if (typeof process.send !== 'function' || !process.connected) {
-    process.exit(0);
-    return;
-  }
-  process.send(payload, () => {
+  sendMessage(payload, () => {
     process.exit(0);
   });
 }
@@ -48,7 +57,7 @@ function sendToolRequest(operation, input) {
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
     try {
-      process.send({ type: 'tool_request', id, operation, input: input || {} });
+      sendMessage({ type: 'tool_request', id, operation, input: input || {} });
     } catch (err) {
       pending.delete(id);
       reject(err);
@@ -91,7 +100,7 @@ const tools = {
 const happier = createActionProxy((tool, args) => tools.call({ source: 'happier', tool, args }));
 const mcp = createMcpProxy((source, tool, args) => tools.call({ source, tool, args }));
 
-process.on('message', (msg) => {
+function handleInboundMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
 
   if (msg.type === 'abort') {
@@ -177,4 +186,28 @@ process.on('message', (msg) => {
       }
     })();
   }
-});
+}
+
+if (useStdioIpc) {
+  let buffer = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buffer += chunk;
+    let newlineIndex = buffer.indexOf('\n');
+    while (newlineIndex !== -1) {
+      const line = buffer.slice(0, newlineIndex).trim();
+      buffer = buffer.slice(newlineIndex + 1);
+      if (line.length > 0) {
+        try {
+          handleInboundMessage(JSON.parse(line));
+        } catch {
+          // Ignore malformed control frame.
+        }
+      }
+      newlineIndex = buffer.indexOf('\n');
+    }
+  });
+  process.stdin.resume();
+} else {
+  process.on('message', handleInboundMessage);
+}

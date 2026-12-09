@@ -180,6 +180,22 @@ describe('CLI command Action host', () => {
             await expect(deps.machineCommandRun!({ command: 'fixed command' }, { surface: 'cli', authority: 'present_user', serverId: 'home',
                 externalActionTarget: { kind: 'machine', machineId: 'run-machine', project: { machineId: 'run-machine', directory: '/workspace' } },
             })).resolves.toMatchObject({ ok: false, errorCode: 'command_failed', details: { exitCode: -1, stdout: '', stderr: '' } });
+            // D1-FD1: forward successExitCodes and preserve accepted nonzero exits as success.
+            rpc.mockResolvedValueOnce({ success: false, exitCode: 1, stdout: 'diff found', stderr: '', error: 'Command failed' });
+            await expect(deps.machineCommandRun!({ command: 'git diff --exit-code', successExitCodes: [0, 1] }, {
+                surface: 'cli', authority: 'present_user', serverId: 'home',
+                externalActionTarget: { kind: 'machine', machineId: 'run-machine', project: { machineId: 'run-machine', directory: '/workspace' } },
+            })).resolves.toEqual({ exitCode: 1, stdout: 'diff found', stderr: '' });
+            expect(rpc).toHaveBeenLastCalledWith(expect.objectContaining({
+                machineId: 'run-machine',
+                method: RPC_METHODS.BASH,
+                request: expect.objectContaining({ command: 'git diff --exit-code', successExitCodes: [0, 1] }),
+            }));
+            rpc.mockResolvedValueOnce({ success: false, exitCode: 2, stdout: '', stderr: 'fatal', error: 'Command failed' });
+            await expect(deps.machineCommandRun!({ command: 'git diff --exit-code', successExitCodes: [0, 1] }, {
+                surface: 'cli', authority: 'present_user', serverId: 'home',
+                externalActionTarget: { kind: 'machine', machineId: 'run-machine', project: { machineId: 'run-machine', directory: '/workspace' } },
+            })).resolves.toMatchObject({ ok: false, errorCode: 'command_failed', details: { exitCode: 2 } });
         } finally {
             rpc.mockRestore();
         }

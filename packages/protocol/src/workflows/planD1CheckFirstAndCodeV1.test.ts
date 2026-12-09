@@ -458,6 +458,32 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
     }
   });
 
+  it('D1-FD1: check-first starters declare required source inputs and reject missing source payloads instead of silent no_work', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (
+      ...args: string[]
+    ) => (input: unknown, steps: Record<string, unknown>, trigger: unknown) => Promise<Record<string, unknown>>;
+    const starterKeys = [
+      'check-first-ci-failure',
+      'check-first-sentry-regression',
+      'check-first-deployment-health',
+      'check-first-dependency-advisory',
+      'check-first-flaky-test-evidence',
+    ] as const;
+
+    for (const key of starterKeys) {
+      const template = WORKFLOW_STARTER_EXAMPLES_V1.find((ex) => ex.key === key);
+      expect(template, `Missing ${key}`).toBeDefined();
+      const checkBlock = template!.definition.blocks[0];
+      expect(checkBlock?.kind, `${key} first block must be code`).toBe('code');
+      if (checkBlock?.kind !== 'code') continue;
+      const runCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + checkBlock.code);
+      await expect(runCheck([], {}, null), `${key} missing source data`).rejects.toThrow(/required/i);
+      if (key !== 'check-first-sentry-regression') {
+        expect(template!.definition.inputs.some((inp) => inp.required === true), `${key} required input`).toBe(true);
+      }
+    }
+  });
+
   it('D1-R8: derives command-equivalent default permission ceiling when a Workflow contains kind: code blocks', () => {
     const codeOnly = WorkflowDefinitionV1Schema.parse({
       version: 1,

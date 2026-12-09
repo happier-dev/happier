@@ -201,7 +201,7 @@ describe('runWorkflowCodeStep', () => {
     try {
       const result = await runWorkflowCodeStep({
         code: 'while (true) {}',
-        placement: 'sandbox',
+        placement: 'machine',
         connection,
         timeoutMs: 30_000,
         signal: controller.signal,
@@ -333,5 +333,82 @@ describe('runWorkflowCodeStep', () => {
     expect(typeof data.argv1).toBe('string');
     expect(data.argv1).toMatch(/workflow_code_step_worker\.cjs$/);
     expect(data.execArgv).not.toContain('-e');
+  });
+
+  it('D1-R7: registers workflow_code_step_worker.cjs in CLI_RUNTIME_SIDECAR_ENTRIES for SEA packaging', async () => {
+    const { CLI_RUNTIME_SIDECAR_ENTRIES } = await import('@happier-dev/cli-common/componentArtifacts/cliRuntimeSidecars');
+    expect(CLI_RUNTIME_SIDECAR_ENTRIES.some((entry) => entry.length === 1 && entry[0] === 'workflow_code_step_worker.cjs')).toBe(true);
+  });
+
+  it('D1-R6: routes sandbox placement through the accepted workspaceSource process owner and fails closed without one', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const missingSource = await runWorkflowCodeStep({
+      code: 'return { outcome: "no_work" };',
+      placement: 'sandbox',
+      connection,
+      timeoutMs: 10_000,
+    });
+    expect(missingSource.ok).toBe(false);
+    if (!missingSource.ok) {
+      expect(missingSource.errorCode).toBe('workspace_unavailable');
+    }
+
+    const { spawn } = await import('node:child_process');
+    const spawnSpy = vi.fn((req: { command: string; args: readonly string[]; cwd?: string; env?: NodeJS.ProcessEnv }) => {
+      const child = spawn(req.command, [...req.args], {
+        cwd: req.cwd,
+        env: req.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      return Object.assign(child, {
+        terminateTree: async () => {
+          child.kill('SIGKILL');
+        },
+      });
+    });
+    const workspaceSource = {
+      kind: 'target' as const,
+      resolveExecutable: async () => process.execPath,
+      spawn: spawnSpy,
+    };
+    const result = await runWorkflowCodeStep({
+      code: 'return { outcome: "continue", summary: "ran-in-sandbox" };',
+      placement: 'sandbox',
+      workspaceSource,
+      connection,
+      timeoutMs: 10_000,
+    });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.output).toEqual({ outcome: 'continue', summary: 'ran-in-sandbox' });
+    }
+  });
+
+  it('D1-R10: settles cancellation promptly without hanging when a descendant process holds stdio open', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('user_cancelled')), 250);
+    const startedAt = Date.now();
+    try {
+      const result = await runWorkflowCodeStep({
+        code: `
+          const { spawn } = process.getBuiltinModule('node:child_process');
+          spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 10000);'], { stdio: 'inherit' });
+          await new Promise(() => {});
+        `,
+        placement: 'machine',
+        connection,
+        signal: controller.signal,
+        timeoutMs: 15_000,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errorCode).toBe('cancelled');
+      }
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+    } finally {
+      clearTimeout(timer);
+    }
   });
 });

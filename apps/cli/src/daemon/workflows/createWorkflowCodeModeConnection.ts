@@ -1,11 +1,16 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
-import { ActionIdSchema, SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  ActionIdSchema,
+  SESSION_TOOLS_CALL_ACTION_ID_V1,
+  SESSION_TOOLS_DESCRIBE_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import {
   ActionApprovalRequestCreatedResultSchema,
   projectActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import type {
   ScriptToolConnection,
   ScriptToolOperation,
@@ -29,6 +34,16 @@ type WorkflowCodeApprovalObserver = (params: Readonly<{
   actionId: string;
   signal: AbortSignal;
 }>) => Promise<ActionExecuteResult>;
+
+export type WorkflowCodeMcpBrokerHandle = Readonly<{
+  bridge: SessionMcpCustomToolsBridge;
+  close?: () => Promise<void> | void;
+}>;
+
+export type WorkflowCodeMcpBrokerOpener = (params: Readonly<{
+  context: ActionExecutorContext;
+  signal: AbortSignal;
+}>) => Promise<WorkflowCodeMcpBrokerHandle>;
 
 function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
   if (result.ok) {
@@ -54,8 +69,25 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
   context: ActionExecutorContext;
   observeApproval?: WorkflowCodeApprovalObserver;
   onApprovalStateChange?: (state: 'waiting_for_approval' | 'running') => Promise<void>;
+  mcpBridge?: SessionMcpCustomToolsBridge;
+  openMcpBroker?: WorkflowCodeMcpBrokerOpener;
 }>): ScriptToolConnection {
   let callSequence = 0;
+  let openedMcpBrokerPromise: Promise<WorkflowCodeMcpBrokerHandle> | null = null;
+  let closed = false;
+
+  const resolveMcpBridge = async (signal: AbortSignal): Promise<SessionMcpCustomToolsBridge | null> => {
+    if (params.mcpBridge) return params.mcpBridge;
+    if (!params.openMcpBroker) return null;
+    if (!openedMcpBrokerPromise) {
+      openedMcpBrokerPromise = params.openMcpBroker({ context: params.context, signal }).catch((error) => {
+        openedMcpBrokerPromise = null;
+        throw error;
+      });
+    }
+    const handle = await openedMcpBrokerPromise;
+    return handle.bridge;
+  };
 
   const runAction = async (
     actionId: string,
@@ -137,14 +169,76 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     ): Promise<ScriptToolResult> => {
       signal.throwIfAborted();
       if (operation === 'search') {
-        return await runAction('action.spec.search', input, signal);
+        const actionOutcome = await runAction('action.spec.search', input, signal);
+        const bridge = await resolveMcpBridge(signal).catch(() => null);
+        if (!bridge) return actionOutcome;
+        const custom = await bridge.list(signal);
+        const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
+        const sourceFilter = typeof input.source === 'string' && input.source.trim().length > 0 ? input.source.trim() : null;
+        const matchedMcpTools = custom.tools
+          .filter((tool) => !sourceFilter || tool.source === sourceFilter)
+          .filter((tool) => {
+            if (!query) return true;
+            const hay = `${tool.source}/${tool.name} ${tool.description ?? ''}`.toLowerCase();
+            return hay.includes(query);
+          })
+          .map((tool) => ({
+            id: `${tool.source}/${tool.name}`,
+            source: tool.source,
+            tool: tool.name,
+            ...(tool.description ? { description: tool.description } : {}),
+          }));
+        if (!actionOutcome.ok) {
+          return matchedMcpTools.length > 0
+            ? { ok: true, result: { tools: matchedMcpTools, ...(custom.warnings.length > 0 ? { warnings: [...custom.warnings] } : {}) } }
+            : actionOutcome;
+        }
+        const base = actionOutcome.result && typeof actionOutcome.result === 'object' && !Array.isArray(actionOutcome.result)
+          ? actionOutcome.result as Record<string, unknown>
+          : {};
+        return {
+          ok: true,
+          result: {
+            ...base,
+            mcpTools: matchedMcpTools,
+            ...(custom.warnings.length > 0 ? { warnings: [...custom.warnings] } : {}),
+          },
+        };
       }
       if (operation === 'describe') {
-        const tool = typeof input.tool === 'string' ? input.tool : typeof input.id === 'string' ? input.id : '';
+        const rawTool = typeof input.tool === 'string' ? input.tool : typeof input.id === 'string' ? input.id : '';
+        const explicitSource = typeof input.source === 'string' && input.source.trim().length > 0 ? input.source.trim() : undefined;
+        let source = explicitSource ?? 'happier';
+        let tool = rawTool;
+        if (!explicitSource && rawTool.includes('/')) {
+          const slashIndex = rawTool.indexOf('/');
+          source = rawTool.slice(0, slashIndex);
+          tool = rawTool.slice(slashIndex + 1);
+        }
         if (!tool) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'Tool identifier is required.' };
         }
-        return await runAction('action.spec.get', { id: tool }, signal);
+        if (source === 'happier') {
+          return await runAction('action.spec.get', { id: tool }, signal);
+        }
+        const bridge = await resolveMcpBridge(signal).catch(() => null);
+        if (bridge?.describe) {
+          const described = await bridge.describe(source, tool, signal);
+          if (!described) {
+            return { ok: false, errorCode: 'unknown_tool', error: `Unknown MCP tool "${source}/${tool}".` };
+          }
+          return {
+            ok: true,
+            result: {
+              id: `${source}/${tool}`,
+              source,
+              tool,
+              ...(described.description ? { description: described.description } : {}),
+              inputSchema: described.inputSchema ?? { type: 'object' },
+            },
+          };
+        }
+        return await runAction(SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, { source, tool }, signal);
       }
       const source = typeof input.source === 'string' ? input.source : 'happier';
       const tool = typeof input.tool === 'string' ? input.tool : '';
@@ -154,6 +248,37 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       }
       if (source === 'happier') {
         return await runAction(tool, args, signal);
+      }
+      const bridge = await resolveMcpBridge(signal).catch((error) => {
+        signal.throwIfAborted();
+        return error instanceof Error ? error : new Error(String(error));
+      });
+      if (bridge instanceof Error) {
+        return {
+          ok: false,
+          errorCode: 'mcp_broker_unavailable',
+          error: bridge.message,
+        };
+      }
+      if (bridge) {
+        const requesterAccountId = typeof params.context.expectedAccountId === 'string'
+          && params.context.expectedAccountId.length > 0
+          ? params.context.expectedAccountId
+          : undefined;
+        const outcome = await bridge.call({
+          source,
+          toolName: tool,
+          args: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {},
+          ...(requesterAccountId ? { requesterAccountId } : {}),
+        }, signal);
+        return outcome.ok
+          ? { ok: true, result: outcome.result ?? null }
+          : {
+              ok: false,
+              errorCode: outcome.errorCode,
+              error: outcome.error,
+              ...('failureCause' in outcome && outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
+            };
       }
       // Qualified MCP server tool call routed through canonical `tools.call` (`SESSION_TOOLS_CALL_ACTION_ID_V1`).
       const outcome = await runAction(SESSION_TOOLS_CALL_ACTION_ID_V1, { source, tool, args }, signal);
@@ -169,7 +294,13 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
             ...(parsed.data.refusalCause ? { failureCause: parsed.data.refusalCause } : {}),
           };
     },
-    close: () => undefined,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      if (!openedMcpBrokerPromise) return;
+      const handle = await openedMcpBrokerPromise.catch(() => null);
+      await handle?.close?.();
+    },
   };
 }
 

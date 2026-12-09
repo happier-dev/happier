@@ -12,6 +12,7 @@ export const CLI_RUNTIME_SIDECAR_ENTRIES = Object.freeze([
   Object.freeze(['native_process_exit.cjs']),
   Object.freeze(['process_tree.cjs']),
   Object.freeze(['node_pty_relay.cjs']),
+  Object.freeze(['workflow_code_step_worker.cjs']),
   Object.freeze(['runtime']),
   Object.freeze(['shims']),
 ]);

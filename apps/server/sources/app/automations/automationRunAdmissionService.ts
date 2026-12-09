@@ -142,7 +142,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     /** Host-authenticated PR correspondence, revalidated after the existing scoped lock. */
     scopedConversationTrigger?: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>;
     /** Pre-admission quiet settlement (e.g. declarative preflight filter -> skipped/no_work with 0 acquisitions). */
-    terminalSkippedReason?: "no_work" | "overlap_coalesced";
+    terminalSkippedReason?: "no_work" | "overlap_coalesced" | "source_unavailable";
 }>;
 
 /** Material Action requests and admitted PR feedback retain each queued occurrence. */
@@ -333,7 +333,7 @@ type PreparedAutomationRunAdmission = Readonly<{
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
-    terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" }
+    terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" | "source_unavailable" }
         | { state: "missed"; errorCode: "machine_offline" | "machine_presence_at_due_unavailable" }
         | { state: "failed"; errorCode: "data_view_revision_invalidated" }
         | null;

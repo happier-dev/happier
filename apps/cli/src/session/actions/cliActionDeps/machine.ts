@@ -14,7 +14,7 @@ import { MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -60,6 +60,7 @@ export function createCliMachineActionDeps(
         context, effectActionId: 'machines.command.run',
         request: { command: input.command, ...(input.env ? { env: input.env } : {}),
           ...(input.stdin === undefined ? {} : { stdin: JSON.stringify(input.stdin) }),
+          ...(input.successExitCodes !== undefined ? { successExitCodes: input.successExitCodes } : {}),
           cwd: target.project.directory, cwdMode: 'explicit', timeout: 0,
           ...(context.actionCaller?.kind === 'workflowRun'
             ? { outputTailMaxBytes: MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } : {}) },
@@ -82,7 +83,12 @@ export function createCliMachineActionDeps(
       if (!output.success) return { ok: false, errorCode: 'action_failed', error: 'Command result is invalid' };
       if (response.success) return output.data;
       const cancelled = response.error === 'Command cancelled';
+      const timedOut = response.error === 'Command timed out';
       const refusalCode = typeof response.errorCode === 'string' && response.errorCode.trim() ? response.errorCode : undefined;
+      if (!cancelled && !timedOut && !refusalCode && output.data.exitCode >= 0
+        && isAcceptedCommandExitCodeV1(output.data.exitCode, input.successExitCodes)) {
+        return output.data;
+      }
       return { ok: false, errorCode: refusalCode ?? (cancelled ? 'command_cancelled' : 'command_failed'),
         error: refusalCode ? typeof response.error === 'string' ? response.error : refusalCode
           : cancelled ? 'Command cancelled' : 'Command failed', details: output.data };

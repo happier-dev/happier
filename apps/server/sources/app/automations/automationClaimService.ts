@@ -682,7 +682,7 @@ async function readLastSucceededTriggerRunTx(
     run: AutomationClaimRun,
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null,
 ) {
-    if (run.triggerId === null || run.automation?.scopeSessionId == null) return {};
+    if (run.triggerId === null) return {};
     // Do not filter missing checkpoints: an uncertified latest success means always review.
     const previous = await tx.automationRun.findFirst({
         where: { accountId: run.accountId, triggerId: run.triggerId, state: "succeeded" },

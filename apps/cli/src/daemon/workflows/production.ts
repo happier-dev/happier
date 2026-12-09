@@ -3053,7 +3053,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
       ...(params.execution.action ? { action: params.execution.action } : {}),
-      codeModePlacement: 'machine',
+      codeModePlacement: placement?.kind === 'in_place' ? 'sandbox' : 'machine',
+      ...(workspaceSource ? { codeModeWorkspaceSource: workspaceSource } : {}),
       onReviewEntered: async ({ runId }) => await onReviewEntered({ runId }),
       ...(accepted.resultDelivery?.kind === 'originating_discussion' ? { resolveDiscussionReplyParent: async ({ runId, invocation }) => {
         const destination = accepted.resultDelivery!;

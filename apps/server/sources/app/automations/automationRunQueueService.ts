@@ -264,6 +264,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         const persistedPolicy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.definitionEnvelope);
         const effectivePreflightFilter = candidate.preflightFilter ?? persistedPolicy.preflightFilter;
         const effectiveOverlapPolicy = candidate.overlapPolicy ?? persistedPolicy.overlapPolicy;
+        let terminalSkippedReason: "no_work" | "overlap_coalesced" | "source_unavailable" | undefined;
         if (effectivePreflightFilter) {
             const preflight = evaluateWorkflowTriggerPreflightV1({
                 preflightFilter: effectivePreflightFilter,
@@ -274,10 +275,9 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 },
             });
             if (!preflight.admit) {
-                // Advance the due schedule cursor on preflight rejection so the
-                // schedule worker does not re-fetch and re-evaluate the same due tick.
-                queueTriggerCursorAdvance(trigger);
-                return [];
+                terminalSkippedReason = preflight.skippedReason === "source_unavailable"
+                    ? "source_unavailable"
+                    : "no_work";
             }
         }
         return [{
@@ -287,6 +287,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             occurrenceKey,
             oneOpen,
             overlapPolicy: effectiveOverlapPolicy,
+            terminalSkippedReason,
         }];
     });
 
@@ -295,7 +296,9 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         const accountId = params.accountId ?? matched[0]!.trigger.automation.accountId;
 
         const overlapCheckTriggerIds = [...new Set(matched.flatMap((item) => (
-            item.oneOpen || item.overlapPolicy !== undefined ? [item.trigger.id] : []
+            item.terminalSkippedReason === undefined && (item.oneOpen || item.overlapPolicy !== undefined)
+                ? [item.trigger.id]
+                : []
         )))];
         const openRuns = overlapCheckTriggerIds.length === 0
             ? []
@@ -316,23 +319,30 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             openRunsByKey.set(key, list);
         }
 
-        const eligible = matched.filter((item) => {
-            if (!item.oneOpen && item.overlapPolicy === undefined) return true;
+        const eligible = matched.flatMap((item) => {
+            if (item.terminalSkippedReason !== undefined) return [item];
+            if (!item.oneOpen && item.overlapPolicy === undefined) return [item];
             const openForTrigger = openRunsByKey.get(`${item.trigger.id}\u0000${item.trigger.automationId}`);
-            if (!openForTrigger || openForTrigger.length === 0) return true;
+            if (!openForTrigger || openForTrigger.length === 0) return [item];
             const activeRuns: WorkflowActiveRunSnapshotV1[] = [];
             for (const run of openForTrigger) {
                 if (run.occurrenceKey !== item.occurrenceKey) {
                     activeRuns.push({ runId: run.id, subjectKey: run.subjectKey });
                 }
             }
-            if (activeRuns.length === 0) return true;
+            if (activeRuns.length === 0) return [item];
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "schedule",
                 overlapPolicy: item.overlapPolicy,
                 activeRuns,
             });
-            return overlap.action === "admit";
+            if (overlap.action === "admit") return [item];
+            // Explicit overlapPolicy records a canonical terminal skipped Run and advances
+            // nextRunAt; legacy schedules without overlapPolicy keep one-open suppression.
+            if (item.overlapPolicy !== undefined) {
+                return [{ ...item, terminalSkippedReason: "overlap_coalesced" as const }];
+            }
+            return [];
         });
 
         if (eligible.length > 0) {
@@ -348,6 +358,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                     occurredAt: item.scheduledFor,
                     evidence: { scheduledFor: item.scheduledFor },
                 },
+                ...(item.terminalSkippedReason ? { terminalSkippedReason: item.terminalSkippedReason } : {}),
             }));
             const preloadedTriggers = new Map<string, PreloadedAutomationAdmissionTrigger>(
                 eligible.map((item) => [item.trigger.id, {
@@ -373,7 +384,12 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 const result = results[index];
                 if (!result || result.kind === "ineligible") continue;
                 const item = eligible[index]!;
-                if (item.trigger.scheduleKind === "once" || !item.oneOpen || isTerminalAutomationRunState(result.run.state)) {
+                if (
+                    item.trigger.scheduleKind === "once"
+                    || !item.oneOpen
+                    || item.overlapPolicy !== undefined
+                    || isTerminalAutomationRunState(result.run.state)
+                ) {
                     if (
                         result.run.triggerId !== null
                         && result.run.causeTriggerKind === "schedule"

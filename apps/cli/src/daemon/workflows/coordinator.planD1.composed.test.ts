@@ -801,6 +801,243 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
     expect(newRev.outcome.state).toBe('succeeded');
     expect(newRev.agentCalls).toEqual(['repair']);
+
+    // 6. D1-C01: A resumed Run whose frontier starts AFTER the observationFingerprint producer
+    // must still compare against previousObservationFingerprint (skipping if unchanged) and
+    // retain observationFingerprint when it proceeds to succeed.
+    const resumedStore = createInMemoryWorkflowCoordinatorStore();
+    await resumedStore.ensureIntent({
+      key: 'd1-r1-resumed:$root::0',
+      recordId: 'root-rec-resumed',
+      acceptedAtMs: Date.now(),
+      runId: 'd1-r1-resumed',
+      blockId: '$root',
+      blockKind: 'root',
+      path: { blockId: '$root', scope: [] },
+      attempt: 0,
+      lifecycle: 'running',
+      memberOrdinal: '0',
+    });
+    await resumedStore.ensureIntent({
+      key: 'd1-r1-resumed:check::0',
+      recordId: 'check-rec-resumed',
+      acceptedAtMs: Date.now(),
+      runId: 'd1-r1-resumed',
+      blockId: 'check',
+      blockKind: 'code',
+      path: { blockId: 'check', scope: [] },
+      attempt: 0,
+      lifecycle: 'completed',
+      result: { outcome: 'continue', fingerprint: 'sha-abc:fail' },
+      memberOrdinal: '0',
+    });
+    await resumedStore.commitFrontier({ nextBlockOrdinal: 1 });
+    const resumedAgentCalls: string[] = [];
+    const resumedCoordinator = createTestWorkflowCoordinator({
+      store: resumedStore,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async (params) => {
+        resumedAgentCalls.push(params.step.id);
+        await params.beforeInputAdmission();
+        return { kind: 'completed', result: 'repaired' };
+      },
+    });
+    const resumedSkipped = await resumedCoordinator.run({
+      runId: 'd1-r1-resumed',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workflowRevision: 1,
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+    });
+    expect(resumedSkipped).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(resumedAgentCalls).toEqual([]);
+
+    const resumedProceed = await resumedCoordinator.run({
+      runId: 'd1-r1-resumed',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workflowRevision: 2,
+      previousObservationFingerprint: { fingerprint: 'sha-abc:fail', workflowRevision: 1 },
+    });
+    expect(resumedProceed.state).toBe('succeeded');
+    expect(resumedProceed.observationFingerprint).toBe('sha-abc:fail');
+    expect(resumedAgentCalls).toEqual(['repair']);
+  });
+
+  it('D1-C02: binds openCodeModeMcpBroker for MCP discovery/calls, forwards frozen profile/role, and enforces command-class admission before JS launch', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const buildContextCalls: Array<Record<string, unknown>> = [];
+    const preparedCommands: Array<{ actionId: string; input: unknown; approvalProfileId?: string | null }> = [];
+    const mcpCalls: Array<{ source: string; toolName: string; args: Record<string, unknown> }> = [];
+    let brokerClosed = false;
+
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async (params) => {
+          buildContextCalls.push(params as unknown as Record<string, unknown>);
+          return {
+            surface: 'agent',
+            authority: 'account_automation',
+            expectedAccountId: 'acct-requester',
+            ...(params.approvalProfileId !== undefined ? { approvalProfileId: params.approvalProfileId } : {}),
+            ...(params.role ? { role: params.role } : {}),
+          } as never;
+        },
+        executor: {
+          prepare: async (actionId, input, context) => {
+            if (actionId === 'machines.command.run') {
+              const { WorkflowMachineCommandInputV1Schema } = await import('@happier-dev/protocol/workflows/stepActionsV1');
+              const parsedInput = WorkflowMachineCommandInputV1Schema.parse(input);
+              preparedCommands.push({
+                actionId,
+                input: parsedInput,
+                approvalProfileId: context.approvalProfileId,
+              });
+              return { kind: 'ready', invocation: { run: async () => ({ ok: true, result: null }) } };
+            }
+            if (actionId === 'action.spec.search') {
+              return { kind: 'ready', invocation: { run: async () => ({ ok: true, result: { actionSpecs: [] } }) } };
+            }
+            return { kind: 'settled', result: { ok: false, errorCode: 'unknown_action', error: actionId } };
+          },
+        } as never,
+        openCodeModeMcpBroker: async () => ({
+          bridge: {
+            list: async () => ({
+              tools: [{ source: 'sentry', name: 'list_issues', description: 'List Sentry issues' }],
+              warnings: [],
+            }),
+            describe: async (source, tool) => source === 'sentry' && tool === 'list_issues'
+              ? { name: 'list_issues', description: 'List Sentry issues', inputSchema: { type: 'object' } }
+              : null,
+            call: async (req) => {
+              mcpCalls.push({ source: req.source, toolName: req.toolName, args: req.args });
+              return { ok: true, result: { count: 2 } };
+            },
+          },
+          close: () => {
+            brokerClosed = true;
+          },
+        }),
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'd1-c02-mcp-authority',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget, approvalProfileId: 'profile-strict' },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'check-mcp',
+            code: `
+              const found = await tools.search({ query: 'sentry' });
+              const desc = await tools.describe({ source: 'sentry', tool: 'list_issues' });
+              const res = await mcp.sentry.list_issues({ project: 'web' });
+              return { outcome: 'continue', data: { foundCount: found.mcpTools.length, descId: desc.id, count: res.count } };
+            `,
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: 'check-mcp', scope: { kind: 'current' } }, path: [] },
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome.state).toBe('succeeded');
+    expect(outcome.finalOutput).toEqual({
+      outcome: 'continue',
+      data: { foundCount: 1, descId: 'sentry/list_issues', count: 2 },
+    });
+    expect(buildContextCalls[0]?.approvalProfileId).toBe('profile-strict');
+    expect(preparedCommands).toEqual([
+      {
+        actionId: 'machines.command.run',
+        input: { command: 'happier-workflow-code:check-mcp' },
+        approvalProfileId: 'profile-strict',
+      },
+    ]);
+    expect(mcpCalls).toEqual([{ source: 'sentry', toolName: 'list_issues', args: { project: 'web' } }]);
+    expect(brokerClosed).toBe(true);
+  });
+
+  it('D1-R6/R10: resolves outer-scope producers in their owning frame and supports pauseForReview on kind: code', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const reviewsEntered: string[] = [];
+    let reviewedResult: unknown;
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      onReviewEntered: async ({ invocation }) => {
+        reviewsEntered.push(invocation.blockId);
+        reviewedResult = invocation.result;
+        await store.commitFact({
+          key: invocation.key,
+          lifecycle: 'completed',
+          result: invocation.result,
+        });
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'd1-r6-outer-scope-review',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'outer-check',
+            code: 'return { outcome: "continue", value: 41 };',
+            timeoutMs: 10_000,
+            input: [],
+          },
+          {
+            kind: 'group',
+            id: 'nested-group',
+            body: [
+              {
+                kind: 'code',
+                id: 'inner-code',
+                code: 'return { outcome: "continue", doubled: (steps["outer-check"]?.value ?? 0) + 1 };',
+                timeoutMs: 10_000,
+                input: [],
+                pauseForReview: true,
+              },
+            ],
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome.state).toBe('succeeded');
+    expect(reviewsEntered).toEqual(['inner-code']);
+    expect(reviewedResult).toEqual({ outcome: 'continue', doubled: 42 });
   });
 
   it('D3-C1-R003: routes approval-held stale attention receipts through the canonical stale mapper (skipped/stale, not failed)', async () => {
