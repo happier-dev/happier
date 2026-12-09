@@ -344,7 +344,7 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
       let cursor = request.cursor;
       let nextCursor: string | null = null;
       let tailCursor: string | undefined;
-      let fallbackToInlineRead = false;
+      let failedView: { error: unknown } | undefined;
       try {
         do {
           const page = await readMuseViewPage(msp.client, { sessionId: request.remoteSessionId,
@@ -356,14 +356,13 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
           nextCursor = page.nextCursor;
           cursor = nextCursor ?? undefined;
         } while (cursor !== undefined && events.length < request.maxItems);
-        if (!request.cursor && events.length === 0) fallbackToInlineRead = true;
       } catch (error) {
         if (request.cursor || request.signal.aborted) throw error;
         const kind = readMuseMspErrorKind(error);
         if (isMuseMspSessionNotFound(kind) || kind === 'invalidParams' || kind === 'agent_unavailable') throw error;
-        fallbackToInlineRead = true;
+        failedView = { error };
       }
-      if (!fallbackToInlineRead) {
+      if (!failedView && (request.cursor || events.length > 0)) {
         const window = await projectBoundedPage(msp, request, { events, nextCursor }, request.cursor, direction);
         return bounded({ ...window, hasMore: window.nextCursor !== null,
           ...(!request.cursor && request.direction === 'older' ? { tailCursor: tailCursor ?? null } : {}) }, request);
@@ -376,11 +375,10 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
           await projection.replayItems(values);
           const value: AgentExternalSessionsTranscriptPage = { items: projection.items, nextCursor: null,
             tailCursor: typeof result.viewCursor === 'string' ? result.viewCursor : null, hasMore: false };
-          if (value.items.length <= request.maxItems) {
-            const inline = bounded(value, request);
-            if (inline.ok) return inline;
-          }
+          return value.items.length <= request.maxItems ? bounded(value, request)
+            : createAgentExternalSessionsProducerOverflowFailure('Muse inline history exceeds the admitted item bound.');
         }
+        if (failedView) throw failedView.error;
         return bounded({ items: [], nextCursor: null, hasMore: false,
           ...(request.direction === 'older' ? { tailCursor: typeof result.viewCursor === 'string' ? result.viewCursor : null } : {}) }, request);
       } finally { projection.dispose(); }

@@ -15,6 +15,7 @@ import * as sessionHttpBoundary from '@/session/transport/http/sessionsHttp';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
@@ -22,7 +23,7 @@ import { resolveExternalSessionSourceSurface } from '@/session/actions/externalS
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMuseMspProcessFixture, readMuseMspProcessAudit } from './testkit/mspProcess.js';
 import { readMuseRecord } from './events.js';
-import { mapMuseExternalHistoryError } from './externalSessions.js';
+import { mapMuseExternalHistoryError, museExternalSessionsContribution } from './externalSessions.js';
 
 function value<T>(result: AgentExternalSessionsResult<T>): T {
   expect(result.ok ? null : result).toBeNull();
@@ -38,6 +39,38 @@ it('retains the native agent_unavailable boundary for external history', () => {
   });
   expect(mapMuseExternalHistoryError(error)).toEqual({ ok: false,
     code: 'agent_unavailable', message: 'external_session_agent_unavailable', retryable: true });
+});
+
+it.each([
+  { inline: false, code: 'source_unreachable', retryable: true },
+  { inline: true, code: 'agent_error', retryable: false },
+] as const)('reports $code when malformed view falls back to incomplete or oversized inline history', async ({ inline, code, retryable }) => {
+  const bytes = await readFile(new URL('./testkit/fixtures/isolated-long-history-reader.json.gz', import.meta.url));
+  const { rows } = readMuseRecord(JSON.parse(gunzipSync(bytes).toString('utf8')));
+  if (!Array.isArray(rows)) throw new Error('Missing native history capture');
+  const readReply = readMuseRecord(readMuseRecord(rows[8]).message);
+  const viewReply = readMuseRecord(readMuseRecord(rows[18]).message);
+  const { session: rawSession, viewCursor, history } = readMuseRecord(readReply.result);
+  const session = readMuseRecord(rawSession);
+  const sessionId = session.sessionId;
+  if (typeof sessionId !== 'string') throw new Error('Missing captured Session ID');
+  const { items } = readMuseRecord(history);
+  if (!Array.isArray(items)) throw new Error('Missing captured inline items');
+  const result = { session, viewCursor: viewCursor ?? null,
+    ...(inline ? { history: { mode: 'inline', items: items.slice(0, 5) } } : {}) };
+  const { launch: _launch, ...boundary } = await createMuseMspProcessFixture({ recording: { rows: [
+    ...rows.slice(0, 3), rows[17]!,
+    { direction: 'recv', message: { ...viewReply, result: { events: {}, nextCursor: null } } },
+    rows[7]!, { direction: 'recv', message: { ...readReply, result } },
+  ] }, playbackSteps: [{ requestRow: 3, receiveUntilRow: 5 }, { requestRow: 5, receiveUntilRow: 7 }] });
+  const signal = new AbortController().signal;
+  const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true, ...boundary });
+  expect(await museExternalSessionsContribution.pageTranscript({
+    exec, signal, source: { kind: 'museNative' }, remoteSessionId: sessionId, direction: 'older',
+    maxItems: 1, maxSerializedBytes: 524_288,
+    managedEndpointRead: async () => { throw new Error('No managed endpoint needed'); },
+    ripgrep: { run: async () => { throw new Error('No ripgrep needed'); } },
+  })).toMatchObject({ ok: false, code, retryable });
 });
 
 it('discovers, links and pages native history through all six admitted callbacks without attaching a conversation', async () => {
