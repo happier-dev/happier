@@ -3,7 +3,6 @@ import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoR
 import { createVitestWorkletsAliases, vitestWorkletsInlineDependencies } from '../../scripts/testing/vitestWorkletsAliases'
 import { dirname, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs'
 
@@ -17,7 +16,6 @@ import {
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const packageRoot = fileURLToPath(new URL('.', import.meta.url));
-const requireUiDependency = createRequire(new URL('./package.json', import.meta.url));
 const nativePlatform = process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM;
 const useNativePlatform = nativePlatform === 'android' || nativePlatform === 'ios';
 // Composed navigation suites run the published SDK, including its browser history owner.
