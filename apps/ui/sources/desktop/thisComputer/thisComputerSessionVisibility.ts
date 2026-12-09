@@ -1,5 +1,6 @@
 import type { LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
+import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { isSessionActive } from '@/utils/sessions/sessionUtils';
@@ -21,28 +22,105 @@ export type AppHomeView = Readonly<{
     sessions: Readonly<Record<string, Session>> | null;
 }>;
 
-let countCache: { sessions: Readonly<Record<string, Session>>; machineId: string; count: number } | null = null;
+type SessionMachineCountEntry = Readonly<{
+    session: Session;
+    active: boolean;
+    metadata: Session['metadata'];
+    ownerMetadataView: Session['ownerMetadataView'];
+    metadataLayoutVersion: Session['metadataLayoutVersion'];
+    matched: boolean;
+}>;
+
+let countCache: {
+    sessions: Readonly<Record<string, Session>>;
+    machineId: string;
+    machines: unknown;
+    sessionListRowsByServerId: unknown;
+    entries: Map<string, SessionMachineCountEntry>;
+    count: number;
+} | null = null;
 
 /** Agent sessions running on the machine with this id, from the canonical liveness and machine owners. */
 export function countActiveSessionsOnMachine(sessions: Readonly<Record<string, Session>> | null, machineId: string | null): number {
     if (!sessions || !machineId) return 0;
-    // Sessions change far less often than the store notifies; reuse the count until they do.
-    if (countCache && countCache.sessions === sessions && countCache.machineId === machineId) return countCache.count;
-    let count = 0;
-    for (const session of Object.values(sessions)) {
-        if (isSessionActive(session)
-            && readDisplayMachineIdForSession({ sessionId: session.id, metadata: session.metadata ?? null }) === machineId) {
-            count += 1;
-        }
+    const state = storage.getState();
+    const machines = state.machines;
+    const sessionListRowsByServerId = state.sessionListRowsByServerId;
+    // Sessions change far less often than the store notifies; reuse the count until they or machine attribution inputs do.
+    if (
+        countCache
+        && countCache.sessions === sessions
+        && countCache.machineId === machineId
+        && countCache.machines === machines
+        && countCache.sessionListRowsByServerId === sessionListRowsByServerId
+    ) {
+        return countCache.count;
     }
-    countCache = { sessions, machineId, count };
+    const previousEntries = (
+        countCache
+        && countCache.machineId === machineId
+        && countCache.machines === machines
+        && countCache.sessionListRowsByServerId === sessionListRowsByServerId
+    ) ? countCache.entries : null;
+
+    const nextEntries = new Map<string, SessionMachineCountEntry>();
+    let count = 0;
+    for (const key in sessions) {
+        if (!Object.prototype.hasOwnProperty.call(sessions, key)) continue;
+        const session = sessions[key];
+        if (!session) continue;
+        const previous = previousEntries?.get(key);
+        if (previous && previous.session === session) {
+            nextEntries.set(key, previous);
+            if (previous.matched) count += 1;
+            continue;
+        }
+        const active = isSessionActive(session);
+        if (
+            previous
+            && previous.active === active
+            && previous.metadata === session.metadata
+            && previous.ownerMetadataView === session.ownerMetadataView
+            && previous.metadataLayoutVersion === session.metadataLayoutVersion
+        ) {
+            nextEntries.set(key, {
+                session,
+                active,
+                metadata: session.metadata,
+                ownerMetadataView: session.ownerMetadataView,
+                metadataLayoutVersion: session.metadataLayoutVersion,
+                matched: previous.matched,
+            });
+            if (previous.matched) count += 1;
+            continue;
+        }
+        const matched = active
+            && readDisplayMachineIdForSession({ sessionId: session.id, metadata: session.metadata ?? null }) === machineId;
+        nextEntries.set(key, {
+            session,
+            active,
+            metadata: session.metadata,
+            ownerMetadataView: session.ownerMetadataView,
+            metadataLayoutVersion: session.metadataLayoutVersion,
+            matched,
+        });
+        if (matched) count += 1;
+    }
+    countCache = { sessions, machineId, machines, sessionListRowsByServerId, entries: nextEntries, count };
     return count;
 }
 
-function appHomeDaemonIsVisible(view: AppHomeView): view is AppHomeView & { status: LocalDaemonStatusData; appAccountId: string } {
+export type AppHomeDaemonVisibilityInput = Readonly<Pick<
+    AppHomeView,
+    'status' | 'appAccountId' | 'activeRelayUrl' | 'activeLocalRelayUrl'
+>>;
+
+/** Whether the local daemon status describes the app's active Home and signed-in account. */
+export function isAppHomeDaemonVisible(
+    view: AppHomeDaemonVisibilityInput,
+): view is AppHomeDaemonVisibilityInput & { status: LocalDaemonStatusData & { machineId: string }; appAccountId: string } {
     const status = view.status;
-    return view.isDataReady
-        && view.appAccountId !== null
+    return view.appAccountId !== null
         && status !== null
         && status.daemonRunning
         && status.machineId !== null
@@ -52,6 +130,10 @@ function appHomeDaemonIsVisible(view: AppHomeView): view is AppHomeView & { stat
             activeLocalRelayUrl: view.activeLocalRelayUrl ?? null,
             daemonRelayUrl: status.daemonServerUrl ?? null,
         }) === true;
+}
+
+function appHomeDaemonIsVisible(view: AppHomeView): view is AppHomeView & { status: LocalDaemonStatusData & { machineId: string }; appAccountId: string } {
+    return view.isDataReady && isAppHomeDaemonVisible(view);
 }
 
 /** Agent sessions running here for the app's Home; `null` when the app cannot see them. */

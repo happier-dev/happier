@@ -21,11 +21,20 @@ export function subscribeDesktopAppWindowMountedSurfaces(listener: () => void): 
     return () => { mountedListeners.delete(listener); };
 }
 
+function sameMethods(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
+
 function acceptMountedSurfaces(next: readonly DesktopAppWindowSurface[]): void {
     const retained = next.filter(surface => surface.methods?.length).map(surface => {
         const previous = mountedSurfaces.find(candidate => candidate.windowId === surface.windowId);
         return previous?.homeId === surface.homeId && previous.accountId === surface.accountId && previous.sessionId === surface.sessionId
-            && JSON.stringify(previous.methods) === JSON.stringify(surface.methods) ? previous : surface;
+            && sameMethods(previous.methods, surface.methods) ? previous : surface;
     });
     if (retained.length === mountedSurfaces.length && retained.every((surface, index) => surface === mountedSurfaces[index])) return;
     mountedSurfaces = retained;

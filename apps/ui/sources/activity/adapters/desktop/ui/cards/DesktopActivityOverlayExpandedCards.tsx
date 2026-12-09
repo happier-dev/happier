@@ -268,27 +268,43 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     const isBot = (sessionId: string, serverId: string | null) => botKeys.has(sessionRowKey(sessionId, serverId));
     const allCards = props.model.expanded.cards ?? [];
     const allRows = props.model.expanded.rows;
+    const rowsByKey = new Map<string, DesktopActivityOverlaySessionRowModel>();
+    const rowIndex = new Map<string, number>();
+    for (let index = 0; index < allRows.length; index += 1) {
+        const row = allRows[index]!;
+        const key = sessionRowKey(row.sessionId, row.serverId);
+        rowsByKey.set(key, row);
+        rowIndex.set(key, index);
+    }
     // Every ask stands under the Session that asks it (lab ntdock-T: identity, then the ask well), so
     // two Sessions asking the same thing still read as two. A Bot's asks follow its Bot row; every other
     // Session's asks follow that Session's own row, and the Session is not listed again below.
     const askGroups: { key: string; sessionId: string; serverId: string | null; row: DesktopActivityOverlaySessionRowModel | null; cards: RequestCard[] }[] = [];
+    const askGroupsByKey = new Map<string, (typeof askGroups)[number]>();
+    const botAsks = new Map<string, RequestCard[]>();
     for (const card of allCards) {
-        if (!isRequestCard(card) || isBot(card.sessionId, card.serverId)) continue;
+        if (!isRequestCard(card)) continue;
         const key = sessionRowKey(card.sessionId, card.serverId);
-        const group = askGroups.find((candidate) => candidate.key === key);
+        if (botKeys.has(key)) {
+            const asks = botAsks.get(key);
+            if (asks) asks.push(card);
+            else botAsks.set(key, [card]);
+            continue;
+        }
+        const group = askGroupsByKey.get(key);
         if (group) {
             group.cards.push(card);
             continue;
         }
-        const row = card.session
-            ?? allRows.find((candidate) => sessionRowKey(candidate.sessionId, candidate.serverId) === key)
-            ?? null;
-        askGroups.push({ key, sessionId: card.sessionId, serverId: card.serverId, row, cards: [card] });
+        const row = card.session ?? rowsByKey.get(key) ?? null;
+        const created = { key, sessionId: card.sessionId, serverId: card.serverId, row, cards: [card] };
+        askGroupsByKey.set(key, created);
+        askGroups.push(created);
     }
-    const askKeys = new Set(askGroups.map((group) => group.key));
-    const isListedAbove = (sessionId: string, serverId: string | null) => (
-        isBot(sessionId, serverId) || askKeys.has(sessionRowKey(sessionId, serverId))
-    );
+    const isListedAbove = (sessionId: string, serverId: string | null) => {
+        const key = sessionRowKey(sessionId, serverId);
+        return botKeys.has(key) || askGroupsByKey.has(key);
+    };
     const cards = allCards.flatMap((card): DesktopActivityOverlayExpandedCard[] => {
         if (isRequestCard(card)) return [];
         if (card.kind === 'session_overview' && isListedAbove(card.sessionId, card.serverId)) return [];
@@ -301,11 +317,13 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     const [dismissedCompletionCardIds, setDismissedCompletionCardIds] = React.useState<ReadonlySet<string>>(
         () => new Set(),
     );
-    const presentCompletionCardIds = React.useMemo(() => new Set(
-        cards
-            .filter((card) => card.kind === 'completion_state')
-            .map((card) => card.id),
-    ), [cards]);
+    const completionCardIds: string[] = [];
+    for (const card of cards) {
+        if (card.kind === 'completion_state') {
+            completionCardIds.push(card.id);
+        }
+    }
+    const presentCompletionCardIdsKey = completionCardIds.join('\0');
     const dismissCompletionCard = React.useCallback((cardId: string) => {
         setDismissedCompletionCardIds((previous) => {
             if (previous.has(cardId)) {
@@ -322,15 +340,16 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
             if (previous.size === 0) {
                 return previous;
             }
+            const presentIds = new Set(presentCompletionCardIdsKey ? presentCompletionCardIdsKey.split('\0') : []);
             const next = new Set<string>();
             for (const cardId of previous) {
-                if (presentCompletionCardIds.has(cardId)) {
+                if (presentIds.has(cardId)) {
                     next.add(cardId);
                 }
             }
             return next.size === previous.size ? previous : next;
         });
-    }, [presentCompletionCardIds]);
+    }, [presentCompletionCardIdsKey]);
     const remainingCards = cards.filter((card) => (
         card.kind !== 'completion_state' || !dismissedCompletionCardIds.has(card.id)
     ));
@@ -352,11 +371,19 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
         visibleCards.push({ id: 'multi-session-list', kind: 'multi_session_list', title: props.model.expanded.title, rows: sessionRows });
     }
     // The open list keeps one filled button: the first ask's decision, in reading order (Bots' asks, then the others).
-    const leadAskId = [
-        ...(props.bots ? botFaces.flatMap((face) => allCards.filter((card) => isRequestCard(card)
-            && sessionRowKey(card.sessionId, card.serverId) === sessionRowKey(face.sessionId, face.serverId))) : []),
-        ...askGroups.flatMap((group) => group.cards),
-    ][0]?.id ?? null;
+    let leadAskId: string | null = null;
+    if (props.bots) {
+        for (const face of botFaces) {
+            const firstBotAsk = botAsks.get(sessionRowKey(face.sessionId, face.serverId))?.[0];
+            if (firstBotAsk) {
+                leadAskId = firstBotAsk.id;
+                break;
+            }
+        }
+    }
+    if (leadAskId === null) {
+        leadAskId = askGroups[0]?.cards[0]?.id ?? null;
+    }
     const render = (card: Exclude<DesktopActivityOverlayExpandedCard, { kind: 'multi_session_list' }>) => renderCard({
         card,
         quietPrimary: leadAskId !== null && card.id !== leadAskId,
@@ -368,15 +395,6 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
         initialFocusRef: props.initialFocusRef,
         onDismissKey: props.onDismissKey,
     });
-    const rowsByKey = new Map(allRows.map(row => [sessionRowKey(row.sessionId, row.serverId), row]));
-    const botAsks = new Map<string, RequestCard[]>();
-    for (const card of allCards) {
-        if (!isRequestCard(card) || !isBot(card.sessionId, card.serverId)) continue;
-        const key = sessionRowKey(card.sessionId, card.serverId);
-        const asks = botAsks.get(key);
-        if (asks) asks.push(card);
-        else botAsks.set(key, [card]);
-    }
     const isFocusedSession = (sessionId: string, serverId: string | null) => focusTarget?.kind === 'session_row'
         && focusTarget.sessionId === sessionId && focusTarget.serverId === serverId;
     const resolveRowFocusRef = (sessionId: string, serverId: string | null) => (
@@ -404,7 +422,6 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     const rows: ExpandedRow[] = [];
     let previousEndsOnAsk = false;
     // Items read in the Session rows' order: each stands just above the row the model placed it before.
-    const rowIndex = new Map(allRows.map((row, index) => [sessionRowKey(row.sessionId, row.serverId), index]));
     const placedItems = (props.model.expanded.items ?? NO_ITEMS)
         .map((item, order) => ({ item, order, place: item.beforeRowKey === null ? Infinity : rowIndex.get(item.beforeRowKey) ?? Infinity }))
         .sort((left, right) => left.place - right.place || left.order - right.order);
@@ -493,6 +510,10 @@ type ExpandedRow = Readonly<{
     focus: boolean;
 }>;
 
+function extractExpandedRowKey(row: ExpandedRow): string {
+    return row.key;
+}
+
 function ExpandedCardList(props: Readonly<{
     rows: readonly ExpandedRow[];
     drawRow: (row: ExpandedRow) => React.ReactElement;
@@ -501,13 +522,19 @@ function ExpandedCardList(props: Readonly<{
 }>) {
     const [contentHeight, setContentHeight] = React.useState<number | null>(null);
     const { maxHeight, onContentSizeChange, style, ...scroll } = props.scroll;
+    const drawRowRef = React.useRef(props.drawRow);
+    drawRowRef.current = props.drawRow;
+    const renderItem = React.useCallback(
+        ({ item }: { item: ExpandedRow }) => drawRowRef.current(item),
+        [],
+    );
     const handleContentSizeChange = React.useCallback((width: number, height: number) => {
         setContentHeight(height);
         onContentSizeChange?.(width, height);
     }, [onContentSizeChange]);
     const initialIndex = props.focusRequested ? props.rows.findIndex(row => row.focus) : -1;
-    return <VirtualizedList {...scroll} data={props.rows} keyExtractor={row => row.key}
-        renderItem={({ item }) => props.drawRow(item)} estimatedItemSize={PAGE_LIST_METRICS.rowMinHeightPx}
+    return <VirtualizedList {...scroll} data={props.rows} keyExtractor={extractExpandedRowKey}
+        renderItem={renderItem} estimatedItemSize={PAGE_LIST_METRICS.rowMinHeightPx}
         initialScrollIndex={initialIndex > 0 ? initialIndex : undefined}
         onContentSizeChange={handleContentSizeChange}
         style={[style, { flexGrow: 0, flexShrink: 1, minHeight: 0,

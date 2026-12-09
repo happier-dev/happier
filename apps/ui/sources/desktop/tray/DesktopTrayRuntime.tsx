@@ -18,10 +18,14 @@ import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/
 import { describeUpdatesTrayItem } from '@/components/updates/describeUpdatesSummary';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { readAppHomeSessionCount } from '@/desktop/thisComputer/thisComputerSessionVisibility';
+import {
+    countActiveSessionsOnMachine,
+    isAppHomeDaemonVisible,
+} from '@/desktop/thisComputer/thisComputerSessionVisibility';
 import { projectThisComputerServiceRowsForApp } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 import { t } from '@/text';
 import { isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
@@ -51,6 +55,14 @@ const SCREEN_ROUTES = {
     updates: UPDATES_ROUTE,
     settings: SETTINGS_ROUTES.general,
 } as const satisfies Record<'updates' | 'settings', string>;
+
+const TRAY_SESSION_COUNT_SCOPE: StorageSubscriptionScope = Object.freeze({
+    isDataReady: true,
+    sessions: true,
+    machines: true,
+    sessionListRowsByServerId: true,
+});
+const EMPTY_TRAY_SESSION_COUNT_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 function useDesktopHostEvent(event: string, onEvent: (payload: unknown) => void): void {
     React.useEffect(() => {
@@ -102,20 +114,23 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     const readStatus = React.useCallback(() => readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status, [runner]);
     const status = React.useSyncExternalStore(subscribe, readStatus, readStatus);
     // A13-07: running sessions for the app's Home, only when the app can see them (one owner with Quit).
-    // Defer reading `state.sessions` until `isDataReady` and the daemon are visible so scoped storage
-    // does not wake the tray on session writes while the daemon is absent or offline.
-    const canSeeLocalDaemon = Boolean(status?.daemonRunning && status.machineId && accountId && status.daemonAccountId === accountId);
-    const appHomeSessionCount = useStorage((state) => {
-        if (!canSeeLocalDaemon || !state.isDataReady) return null;
-        return readAppHomeSessionCount({
+    // Evaluate daemon/relay visibility once per status or Home change, and scope storage notifications
+    // strictly to the slices that affect active session counting on that machine.
+    const localDaemonMachineId = React.useMemo(
+        () => (status && isAppHomeDaemonVisible({
             status,
-            isDataReady: state.isDataReady,
             appAccountId: accountId,
             activeRelayUrl: activeServer.serverUrl,
             activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
-            sessions: state.sessions,
-        });
-    });
+        }) ? status.machineId : null),
+        [accountId, activeServer.activeLocalRelayUrl, activeServer.serverUrl, status],
+    );
+    const appHomeSessionCount = useStorage(
+        (state) => (localDaemonMachineId && state.isDataReady
+            ? countActiveSessionsOnMachine(state.sessions, localDaemonMachineId)
+            : null),
+        localDaemonMachineId ? TRAY_SESSION_COUNT_SCOPE : EMPTY_TRAY_SESSION_COUNT_SCOPE,
+    );
     // The status task's params from the one spec builder (scoped to the app's Home); the native
     // side replays them in menu-bar mode.
     const taskParams = React.useMemo(

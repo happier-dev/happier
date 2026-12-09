@@ -267,8 +267,8 @@ export function NotchShape(
   const present = React.useCallback(
     // Nothing is framed until the content has been measured: native needs a real extent.
     (settled: boolean) => {
-      if (body.width <= 0 || body.height <= 0) return undefined;
       if (settled) setSettledForm(formRef.current);
+      if (body.width <= 0 || body.height <= 0) return undefined;
       return onPresent({ extent, cameraOffset, settled, paintInsets,
         material: resolveNotchMaterialRect(props.dock, drawnBody, extent, shoulder, corner, paintInsets) });
     },
@@ -395,6 +395,9 @@ export function NotchShape(
     opacity: motion.openOpacity.value,
   }));
   const castShadow = castsShadow;
+  // Mount the expanded open panel only while open or during its close settle transition so resting
+  // collapsed does not retain live VirtualizedList rows, timers, or list-detail subscriptions.
+  const openLayerMounted = props.form === 'open' || settledForm === 'open';
   const openMaxHeight = Math.max(0, windowHeight - statusRowOffset - 2 * padY * openShoulder);
 
   return (
@@ -497,11 +500,13 @@ export function NotchShape(
               openLayerStyle,
             ]}
           >
-            {props.renderOpen({
-              includeStatusRow: !statusRowStays,
-              maxHeight: openMaxHeight,
-              onNaturalHeight: setPanelNaturalHeight,
-            })}
+            {openLayerMounted
+              ? props.renderOpen({
+                  includeStatusRow: !statusRowStays,
+                  maxHeight: openMaxHeight,
+                  onNaturalHeight: setPanelNaturalHeight,
+                })
+              : null}
           </Animated.View>
           <Animated.View
             pointerEvents={props.form === 'tip' ? 'none' : 'box-none'}
