@@ -13,6 +13,7 @@ import {
   Button,
   Stack,
 } from '@happier-dev/plugin-ui';
+import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { Site } from '../sites.js';
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import {
@@ -729,7 +730,7 @@ function SeoGrowthLanding() {
 }
 
 /** The site page as a mounted surface: uses launchInput.siteId when supplied, or loads the landing view from the rail. */
-export const renderSurface = defineUiSurface((context) => {
+export const renderSurface: RenderSurface = defineUiSurface((context) => {
   const input = context.launchInput as { siteId?: unknown; view?: unknown; listId?: unknown } | undefined;
   if (input?.view === 'keywords') {
     const listId = typeof input.listId === 'string' && input.listId.length > 0 ? input.listId : null;
