@@ -5,6 +5,8 @@ import { useDestinationParams, useDestinationRouter, useDestinationFocus, useDes
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
 import {
@@ -36,6 +38,8 @@ import { useSessionTerminalAvailability } from '@/components/sessions/terminal/u
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
 type SessionDetailsRouteParamsShape = Partial<ReturnType<typeof buildActiveDetailsRouteParams>> & Readonly<{ sourceSurface?: string }>;
+
+const selectSessionDetailsPaneSlice = (scope: PaneScopeState | null) => scope?.details ?? null;
 
 function createDetailsRouteParamsSignature(params: SessionDetailsRouteParamsShape): string {
     const details = parseSessionPaneUrlState(params)?.details;
@@ -83,8 +87,11 @@ export function SessionDetailsDestinationBody() {
         leaf: 'details', sessionId, params, cockpitEnabled, terminalTabAvailable,
     });
     const scopeId = createSessionPaneScopeId(sessionId, routeScope.serverId, instanceKey);
-    const pane = useAppPaneScope(scopeId);
-    const detailsState = pane.scopeState?.details ?? null;
+    const pane = useAppPaneScope(scopeId, selectSessionDetailsPaneSlice);
+    const detailsState = React.useMemo(
+        () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
+        [pane.scopeState],
+    );
     const detailsSelection = React.useMemo(() => resolveFullscreenDetailsRouteSelection({
         detailsTabs: detailsState?.tabs,
         activeDetailsKey: detailsState?.activeTabKey ?? null,

@@ -34,7 +34,7 @@ import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { StructuredFindText, useStructuredFindState, type StructuredFindTextBlock } from '@/components/sessions/transcript/structured/structuredFindText';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useOptionalDetailsTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -236,8 +236,11 @@ export function WorkerPendingPrompts(props: Readonly<{
 function WorkerUpdatePeekAction(props: Readonly<{ sessionId: string; title: string }>) {
     const transcriptSource = useSessionTranscriptSource();
     const paneScopeId = useDestinationPaneScopeId(createSessionPaneScopeId(transcriptSource.sessionId, transcriptSource.serverId));
-    const pane = useAppPaneScope(paneScopeId);
-    const peek = () => pane.openDetailsTab(createSessionPeekDetailsTab({ sessionId: props.sessionId, title: props.title }), { intent: 'preview' });
+    const openDetailsTab = useOptionalDetailsTabOpener(paneScopeId);
+    const peek = React.useCallback(
+        () => openDetailsTab?.(createSessionPeekDetailsTab({ sessionId: props.sessionId, title: props.title }), { intent: 'preview' }),
+        [openDetailsTab, props.sessionId, props.title],
+    );
     return <RoundButton testID="worker-update-peek" size="small" display="inverted" title={t('sessionWork.workerUpdate.peek')} onPress={peek} />;
 }
 

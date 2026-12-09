@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useOptionalDetailsTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionSubagentDetailsTab } from '@/components/sessions/agents/navigation/createSessionSubagentDetailsTab';
 import { resolveSessionSubagentAdvancedRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentAdvancedRoute';
 import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute';
@@ -32,7 +32,7 @@ export function useSessionWorkOpeners(params: Readonly<{
 }>) {
     const router = useRouter();
     const deviceType = useDeviceType();
-    const pane = useAppPaneScope(params.scopeId);
+    const openDetailsTab = useOptionalDetailsTabOpener(params.scopeId);
     const { sessionId, serverId, subagents } = params;
 
     const openSubagentFull = React.useCallback((subagent: SessionSubagent) => {
@@ -44,8 +44,8 @@ export function useSessionWorkOpeners(params: Readonly<{
             openSubagentFull(subagent);
             return;
         }
-        pane.openDetailsTab(createSessionSubagentDetailsTab(subagent), { intent: 'preview' });
-    }, [deviceType, openSubagentFull, pane]);
+        openDetailsTab?.(createSessionSubagentDetailsTab(subagent), { intent: 'preview' });
+    }, [deviceType, openDetailsTab, openSubagentFull]);
     const openSubagentAdvanced = React.useCallback((subagent: SessionSubagent) => {
         const route = resolveSessionSubagentAdvancedRoute({ sessionId, serverId, subagent });
         if (route) router.push(route as never);
@@ -61,7 +61,7 @@ export function useSessionWorkOpeners(params: Readonly<{
                     return;
                 }
                 // The peek's own header says who the Session reports to; the tab names the Session.
-                pane.openDetailsTab(createSessionPeekDetailsTab({
+                openDetailsTab?.(createSessionPeekDetailsTab({
                     sessionId: peekSessionId,
                     title: item.title,
                 }), { intent: 'preview' });
@@ -72,7 +72,7 @@ export function useSessionWorkOpeners(params: Readonly<{
                     router.push(createWorkflowRunRoute(target.runId, serverId) as never);
                     return;
                 }
-                pane.openDetailsTab(createWorkflowRunPeekDetailsTab({
+                openDetailsTab?.(createWorkflowRunPeekDetailsTab({
                     runId: target.runId,
                     serverId,
                     title: item.title,
@@ -88,7 +88,7 @@ export function useSessionWorkOpeners(params: Readonly<{
                 return;
             }
         }
-    }, [deviceType, openSubagentPreview, pane, router, serverId, subagents]);
+    }, [deviceType, openDetailsTab, openSubagentPreview, router, serverId, subagents]);
 
     const showItemInTranscript = React.useCallback((item: WorkItem) => {
         const origin = resolveWorkItemContextActions(item).transcript;

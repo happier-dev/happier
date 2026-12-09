@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useOptionalDetailsTabOpener, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import type { XtermTerminalHandle } from '@/components/terminal/xterm/XtermTerminalView.web';
 import { AskSelectionControls } from '@/components/ui/code/selection/AskSelectionControls';
@@ -18,6 +18,8 @@ export type TerminalAskSelectionTarget = Readonly<{
  * Ask about a terminal selection (web): the same controls as the editor's, fed by xterm's selection.
  * The quote is unanchored (fenced text), so it lands in the composer through the canonical append.
  */
+const NOOP_OPEN_DETAILS_TAB: AppPaneScopeApi['openDetailsTab'] = () => {};
+
 export function TerminalAskSelectionControls(
   props: Readonly<{
     target: TerminalAskSelectionTarget;
@@ -26,7 +28,7 @@ export function TerminalAskSelectionControls(
     active: boolean;
   }>,
 ): React.ReactElement | null {
-  const pane = useAppPaneScope(props.target.scopeId);
+  const openDetailsTab = useOptionalDetailsTabOpener(props.target.scopeId) ?? NOOP_OPEN_DETAILS_TAB;
   const mainColumn = usePaneMainColumn();
   const { terminalRef } = props;
   const getSelection = React.useCallback((): AskSelection | null => {
@@ -59,7 +61,7 @@ export function TerminalAskSelectionControls(
       getSelection={getSelection}
       subscribeSelection={props.subscribeSelection}
       sessionTarget={sessionTarget}
-      openDetailsTab={pane.openDetailsTab}
+      openDetailsTab={openDetailsTab}
       active={props.active}
       testID="terminal-selection-toolbar"
     />

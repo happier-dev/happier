@@ -52,12 +52,14 @@ type ChipProps = Readonly<{
   count: number;
 }>;
 
+const selectNoPaneScopeState = () => null;
+
 /** Beside a mounted Session the Agents tab opens in its own pane (or the phone cockpit's surface). */
 function PaneReportsChip(props: ChipProps) {
   const paneScopeId = useDestinationPaneScopeId(
     createSessionPaneScopeId(props.sessionId, props.serverId ?? null),
   );
-  const pane = useAppPaneScope(paneScopeId);
+  const pane = useAppPaneScope(paneScopeId, selectNoPaneScopeState);
   const open = useOpenSessionAgents({ target: props, pane });
   return <ReportsChipButton count={props.count} onPress={open} />;
 }

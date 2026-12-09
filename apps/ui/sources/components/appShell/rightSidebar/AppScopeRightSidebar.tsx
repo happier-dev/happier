@@ -2,7 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import type { SelectedPaneDestinationV1 } from '@/components/appShell/panes/model/selectedPaneDestination';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { useDestinationPageTitle, useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PLUGIN_PANELS_ROUTE } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -84,6 +86,36 @@ const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
     localId: '',
 });
 
+const EMPTY_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
+const EMPTY_DETAILS_TABS: readonly never[] = Object.freeze([]);
+const EMPTY_DETAILS_VIEW = Object.freeze({
+    isOpen: false,
+    tabState: EMPTY_TAB_STATE,
+    tabs: EMPTY_DETAILS_TABS,
+    activeTabKey: null,
+});
+const EMPTY_BOTTOM_VIEW = Object.freeze({
+    isOpen: false,
+    activeTabId: null,
+    selectedDestination: null,
+    tabState: EMPTY_TAB_STATE,
+});
+
+type AppRightSidebarPaneState = Readonly<{
+    isOpen: boolean;
+    activeTabId: string | null;
+    selectedDestination: SelectedPaneDestinationV1 | null;
+}>;
+
+function selectAppRightSidebarPaneState(scope: PaneScopeState | null): AppRightSidebarPaneState | null {
+    if (!scope) return null;
+    return {
+        isOpen: scope.right.isOpen,
+        activeTabId: scope.right.activeTabId,
+        selectedDestination: scope.right.selectedDestination ?? null,
+    };
+}
+
 const AppScopeRightSidebarModelContext = React.createContext<ReturnType<typeof useAppScopeRightSidebarModel> | null>(null);
 
 /** The rail and its later pane receive one delivery from the existing App handoff owner. */
@@ -99,7 +131,23 @@ function AppScopeRightSidebarModelProvider(props: React.PropsWithChildren<AppSco
 }
 
 function useAppScopeRightSidebarModel(props: AppScopeRightSidebarProps) {
-    const pane = useAppPaneScope(props.scopeId);
+    const rawPane = useAppPaneScope(props.scopeId, selectAppRightSidebarPaneState);
+    const rightState = rawPane.scopeState;
+    const paneScopeView = React.useMemo<AppPaneScopeApi['scopeState']>(() => rightState ? {
+        mainHidden: false,
+        right: {
+            isOpen: rightState.isOpen,
+            activeTabId: rightState.activeTabId,
+            selectedDestination: rightState.selectedDestination,
+            tabState: EMPTY_TAB_STATE,
+        },
+        details: EMPTY_DETAILS_VIEW,
+        bottom: EMPTY_BOTTOM_VIEW,
+    } : null, [rightState]);
+    const pane = React.useMemo<AppPaneScopeApi>(() => ({
+        ...rawPane,
+        scopeState: paneScopeView,
+    }), [paneScopeView, rawPane]);
     const runtime = useAppShellPluginUiProjection(value => ({
         pluginUiProjection: value.pluginUiProjection,
         phase: value.phase,
@@ -131,20 +179,20 @@ function useAppScopeRightSidebarModel(props: AppScopeRightSidebarProps) {
     const tabs = React.useMemo(() => resolveRightSidebarTabs({ scope: 'app', pluginPlacements: placements, localize,
         ...(pageCompanions ? { pageCompanions } : {}) }), [localize, placements, pageCompanions]);
     const selection = React.useMemo(() => resolveRightSidebarTabSelection<string>({
-        activeTabId: pane.scopeState?.right.activeTabId,
-        selectedDestination: pane.scopeState?.right.selectedDestination ?? null,
+        activeTabId: rightState?.activeTabId,
+        selectedDestination: rightState?.selectedDestination ?? null,
         tabs, projectionPhase, hasEstablishingMembers, scope: 'app',
-    }), [hasEstablishingMembers, pane.scopeState?.right.activeTabId, pane.scopeState?.right.selectedDestination, projectionPhase, tabs]);
+    }), [hasEstablishingMembers, projectionPhase, rightState?.activeTabId, rightState?.selectedDestination, tabs]);
     const activePlacement = selection.kind === 'available' && isPluginTab(selection.tab) ? selection.tab.placement : null;
     const selectedTabId = selection.kind === 'available' ? selection.tab.id : null;
-    const activeInstanceKey = pane.scopeState?.right.selectedDestination?.kind === 'plugin'
-        ? pane.scopeState.right.selectedDestination.instanceKey : undefined;
+    const activeInstanceKey = rightState?.selectedDestination?.kind === 'plugin'
+        ? rightState.selectedDestination.instanceKey : undefined;
     const activePaneLaunch = usePluginSurfacePaneLaunch({
         store, placement: activePlacement, targetKind: 'app', container: 'rightSidebarTab', accountLifetime,
         destination: activePlacement?.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
-    const selectTab = useAppRightSidebarTabChooser(props.scopeId, tabs);
+    const selectTab = useAppRightSidebarTabChooser(rawPane.selectRightDestination, rawPane.openRight, tabs);
     return React.useMemo(() => ({ scopeId: props.scopeId, pane, projection, projectionPhase, hasEstablishingMembers,
         machineId, serverId, platform, interactionEnabled, accountLifetime, tabs, selection, selectedTabId,
         activeInstanceKey, activePaneLaunch, selectTab, openedFrom }), [props.scopeId, pane, projection, projectionPhase,
@@ -320,8 +368,11 @@ function AppScopeRightSidebarNoneState(props: Readonly<{
 }
 
 /** The strip and desktop rail share the same deliberate-selection and input-retirement owner. */
-function useAppRightSidebarTabChooser(scopeId: string, tabs: readonly RightSidebarTabDefinition[]): (tabId: string) => void {
-    const pane = useAppPaneScope(scopeId);
+function useAppRightSidebarTabChooser(
+    selectRightDestination: AppPaneScopeApi['selectRightDestination'],
+    openRight: AppPaneScopeApi['openRight'],
+    tabs: readonly RightSidebarTabDefinition[],
+): (tabId: string) => void {
     const paneLaunchStore = usePluginSurfacePaneLaunchScope()?.store;
     return React.useCallback((tabId: string) => {
         const tab = tabs.find((candidate) => candidate.id === tabId) ?? null;
@@ -329,18 +380,18 @@ function useAppRightSidebarTabChooser(scopeId: string, tabs: readonly RightSideb
             return;
         }
         if (isPluginTab(tab)) {
-            pane.selectRightDestination({
+            selectRightDestination({
                 kind: 'plugin',
                 destination: tab.placement.binding.destination,
             });
         } else {
-            pane.openRight({ tabId });
+            openRight({ tabId });
         }
         // A deliberate tab choice has no launch argument. The generic store is
         // one bounded handoff slot, so no prior plugin input can revive when a
         // user returns to this selection later.
         paneLaunchStore?.retire();
-    }, [pane, paneLaunchStore, tabs]);
+    }, [openRight, paneLaunchStore, selectRightDestination, tabs]);
 }
 
 /** The desktop App rail uses the same catalog and persisted selection as its fallback strip. */
@@ -364,12 +415,18 @@ function AppScopeWorkspaceRail(): React.ReactElement {
     const { pane, tabs, selection, selectTab } = model;
     const actionsPending = isAppShellPluginCatalogPending({ phase: model.projectionPhase, hasEstablishingMembers: model.hasEstablishingMembers });
     const rightPaneHiddenByDetails = usePaneActionRailRightPaneHiddenByDetails();
+    const enabledTabIds = React.useMemo(
+        () => tabs.filter(tab => !tab.disabledReason).map(tab => tab.id),
+        [tabs],
+    );
+    const activeTabId = selection.kind === 'available' ? selection.tab.id : null;
     usePublishRightSidebarActions({
-        tabs: tabs.filter(tab => !tab.disabledReason).map(tab => tab.id),
-        activeTab: selection.kind === 'available' ? selection.tab.id : undefined,
+        tabs: enabledTabIds,
+        activeTab: activeTabId ?? undefined,
         selectTab,
     });
-    return <RightSidebarActionRail surfaceId="workspaceRail" testID="app-scope-right-sidebar-action-rail" testIDPrefix="app-scope-right-sidebar-rail" actionsPending={actionsPending} actions={tabs.map((tab) => ({
+    const isRightOpen = pane.scopeState?.right.isOpen === true;
+    const railActions = React.useMemo(() => tabs.map((tab) => ({
         id: tab.id,
         label: getRightSidebarTabLabel(tab),
         icon: tab.icon,
@@ -382,8 +439,24 @@ function AppScopeWorkspaceRail(): React.ReactElement {
             interactionEnabled: model.interactionEnabled,
         }, mountInstanceKey: model.selectedTabId === tab.id ? model.activeInstanceKey : undefined,
         launchInput: model.selectedTabId === tab.id ? model.activePaneLaunch?.input : undefined } : undefined,
-        active: pane.scopeState?.right.isOpen === true && !rightPaneHiddenByDetails && selection.kind === 'available' && selection.tab.id === tab.id,
+        active: isRightOpen && !rightPaneHiddenByDetails && activeTabId === tab.id,
         disabled: Boolean(tab.disabledReason),
-        onPress: () => toggleRightSidebarTab(pane, tab.id, selection.kind === 'available' ? selection.tab.id : null, selectTab, rightPaneHiddenByDetails),
-    }))} />;
+        onPress: () => toggleRightSidebarTab(pane, tab.id, activeTabId, selectTab, rightPaneHiddenByDetails),
+    })), [
+        activeTabId,
+        isRightOpen,
+        model.accountLifetime,
+        model.activeInstanceKey,
+        model.activePaneLaunch?.input,
+        model.interactionEnabled,
+        model.machineId,
+        model.projection,
+        model.selectedTabId,
+        model.serverId,
+        pane,
+        rightPaneHiddenByDetails,
+        selectTab,
+        tabs,
+    ]);
+    return <RightSidebarActionRail surfaceId="workspaceRail" testID="app-scope-right-sidebar-action-rail" testIDPrefix="app-scope-right-sidebar-rail" actionsPending={actionsPending} actions={railActions} />;
 }

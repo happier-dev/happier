@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useOptionalDetailsTabOpener, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import { AskSelectionControls } from '@/components/ui/code/selection/AskSelectionControls';
 import type { AskSelection } from '@/components/ui/code/selection/useAskSelection';
@@ -64,6 +64,8 @@ export function TranscriptCodeAskControls(
   );
 }
 
+const NOOP_OPEN_DETAILS_TAB: AppPaneScopeApi['openDetailsTab'] = () => {};
+
 function TranscriptCodeAskControlsContent(
   props: Readonly<{
     sessionId: string;
@@ -72,7 +74,7 @@ function TranscriptCodeAskControlsContent(
     workspaceScope: ReturnType<typeof useWorkspaceScopeForSession>;
   }>,
 ): React.ReactElement {
-  const pane = useAppPaneScope(props.scopeId);
+  const openDetailsTab = useOptionalDetailsTabOpener(props.scopeId) ?? NOOP_OPEN_DETAILS_TAB;
   const mainColumn = usePaneMainColumn();
   const accountLifetime = captureActiveServerAccountScopeLifetime();
   const [annotation, setAnnotation] = React.useState<Readonly<{ passage: CapturedTranscriptPassage;
@@ -155,6 +157,10 @@ function TranscriptCodeAskControlsContent(
       else Modal.alert(t('common.error'), t('transcriptPassage.quoteError'));
     } },
   ] : null, [captured, quote]);
+  const onAskSelection = React.useCallback(
+    (selection: AskSelection) => ('source' in selection ? quote(selection) : null),
+    [quote],
+  );
   return (
     <>
     <AskSelectionControls
@@ -164,10 +170,10 @@ function TranscriptCodeAskControlsContent(
       getSelection={getSelection}
       subscribeSelection={subscribeSelection}
       sessionTarget={sessionTarget}
-      openDetailsTab={pane.openDetailsTab}
+      openDetailsTab={openDetailsTab}
       active={props.active}
       accountLifetime={accountLifetime}
-      onAskSelection={(selection) => 'source' in selection ? quote(selection) : null}
+      onAskSelection={onAskSelection}
       actionsForSelection={actionsForSelection}
       testID="transcript-code-selection-toolbar"
     />

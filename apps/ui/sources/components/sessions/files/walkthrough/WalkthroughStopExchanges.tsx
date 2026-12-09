@@ -76,7 +76,8 @@ function WalkthroughStopExchangesReader(
   }>,
 ) {
   const { sessionId, runId, sidechainId, resultId, stopIds } = props.source;
-  const { messages } = useSessionMessages(sessionId);
+  // Main-session walkthrough questions are committed user-text rows, never streamed agent text deltas.
+  const { messages } = useSessionMessages(sessionId, { textUpdates: false });
   const sidechainIds = React.useMemo(
     () => (sidechainId ? [sidechainId] : []),
     [sidechainId],

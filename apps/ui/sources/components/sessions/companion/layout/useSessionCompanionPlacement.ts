@@ -3,7 +3,7 @@ import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import {
     useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerChromeHeight,
@@ -47,7 +47,13 @@ export function useResolveSessionCompanionPlacementForDensity(
     density: SessionCompanionPreferenceV1['density'],
 ): (preference: SessionCompanionPreferenceV1) => SessionCompanionPlacement {
     const paneLayout = useOptionalAppPaneScopeLayout();
-    const pane = useAppPaneScope(input.paneScopeId);
+    const { bottomIsOpen, presentedInSidePanel } = useAppPaneContext((value) => {
+        const scope = value.state.scopes[input.paneScopeId];
+        return {
+            bottomIsOpen: scope?.bottom.isOpen === true,
+            presentedInSidePanel: scope?.right.isOpen === true && scope.right.activeTabId === 'companion',
+        };
+    });
     const { fontScale } = useWindowDimensions();
     const insets = useSafeAreaInsets();
     const keyboardHeightPx = useKeyboardHeight();
@@ -61,13 +67,11 @@ export function useResolveSessionCompanionPlacementForDensity(
         cockpitBottomChromePx + composerChromePx,
     ) + insets.bottom;
 
-    const scopeState = pane.scopeState;
     // Right/details overlay state is already encoded in `paneLayout.layout`.
     // Bottom presentation is a separate pane-owner decision: only an OPEN bottom
     // overlay is modal. A docked bottom pane reserves main-region height instead.
-    const accessibilityModalPaneActive = scopeState?.bottom?.isOpen === true
+    const accessibilityModalPaneActive = bottomIsOpen
         && paneLayout?.bottomPresentation === 'overlay';
-    const presentedInSidePanel = scopeState?.right?.isOpen === true && scopeState.right.activeTabId === 'companion';
     const mainVisible = input.sessionId !== null
         && isSessionSurfaceVisible(input.sessionId, input.serverId ?? null);
 

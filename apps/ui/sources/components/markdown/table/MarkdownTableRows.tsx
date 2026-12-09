@@ -39,34 +39,88 @@ function readSystemFontScale(): number {
     return Number.isFinite(scale) && scale > 0 ? scale : 1;
 }
 
+function areMarkdownTableLayoutsEqual(
+    left: MarkdownTableLayout | null,
+    right: MarkdownTableLayout,
+): boolean {
+    if (!left) return false;
+    if (
+        left.naturalWidth !== right.naturalWidth
+        || left.floorWidth !== right.floorWidth
+        || left.columns.length !== right.columns.length
+    ) {
+        return false;
+    }
+    for (let i = 0; i < right.columns.length; i += 1) {
+        const a = left.columns[i]!;
+        const b = right.columns[i]!;
+        if (a.natural !== b.natural || a.floor !== b.floor || a.shrink !== b.shrink) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * Column widths for one table's content. Recomputes only when the content or the font scale the
  * text primitives apply changes; rotation and resizing are absorbed by flex layout.
+ * Retains the previous layout identity when column measurements are unchanged so streaming
+ * updates inside settled columns avoid cascading through headers and unchanged cells.
  */
 export function useMarkdownTableLayout(headers: readonly string[], rows: readonly (readonly string[])[]): MarkdownTableLayout {
     const uiFontScale = useLocalSetting('uiFontScale');
     const fontScale = uiFontScale * readSystemFontScale();
-    return React.useMemo(() => estimateMarkdownTableLayout({
-        headers,
-        rows,
-        fontSize: CELL_FONT_SIZE,
-        fontScale,
-        cellHorizontalChrome: CELL_PADDING_HORIZONTAL * 2 + CELL_BORDER_WIDTH,
-    }), [fontScale, headers, rows]);
+    const previousLayoutRef = React.useRef<MarkdownTableLayout | null>(null);
+    return React.useMemo(() => {
+        const next = estimateMarkdownTableLayout({
+            headers,
+            rows,
+            fontSize: CELL_FONT_SIZE,
+            fontScale,
+            cellHorizontalChrome: CELL_PADDING_HORIZONTAL * 2 + CELL_BORDER_WIDTH,
+        });
+        if (areMarkdownTableLayoutsEqual(previousLayoutRef.current, next)) {
+            return previousLayoutRef.current!;
+        }
+        previousLayoutRef.current = next;
+        return next;
+    }, [fontScale, headers, rows]);
 }
 
 function useColumnStyles(layout: MarkdownTableLayout): readonly ViewStyle[] {
-    return React.useMemo(() => layout.columns.map((column) => ({
-        // The flex basis comes from `width`, not `flexBasis`: Yoga keeps a cell's first computed
-        // `flexBasis` while React Native only marks the node dirty, so a cell laid out mid-stream
-        // keeps that stale basis and its row leaves the grid. A `width` basis is re-resolved on
-        // every layout.
-        width: column.natural,
-        // Only grows when the frame is wider than the table (its footer needs more room).
-        flexGrow: 1,
-        flexShrink: column.shrink,
-        minWidth: column.floor,
-    })), [layout]);
+    const previousStylesRef = React.useRef<readonly ViewStyle[] | null>(null);
+    return React.useMemo(() => {
+        const previous = previousStylesRef.current;
+        let allReused = previous !== null && previous.length === layout.columns.length;
+        const next = layout.columns.map((column, index) => {
+            const prior = previous?.[index];
+            if (
+                prior
+                && prior.width === column.natural
+                && prior.flexShrink === column.shrink
+                && prior.minWidth === column.floor
+            ) {
+                return prior;
+            }
+            allReused = false;
+            return {
+                // The flex basis comes from `width`, not `flexBasis`: Yoga keeps a cell's first computed
+                // `flexBasis` while React Native only marks the node dirty, so a cell laid out mid-stream
+                // keeps that stale basis and its row leaves the grid. A `width` basis is re-resolved on
+                // every layout.
+                width: column.natural,
+                // Only grows when the frame is wider than the table (its footer needs more room).
+                flexGrow: 1,
+                flexShrink: column.shrink,
+                minWidth: column.floor,
+            } satisfies ViewStyle;
+        });
+        if (allReused && previous) {
+            return previous;
+        }
+        previousStylesRef.current = next;
+        return next;
+    }, [layout]);
 }
 
 type MarkdownTableRowsProps = MarkdownTableContent & Readonly<{
@@ -80,8 +134,9 @@ export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow
     style?: StyleProp<ViewStyle>;
 }>) {
     const columnStyles = useColumnStyles(props.layout);
+    const hasRows = props.rows.length > 0;
     return (
-        <View style={[styles.row, styles.headerRow, props.rows.length === 0 && styles.rowLast, props.style]}>
+        <View style={[styles.row, styles.headerRow, !hasRows && styles.rowLast, props.style]}>
             {props.headers.map((header, columnIndex) => (
                 <MarkdownTableCellView
                     key={columnIndex}
@@ -98,35 +153,71 @@ export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow
             ))}
         </View>
     );
+}, (prev, next) => (
+    prev.headers === next.headers
+    && prev.alignments === next.alignments
+    && prev.layout === next.layout
+    && prev.renderCell === next.renderCell
+    && prev.textStyle === next.textStyle
+    && prev.style === next.style
+    && (prev.rows.length === 0) === (next.rows.length === 0)
+));
+
+const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Readonly<{
+    row: readonly string[];
+    rowIndex: number;
+    isLastRow: boolean;
+    columnCount: number;
+    columnStyles: readonly ViewStyle[];
+    alignments: readonly MarkdownTableAlignment[];
+    textStyle?: StyleProp<TextStyle>;
+    renderCell: RenderMarkdownTableCell;
+}>) {
+    const lastColumnIndex = props.columnCount - 1;
+    return (
+        <View style={[styles.row, props.isLastRow && styles.rowLast]}>
+            {props.columnStyles.map((columnStyle, columnIndex) => (
+                <MarkdownTableCellView
+                    key={columnIndex}
+                    markdown={props.row[columnIndex] ?? ''}
+                    header={false}
+                    rowIndex={props.rowIndex}
+                    columnIndex={columnIndex}
+                    last={columnIndex === lastColumnIndex}
+                    columnStyle={columnStyle}
+                    alignment={props.alignments[columnIndex] ?? 'default'}
+                    textStyle={props.textStyle}
+                    renderCell={props.renderCell}
+                />
+            ))}
+        </View>
+    );
 });
 
 export const MarkdownTableBodyRows = React.memo(function MarkdownTableBodyRows(props: MarkdownTableRowsProps) {
     const columnStyles = useColumnStyles(props.layout);
+    const columnCount = props.headers.length;
+    const lastRowIndex = props.rows.length - 1;
     return (
         <>
             {props.rows.map((row, rowIndex) => (
-                <View key={rowIndex} style={[styles.row, rowIndex === props.rows.length - 1 && styles.rowLast]}>
-                    {props.headers.map((_, columnIndex) => (
-                        <MarkdownTableCellView
-                            key={columnIndex}
-                            markdown={row[columnIndex] ?? ''}
-                            header={false}
-                            rowIndex={rowIndex}
-                            columnIndex={columnIndex}
-                            last={columnIndex === props.headers.length - 1}
-                            columnStyle={columnStyles[columnIndex]}
-                            alignment={props.alignments[columnIndex] ?? 'default'}
-                            textStyle={props.textStyle}
-                            renderCell={props.renderCell}
-                        />
-                    ))}
-                </View>
+                <MarkdownTableBodyRow
+                    key={rowIndex}
+                    row={row}
+                    rowIndex={rowIndex}
+                    isLastRow={rowIndex === lastRowIndex}
+                    columnCount={columnCount}
+                    columnStyles={columnStyles}
+                    alignments={props.alignments}
+                    textStyle={props.textStyle}
+                    renderCell={props.renderCell}
+                />
             ))}
         </>
     );
 });
 
-function MarkdownTableCellView(props: Readonly<{
+const MarkdownTableCellView = React.memo(function MarkdownTableCellView(props: Readonly<{
     markdown: string;
     header: boolean;
     rowIndex: number;
@@ -137,6 +228,10 @@ function MarkdownTableCellView(props: Readonly<{
     textStyle?: StyleProp<TextStyle>;
     renderCell: RenderMarkdownTableCell;
 }>) {
+    const cellTextStyle = React.useMemo(
+        () => [props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), webCellTextWrapStyle, props.textStyle],
+        [props.alignment, props.header, props.textStyle],
+    );
     return (
         <View
             style={[
@@ -152,11 +247,11 @@ function MarkdownTableCellView(props: Readonly<{
                 header: props.header,
                 rowIndex: props.rowIndex,
                 columnIndex: props.columnIndex,
-                textStyle: [props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), webCellTextWrapStyle, props.textStyle],
+                textStyle: cellTextStyle,
             })}
         </View>
     );
-}
+});
 
 // Web: constrain the text flex item so long tokens in nested spans can wrap inside the column.
 // Native text layout already breaks a word that does not fit its line.

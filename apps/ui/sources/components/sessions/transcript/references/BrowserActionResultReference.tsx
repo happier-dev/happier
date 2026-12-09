@@ -3,7 +3,7 @@ import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useOptionalDetailsTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { resolveBrowserViewTargetReplacementTab } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
 import { SessionStoredImageThumbnail } from '@/components/sessions/media/SessionStoredImageThumbnail';
@@ -228,7 +228,7 @@ function BrowserActionWatchButton(props: Readonly<{
     const [opening, setOpening] = React.useState(false);
     const paneScopeLayout = useOptionalAppPaneScopeLayout();
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, serverId ?? undefined));
-    const pane = useAppPaneScope(scopeId);
+    const openDetailsTab = useOptionalDetailsTabOpener(scopeId);
     const detailsAvailable = shouldRedirectDetailsRouteToPanes({
         detailsAvailable: paneScopeLayout?.detailsAvailable,
         containerWidthPx: paneScopeLayout?.containerWidthPx ?? windowWidth,
@@ -270,13 +270,13 @@ function BrowserActionWatchButton(props: Readonly<{
                 Modal.alert(t('common.error'), t('browserLaunchpad.status.unavailableGeneric'));
                 return;
             }
-            pane.openDetailsTab(resolveBrowserViewTargetReplacementTab({
+            openDetailsTab?.(resolveBrowserViewTargetReplacementTab({
                 target, browserSessionId: watch.browserSessionId, viewId: watch.viewId,
             }), { intent: 'default' });
         } finally {
             if (lifetime.current && lifetime.controller === controller) setOpening(false);
         }
-    }, [detailsAvailable, lifetime, machine, pane, serverId, watch]);
+    }, [detailsAvailable, lifetime, machine, openDetailsTab, serverId, watch]);
     if (!detailsAvailable) return null;
     return (
         <RoundButton

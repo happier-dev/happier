@@ -5,12 +5,12 @@ import { useDestinationFocus } from '@/components/appShell/workspace/Destination
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardShortcutHandlers } from '@/keyboard/runtime';
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { presentTerminalActionFailure } from '@/components/sessions/terminal/terminalActionFailure';
 
 import { useSessionTerminalAvailability } from '../useSessionTerminalAvailability';
 import { useSessionTerminalAction } from '../useSessionTerminalAction';
-import { useSessionTerminalWorkspace } from '../useSessionTerminalWorkspace';
+import { useSessionTerminalActionExecute } from '../useSessionTerminalWorkspace';
 
 const NO_HANDLERS: KeyboardShortcutHandlers = {};
 
@@ -26,9 +26,12 @@ export function useTerminalJumpShortcut(paneScopeId: string): void {
     const { terminalEnabled } = useSessionTerminalAvailability(serverId);
     const runtime = useOptionalUniversalSearchRuntime();
     const sessionId = parseSessionPaneScopeId(paneScopeId)?.sessionId ?? '';
-    const pane = useAppPaneScope(paneScopeId);
+    const terminalBottomOpen = useAppPaneContext((value) => {
+        const bottom = value.state.scopes[paneScopeId]?.bottom;
+        return bottom?.isOpen === true && bottom.activeTabId === 'terminal';
+    });
     const toggle = useSessionTerminalAction({ sessionId, scopeId: paneScopeId, serverId });
-    const { execute } = useSessionTerminalWorkspace(paneScopeId);
+    const execute = useSessionTerminalActionExecute(paneScopeId);
     const enabled = focused && terminalEnabled && Boolean(sessionId);
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => {
         if (!enabled) return NO_HANDLERS;
@@ -42,9 +45,9 @@ export function useTerminalJumpShortcut(paneScopeId: string): void {
             ...(runtime ? { 'terminal.jump': () => runtime.open(undefined, undefined, { terminals: { scopeId: paneScopeId } }) } : {}),
             'terminal.toggle': toggle.onPress,
             'terminal.newShell': () => run('session.terminals.open'),
-            ...(pane.scopeState?.bottom.isOpen && pane.scopeState.bottom.activeTabId === 'terminal'
+            ...(terminalBottomOpen
                 ? { 'terminal.split': () => run('session.terminals.split') } : {}),
         };
-    }, [enabled, execute, pane.scopeState?.bottom.activeTabId, pane.scopeState?.bottom.isOpen, paneScopeId, runtime, toggle.onPress]);
+    }, [enabled, execute, paneScopeId, runtime, terminalBottomOpen, toggle.onPress]);
     useKeyboardShortcutHandlers(handlers);
 }
