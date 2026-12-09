@@ -87,6 +87,7 @@ describe('hosted public React drag primitives', () => {
         expect(targetElement.querySelector('[data-testid="target-outline"]')).not.toBeNull();
         await act(async () => { finish?.(); }); pending = undefined;
         await vi.waitFor(() => expect(runtime.getSnapshot().outcome).toEqual({ status: 'applied' }));
+        await vi.waitFor(() => expect(targetElement.getAttribute('aria-busy')).not.toBe('true'));
         await vi.waitFor(() => expect(targetElement.querySelector('[data-testid="target-outline"]')).toBeNull());
         expect(writes).toEqual([{ issue: 'x' }]);
         buttons().find(button => button.textContent === 'Issue')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));

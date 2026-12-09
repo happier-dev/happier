@@ -199,7 +199,7 @@ function HostedDropTarget(props: DropTargetProps): ReactElement {
   }, []);
   const active = !props.disabled && feedback?.current && feedback.admission?.status === 'allowed' && (feedback.phase === 'carrying' || feedback.phase === 'pending');
   const outlineColors = useMemo(() => ({ border: theme.colors.accent, background: theme.colors.control }), [theme.colors.accent, theme.colors.control]);
-  return <HostedDropParent.Provider value={props.disabled ? parentId : mountId}><View ref={setElementRef} testID={props.testID} accessibilityState={{ busy: Boolean(active && feedback?.phase === 'pending') }} style={[DROP_TARGET_BASE_STYLE, props.style]}>{props.children}
+  return <HostedDropParent.Provider value={props.disabled ? parentId : mountId}><View ref={setElementRef} testID={props.testID} aria-busy={Boolean(active && feedback?.phase === 'pending')} style={[DROP_TARGET_BASE_STYLE, props.style]}>{props.children}
     {active ? <HappierDropTargetOutline testID={props.testID ? `${props.testID}-outline` : undefined} colors={outlineColors} style={DROP_OUTLINE_STYLE} /> : null}
   </View></HostedDropParent.Provider>;
 }
