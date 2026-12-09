@@ -1444,7 +1444,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         { name: 'COORD R2 confirms an explicitly Ask-gated Account Action through the runtime relay', change: 'ask-control' },
         { name: 'cancels a mounted daemon Action after its carried Ask', change: 'ask-stop' },
         { name: 'COORD R2 leaves a declined carried review editable without executing the Action', change: 'ask-cancel' },
-        { name: 'reports an unknown outcome when the mount retires after the approved write commits', change: 'ask-retired' },
+        { name: 'delivers the carried receipt when the mount retires after the approved write commits', change: 'ask-retired' },
         { name: 'retains the acquired declaration when the mounted Account row is cold', change: 'cold-declaration' },
         { name: 'does not execute a declined picker mutation', change: 'decline' },
         { name: 'executes the approved operands after the trusted Account source changes', change: 'source' },
@@ -1846,7 +1846,10 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 expect({ confirmations, effects, secondArtifacts }).toEqual({ confirmations: 1, effects: 1, secondArtifacts: 0 });
                 expect(carriedRequests).toHaveLength(2);
                 expect(carriedRequests[1]?.result).toMatchObject({ ok: true });
-                expect(settledExecution).toMatchObject({ ok: false, errorCode: 'action_outcome_unknown', requestId: expect.any(String) });
+                // A submitted control keeps its receipt past mount retirement (3486c532d85), so the
+                // author sees the carried success, never an unknown outcome or a second effect.
+                expect(settledExecution).toMatchObject({ ok: true });
+                expect(settledExecution).not.toHaveProperty('errorCode');
                 return;
             }
             if (change === 'ask-cancel') {
@@ -2206,7 +2209,8 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
         const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-        const { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createPlainMachineRowFixture, createMachineReadBatchResponseFixture, createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const pluginId = PLUGIN_MANIFEST.id;
         const localId = 'sessions/link-entry-v1';
         const sessionId = 'cmvwnqhz7008hmczhhd7ns2hi';
@@ -2293,10 +2297,14 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion,
                 declarationTransport: 'http-header-and-socket-auth-v1' },
         } });
+        // A Home's stored Session carries its Home; the exact Session Machine target resolves only through it.
         const session = createSessionFixture({ id: sessionId, encryptionMode: 'plain',
             metadata: { machineId: 'provider-machine', path: '/repos/triage-qa-sandbox' } });
         getStorage().setState({ profileScope: accountLifetime.scope, sessionLocalStateScope: accountLifetime.scope,
             sessions: { ...previous.sessions, [sessionId]: session } });
+        // The Session's Machine target resolves through the Home's published Machine inventory.
+        await publishMachineInventoryForTest(accountLifetime.scope, [createHydratedPlainMachineFixture({
+            id: 'provider-machine', accountId: accountLifetime.scope.accountId, machine: { activeAt: Date.now() } })]);
         const counts = new Map<string, number>();
         const count = (key: string) => { counts.set(key, (counts.get(key) ?? 0) + 1); };
         let failRepeatedMachineAdmission: (error: Error) => void = () => {};
@@ -2978,7 +2986,8 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             if (entry === 'Voice' && state === 'failed') {
                 await expect(operation).rejects.toMatchObject({ code: 'action_interception_rejected' });
                 expect(effects).toBe(0);
-                expect(events).toMatchObject([{ actionId, status: 'failed', errorCode: 'action_interception_rejected' }]);
+                // After events publish only for a succeeded Action (5ee8fd8e031); a refused Before check settles nothing.
+                expect(events).toEqual([]);
                 return;
             }
             const result = await operation;
@@ -2994,7 +3003,7 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             if (state === 'failed') {
                 expect(effects, 'A failed before check must refuse the UI handler before its native effect').toBe(0);
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: false, reason: 'action_interception_rejected', effectAttempted: false });
-                if (!fromPlugin) expect(events).toMatchObject([{ actionId, status: 'failed', errorCode: 'action_interception_rejected' }]);
+                if (!fromPlugin) expect(events, 'A refused Before check publishes no After settlement').toEqual([]);
             } else {
                 expect(result, JSON.stringify(result)).toMatchObject(entry !== 'Voice' ? { ok: true, result: { applied: true } } : { applied: true });
                 expect(effects, 'A successful before check must resume the admitted UI handler once').toBe(1);
@@ -3157,7 +3166,13 @@ describe('Board task controls through the contributed Action front door', () => 
                     cacheIdentity: { artifactDigest: graph.digest } } } } };
         const composition = getInstalledPluginUiClientExecutableComposition();
         const cache = createPluginReactNativeBundleCache();
-        const resolved = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web' });
+        // Work-item executables activate only on mounted consumer demand (6491558166f); the
+        // Board consumer owns that demand, so acquire it through its owner before resolving.
+        const { acquirePluginUiExecutableConsumerDemand, readPluginUiExecutableConsumerDemand } =
+            await import('@/components/plugins/reactNative/clientExecutableConsumerDemand');
+        onTestFinished(acquirePluginUiExecutableConsumerDemand(lifetime.scope, 'workItems', source.id));
+        const resolved = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web',
+            consumerDemand: readPluginUiExecutableConsumerDemand(lifetime.scope) });
         expect(resolved).toHaveLength(1);
         for (const entry of resolved) cache.putInstalledArtifact({ identity: entry.cacheIdentity,
             bytes: new Uint8Array([47, 47, 32, 102, 105, 120, 116, 117, 114, 101]), format: 'plainJs' });
@@ -6469,6 +6484,9 @@ describe('client Action declared SessionTarget admission', () => {
         const execute = createFrontDoorActionExecute(createDefaultActionExecutor({
             openSession: (sessionId, options) => { opened.push({ sessionId, serverId: options?.serverId }); },
         }));
+        // The Home persistence boundary also answers the owner display-maintenance tuple PATCH.
+        const persisted = createSessionMetadataHttpBoundary(() => ({}));
+        persisted.replaceSession('reviewed', createPlainSessionCurrentProjectionRecordFixture({ id: 'reviewed' }));
         network.setHttpResponder(async (url, init) => {
             const parsedUrl = new URL(String(url));
             if (mode === 'retiredCapture' && parsedUrl.origin === rpcHomes.get('server-wire')!.serverUrl) accountLifetime.retire();
@@ -6477,7 +6495,7 @@ describe('client Action declared SessionTarget admission', () => {
                 // End a regressed continuation at the network boundary so the
                 // count assertion reports the loop instead of a test timeout.
                 if (sessionReads > 4) accountLifetime.retire();
-                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'reviewed' })));
+                return persisted.handle(parsedUrl, init)!;
             }
             if (parsedUrl.pathname === '/v1/sessions/reviewed/turns') {
                 return Response.json(buildSessionTurnsProjectionV1({ sessionId: 'reviewed', updatedAt: 1, turns: [] }));
@@ -6525,7 +6543,8 @@ describe('client Action declared SessionTarget admission', () => {
         await import('@/sync/syncEngine');
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-        const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
         const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
         const accountLifetime = clientAccountLifetime();
         const originHome = rpcHomes.get('server-client-action')!.id;
