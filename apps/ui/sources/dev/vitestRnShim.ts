@@ -1,9 +1,12 @@
 import expoConstantsStub from './expoConstantsStub';
 import expoModulesCoreStub from './expoModulesCoreStub';
+import * as expoStub from './expoStub';
+import { createNativeScreensMock } from './testkit/mocks/nativeScreens';
 import * as expoNotificationsStub from './expoNotificationsStub';
 import * as expoTaskManagerStub from './expoTaskManagerStub';
 import * as posthogReactNativeStub from './posthogReactNativeStub';
 import * as reactNativeRootStub from './reactNativeStub';
+import * as safeAreaContextStub from './reactNativeSafeAreaContextStub';
 import reactNativeInternalProxy from './reactNativeInternalStub';
 import reactNativeVirtualizedListsStub from './reactNativeVirtualizedListsStub';
 import { getVitestNodeBuiltin } from './vitestNodeBuiltins';
@@ -54,6 +57,7 @@ type NodeBuiltinUrl = Readonly<{
 }>;
 
 type NodeBuiltinFs = Readonly<{
+    existsSync: (path: string) => boolean;
     writeFileSync: (path: string, data: string) => void;
 }>;
 
@@ -132,7 +136,7 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
     // genuine builtins from the host process so this shared setup works in both node and jsdom.
     const { createRequire } = getVitestNodeBuiltin<NodeBuiltinModule>('node:module');
     const { fileURLToPath } = getVitestNodeBuiltin<NodeBuiltinUrl>('node:url');
-    const { writeFileSync } = getVitestNodeBuiltin<NodeBuiltinFs>('node:fs');
+    const { writeFileSync, existsSync } = getVitestNodeBuiltin<NodeBuiltinFs>('node:fs');
     const sourcesDir = (() => {
         try {
             const url = new URL('..', import.meta.url);
@@ -156,6 +160,7 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
     const nodeRequire = createRequire(requireBase);
     const Module = nodeRequire('node:module') as NodeModuleWithLoader;
     const recentLoads: string[] = [];
+    const nativeScreens = createNativeScreensMock();
 
     const resolveAlias = (request: string): string => resolve(sourcesDir, request.slice(2));
     /**
@@ -206,6 +211,9 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
                 // during test-module collection.
                 if (BUNDLED_PLUGIN_UI_CJS_ASSET.test(request)) return request;
                 if (request === 'react-native') return reactNativeRootStub;
+                if (request === 'expo') return expoStub;
+                if (request === 'react-native-screens' || request === 'react-native-screens/experimental') return nativeScreens;
+                if (request === 'react-native-safe-area-context') return safeAreaContextStub;
                 if (request.startsWith('react-native/')) return reactNativeInternalProxy;
                 if (request === 'expo-constants' || request.startsWith('expo-constants/')) return expoConstantsStub;
                 if (request === 'expo-modules-core' || request.startsWith('expo-modules-core/')) return expoModulesCoreStub;
@@ -222,6 +230,15 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
                 }
                 if (request.startsWith('@/')) {
                     return loadAlias(request);
+                }
+
+                // Metro selects platform files inside the Router SDK too. Node's
+                // CommonJS loader otherwise picks its native browser-history adapter.
+                const importer = readParentModuleFilename(args[1]);
+                if ((process.env.EXPO_OS === 'web' || typeof window !== 'undefined') && request.startsWith('.')
+                    && /[\\/]node_modules[\\/](?:expo-router|expo-linking)[\\/]/.test(importer ?? '')) {
+                    const target = resolve(dirname(importer!), request).replace(/\.js$/, '');
+                    if (existsSync(`${target}.web.js`)) return originalLoad.call(this, `${target}.web.js`, ...args.slice(1));
                 }
 
                 const firstPartyRequire = resolveFirstPartySourceRequire(request, args[1]);

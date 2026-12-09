@@ -160,12 +160,14 @@ export default defineConfig({
                 // color/platform boundary; keep that boundary on the same node-safe alias.
                 // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
                 inline: [/expo-router/, /react-native-worklets/, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
+                    /expo-linking/, /expo-status-bar/,
                     ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },
         },
         get env() {
             // CLI tests reuse platform resolution without allocating a second test Home.
             return uiTestEnvironment ??= {
+                ...(useRealExpoRouter && !useNativePlatform ? { EXPO_OS: 'web' } : {}),
                 EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: readOfficialBuildDefaultProfileJson(),
                 ...createTestHomeEnvironment().env,
                 HAPPIER_FEATURE_POLICY_ENV: '',
@@ -200,7 +202,8 @@ export default defineConfig({
     },
     resolve: {
         // Native regressions use Metro's platform variants while retaining real SDK JavaScript.
-        ...(useNativePlatform ? { extensions: [`.${nativePlatform}.ts`, `.${nativePlatform}.tsx`, '.native.ts', '.native.tsx', '.mjs', '.js', '.ts', '.tsx', '.json'] } : {}),
+        ...(useNativePlatform ? { extensions: [`.${nativePlatform}.ts`, `.${nativePlatform}.tsx`, '.native.ts', '.native.tsx', '.mjs', '.js', '.ts', '.tsx', '.json'] }
+            : useRealExpoRouter ? { extensions: ['.web.ts', '.web.tsx', '.web.js', '.mjs', '.js', '.ts', '.tsx', '.json'] } : {}),
         // Inlined React Navigation otherwise resolves its own Yarn v1 peer copy of React,
         // which produces an invalid-hook-call split brain with react-test-renderer.
         dedupe: ['react', 'react-dom'],
@@ -248,9 +251,11 @@ export default defineConfig({
             { find: 'expo-localization', replacement: resolve('./sources/dev/expoLocalizationStub.ts') },
             // `expo-video` uses native/web view modules that Vitest cannot parse under Node.
             { find: 'expo-video', replacement: resolve('./sources/dev/expoVideoStub.ts') },
-            ...createVitestExpoRouterAliases(resolve('./sources/dev'), useRealExpoRouter),
+            // A Vitest mock can be bypassed with importActual; an alias cannot.
+            // Keep composed suites on the real SDK while ordinary units use setup's mock.
+            ...createVitestExpoRouterAliases(resolve('./sources/dev'), true),
             // `react-native-gesture-handler` imports React Native internals (Flow syntax) in node.
-            { find: /^react-native-gesture-handler\/ReanimatedSwipeable$/, replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },
+            { find: /^react-native-gesture-handler\/ReanimatedSwipeable$/, replacement: resolve('./sources/dev/reactNativeReanimatedSwipeableStub.ts') },
             { find: 'react-native-gesture-handler', replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },
             // `react-native-webview` depends on RN native modules and internals.
             { find: /^react-native-webview$/, replacement: resolve('./sources/dev/reactNativeWebviewStub.ts') },

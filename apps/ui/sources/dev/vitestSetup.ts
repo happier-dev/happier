@@ -259,6 +259,7 @@ installVitestRnShim({ traceFile: process.env.VITEST_TRACE_LOAD ?? null });
 // `react-native` includes Flow syntax. Even with Vite aliases, some dependencies still
 // resolve it via Node's CJS loader, so we mock it explicitly here as well.
 vi.mock('react-native', async () => await import('./reactNativeStub'));
+vi.mock('expo-router', async () => await import('./expoRouterStub'));
 
 // Vitest runs in Node; `react-native-mmkv` depends on React Native internals and can fail to parse.
 // Provide a minimal in-memory implementation for tests.
@@ -416,6 +417,20 @@ const svgBoundaryBridge = await loadVitestModuleForNodeRequire(
     () => import('react-native-svg'),
 );
 afterAll(() => svgBoundaryBridge.dispose());
+
+// Router's CommonJS entry calls Linking through Node. Evaluate the real SDK
+// through Vite first so its native imports share the app's test boundaries.
+const linkingBridge = await loadVitestModuleForNodeRequire(
+    pathToFileURL(svgBoundaryRequire.resolve('expo-linking')),
+    () => import('expo-linking'),
+);
+afterAll(() => linkingBridge.dispose());
+
+const statusBarBridge = await loadVitestModuleForNodeRequire(
+    pathToFileURL(svgBoundaryRequire.resolve('expo-status-bar')),
+    () => import('expo-status-bar'),
+);
+afterAll(() => statusBarBridge.dispose());
 
 // `react-native-reanimated` requires native bindings; provide a lightweight mock for node/Vitest.
 vi.mock('react-native-reanimated', () => createReanimatedModuleMock());

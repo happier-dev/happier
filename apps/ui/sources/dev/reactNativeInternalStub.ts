@@ -15,7 +15,10 @@ export default proxy;
 
 export const customDirectEventTypes: any = {};
 export const ReactNativeStyleAttributes: any = {};
-export const NativeComponentRegistry: any = {};
+// Router 58 registers its Activity host through the same native view boundary.
+export const NativeComponentRegistry = {
+    get: (name: string, _viewConfigProvider: () => unknown) => name,
+};
 export const UIManager: any = {};
 export const RendererProxy: any = {};
 export const BatchedBridge: any = {};

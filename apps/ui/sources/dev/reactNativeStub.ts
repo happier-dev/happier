@@ -7,6 +7,7 @@ import type { AppStateStatus, StatusBarProps } from 'react-native';
 // Match native ARGB normalization at the OS color boundary instead of passing
 // authored strings through to consumers that receive packed colors on device.
 export { processColor } from 'react-native-web';
+export { codegenNativeCommands, codegenNativeComponent, NativeComponentRegistry } from './reactNativeInternalStub';
 
 // Provide basic host components so tests that rely on `react-test-renderer` can render trees
 // without having to mock `react-native` in every file.

@@ -2,6 +2,7 @@
 export function createNativeScreensMock() {
     return {
         compatibilityFlags: {},
+        featureFlags: { experiment: {} as Record<string, boolean> },
         ScreenStack: 'ScreenStack',
         ScreenStackItem: 'ScreenStackItem',
         ScreenStackHeaderBackButtonImage: 'ScreenStackHeaderBackButtonImage',

@@ -8,6 +8,7 @@
 import * as React from 'react';
 import { requireOptionalNativeModule , requireNativeModule as requireCoreNativeModule } from './expoModulesCoreStub';
 export { installOptionalNativeModuleForTests, requireOptionalNativeModule } from './expoModulesCoreStub';
+export { Platform } from './expoModulesCoreStub';
 
 /** Expo's native-view bridge is an OS boundary; keep the real SDK view wrappers. */
 export function requireNativeView<Props extends object = Record<string, unknown>>(

@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { useNavigation, type NavigationProp, type ParamListBase } from 'expo-router/build/react-navigation/native/index';
 import { SafeAreaProviderCompat, Screen } from 'expo-router/build/react-navigation/elements/index';
-import { Pressable, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -33,7 +33,7 @@ function Subject({ transparent }: { transparent: boolean }) {
 describe('installed navigation Screen header hit testing', () => {
     // The host renderer has no native/browser hit testing. Assert the actual
     // wrapper's platform contract; loaded-browser QA verifies pointer delivery.
-    it.each([true, false])('passes through only a transparent header (%s)', async (transparent) => {
+    it.each([true, false])('keeps controls reachable and overlays only a transparent header (%s)', async (transparent) => {
         const context = getMockContext({ index: () => <Subject transparent={transparent} /> });
         const screen = await renderScreen(
             <ExpoRoot context={context} location={new URL('http://localhost/')} />,
@@ -44,11 +44,9 @@ describe('installed navigation Screen header hit testing', () => {
             let innerHeader = control!.parent;
             while (innerHeader && innerHeader.type !== View) innerHeader = innerHeader.parent;
             expect(innerHeader?.type).toBe(View);
-            expect(innerHeader?.props.pointerEvents).toBe('box-none');
-            let outerHeader = innerHeader?.parent;
-            while (outerHeader && outerHeader.type !== View) outerHeader = outerHeader.parent;
-            expect(outerHeader?.type).toBe(View);
-            expect(outerHeader?.props.pointerEvents).toBe(transparent ? 'box-none' : undefined);
+            const headerStyle = StyleSheet.flatten(innerHeader?.props.style);
+            expect(headerStyle.pointerEvents).toBe('box-none');
+            expect(headerStyle.position).toBe(transparent ? 'absolute' : undefined);
             expect(screen.findByTestId('content-control')).not.toBeNull();
         } finally {
             await screen.unmount();
