@@ -163,6 +163,9 @@ it('applies a working replacement and retains its warning and cleanup through la
     await writeFile(join(selected.rootPath, '.env'), 'URL=original-file\nTOKEN=private-token\n');
     const diagnostic = { code: 'telemetry_capture_unavailable', message: 'The capture listener port is already in use.' };
     const warning = { kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'EADDRINUSE', diagnostic } as const;
+    const placement = { ...warning, reason: 'unsupported_execution_placement', diagnostic: {
+        ...diagnostic, message: "Capture isn't available in this service's execution environment.",
+    } } as const;
     let released = false;
     const result = await prepareProjectLaunchEnvironment({ workspace: selected, originalEnvironment: { TOKEN: 'host-token' },
         requirements: [{ name: 'TOKEN', kind: 'secret', required: false }],
@@ -173,19 +176,24 @@ it('applies a working replacement and retains its warning and cleanup through la
                 expect(original.projectedEnvironment).toEqual({ URL: 'original-file' });
                 await writeFile(join(selected.rootPath, '.env'), 'URL=changed-later\n');
                 expect((await input.readEnvironment(['URL'])).projectedEnvironment).toEqual({ URL: 'original-file' });
-                return [{ contribution: { pluginId: 'capture', localId: 'proxy' }, result: { kind: 'replace',
+                return [{ contribution: { pluginId: 'happier.telemetry', localId: 'capture-launch' }, result: { kind: 'replace',
                     replacements: { URL: 'local-proxy', TOKEN: 'cannot-replace-secret' }, warning,
                     async release() { released = true; } } },
-                { contribution: { pluginId: 'fixture.other', localId: 'launch' }, result: {
-                    kind: 'unavailable', code: 'service_launch_environment_failed',
-                } }];
+                { contribution: { pluginId: 'happier.telemetry', localId: 'capture-launch' }, result: placement },
+                { contribution: { pluginId: 'happier.telemetry', localId: 'capture-launch' }, result: {
+                    ...warning, reason: 'private launch detail',
+                } },
+                { contribution: { pluginId: 'fixture.other', localId: 'launch' }, result: warning }];
             } } });
     if (result.kind !== 'prepared') throw new Error('Expected private launch preparation');
     expect(result.launchInput.environment).toEqual({ URL: 'local-proxy' });
     expect(result.launchInput.serviceDiagnostics).toEqual([
+        { ...diagnostic, code: 'EADDRINUSE', severity: 'warning' },
+        { ...placement.diagnostic, code: 'unsupported_execution_placement', severity: 'warning' },
         { ...diagnostic, severity: 'warning' },
-        expect.objectContaining({ code: 'service_launch_environment_failed', severity: 'warning' }),
+        { ...diagnostic, severity: 'warning' },
     ]);
+    expect(JSON.stringify(result.launchInput.serviceDiagnostics)).not.toContain('private launch detail');
     expect(released).toBe(false);
     await result.launchInput.releaseServiceEnvironment?.();
     expect(released).toBe(true);

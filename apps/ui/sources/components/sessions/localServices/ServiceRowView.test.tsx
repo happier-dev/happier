@@ -271,14 +271,20 @@ describe('ServiceRowView', () => {
 
     it('shows a capture warning on the running Service and clears it when the feed recovers', async () => {
         const message = "Capture isn't available: the listener port is already in use.";
+        const placementMessage = "Capture isn't available in this service's execution environment.";
         const target = launchTarget({ source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'capture-instance' },
             state: 'available', serviceState: 'running', actions: ['manage'],
-            diagnostics: [{ severity: 'warning', code: 'telemetry_capture_unavailable', message }] });
+            diagnostics: [{ severity: 'warning', code: 'EADDRINUSE', message }] });
         const row = serviceRow({ target, scope: 'workspace', status: 'running', reasonCode: null });
         const screen = await renderScreen(<ServiceRowView row={row} testID="row" />);
         expect(screen.getTextContent()).toContain(message);
-        await screen.update(<ServiceRowView row={{ ...row, target: { ...target, diagnostics: [] } }} testID="row" />);
+        await screen.update(<ServiceRowView row={{ ...row, target: { ...target,
+            diagnostics: [{ severity: 'warning', code: 'unsupported_execution_placement', message: placementMessage }],
+        } }} testID="row" />);
+        expect(screen.getTextContent()).toContain(placementMessage);
         expect(screen.getTextContent()).not.toContain(message);
+        await screen.update(<ServiceRowView row={{ ...row, target: { ...target, diagnostics: [] } }} testID="row" />);
+        expect(screen.getTextContent()).not.toContain(placementMessage);
     });
 
     beforeEach(() => {

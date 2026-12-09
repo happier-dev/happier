@@ -27,8 +27,13 @@ function projectOptionalLaunchWarning(
 ): ProjectServiceLaunchDiagnostics[number] {
     const diagnostic = contribution.diagnostic;
     if (diagnostic) {
+        const reason = contribution.reason;
+        const isCaptureCause = integration?.pluginId === 'happier.telemetry'
+            && integration.localId === 'capture-launch'
+            && diagnostic.code === 'telemetry_capture_unavailable'
+            && (reason === 'unsupported_execution_placement' || reason === 'EADDRINUSE' || reason === 'EACCES');
         const parsed = PluginDiagnosticDataV1Schema.safeParse({
-            code: diagnostic.code, message: diagnostic.message, severity: 'warning',
+            code: isCaptureCause ? reason : diagnostic.code, message: diagnostic.message, severity: 'warning',
         });
         if (parsed.success) return parsed.data;
     }
