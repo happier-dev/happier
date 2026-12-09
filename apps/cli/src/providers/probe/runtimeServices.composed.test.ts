@@ -1986,10 +1986,10 @@ describe('runtime provider services', () => {
     expect(baseline).toMatchObject({
       endpointHealth: [{ state: { status: 'available', observedAt: expect.any(Number) } }],
       catalogs: [{ state: { snapshot: { models: [{ id: 'publisher/model-a' }, { id: 'instance-a' }] } } }],
-      modelLoadStates: expect.arrayContaining([
-        { key: expect.objectContaining({ modelId: 'publisher/model-a' }), loadState: 'loaded' },
-        { key: expect.objectContaining({ modelId: 'instance-a' }), loadState: 'loaded' },
-      ]),
+    });
+    expect(Object.fromEntries(baseline.modelLoadStates.map(({ key, loadState }) => [key.modelId, loadState]))).toEqual({
+      'publisher/model-a': 'loaded',
+      'instance-a': 'loaded',
     });
 
     transport.mockClear();
