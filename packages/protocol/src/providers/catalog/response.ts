@@ -41,6 +41,7 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
     models: normalizeModels(rows.map((row) => {
       const id = providerCatalogFields.requiredString(row, 'id');
       const name = providerCatalogFields.optionalString(row, 'name');
+      const contextWindowTokens = providerCatalogFields.contextLengthTokens(row);
       // OpenRouter exposes the author and canonical slug explicitly. Plain OpenAI-compatible
       // ids are opaque, even if they also happen to contain a slash.
       const canonicalSlug = Object.getOwnPropertyDescriptor(row, 'canonical_slug');
@@ -62,6 +63,7 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
         ? (inputModalities.includes('image') ? 'supported' : 'unsupported')
         : undefined;
       return { id, ...(name === undefined ? {} : { name }),
+        ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
         ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
         ...(imageInput === undefined ? {} : { capabilities: { imageInput } }),
         ...(connectedAccountPurposes === undefined ? {} : { connectedAccountPurposes }) };

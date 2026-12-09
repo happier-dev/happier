@@ -17,9 +17,9 @@ export const parseCloudflareAccountCatalog: ProviderCatalogFormatParser = input 
     if (providerCatalogFields.requiredString(row, 'task') !== 'Text Generation') return [];
     const id = providerCatalogFields.requiredString(row, 'model_id');
     const name = providerCatalogFields.optionalString(row, 'name');
-    const contextWindowTokens = providerCatalogFields.optionalData(row, 'context_length');
+    const contextWindowTokens = providerCatalogFields.contextLengthTokens(row);
     return [{ id, ...(name === undefined ? {} : { name }),
-      ...(typeof contextWindowTokens === 'number' && contextWindowTokens > 0 ? { contextWindowTokens } : {}) }];
+      ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }) }];
   });
   return { models, pagination: { requestParameter: 'page', page, totalItems, itemsOnPage: rows.length } };
 };

@@ -96,7 +96,9 @@ describe('externally contributed Provider catalog format', () => {
       transport: async request => {
         destinations.push({ url: request.url, authorization: request.headers.authorization });
         return { status: 200, headers: { 'content-type': 'application/json' },
-          body: Buffer.from(JSON.stringify({ data: [{ id: 'openrouter/auto' }, { id: 'vendor/approved-model' }] })) };
+          body: Buffer.from(JSON.stringify({ data: [
+            { id: 'openrouter/auto' }, { id: 'vendor/approved-model', context_length: 128_000 },
+          ] })) };
       },
     });
     const { catalog } = await client.getCatalog({
@@ -108,7 +110,9 @@ describe('externally contributed Provider catalog format', () => {
       }),
     });
     expect(destinations).toEqual([{ url: 'https://openrouter.ai/api/v1/models/user', authorization: `Bearer ${token}` }]);
-    expect(catalog.models.map(model => model.id)).toEqual(['openrouter/auto', 'vendor/approved-model']);
+    expect(catalog.models).toEqual([
+      { id: 'openrouter/auto' }, { id: 'vendor/approved-model', contextWindowTokens: 128_000 },
+    ]);
   });
 
   it('offers Kilo Gateway routing tiers through its public models probe', async () => {
@@ -125,7 +129,7 @@ describe('externally contributed Provider catalog format', () => {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ data: [
           { id: 'kilo-auto/frontier', name: 'Kilo Auto Frontier' },
           { id: 'kilo-auto/efficient', name: 'Kilo Auto Efficient' },
-          { id: 'kilo-auto/free', name: 'Kilo Auto Free' },
+          { id: 'kilo-auto/free', name: 'Kilo Auto Free', context_length: 0 },
           { id: 'kilo-auto/small', name: 'Kilo Auto Small' },
           { id: 'anthropic/claude-sonnet-4.6', name: 'Claude Sonnet 4.6', context_length: 1_000_000 },
         ] })) };
@@ -136,6 +140,8 @@ describe('externally contributed Provider catalog format', () => {
     expect(catalog.models.map(model => model.id)).toEqual([
       'kilo-auto/frontier', 'kilo-auto/efficient', 'kilo-auto/free', 'kilo-auto/small', 'anthropic/claude-sonnet-4.6',
     ]);
+    expect(catalog.models.find(model => model.id === 'kilo-auto/free')?.contextWindowTokens).toBeUndefined();
+    expect(catalog.models.find(model => model.id === 'anthropic/claude-sonnet-4.6')?.contextWindowTokens).toBe(1_000_000);
   });
 
   it('normalizes Claude catalog labels and preserves advertised reasoning through its declared parser (01E)', async () => {

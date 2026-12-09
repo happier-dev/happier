@@ -1,3 +1,5 @@
+import { ProviderModelSourceDescriptorV1Schema } from '../../models/descriptor.js';
+
 function isCatalogObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -40,5 +42,10 @@ function requiredString(value: unknown, key: string): string {
   return output;
 }
 
+function contextLengthTokens(value: unknown): number | undefined {
+  const parsed = ProviderModelSourceDescriptorV1Schema.shape.contextWindowTokens.safeParse(optionalData(value, 'context_length'));
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** Read decoded Provider catalog fields without reading inherited or accessor properties. */
-export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString } as const;
+export const providerCatalogFields = { requiredData, array, optionalData, optionalString, requiredString, contextLengthTokens } as const;

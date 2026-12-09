@@ -480,8 +480,9 @@ checks. The development path also requires validation on its carrying runtime.
 
 **Kilo Gateway** is a Provider connection in the bundled Kilo plugin. It uses
 the public OpenAI-compatible catalog at `https://ai-gateway.kilo.ai/api/v1/models`,
-including Kilo's automatic routing model IDs. Chat Completions uses the same
-origin. The optional Kilo key enables paid models, and eligible free models
+including Kilo's automatic routing model IDs. Model entries preserve context
+windows when the catalog reports a valid `context_length`. Chat Completions
+uses the same origin. The optional Kilo key enables paid models, and eligible free models
 can run anonymously. A connection can pass `x-kilocode-mode` for automatic
 routing and `x-kilocode-organizationid` for requests billed to an organization
 the token can use. See the [Gateway API](https://kilo.ai/docs/gateway/api-reference)
@@ -628,8 +629,9 @@ identity, not an inferred shared billing Account or a fabricated Connected Accou
 
 OpenRouter's hosted connection refreshes its catalog through `/api/v1/models/user`
 using the bound inference key. The returned model list reflects the user's routing
-preferences. A Responses binding can use a manually entered `@preset/<slug>`
-ID for a saved OpenRouter routing policy. The same binding preserves `openrouter/auto`
+preferences and supplies the catalog's reported context windows. A Responses
+binding can use a manually entered `@preset/<slug>` ID for a saved OpenRouter
+routing policy. The same binding preserves `openrouter/auto`
 and the vendor's `:nitro` and `:floor` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [routing shortcuts](https://learn.openrouter.ai/courses/control-routing/provider-selection)
 
 OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
