@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
 import { createAccountScopedCryptoMaterialSnapshotV1, deriveAutomationTriggerEvidenceEqualityKeyV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -161,6 +162,8 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
     inventory: AccountEncryptionMigrateAutomationsInventoryResponse;
     sourceCredentials: AuthCredentials; targetCredentials: AuthCredentials | null;
     sourceEncryption: Encryption | null; targetEncryption: Encryption | null;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+    targetRecipientHomeId?: string;
     resolveSession?: MigrationTemplateSessionResolver;
 }>): Promise<AccountEncryptionMigrateAutomationsDirective> {
     if (!params.inventory.templates.length && !params.inventory.runs.length) return { action: 'assert_empty' };
@@ -257,7 +260,9 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                     contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetMaterial.contentPublicKeyFingerprint) }, material: targetMaterial }
                 : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
             workflowTarget = await convertWorkflowRunAccountEncryptionV1({ accountId: params.accountId, run: row,
-                sourceEncryption, targetEncryption, randomBytes: getRandomBytes });
+                sourceEncryption, homeId: params.targetRecipientHomeId,
+                ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : { targetEncryption }),
+                randomBytes: getRandomBytes });
         }
         let occurrenceEvidenceEqualityTag: string | null = null;
         if (row.triggerEvidenceEnvelope !== null && targetMaterial) {

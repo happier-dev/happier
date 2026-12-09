@@ -835,6 +835,14 @@ Home rechecks the envelope suite and signed binding fingerprint under the Accoun
 write fence. The owner opens that envelope with its Account content root. Stored
 classical owner envelopes still open with the retained classical read material.
 
+With the protected writer profile active, the Run’s authorized Team census
+carries each Account’s signed current recipient. The writer verifies it against
+the captured Home and seals for the existing Run purpose. The fenced commit
+rechecks the live Team audience, owner envelope and current recipient binding.
+Account mode conversion uses the already admitted target owner recipient while
+the Account is still Plain. Existing Team recipients can open retained classical
+Run envelopes, and rolling back the writer switch preserves reads of both formats.
+
 A saved Workflow's Action-check definition (including its Only-when filter) uses
 the Workflow Artifact's associated-content codec and existing recipient keys.
 The stored trigger carries a `workflow` envelope containing that resource's

@@ -392,6 +392,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 targetEncryption,
                 ...(recipientProof ? {
                     targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
+                    targetRecipientHomeId: recipientProof.targetAccountRecipient.binding.homeId,
                 } : {}),
                 machines: machineRows,
                 todos: todoRows,

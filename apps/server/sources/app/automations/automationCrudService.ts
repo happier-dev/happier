@@ -1,3 +1,4 @@
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -3667,6 +3668,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     toMode: "plain" | "e2ee";
     directive: AccountEncryptionMigrateAutomationsDirectiveInput;
     ownerContentPublicKeyFingerprint?: string;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<AutomationAccountEncryptionMigrationResult> {
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "exclusive");
     if (accountFence.status !== "ready") return { status: "invalid_content" };
@@ -4003,6 +4005,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     expectedDataEncryptionKey: item.workflow.expectedDataEncryptionKey,
                     recipientKeyEnvelopes: item.workflow.recipientKeyEnvelopes,
                     ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
+                    targetAccountRecipient: params.targetAccountRecipient,
                 });
             } catch (error) {
                 if (error instanceof WorkflowRunAccessError && error.code === "currentness_conflict") {

@@ -6,6 +6,7 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { WorkflowRunRecipientCensusInputV1, WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1, WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -18,8 +19,9 @@ import { qualifyTeamProjectionReadAuthenticationsInTx, resolveTeamActorContextsI
 import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
 import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow, readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1, readTargetOwnerRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { projectRecipientContentKey, RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { acquireWorkflowPublicationLocksInTx } from "./acquireWorkflowPublicationLocksInTx";
@@ -512,7 +514,7 @@ function projectOwnerAccountCurrentness(account: RunKeyOwnerAccount | null | und
 /** Single and collection reads share the exact currentness, recipient and envelope decision. */
 function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>, access: WorkflowRunAccess,
     account: RunKeyOwnerAccount | null | undefined, accounts: readonly RecipientReadinessRow[],
-    envelopes: readonly RunKeyEnvelope[]): WorkflowRunRecipientCensusResponseV1 {
+    envelopes: readonly RunKeyEnvelope[], currentRecipients?: ReadonlyMap<string, CurrentAccountResourceRecipient>): WorkflowRunRecipientCensusResponseV1 {
     const ownerAccountCurrentness = projectOwnerAccountCurrentness(account);
     const byAccount = new Map<string, RunKeyEnvelope>();
     for (const envelope of envelopes) byAccount.set(envelope.recipientAccountId, envelope);
@@ -522,21 +524,24 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
     let callerDataEncryptionKey: string | null = null;
     const recipients = accounts.map(recipientAccount => {
         const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(recipientAccount);
-        const fingerprint = readiness.status === "available" ? readiness.binding.contentPublicKeyFingerprint : null;
+        const signed = currentRecipients?.get(recipientAccount.id);
+        const predecessorFingerprint = readiness.status === "available" ? readiness.binding.contentPublicKeyFingerprint : null;
+        const fingerprint = pqcWriterActivationEnabled ? signed?.recipient.bindingFingerprint ?? predecessorFingerprint : predecessorFingerprint;
         const envelope = byAccount.get(recipientAccount.id);
         let encryptedDataKey: string | null = null;
         if (!plain && envelope) {
-            const fingerprintMatches = fingerprint !== null && fingerprint === envelope.recipientContentPublicKeyFingerprint;
+            const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
+            const readerFingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? signed?.recipient.bindingFingerprint : predecessorFingerprint;
+            const fingerprintMatches = readerFingerprint === envelope.recipientContentPublicKeyFingerprint;
             if (recipientAccount.id === access.ownerAccountId) {
                 ownerKeyComputed = true;
-                const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
                 if (tag !== null) {
                     const encoded = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
                     ownerKey = encoded;
                     // The owner protects old wraps with its recovery material and new wraps with the admitted X-Wing key.
                     if (fingerprintMatches || tag === ENCRYPTED_DATA_KEY_OTHER_TAG) encryptedDataKey = encoded;
                 }
-            } else if (fingerprintMatches && parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) !== null) {
+            } else if (fingerprintMatches && tag !== null) {
                 encryptedDataKey = privacyKit.encodeBase64(new Uint8Array(envelope.encryptedDataKey));
             }
         }
@@ -544,6 +549,7 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
             callerDataEncryptionKey = encryptedDataKey;
         }
         return { recipientAccountId: recipientAccount.id, contentKey: projectRecipientContentKey(recipientAccount, readiness), contentPublicKeyFingerprint: fingerprint,
+            ...(pqcWriterActivationEnabled && signed ? { signedXWingRecipient: signed.signedXWingRecipient, recipientEd25519Pk: signed.recipientEd25519Pk } : {}),
             encryptedDataKey,
             recipientContentPublicKeyFingerprint: plain ? null : envelope?.recipientContentPublicKeyFingerprint ?? null };
     });
@@ -601,7 +607,12 @@ async function projectKeysInTx(
     const envelopes = ownerAccountCurrentness.mode === "plain"
         ? []
         : await tx.workflowRunDataKeyEnvelope.findMany({ where: { runId: input.runId } });
-    return projectKeys(input, access, ownerAccount, accounts, envelopes);
+    const currentRecipientIds = pqcWriterActivationEnabled ? audience : envelopes
+        .filter(envelope => envelope.recipientAccountId === input.actorAccountId
+            && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG)
+        .map(envelope => envelope.recipientAccountId);
+    const currentRecipients = currentRecipientIds.length ? await readCurrentAccountResourceRecipientsInTx(tx, currentRecipientIds) : undefined;
+    return projectKeys(input, access, ownerAccount, accounts, envelopes, currentRecipients);
 }
 
 /** Projects key census for a caller that already owns and fenced the Run's owner Account. */
@@ -772,12 +783,18 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
             values.push(envelope);
             envelopesByRunId.set(envelope.runId, values);
         }
+        const currentRecipientIds = pqcWriterActivationEnabled ? recipientIds : envelopes
+            .filter(envelope => envelope.recipientAccountId === actorAccountId
+                && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === ENCRYPTED_DATA_KEY_OTHER_TAG)
+            .map(envelope => envelope.recipientAccountId);
+        const currentRecipients = currentRecipientIds.length
+            ? await readCurrentAccountResourceRecipientsInTx(tx, currentRecipientIds) : undefined;
         return new Map(admitted.map(({ row, access, audience }) => [row.id, projectKeys(
             { actorAccountId, runId: row.id }, access, accountsById.get(access.ownerAccountId),
             [...audience].flatMap(id => {
                 const account = accountsById.get(id);
                 return account ? [account] : [];
-            }), envelopesByRunId.get(row.id) ?? [],
+            }), envelopesByRunId.get(row.id) ?? [], currentRecipients,
         )]));
     };
 }
@@ -981,60 +998,51 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
         : { kind: "unavailable" } };
 }
 
-function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[], ownerAccountId?: string): void {
+function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]): void {
     if (new Set(envelopes.map(envelope => envelope.recipientAccountId)).size !== envelopes.length) throw new WorkflowRunAccessError("invalid_input");
     for (const envelope of envelopes) {
         const tag = readEncryptedDataKeyEnvelopeV1Tag(privacyKit.decodeBase64(envelope.encryptedDataKey));
-        if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || (pqcWriterActivationEnabled && tag === ENCRYPTED_DATA_KEY_OTHER_TAG
-            && envelope.recipientAccountId === ownerAccountId)) continue;
+        if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || (pqcWriterActivationEnabled && tag === ENCRYPTED_DATA_KEY_OTHER_TAG)) continue;
         throw new WorkflowRunAccessError("invalid_input");
     }
 }
 async function applyPreparedEnvelopesInTx(tx: Tx, input: Readonly<{
     row: RunFacts; runId: string; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]; ownerContentPublicKeyFingerprint?: string;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<WorkflowRunRecipientKeyEnvelopeCommitResponseV1> {
     const audience = new Set(await audienceFromFactsInTx(tx, input.row));
-    const fingerprints = new Map<string, string>();
-    const ownerOverride = input.ownerContentPublicKeyFingerprint;
-    const recipientIds = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
-        .filter(id => audience.has(id));
     const ownerId = input.row.accountId;
-    let ownerTag: number = ENCRYPTED_DATA_KEY_LEGACY_TAG;
-    const classicalIds = pqcWriterActivationEnabled ? recipientIds.filter(id => id !== ownerId) : recipientIds;
-    if (pqcWriterActivationEnabled && recipientIds.includes(ownerId)) {
-        const recipient = await readAccountSealRecipientInTx(tx, ownerId);
-        if (recipient.kind === "other") {
-            ownerTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
-            fingerprints.set(ownerId, recipient.recipient.bindingFingerprint);
-        } else if (recipient.kind === "legacy") {
-            fingerprints.set(ownerId, ownerOverride ?? recipient.binding.contentPublicKeyFingerprint);
-        } else if (recipient.kind === "plain" && ownerOverride !== undefined) {
-            // Account mode conversion supplies the admitted target E2EE fingerprint under its transition fence.
-            fingerprints.set(ownerId, ownerOverride);
-        }
+    const targetAccountRecipient = input.targetAccountRecipient;
+    if (targetAccountRecipient && targetAccountRecipient.recipientAccountId !== ownerId) {
+        throw new WorkflowRunAccessError("invalid_input");
     }
-    for (const ids of portableQueryChunks({ values: classicalIds, bindingsPerValue: 1 })) {
-        const accounts = await tx.account.findMany({
-            where: { id: { in: [...ids] }, ...classicalRecipientEnvelopeWriteFilter() },
-            select: RECIPIENT_READINESS_SELECT,
-        });
-        for (const account of accounts) {
-            if (account.id === input.row.accountId && ownerOverride !== undefined) {
-                fingerprints.set(account.id, ownerOverride);
-                continue;
-            }
-            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (readiness.status === "available") fingerprints.set(account.id, readiness.binding.contentPublicKeyFingerprint);
-        }
-    }
+    const ownerTargetFingerprint = targetAccountRecipient?.bindingFingerprint ?? input.ownerContentPublicKeyFingerprint;
+    const recipientIds = input.recipientKeyEnvelopes.map(envelope => envelope.recipientAccountId)
+        .filter(id => audience.has(id) && !(ownerTargetFingerprint !== undefined && id === ownerId));
+    const accounts = await readExplicitResourceRecipientAccountsInTx(
+        tx, recipientIds, pqcWriterActivationEnabled ? {} : classicalRecipientEnvelopeWriteFilter(),
+    );
+    const recipientsById = new Map(accounts.map(account => [account.id, account]));
 
     const accepted: Prisma.WorkflowRunDataKeyEnvelopeCreateManyInput[] = [];
     const skippedRecipientAccountIds: string[] = [];
     for (const envelope of input.recipientKeyEnvelopes) {
         const bytes = privacyKit.decodeBase64(envelope.encryptedDataKey);
-        if (fingerprints.get(envelope.recipientAccountId) !== envelope.recipientContentPublicKeyFingerprint
-            || (envelope.recipientAccountId === ownerId && readEncryptedDataKeyEnvelopeV1Tag(bytes) !== ownerTag)) {
-            skippedRecipientAccountIds.push(envelope.recipientAccountId);
+        const normalized = {
+            accountId: envelope.recipientAccountId,
+            encryptedDataKey: bytes,
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+        };
+        const rejection = ownerTargetFingerprint !== undefined && normalized.accountId === ownerId
+            ? readTargetOwnerRecipientEnvelopeRejectionV1({
+                ownerAccountId: ownerId,
+                ownerContentPublicKeyFingerprint: ownerTargetFingerprint,
+                targetRecipient: targetAccountRecipient,
+                envelopes: [normalized],
+            })
+            : readResourceRecipientEnvelopeRejectionV1({ envelopes: [normalized], recipientsById });
+        if (!audience.has(normalized.accountId) || rejection) {
+            skippedRecipientAccountIds.push(normalized.accountId);
             continue;
         }
         accepted.push({ runId: input.runId, recipientAccountId: envelope.recipientAccountId,
@@ -1066,7 +1074,7 @@ export async function storeWorkflowRunInitialKeyEnvelopesInTx(tx: Tx, input: Rea
     actorAccountId: string; runId: string; sourceArtifactId: string | null; visibleTeamId: string | null;
     encryptionMode: "plain" | "e2ee"; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
+    validateEnvelopeInputs(input.recipientKeyEnvelopes);
     if (input.encryptionMode === "plain") {
         if (input.recipientKeyEnvelopes.length > 0) throw new WorkflowRunAccessError("data_key_not_required");
         return;
@@ -1106,8 +1114,9 @@ export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly
     actorAccountId: string; runId: string; encryptionMode: "plain" | "e2ee";
     expectedDataEncryptionKey?: string | null; recipientKeyEnvelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     ownerContentPublicKeyFingerprint?: string;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<void> {
-    validateEnvelopeInputs(input.recipientKeyEnvelopes, input.actorAccountId);
+    validateEnvelopeInputs(input.recipientKeyEnvelopes);
     const row = await readRunFactsInTx(tx, input.runId);
     if (!row || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");
     const owner = await tx.workflowRunDataKeyEnvelope.findUnique({ where: { runId_recipientAccountId: { runId: input.runId, recipientAccountId: row.accountId } } });
@@ -1121,7 +1130,8 @@ export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly
     await tx.workflowRunDataKeyEnvelope.deleteMany({ where: { runId: input.runId } });
     if (input.encryptionMode === "e2ee") {
         const applied = await applyPreparedEnvelopesInTx(tx, { row, runId: input.runId,
-            recipientKeyEnvelopes: input.recipientKeyEnvelopes, ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint });
+            recipientKeyEnvelopes: input.recipientKeyEnvelopes, ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
+            targetAccountRecipient: input.targetAccountRecipient });
         if (!applied.appliedRecipientAccountIds.includes(row.accountId)) throw new WorkflowRunAccessError("content_unavailable");
     }
 }

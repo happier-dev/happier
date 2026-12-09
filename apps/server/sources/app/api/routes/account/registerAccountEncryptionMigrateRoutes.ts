@@ -2000,6 +2000,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         accountId: userId,
                         toMode,
                         ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint,
+                        targetAccountRecipient: targetRecipient,
                         directive:
                             migrationRequest.automations,
                     });

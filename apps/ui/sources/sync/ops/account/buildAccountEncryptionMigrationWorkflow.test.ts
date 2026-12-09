@@ -1,3 +1,9 @@
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { describe, expect, it } from 'vitest';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
@@ -61,7 +67,12 @@ describe('active Account migration Workflow client', () => {
       finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Private answer' },
         producerInvocation: { recordId: invocationId } },
     }));
-    const params = { fromMode: 'plain' as const, toMode: 'e2ee' as const,
+    const recipientKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(targetMaterial.secret));
+    const params = { ...(pqcWriterActivationEnabled ? {
+      targetAccountRecipient: { recipientAccountId: accountId, publicKey: recipientKey,
+        bindingFingerprint: computeContentPublicKeyFingerprint(recipientKey) },
+      targetRecipientHomeId: 'home',
+    } : {}), fromMode: 'plain' as const, toMode: 'e2ee' as const,
       sourceEncryption: null, targetEncryption: await Encryption.create(new Uint8Array(32).fill(7)),
       machines: [], todos: [], artifacts: [], sessions: [], reviewCommentsInventory: { v: 1 as const, items: [] },
       sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
@@ -86,6 +97,10 @@ describe('active Account migration Workflow client', () => {
     expect(directive).toHaveProperty('automations.runs.0.workflow.invocations.0.expectedContentRevision', '3');
     if (directive.automations?.action !== 'migrate') throw new Error('Missing migration directive');
     const target = directive.automations.runs?.[0];
+    if (pqcWriterActivationEnabled) {
+      const ownerEnvelope = target?.workflow?.recipientKeyEnvelopes[0]?.encryptedDataKey;
+      expect(ownerEnvelope && readEncryptedDataKeyEnvelopeV1Tag(Buffer.from(ownerEnvelope, 'base64'))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    }
     expect(target?.occurrenceEvidenceEqualityTag).toBe(deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
       material: targetMaterial, accountId, automationId, triggerId, evidence,
     }));

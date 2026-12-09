@@ -1,6 +1,7 @@
 import { AccountEncryptionMigrateWorkflowRunDirectiveSchema, type AccountEncryptionMigrateAutomationsInventoryResponse,
   type AccountEncryptionMigrateWorkflowRunDirective } from '../account/encryptionMigrate.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
+import type { VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from './workflowRunDataKeyV1.js';
 import {
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -15,16 +16,20 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
   accountId: string;
   run: AccountEncryptionMigrateAutomationsInventoryResponse['runs'][number];
   sourceEncryption: AvailableAutomationAccountEncryptionV1;
-  /** Proposed target material; it does not activate or override the persisted Account mode. */
-  targetEncryption: AvailableAutomationAccountEncryptionV1;
+  homeId?: string;
   randomBytes: (length: number) => Uint8Array;
-}>): Promise<Readonly<{ workflow: AccountEncryptionMigrateWorkflowRunDirective; resultEnvelope: string | null }>> {
+}> & (
+  // The target does not activate or override the persisted Account mode.
+  | Readonly<{ targetEncryption: AvailableAutomationAccountEncryptionV1; targetAccountRecipient?: never }>
+  | Readonly<{ targetEncryption?: never; targetAccountRecipient: VerifiedOtherResourceRecipientV1 }>
+)): Promise<Readonly<{ workflow: AccountEncryptionMigrateWorkflowRunDirective; resultEnvelope: string | null }>> {
   const source = params.run.workflow;
   const unavailable = () => Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
   if (!source || source.keyCensus.runId !== params.run.runId || source.keyCensus.ownerAccountId !== params.accountId) throw unavailable();
   const resolved = await resolveWorkflowRunDataKeyV1({ encryption: params.sourceEncryption, census: source.keyCensus });
   if (resolved.kind !== 'available') throw unavailable();
-  const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: params.targetEncryption,
+  const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, homeId: params.homeId,
+    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : { encryption: params.targetEncryption }),
     census: source.keyCensus, randomBytes: params.randomBytes });
   const openMode = resolved.encryption.runCrypto;
   const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto

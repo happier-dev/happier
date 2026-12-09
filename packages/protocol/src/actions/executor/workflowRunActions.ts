@@ -54,6 +54,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/action
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
@@ -1100,9 +1101,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error);
     }
   };
+  const resolveCensusHome = async (census: WorkflowRunRecipientCensusResponseV1 | undefined, signal?: AbortSignal) =>
+    pqcWriterActivationEnabled && census?.recipients.some(recipient => recipient.recipientAccountId !== census.ownerAccountId
+      && recipient.signedXWingRecipient)
+      ? await deps.resolveSubjectServerId?.(signal) ?? undefined
+      : undefined;
   const prepareRunRecipients = async (runId: string, enc: WorkflowRunEncryptionV1, census: WorkflowRunRecipientCensusResponseV1, signal?: AbortSignal) =>
     await runWorkflowRecipientKeyPreparationV1({ runId, runCrypto: enc.runCrypto,
       openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: deps.randomBytes,
+      homeId: await resolveCensusHome(census, signal),
       // The authorized snapshot/page already carries this census. Re-reading it
       // serially for every row gates the whole list on N redundant round trips.
       // The commit rechecks live access, the owner key and recipient bindings.
@@ -2066,7 +2073,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
           ...(executionAdmission ? { executionAdmission } : {}) }, args.context.signal ? { signal: args.context.signal } : {}))
         : undefined;
-      const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}), randomBytes: deps.randomBytes });
+      const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}),
+        homeId: context.serverIdentityId ?? await resolveCensusHome(census, args.context.signal), randomBytes: deps.randomBytes });
       const { acceptedEnvelope, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: enc.witness, runCrypto: prepared.runCrypto }, deps.randomBytes),
         accountId, runId: input.runId, acceptedSnapshot: accepted,

@@ -2605,7 +2605,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
         recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
       } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
-        ...(census ? { census } : {}), randomBytes: getRandomBytes }) : null;
+        ...(census ? { census } : {}), homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
       if (!prepared) return refuse('run_key', 'content_unavailable');
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
@@ -2688,7 +2688,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // reclaim begins a new claim and reads a fresh census automatically.
     const prepareRecipients = async (signal?: AbortSignal, census?: WorkflowRunRecipientCensusResponseV1) => await runWorkflowRecipientKeyPreparationV1({
       runId: claim.runId, runCrypto: encryption.runCrypto, openedDataEncryptionKey: initial.keyCensus.callerDataEncryptionKey,
-      randomBytes: getRandomBytes,
+      homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes,
       readCensus: async () => census ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, signal ? { signal } : {})),
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),
       ...(signal ? { signal } : {}),

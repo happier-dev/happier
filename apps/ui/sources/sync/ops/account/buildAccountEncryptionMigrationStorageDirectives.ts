@@ -753,6 +753,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sessionSourceCredentials: AuthCredentials;
         sessionTargetCredentials: AuthCredentials | null;
         targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+        targetRecipientHomeId?: string;
         sourceAccountCurrentness?: AccountEncryptionCurrentnessResponse;
         scope: AccountEncryptionMigrationScope;
         /** The network reader captured for this exact Home/Account transition. */
@@ -846,6 +847,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             fromMode: params.fromMode, toMode: params.toMode, inventory: params.automationsInventory,
             sourceCredentials: params.sessionSourceCredentials, targetCredentials: params.sessionTargetCredentials,
             sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption,
+            targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
             resolveSession: params.resolveSession })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

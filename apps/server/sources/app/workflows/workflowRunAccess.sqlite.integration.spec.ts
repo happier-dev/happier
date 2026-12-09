@@ -28,6 +28,18 @@ import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/a
 import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+
+const writerSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
+
 describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -948,6 +960,64 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "suspended" } });
             expect((await send("run-key.census")).statusCode).toBe(404);
         });
+    });
+
+    it('admits a current Team recipient and preserves both Run reader formats across the writer switch', async () => {
+        const f = await fixture();
+        writerSelection.enabled = true;
+        try {
+            const owner = await createRotatedE2eeAccount({ existingAccountId: f.owner.id });
+            const viewer = await createRotatedE2eeAccount({ existingAccountId: f.viewer.id, seed: 39 });
+            const homeId = await getOrCreateServerIdentityId();
+            const runDataKey = tweetnacl.randomBytes(32);
+            const randomBytes = tweetnacl.randomBytes;
+            const publicKey = owner.currentRecipient.publicKey;
+            const ownerEnvelope = await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
+                recipient: { kind: 'other', recipient: { recipientAccountId: owner.accountId, publicKey,
+                    bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } } });
+            await db.workflowRunDataKeyEnvelope.create({ data: {
+                runId: f.runId, ...ownerEnvelope, encryptedDataKey: privacyKit.decodeBase64(ownerEnvelope.encryptedDataKey),
+            } });
+            const oldViewer = await db.account.findUniqueOrThrow({ where: { id: viewer.accountId } });
+            const oldViewerReadiness = deriveAccountRecipientEnvelopeReadinessFromRow(oldViewer);
+            if (oldViewerReadiness.status !== 'available') throw new Error('Expected retained Team content key');
+            const priorWrap = sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
+                recipientPublicKey: viewer.retiredContent.publicKey, randomBytes });
+            await db.workflowRunDataKeyEnvelope.create({ data: { runId: f.runId, recipientAccountId: viewer.accountId,
+                recipientContentPublicKeyFingerprint: oldViewerReadiness.binding.contentPublicKeyFingerprint, encryptedDataKey: priorWrap } });
+            await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+                const execute = async (accountId: string, operation: string, fields: Record<string, unknown> = {}) => {
+                    const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                        headers: { 'x-test-user-id': accountId }, payload: { operation, runId: f.runId, ...fields } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                };
+                const readCensus = async (accountId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse(await execute(accountId, 'run-key.census'));
+                const opening = async (material: Parameters<typeof createAccountScopedCryptoMaterialSnapshotV1>[0]['material']) => {
+                    const census = await readCensus(viewer.accountId);
+                    const resolved = await resolveWorkflowRunDataKeyV1({ census, encryption: {
+                        witness: { mode: 'e2ee' }, material: createAccountScopedCryptoMaterialSnapshotV1({
+                            accountEncryptionMode: 'e2ee', material,
+                            ...(material.type === 'dataKey' ? { dataKeyPublicKey: viewer.retiredContent.publicKey } : {}),
+                        }),
+                    } });
+                    expect(resolved).toMatchObject({ kind: 'available', encryption: { runCrypto: { mode: 'e2ee', runDataKey } } });
+                    return census.callerDataEncryptionKey;
+                };
+                expect(await opening({ type: 'dataKey', machineKey: viewer.retiredContent.secretKey })).toBe(privacyKit.encodeBase64(priorWrap));
+                await expect(runWorkflowRecipientKeyPreparationV1({
+                    runId: f.runId, runCrypto: { mode: 'e2ee', runDataKey }, openedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    homeId, randomBytes, readCensus: () => readCensus(owner.accountId),
+                    commit: async fields => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await execute(owner.accountId, 'run-key.commit', fields)),
+                })).resolves.toEqual({ appliedRecipientAccountIds: [viewer.accountId], skippedRecipientAccountIds: [] });
+                const current = await opening({ type: 'legacy', secret: new Uint8Array(32), contentRoot: viewer.rotatedRoot });
+                expect(current).not.toBe(privacyKit.encodeBase64(priorWrap));
+                writerSelection.enabled = false;
+                expect(await opening({ type: 'legacy', secret: new Uint8Array(32), contentRoot: viewer.rotatedRoot })).toBe(current);
+            });
+        } finally {
+            writerSelection.enabled = false;
+        }
     });
 
     it("refuses E2EE replay admission and census when destination audience includes an Account absent from source Run recipients (SEC D14)", async () => {

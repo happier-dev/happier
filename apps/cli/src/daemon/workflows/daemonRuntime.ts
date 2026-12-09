@@ -757,6 +757,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       return createWorkflowRunRecoveryReader({
         accountId: params.accountId,
         machineId: input.machineId,
+        serverIdentityId: input.serverIdentityId,
         storage,
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
           secretSources: params.secretSources,

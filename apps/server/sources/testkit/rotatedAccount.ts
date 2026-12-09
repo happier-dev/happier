@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { encodeHex } from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
 import {
@@ -39,7 +40,7 @@ export async function createRotatedE2eeAccount(options: Readonly<{ seed?: number
     const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const retiredContent = tweetnacl.box.keyPair();
     const keys = {
-        publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
+        publicKey: encodeHex(incumbent.publicKey),
         encryptionMode: "e2ee",
         contentPublicKey: Buffer.from(retiredContent.publicKey),
         contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({

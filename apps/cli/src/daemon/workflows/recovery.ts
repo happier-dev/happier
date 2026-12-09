@@ -914,6 +914,7 @@ export type WorkflowRecoveryTrigger = 'startup' | 'resume' | 'reconnect' | 'cont
 export function createWorkflowRunRecoveryReader(params: Readonly<{
   accountId: string;
   machineId: string;
+  serverIdentityId?: string;
   storage: Storage;
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
   reconcileInvocation: Parameters<typeof recoverInvocationCustody>[0]['reconcileInvocation'];
@@ -940,7 +941,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     const encryption = resolved.encryption;
     let cachedCensus: WorkflowRunRecipientCensusResponseV1 | undefined = census;
     await runWorkflowRecipientKeyPreparationV1({ runId: run.id, runCrypto: encryption.runCrypto,
-      openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: getRandomBytes,
+      openedDataEncryptionKey: census.callerDataEncryptionKey, homeId: params.serverIdentityId, randomBytes: getRandomBytes,
       readCensus: async () => {
         if (cachedCensus) {
           const current = cachedCensus;
