@@ -1,0 +1,705 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { ManagedMachineError, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import {
+    admitHostedPresetSandbox,
+    enrollHostedPresetSandboxInTx,
+    issueHostedPresetControllerJobCapabilityInTx,
+    readHostedPresetPlacementPinInTx,
+    readHostedPresetReadyPlacementInTx,
+    type HostedReadyPlacementV1,
+} from '@/app/machines/managed/hostedPresetController';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { auth } from '@/app/auth/auth';
+import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
+import { startHostedPresetWorker } from './hostedPresetWorker';
+import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
+
+const writerSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock(import('@happier-dev/protocol/crypto/pqcWriterActivation'), async importOriginal => ({
+    ...await importOriginal(),
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
+const homeId = `srv_${'r'.repeat(32)}`;
+const initialEnv = snapshotEnv();
+let harness: LightSqliteHarness | undefined;
+
+beforeEach(async () => {
+    harness = await createLightSqliteHarness({
+        tempDirPrefix: 'hosted-preset-ready-',
+        initAuth: true,
+        initEncrypt: true,
+        env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
+    });
+}, 120_000);
+
+afterEach(async () => {
+    writerSelection.enabled = false;
+    try {
+        await harness?.close();
+    } finally {
+        restoreEnv(initialEnv);
+    }
+});
+
+async function createHostedPreset(accountId: string, presetId: string, effect: 'stop' | 'delete' = 'stop') {
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({
+            method: 'POST',
+            url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': accountId },
+            payload: {
+                homeId,
+                id: presetId,
+                owner: { kind: 'account', accountId },
+                contentEncryptionMode: 'plain',
+                retention: { kind: 'unused', afterMs: 60_000, effect },
+                wakeOnAcceptedMessage: true,
+                content: {
+                    t: 'plain',
+                    v: {
+                        v: 1,
+                        name: 'Hosted Ready Sandbox',
+                        launch: {
+                            provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                            schemaVersion: 1,
+                            name: 'Hosted Ready Sandbox',
+                            choices: {},
+                        },
+                    },
+                },
+                recipients: [],
+            },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally {
+        await app.close();
+    }
+}
+
+function buildWorkflowRecipe(presetId: string, templateVersion: number): string {
+    const encoded = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        v: 2,
+        templateVersion,
+        triggerEvidence: null,
+        workflow: {
+            t: 'plain',
+            v: {
+                workspace: { directory: '/repo' },
+                executionTarget: { kind: 'session' },
+                inlineDefinition: {
+                    version: 1,
+                    blocks: [{
+                        kind: 'action',
+                        id: 'notice',
+                        actionId: 'notifications.notify_me',
+                        input: { message: { kind: 'literal', value: `Run v${templateVersion}` } },
+                    }],
+                },
+            },
+        },
+        presetTarget: { homeId, presetId },
+    });
+    if (encoded.kind !== 'available') throw new Error('Recipe serialization failed');
+    return encoded.serialized;
+}
+
+describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Machine reuse, and shared reconciliation', () => {
+    it('does not emit HostedReadyPlacementV1 or bind before first ready observation, then emits frozen revision once ready', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'delete');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Frozen Revision Run',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
+
+        // Re-arm Automation to version 3 while the Run admitted at version 2 is still queued.
+        await db.automation.update({
+            where: { id: automation.id },
+            data: {
+                templateVersion: 3,
+                templateCiphertext: buildWorkflowRecipe(presetId, 3),
+            },
+        });
+
+        const readyPlacements: HostedReadyPlacementV1[] = [];
+        const onError = vi.fn();
+        const sandboxKeys = tweetnacl.sign.keyPair();
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError,
+            onReadyPlacement: async placement => {
+                readyPlacements.push(placement);
+            },
+            provisionSandbox: async ({ job }) => ({
+                nativeResource: { vmId: `vm-${job.requestId}` },
+                installationPublicKey: sandboxKeys.publicKey,
+            }),
+        });
+        try {
+            await worker.settled();
+
+            // Enrolled, but guest installation has NOT reported ready yet.
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            expect(managed.enrolledMachineId).toBeTruthy();
+            const enrolled = await db.machine.findUniqueOrThrow({ where: { id: managed.enrolledMachineId! } });
+            expect(enrolled.active).toBe(false);
+            expect(readyPlacements).toEqual([]);
+            const runBeforeReady = await db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.run.id },
+                include: { assignments: true },
+            });
+            expect(runBeforeReady.assignments).toEqual([]);
+
+            // Simulate first ready observation of the credential-bound installation.
+            await db.machine.update({
+                where: { id: enrolled.id },
+                data: { active: true, lastActiveAt: new Date() },
+            });
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(readyPlacements).toEqual([{
+                homeId,
+                accountId: account.id,
+                managedId: managed.id,
+                machineId: enrolled.id,
+                installationId: enrolled.installationId!,
+                automationId: automation.id,
+                runId: admitted.run.id,
+                automationRunId: admitted.run.id,
+                templateVersion: 2,
+                placementMode: 'hosted_offline',
+            }]);
+            const runAfterReady = await db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.run.id },
+                include: { assignments: true },
+            });
+            expect(runAfterReady.managedCreationId).toBe(managed.id);
+            expect(runAfterReady.assignments).toHaveLength(1);
+            expect(runAfterReady.assignments[0]?.machineId).toBe(enrolled.id);
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('forwards typed refusal from onReadyPlacement without binding or fallback', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'delete');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Refused Grant Run',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
+
+        const onError = vi.fn();
+        const refusal = new ManagedMachineError('permission_denied');
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError,
+            onReadyPlacement: async () => {
+                throw refusal;
+            },
+            provisionSandbox: async () => ({
+                nativeResource: { vmId: 'vm-refused' },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+        });
+        try {
+            await worker.settled();
+            const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
+            await db.machine.update({
+                where: { id: enrolled.id },
+                data: { active: true, lastActiveAt: new Date() },
+            });
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+
+            expect(onError).toHaveBeenCalledWith(refusal);
+            const run = await db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.run.id },
+                include: { assignments: true },
+            });
+            expect(run.assignments).toEqual([]);
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('wakes and reuses an existing stopped hosted Machine for a new Run without provisioning a second sandbox', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'stop');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Reuse Stopped Run',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+
+        // Seed a completed first Run with a stopped hosted ManagedMachine + enrolled Machine.
+        const firstRun = await db.automationRun.create({
+            data: {
+                accountId: account.id,
+                automationId: automation.id,
+                state: 'succeeded',
+                causeKind: 'manual',
+                causeOccurredAt: new Date(Date.now() - 60_000),
+                scheduledAt: new Date(Date.now() - 60_000),
+                dueAt: new Date(Date.now() - 60_000),
+                finishedAt: new Date(Date.now() - 30_000),
+            },
+        });
+        const firstJob = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            requestId: firstRun.id,
+            presetId,
+        }));
+        const firstAdmitted = await admitHostedPresetSandbox({ job: firstJob });
+        const firstEnrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+            job: firstJob,
+            managedId: firstAdmitted.machine.id,
+            nativeResource: { vmId: 'stopped-vm-1' },
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        }));
+        await inTx(async tx => {
+            const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: firstAdmitted.machine.id } });
+            await reportManagedStoppedObservationInTx(tx, current, { observedAt: Date.now() }, { hostedRetentionStop: true });
+        });
+        expect(await db.machine.count({ where: { accountId: account.id } })).toBe(1);
+
+        // Admit a second Run targeting the same preset.
+        const now = new Date();
+        const secondAdmitted = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(secondAdmitted.kind).toBe('admitted');
+        if (secondAdmitted.kind !== 'admitted') throw new Error('Expected admitted second run');
+
+        const provisionSandbox = vi.fn(async () => ({
+            nativeResource: { vmId: 'unexpected-second-vm' },
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        }));
+        const wokenManagedIds: string[] = [];
+        const readyPlacements: HostedReadyPlacementV1[] = [];
+        const onError = vi.fn();
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            onError,
+            provisionSandbox,
+            wakeStoppedMachine: async ({ managedId }) => {
+                wokenManagedIds.push(managedId);
+            },
+            onReadyPlacement: async placement => {
+                readyPlacements.push(placement);
+            },
+        });
+        try {
+            await worker.settled();
+
+            // Must wake the stopped Machine, NOT provision a new sandbox.
+            expect(onError).not.toHaveBeenCalled();
+            expect(provisionSandbox).not.toHaveBeenCalled();
+            expect(wokenManagedIds).toEqual([firstAdmitted.machine.id]);
+            expect(await db.machine.count({ where: { accountId: account.id } })).toBe(1);
+            expect(await db.managedMachine.count({ where: { presetId } })).toBe(1);
+            expect(readyPlacements).toEqual([]);
+
+            const reusedRow = await db.managedMachine.findUniqueOrThrow({ where: { id: firstAdmitted.machine.id } });
+            expect(reusedRow.desired).toBe('start');
+            expect(reusedRow.admittedActionRequestId).toBe(secondAdmitted.run.id);
+
+            // Once the woken Machine comes online, ready placement fires and binds the second Run.
+            await db.machine.update({
+                where: { id: firstEnrolled.enrolledMachineId },
+                data: { active: true, lastActiveAt: new Date() },
+            });
+            emitHostedPresetWake({ kind: 'machine', machineId: firstEnrolled.enrolledMachineId });
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(readyPlacements).toEqual([{
+                homeId,
+                accountId: account.id,
+                managedId: firstAdmitted.machine.id,
+                machineId: firstEnrolled.enrolledMachineId,
+                installationId: firstEnrolled.installationId,
+                automationId: automation.id,
+                runId: secondAdmitted.run.id,
+                automationRunId: secondAdmitted.run.id,
+                templateVersion: 2,
+                placementMode: 'hosted_offline',
+            }]);
+            const secondRun = await db.automationRun.findUniqueOrThrow({
+                where: { id: secondAdmitted.run.id },
+                include: { assignments: true },
+            });
+            expect(secondRun.managedCreationId).toBe(firstAdmitted.machine.id);
+            expect(secondRun.assignments).toHaveLength(1);
+            expect(secondRun.assignments[0]?.machineId).toBe(firstEnrolled.enrolledMachineId);
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it.each(['native', 'ssh'] as const)('reconciles hosted %s carrier through shared reconcileManagedMachine and ManagedReconciliationTransport.enroll', async carrierKind => {
+        const key = tweetnacl.sign.keyPair().publicKey;
+        const pluginId = 'test.machine.reconcile';
+        const localId = 'sandbox';
+        const managedId = randomUUID();
+        const resource = {
+            contributionRef: { pluginId, localId },
+            schemaVersion: 1,
+            value: { vmId: `vm-${carrierKind}` },
+        };
+        const provisioner = MachineProvisionerContributionV1Schema.parse({
+            id: localId,
+            title: 'Test Sandbox',
+            icon: 'cloud',
+            resourceKind: 'compute',
+            launchSchema: { type: 'object', properties: {}, additionalProperties: false },
+            resourceSchema: { type: 'object', properties: { vmId: { type: 'string' } }, required: ['vmId'], additionalProperties: false },
+            platforms: ['linux'],
+            prerequisites: [],
+            billing: { location: 'cloud', stoppedBilling: 'billed' },
+            retention: { supportedIntents: ['start', 'delete'] },
+            schemaVersion: 1,
+            actions: { acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy', check: 'check', power: 'power' },
+            ...(carrierKind === 'native' ? { bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' } } : {}),
+        });
+        const machine = ManagedMachineFullV1Schema.parse({
+            id: managedId,
+            homeId,
+            custodianAccountId: 'acct-1',
+            launch: { provider: { pluginId, localId }, schemaVersion: 1, name: 'hosted', choices: {} },
+            allocation: 'bound',
+            resource,
+            creationState: 'active',
+            desired: 'start',
+            desiredWhen: 'now',
+            intentRevision: 1,
+            retention: { kind: 'until-delete' },
+            wakeOnAcceptedMessage: false,
+        });
+        const registration = { managedId, installationId: 'inst-1', token: 'one-time-secret-token' };
+        const seenEnrollments: Array<{ carrier: string; hasNative: boolean; registrationToken?: string }> = [];
+        const result = await reconcileHostedManagedMachine({
+            machine,
+            requestId: 'req-1',
+            provisioner,
+            signal: new AbortController().signal,
+            bootstrapRegistration: registration,
+            invoke: async role => {
+                if (role === 'bootstrap') {
+                    return carrierKind === 'native'
+                        ? { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: 1 } }
+                        : { kind: 'ssh', address: '10.0.0.5', user: 'root', credentialRef: { kind: 'shared_resource', resourceId: 'ssh-key-1' } };
+                }
+                if (role === 'exec') {
+                    return {
+                        stdoutBase64: encodeBase64(new TextEncoder().encode(encodeBase64(key, 'base64url')), 'base64'),
+                        stderrBase64: '',
+                        stdoutTruncated: false,
+                        stderrTruncated: false,
+                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },
+                    };
+                }
+                if (role === 'inspect') {
+                    return { observedAt: Date.now(), availability: 'present', power: 'running' };
+                }
+                throw new Error(`Unexpected role ${role}`);
+            },
+            enroll: async (enrollment, privateRegistration) => {
+                seenEnrollments.push({
+                    carrier: enrollment.carrier.kind,
+                    hasNative: Boolean(enrollment.native),
+                    registrationToken: privateRegistration?.token,
+                });
+                if (enrollment.native) {
+                    const out = await enrollment.native.exec({ command: 'echo ok', allowWake: false, signal: enrollment.signal });
+                    expect(out.status).toBe(0);
+                }
+                return {
+                    machine: { ...enrollment.machine, enrolledMachineId: 'machine-enrolled-1' },
+                    installationPublicKey: key,
+                };
+            },
+        });
+        expect(seenEnrollments).toEqual([{
+            carrier: carrierKind,
+            hasNative: carrierKind === 'native',
+            registrationToken: registration.token,
+        }]);
+        expect(result.machine.enrolledMachineId).toBe('machine-enrolled-1');
+        expect(result.installationPublicKey).toEqual(key);
+        expect(JSON.stringify(result.machine)).not.toContain(registration.token);
+    });
+
+    it('exposes authenticated placement pin with frozen revision and requires bound signInId before Restricted ready placement', async () => {
+        writerSelection.enabled = true;
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'delete');
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Restricted Pin Run',
+                enabled: true,
+                templateVersion: 2,
+                templateCiphertext: buildWorkflowRecipe(presetId, 2),
+            },
+        });
+        const now = new Date();
+        const admittedRun = await inTx(tx => admitAutomationRunTx({
+            tx,
+            accountId: account.id,
+            automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(),
+            triggerEvidenceEnvelope: null,
+            now,
+            recipeFeaturePolicy: { workflowsEnabled: true },
+        }));
+        expect(admittedRun.kind).toBe('admitted');
+        if (admittedRun.kind !== 'admitted') throw new Error('Expected admitted run');
+
+        // Re-arm Automation to version 3 after admission.
+        await db.automation.update({
+            where: { id: automation.id },
+            data: { templateVersion: 3, templateCiphertext: buildWorkflowRecipe(presetId, 3) },
+        });
+
+        const seed = 49;
+        await createRotatedE2eeAccount({ seed, existingAccountId: account.id });
+        const currentPq = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.id));
+        if (!currentPq) throw new Error('Expected rotated PQ binding');
+
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            requestId: admittedRun.run.id,
+            presetId,
+        }));
+        const admitted = await admitHostedPresetSandbox({ job });
+        const pinnedResource = { vmId: 'restricted-pin-vm' };
+        await db.managedMachine.update({
+            where: { id: admitted.machine.id },
+            data: {
+                allocation: 'bound',
+                resource: pinnedResource,
+                launch: storeOpaquePresetLaunch({
+                    contentEncryptionMode: 'plain',
+                    content: {
+                        t: 'plain',
+                        v: {
+                            v: 1,
+                            name: 'Hosted Ready Sandbox',
+                            launch: {
+                                provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                                schemaVersion: 1,
+                                name: 'Hosted Ready Sandbox',
+                                choices: {},
+                            },
+                            nativeResult: {
+                                kind: 'bound',
+                                resource: {
+                                    contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                                    schemaVersion: 1,
+                                    value: pinnedResource,
+                                },
+                            },
+                        },
+                    },
+                    recipients: [],
+                }),
+            },
+        });
+
+        // Trusted-side placement pin carries the pinned nativeResource and frozen templateVersion: 2 (not 3).
+        const pin = await inTx(tx => readHostedPresetPlacementPinInTx(tx, {
+            homeId,
+            managedId: admitted.machine.id,
+            runId: admittedRun.run.id,
+        }));
+        expect(pin).toEqual({
+            homeId,
+            accountId: account.id,
+            managedId: admitted.machine.id,
+            presetId,
+            nativeResource: pinnedResource,
+            automationId: automation.id,
+            runId: admittedRun.run.id,
+            automationRunId: admittedRun.run.id,
+            templateVersion: 2,
+        });
+
+        // Create a real live sign-in for the Account so Restricted enrollment converges with e32ce4b1e17.
+        const signInId = randomUUID();
+        await db.accountSignIn.create({
+            data: { id: signInId, accountId: account.id, kind: 'terminal' },
+        });
+        const accountRow = await db.account.findUniqueOrThrow({
+            where: { id: account.id },
+            select: { tokenEpoch: true },
+        });
+        expect(await inTx(tx => auth.isSignedCredentialCurrent(tx, {
+            accountId: account.id,
+            tokenEpoch: accountRow.tokenEpoch,
+            signInId,
+        }))).toBeTruthy();
+
+        const guestSign = tweetnacl.sign.keyPair();
+        const guestXWing = await createXWingDraft11Recipient(randomBytes(32));
+        guestXWing.secretKey.fill(0);
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const installation = {
+            installationId,
+            installationEd25519Pk: encodeBase64(guestSign.publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(guestXWing.publicKey, 'base64url'),
+        };
+        const binding = await signMachineInstallationBindingV1({
+            payload: {
+                v: 1,
+                homeId,
+                accountId: account.id,
+                machineId,
+                ...installation,
+            },
+            recoverySecret: new Uint8Array(32).fill(seed + 12),
+            accountMlDsa65Pk: currentPq.binding.mlDsa65Pk,
+            randomBytes,
+        });
+
+        const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+            job,
+            managedId: admitted.machine.id,
+            nativeResource: pinnedResource,
+            installationPublicKey: guestSign.publicKey,
+            restrictedInstallation: {
+                machineId,
+                installation,
+                binding,
+                signIn: { signInId, tokenEpoch: accountRow.tokenEpoch },
+            },
+        }));
+        expect(enrolled.enrolledMachineId).toBe(machineId);
+        const storedMachine = await db.machine.findUniqueOrThrow({
+            where: { id: machineId },
+            select: { accessClass: true, signInId: true, active: true },
+        });
+        expect(storedMachine).toEqual({ accessClass: 'restricted', signInId, active: false });
+
+        // Inactive pre-enrollment row is incomplete -> null ready placement.
+        expect(await inTx(tx => readHostedPresetReadyPlacementInTx(tx, {
+            homeId,
+            managedId: admitted.machine.id,
+            runId: admittedRun.run.id,
+        }))).toBeNull();
+
+        // Unbound Restricted row (signInId cleared) is also refused even if marked active.
+        await db.machine.update({
+            where: { id: machineId },
+            data: { active: true, lastActiveAt: new Date(), signInId: null },
+        });
+        expect(await inTx(tx => readHostedPresetReadyPlacementInTx(tx, {
+            homeId,
+            managedId: admitted.machine.id,
+            runId: admittedRun.run.id,
+        }))).toBeNull();
+
+        // Restoring bound signInId + online readiness emits the complete HostedReadyPlacementV1.
+        await db.machine.update({
+            where: { id: machineId },
+            data: { signInId, active: true, lastActiveAt: new Date() },
+        });
+        expect(await inTx(tx => readHostedPresetReadyPlacementInTx(tx, {
+            homeId,
+            managedId: admitted.machine.id,
+            runId: admittedRun.run.id,
+        }))).toEqual({
+            homeId,
+            accountId: account.id,
+            managedId: admitted.machine.id,
+            machineId,
+            installationId,
+            automationId: automation.id,
+            runId: admittedRun.run.id,
+            automationRunId: admittedRun.run.id,
+            templateVersion: 2,
+            placementMode: 'hosted_offline',
+        });
+    });
+});

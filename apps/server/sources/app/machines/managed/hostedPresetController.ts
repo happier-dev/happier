@@ -1,6 +1,7 @@
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -15,12 +16,20 @@ import { canWriteClassicalRecipientEnvelopeSetInTx, readAccountSealRecipientInTx
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
+import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { MachineInstallationPublicFactsV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { serializeMachinePresence } from '@/app/machines/machineSerialization';
+import {
+    assertMachineInstallationSignInBoundInTx,
+    bindMachineRegistrationCredentialInTx,
+    requireCurrentMachineInstallationSignInInTx,
+} from '@/app/machines/machineMutations';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
@@ -28,6 +37,45 @@ import { ManagedMachineError, invalidateManagedMachineInTx, readManagedOpaquePre
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
 } from './managedWake';
+
+export type HostedReadyPlacementModeV1 = 'hosted_offline' | 'trusted_handover';
+
+export const HostedReadyPlacementV1Schema = z.strictObject({
+    homeId: z.string().min(1),
+    accountId: z.string().min(1),
+    managedId: z.string().min(1),
+    machineId: z.string().min(1),
+    installationId: z.string().min(1),
+    automationId: z.string().min(1),
+    runId: z.string().min(1),
+    automationRunId: z.string().min(1),
+    templateVersion: z.number().int().nonnegative().optional(),
+    placementMode: z.enum(['hosted_offline', 'trusted_handover']),
+});
+
+/**
+ * Ready placement emitted ONLY after shared enrollment and first ready
+ * observation of the credential-bound installation, carrying the frozen
+ * `automationId` and `templateVersion` captured at Run admission (`33b4bf85c1f`).
+ */
+export type HostedReadyPlacementV1 = Readonly<z.infer<typeof HostedReadyPlacementV1Schema>>;
+
+/**
+ * Home-authenticated placement pin exposed for trusted pre-ready re-seal edges
+ * (`RESTRICTED-E-1208`) so the trusted daemon can verify the pinned native
+ * resource and exact frozen arming revision before re-sealing grant material.
+ */
+export type HostedPlacementPinV1 = Readonly<{
+    homeId: string;
+    accountId: string;
+    managedId: string;
+    presetId: string;
+    nativeResource: unknown;
+    automationId: string;
+    runId: string;
+    automationRunId: string;
+    templateVersion?: number;
+}>;
 
 /**
  * Job-scoped Home-owned capability for Lane 6's stateless `runtime_worker`.
@@ -173,6 +221,11 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         machineId: string;
         installation: MachineInstallationPublicFactsV1;
         binding: MachineInstallationBindingV1;
+        /** Current Account sign-in bound into the Restricted Machine row (`e32ce4b1e17` convergence). */
+        signIn?: Readonly<{
+            signInId: string;
+            tokenEpoch: number;
+        }>;
     }>;
 }>): Promise<Readonly<{
     managedId: string;
@@ -226,13 +279,24 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         const accountMlDsa65Pk = account.binding.mlDsa65Pk;
         const binding = await verifyMachineInstallationBindingV1({ binding: restricted.binding, expected, accountMlDsa65Pk });
         if (!binding) throw new ManagedMachineError('admission_unavailable');
+        if (restricted.signIn) {
+            try {
+                await requireCurrentMachineInstallationSignInInTx(tx, job.requesterAccountId, {
+                    tokenEpoch: restricted.signIn.tokenEpoch,
+                    currentSignInId: restricted.signIn.signInId,
+                    signInId: restricted.signIn.signInId,
+                });
+            } catch {
+                throw new ManagedMachineError('admission_unavailable');
+            }
+        }
         verifiedRestricted = { expected, binding, accountMlDsa65Pk };
     }
 
     if (row.enrolledMachineId !== null) {
         const existingGuest = await tx.machine.findUnique({
             where: { id: row.enrolledMachineId },
-            select: { id: true, accountId: true, accessClass: true, installationId: true, installationPublicKey: true,
+            select: { id: true, accountId: true, accessClass: true, signInId: true, installationId: true, installationPublicKey: true,
                 installationXWingPublicKey: true, installationBinding: true, installationDataEncryptionKey: true,
                 revokedAt: true, replacedByMachineId: true },
         });
@@ -249,6 +313,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         }
         if (verifiedRestricted && (existingGuest.id !== verifiedRestricted.expected.machineId
             || existingGuest.installationId !== verifiedRestricted.expected.installationId
+            || (restricted?.signIn && existingGuest.signInId !== restricted.signIn.signInId)
             || !existingGuest.installationXWingPublicKey || !existingGuest.installationDataEncryptionKey
             || Buffer.from(existingGuest.installationXWingPublicKey).toString('base64url') !== verifiedRestricted.expected.installationXWingPk
             || !await verifyMachineInstallationBindingV1({ ...verifiedRestricted, binding: existingGuest.installationBinding }))) {
@@ -323,7 +388,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     }
     const machineId = verifiedRestricted?.binding.machineId ?? randomUUID();
     const installationId = verifiedRestricted?.binding.installationId ?? randomUUID();
-    await tx.machine.create({
+    const createdMachine = await tx.machine.create({
         data: {
             id: machineId,
             accountId: job.requesterAccountId,
@@ -340,7 +405,28 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             dataEncryptionKey,
             contentPublicKeyFingerprint,
         },
+        select: {
+            id: true,
+            accountId: true,
+            kind: true,
+            signInId: true,
+            deploymentAppDeploymentId: true,
+            replacedByMachineId: true,
+        },
     });
+    if (restricted?.signIn) {
+        const credential = {
+            tokenEpoch: restricted.signIn.tokenEpoch,
+            currentSignInId: restricted.signIn.signInId,
+            signInId: restricted.signIn.signInId,
+        };
+        try {
+            await bindMachineRegistrationCredentialInTx(tx, createdMachine, credential);
+            await assertMachineInstallationSignInBoundInTx(tx, createdMachine.id, restricted.signIn.signInId);
+        } catch {
+            throw new ManagedMachineError('admission_unavailable');
+        }
+    }
     const updated = await tx.managedMachine.updateMany({
         where: {
             id: row.id,
@@ -366,6 +452,317 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         enrolledMachineId: machineId,
         installationId,
     };
+}
+
+/** Verifies the admitted hosted Run is still queued and unbound before enrolling a new sandbox. */
+export async function assertHostedPresetRunStillQueuedInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    runId: string;
+    requesterAccountId: string;
+    presetId: string;
+}>): Promise<void> {
+    const run = await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        select: {
+            id: true,
+            accountId: true,
+            state: true,
+            claimedByMachineId: true,
+            admittedPresetPlacement: true,
+            assignments: { select: { machineId: true }, take: 1 },
+            automation: { select: { templateCiphertext: true } },
+        },
+    });
+    const placement = run && readAutomationRunPresetPlacement(run);
+    if (
+        !run
+        || run.accountId !== input.requesterAccountId
+        || run.state !== 'queued'
+        || run.claimedByMachineId !== null
+        || run.assignments.length > 0
+        || !placement
+        || placement.homeId !== input.homeId
+        || placement.presetId !== input.presetId
+        || placement.controllerMachineId !== undefined
+    ) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
+}
+
+/**
+ * Reads the Home-authenticated placement pin for a hosted preset allocation
+ * (`RESTRICTED-E-1208`), preserving the frozen `automationId` and `templateVersion`
+ * captured at Run admission (`33b4bf85c1f`). Never reads the live Automation revision.
+ */
+export async function readHostedPresetPlacementPinInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    managedId: string;
+    runId: string;
+}>): Promise<HostedPlacementPinV1 | null> {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
+    const [managed, run] = await Promise.all([
+        tx.managedMachine.findUnique({ where: { id: input.managedId } }),
+        tx.automationRun.findUnique({
+            where: { id: input.runId },
+            select: {
+                id: true,
+                accountId: true,
+                automationId: true,
+                state: true,
+                claimedByMachineId: true,
+                admittedPresetPlacement: true,
+                automation: { select: { templateCiphertext: true } },
+            },
+        }),
+    ]);
+    const placement = run && readAutomationRunPresetPlacement(run);
+    if (
+        !managed
+        || !run
+        || !placement
+        || run.automationId === null
+        || managed.homeId !== input.homeId
+        || managed.controllerMachineId !== null
+        || managed.controllerInstallationId !== null
+        || managed.custodianAccountId !== run.accountId
+        || managed.admittedActionRequestId !== run.id
+        || managed.presetId !== placement.presetId
+        || managed.creationState !== 'active'
+        || managed.archivedAt !== null
+        || managed.allocation !== 'bound'
+        || placement.homeId !== input.homeId
+        || placement.controllerMachineId !== undefined
+    ) {
+        return null;
+    }
+    const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(managed).content);
+    const nativeResource = retained.data?.t === 'plain' && retained.data.v.nativeResult?.kind === 'bound'
+        ? retained.data.v.nativeResult.resource.value
+        : managed.resource;
+    if (nativeResource == null) return null;
+    return Object.freeze({
+        homeId: managed.homeId,
+        accountId: run.accountId,
+        managedId: managed.id,
+        presetId: placement.presetId,
+        nativeResource,
+        automationId: run.automationId,
+        runId: run.id,
+        automationRunId: run.id,
+        ...(placement.templateVersion === undefined ? {} : { templateVersion: placement.templateVersion }),
+    });
+}
+
+/**
+ * Resolves `HostedReadyPlacementV1` ONLY after shared enrollment AND first ready
+ * observation of the credential-bound installation (`Machine.active === true`,
+ * reachable, available, matching `installationId`, and bound `signInId` for
+ * `restricted` rows). Treats inactive or pre-enrollment rows as incomplete.
+ */
+export async function readHostedPresetReadyPlacementInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    managedId: string;
+    runId: string;
+    placementMode?: HostedReadyPlacementModeV1;
+}>): Promise<HostedReadyPlacementV1 | null> {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
+    const managed = await tx.managedMachine.findUnique({
+        where: { id: input.managedId },
+        select: {
+            id: true,
+            homeId: true,
+            custodianAccountId: true,
+            controllerMachineId: true,
+            controllerInstallationId: true,
+            admittedActionRequestId: true,
+            presetId: true,
+            creationState: true,
+            archivedAt: true,
+            allocation: true,
+            desired: true,
+            enrolledMachineId: true,
+            enrolledMachine: {
+                select: {
+                    id: true,
+                    accountId: true,
+                    installationId: true,
+                    accessClass: true,
+                    signInId: true,
+                    installationBinding: true,
+                    active: true,
+                    lastActiveAt: true,
+                    revokedAt: true,
+                    replacedByMachineId: true,
+                },
+            },
+        },
+    });
+    if (
+        !managed
+        || managed.homeId !== input.homeId
+        || managed.controllerMachineId !== null
+        || managed.controllerInstallationId !== null
+        || managed.admittedActionRequestId !== input.runId
+        || managed.creationState !== 'active'
+        || managed.archivedAt !== null
+        || managed.allocation !== 'bound'
+        || managed.desired !== 'start'
+        || !managed.enrolledMachineId
+        || !managed.enrolledMachine
+    ) {
+        return null;
+    }
+    const guest = managed.enrolledMachine;
+    if (
+        guest.accountId !== managed.custodianAccountId
+        || classifyMachineAvailabilityState(guest) !== 'available'
+        || !guest.installationId
+        || !isMachineReachableV1({ machine: serializeMachinePresence(guest) })
+    ) {
+        return null;
+    }
+    // Restricted Machines must carry their bound sign-in and verified binding
+    // (`e32ce4b1e17` convergence) before emitting ready placement.
+    if (guest.accessClass === 'restricted' && (!guest.signInId || !guest.installationBinding)) {
+        return null;
+    }
+    const run = await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        select: {
+            id: true,
+            accountId: true,
+            automationId: true,
+            state: true,
+            claimedByMachineId: true,
+            admittedPresetPlacement: true,
+            assignments: { select: { machineId: true }, take: 1 },
+            automation: { select: { templateCiphertext: true } },
+        },
+    });
+    const placement = run && readAutomationRunPresetPlacement(run);
+    if (
+        !run
+        || !placement
+        || run.automationId === null
+        || run.accountId !== managed.custodianAccountId
+        || run.state !== 'queued'
+        || run.claimedByMachineId !== null
+        || run.assignments.length > 0
+        || placement.homeId !== input.homeId
+        || placement.presetId !== managed.presetId
+        || placement.controllerMachineId !== undefined
+    ) {
+        return null;
+    }
+    return Object.freeze(HostedReadyPlacementV1Schema.parse({
+        homeId: managed.homeId,
+        accountId: run.accountId,
+        managedId: managed.id,
+        machineId: guest.id,
+        installationId: guest.installationId,
+        automationId: run.automationId,
+        runId: run.id,
+        automationRunId: run.id,
+        ...(placement.templateVersion === undefined ? {} : { templateVersion: placement.templateVersion }),
+        placementMode: input.placementMode ?? 'hosted_offline',
+    }));
+}
+
+/**
+ * Atomically claims an existing stopped hosted `ManagedMachine` for a new queued
+ * Automation Run on the same `(homeId, requesterAccountId, presetId)` and
+ * current preset revision, reusing the enrolled sandbox without provisioning a
+ * second machine.
+ */
+export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    requesterAccountId: string;
+    presetId: string;
+    runId: string;
+}>): Promise<Readonly<{
+    managedId: string;
+    enrolledMachineId: string;
+    installationId: string;
+}> | null> {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
+    const existingForRun = await tx.managedMachine.findUnique({
+        where: { homeId_admittedActionRequestId: { homeId: input.homeId, admittedActionRequestId: input.runId } },
+        select: { id: true },
+    });
+    if (existingForRun) return null;
+    const preset = await tx.managedMachinePreset.findUnique({
+        where: { id: input.presetId },
+        select: { id: true, homeId: true, revision: true, archivedAt: true },
+    });
+    if (!preset || preset.homeId !== input.homeId || preset.archivedAt !== null) return null;
+    const candidates = await tx.managedMachine.findMany({
+        where: {
+            homeId: input.homeId,
+            custodianAccountId: input.requesterAccountId,
+            presetId: input.presetId,
+            presetRevision: preset.revision,
+            controllerMachineId: null,
+            controllerInstallationId: null,
+            creationState: 'active',
+            archivedAt: null,
+            allocation: 'bound',
+            desired: 'stop',
+            enrolledMachineId: { not: null },
+            enrolledMachine: {
+                is: {
+                    accountId: input.requesterAccountId,
+                    revokedAt: null,
+                    replacedByMachineId: null,
+                    installationId: { not: null },
+                },
+            },
+        },
+        orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+        take: 8,
+        select: {
+            id: true,
+            admittedActionRequestId: true,
+            intentRevision: true,
+            enrolledMachineId: true,
+            enrolledMachine: { select: { installationId: true } },
+        },
+    });
+    if (candidates.length === 0) return null;
+    const previousRuns = await tx.automationRun.findMany({
+        where: { id: { in: candidates.map(candidate => candidate.admittedActionRequestId) } },
+        select: { id: true, state: true },
+    });
+    const runStateById = new Map(previousRuns.map(run => [run.id, run.state] as const));
+    for (const candidate of candidates) {
+        if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) continue;
+        const previousState = runStateById.get(candidate.admittedActionRequestId);
+        if (previousState !== undefined && !isTerminalAutomationRunState(previousState)) continue;
+        const claimed = await tx.managedMachine.updateMany({
+            where: {
+                id: candidate.id,
+                desired: 'stop',
+                creationState: 'active',
+                archivedAt: null,
+                allocation: 'bound',
+                intentRevision: candidate.intentRevision,
+            },
+            data: {
+                desired: 'start',
+                desiredWhen: 'now',
+                admittedActionRequestId: input.runId,
+                intentRevision: { increment: 1 },
+            },
+        });
+        if (claimed.count !== 1) continue;
+        const refreshed = await tx.managedMachine.findUniqueOrThrow({ where: { id: candidate.id } });
+        await invalidateManagedMachineInTx(tx, refreshed);
+        return {
+            managedId: candidate.id,
+            enrolledMachineId: candidate.enrolledMachineId,
+            installationId: candidate.enrolledMachine.installationId,
+        };
+    }
+    return null;
 }
 
 /** Binds a Home-enrolled hosted preset sandbox to its waiting Automation Run. */

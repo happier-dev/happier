@@ -54,6 +54,16 @@ function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
     return { promise, resolve };
 }
 
+/** Simulates newly enrolled guest Machines coming online so ready-only placement binds. */
+async function markEnrolledMachinesReady(): Promise<number> {
+    const offline = await db.machine.findMany({ where: { active: false }, select: { id: true } });
+    if (offline.length === 0) return 0;
+    const now = new Date();
+    await db.machine.updateMany({ where: { id: { in: offline.map(m => m.id) } }, data: { active: true, lastActiveAt: now } });
+    for (const machine of offline) emitHostedPresetWake({ kind: 'machine', machineId: machine.id });
+    return offline.length;
+}
+
 // A worker drains all queued Runs for its Home. Give each case its own SQLite database.
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-worker-', initAuth: true,
@@ -157,6 +167,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
         await vi.waitFor(async () => {
+            await markEnrolledMachinesReady();
             const run = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
                 include: { assignments: true } });
             expect(run.managedCreationId).toBeTruthy();
@@ -195,6 +206,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
                 scheduledAt: new Date(), dueAt: new Date(),
             } });
             await vi.waitFor(async () => {
+                await markEnrolledMachinesReady();
                 const run = await db.automationRun.findUniqueOrThrow({ where: { id: queued.id },
                     include: { assignments: true } });
                 expect(run.assignments).toHaveLength(1);
@@ -277,6 +289,7 @@ it('binds a later Account Run while another Account is waiting on its provider',
         const second = await addRun(new Date());
         worker.wake();
         await vi.waitFor(async () => {
+            await markEnrolledMachinesReady();
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: second.id }, include: { assignments: true } }))
                 .toMatchObject({ assignments: [expect.objectContaining({ machineId: expect.any(String) })] });
         });
@@ -366,6 +379,8 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         return { nativeResource: { vmId: 'drained' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
     } });
     try {
+        await worker.settled();
+        await markEnrolledMachinesReady();
         await worker.settled();
         const run = await db.automationRun.findUniqueOrThrow({ where: { id: eligible.run.id },
             include: { assignments: true } });
@@ -623,6 +638,8 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 interruptBootstrap = false;
                 competingWorker = startHostedPresetWorker({ redisEnabled: false, onError, provisionSandbox: provision });
                 await competingWorker.settled();
+                await markEnrolledMachinesReady();
+                await competingWorker.settled();
                 const beforeFailure = await db.automationRunAssignment.findFirstOrThrow({ where: { runId: admitted.run.id } });
                 const errorsBeforeFailure = onError.mock.calls.length;
                 releaseInterruptedBootstrap.resolve();
@@ -634,6 +651,9 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 return;
             }
             await worker.settled();
+            if (scenario !== 'retention-delete' && scenario !== 'account-erasure' && await markEnrolledMachinesReady() > 0) {
+                await worker.settled();
+            }
             if (scenario === 'orphaned-bootstrap') {
                 const run = await db.automationRun.findUniqueOrThrow({
                     where: { id: admitted.run.id }, include: { assignments: true },
@@ -736,6 +756,8 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 const originalKey = await readGuestPublicKey();
                 interruptBootstrap = false;
                 worker.wake();
+                await worker.settled();
+                await markEnrolledMachinesReady();
                 await worker.settled();
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
                 expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
@@ -909,6 +931,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
     const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeVercelFetch, onError });
     try {
         await worker.settled();
+        if (await markEnrolledMachinesReady() > 0) await worker.settled();
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, include: { assignments: true } });
         const vercelCalls = calls.filter(call => { const url = new URL(call); return url.origin === 'https://api.vercel.com'
             && url.searchParams.get('teamId') === teamId; });

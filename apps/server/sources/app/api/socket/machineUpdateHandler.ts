@@ -149,6 +149,7 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
         emitHostedPresetWake({ kind: 'machine', machineId });
     } else {
         await publication;
+        if (presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
     }
     if (!input.continuingBeat) {
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);

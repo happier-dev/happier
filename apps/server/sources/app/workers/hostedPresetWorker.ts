@@ -19,12 +19,19 @@ import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     admitHostedPresetSandbox,
+    assertHostedPresetRunStillQueuedInTx,
     bindHostedPresetSandboxToAutomationRunInTx,
     enrollHostedPresetSandboxInTx,
+    findAndClaimStoppedHostedPresetMachineInTx,
     issueHostedPresetControllerJobCapabilityInTx,
     readHostedPresetAutomationRunJobsInTx,
+    readHostedPresetReadyPlacementInTx,
     type HostedPresetControllerJobCapability,
+    type HostedReadyPlacementV1,
 } from '@/app/machines/managed/hostedPresetController';
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { serializeMachinePresence } from '@/app/machines/machineSerialization';
+export type { HostedReadyPlacementV1 };
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -62,7 +69,7 @@ function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: re
             ...(after ? { id: { gt: after } } : {}) },
         orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
-            launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
+            presetId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
             enrolledMachineId: true, desired: true, intentRevision: true,
             enrolledMachine: { select: { active: true, lastActiveAt: true,
                 managedActivityKind: true, managedActivityIdleSince: true } } },
@@ -71,14 +78,17 @@ function readHostedLifecyclePage(homeId: string, after?: string, machineIds?: re
 type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[number];
 
 async function runHostedLifecycleNativeEffect(input: Readonly<{
-    row: HostedLifecycleRow; effect: 'renew' | 'stop'; signal: AbortSignal; fetch: typeof fetch;
-}>): Promise<number | 'stopped' | undefined> {
+    row: HostedLifecycleRow; effect: 'renew' | 'stop' | 'start'; signal: AbortSignal; fetch: typeof fetch;
+}>): Promise<number | 'stopped' | 'started' | undefined> {
     const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
     const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
     const nativeResult = content?.nativeResult;
     const ref = input.row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
     if (!content || nativeResult?.kind !== 'bound' || typeof ref?.resourceId !== 'string'
-        || typeof ref.resourceRevision !== 'number') throw new ManagedMachineError('provider_unavailable');
+        || typeof ref.resourceRevision !== 'number') {
+        if (input.effect === 'renew') return undefined;
+        throw new ManagedMachineError('provider_unavailable');
+    }
     const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
         managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
         requestId: input.row.admittedActionRequestId,
@@ -101,8 +111,9 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     }
     const action = provisioner.actions?.power;
     if (!action) throw new ManagedMachineError('provider_unavailable');
-    const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(action, { resource, intent: 'stop' }));
+    const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(action, { resource, intent: input.effect }));
     if (result.kind !== 'confirmed') throw new ManagedMachineError('provider_unavailable');
+    if (input.effect === 'start') return 'started';
     await inTx(async tx => {
         const current = await tx.managedMachine.findUnique({ where: { id: input.row.id } });
         if (!current || current.desired !== 'start' || current.archivedAt !== null) return;
@@ -208,6 +219,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch;
     machineIds?: readonly string[];
     nextRenewAt: Map<string, number>; retryDelayMs: number;
+    onMachineReady?: (row: Readonly<{
+        managedId: string;
+        runId: string;
+        requesterAccountId: string;
+        presetId: string;
+    }>) => Promise<void>;
     onError(error: unknown): void;
 }>): Promise<number | undefined> {
     let earliest: number | undefined;
@@ -267,6 +284,15 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 if (row.desired === 'stop') {
                     if (decision.kind === 'retain') consider(decision.nextAt);
                     return;
+                }
+                if (row.desired === 'start' && row.presetId && row.enrolledMachine
+                    && isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })) {
+                    await input.onMachineReady?.({
+                        managedId: row.id,
+                        runId: row.admittedActionRequestId,
+                        requesterAccountId: row.custodianAccountId,
+                        presetId: row.presetId,
+                    });
                 }
                 if (decision.kind === 'stop') {
                     await runHostedLifecycleNativeEffect({ row, effect: 'stop',
@@ -403,6 +429,15 @@ export function startHostedPresetWorker(options: Readonly<{
     serverRole?: 'all' | 'api' | 'worker';
     fallbackPollMs?: number;
     provisionSandbox?: HostedPresetSandboxProvisioner;
+    /** Invoked ONLY after shared enrollment and first ready observation of the credential-bound installation. */
+    onReadyPlacement?: (placement: HostedReadyPlacementV1) => Promise<void> | void;
+    /** Optional host hook to wake a reused stopped hosted Machine (defaults to provider `power: start`). */
+    wakeStoppedMachine?: (input: Readonly<{
+        homeId: string;
+        managedId: string;
+        enrolledMachineId: string;
+        signal: AbortSignal;
+    }>) => Promise<void>;
     onError?: (error: unknown) => void;
 }> = {}) {
     const controller = new AbortController();
@@ -431,10 +466,9 @@ export function startHostedPresetWorker(options: Readonly<{
             && (options.serverRole === 'worker' || options.redisEnabled === true);
         const needsRecovery = (options.serverRole === 'worker' || options.serverRole === 'all') && !controller.signal.aborted
             && (needsRemoteWakeFallback || retryPending || lifecycleNextAt !== undefined);
-        if (!needsRecovery) {
-            clearTimeout(deadline);
-            deadline = undefined;
-        } else if (!deadline) {
+        clearTimeout(deadline);
+        deadline = undefined;
+        if (needsRecovery) {
             deadline = setTimeout(() => {
                 deadline = undefined;
                 retryPending = false;
@@ -448,6 +482,75 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
+    async function tryEmitReadyPlacementAndBind(input: Readonly<{
+        homeId: string;
+        managedId: string;
+        runId: string;
+        requesterAccountId: string;
+        presetId: string;
+        job?: HostedPresetControllerJobCapability;
+        signal?: AbortSignal;
+    }>): Promise<boolean> {
+        const signal = input.signal ?? controller.signal;
+        if (signal.aborted) return false;
+        const placement = await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
+            homeId: input.homeId,
+            managedId: input.managedId,
+            runId: input.runId,
+        }));
+        if (!placement || signal.aborted) return false;
+        // Forward any typed refusal from the ready-placement consumer unchanged without fallback.
+        await options.onReadyPlacement?.(placement);
+        if (signal.aborted) return false;
+        const job = input.job ?? await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId: input.homeId,
+            requesterAccountId: input.requesterAccountId,
+            requestId: input.runId,
+            presetId: input.presetId,
+        }));
+        const bound = await inTx(async tx => {
+            if (signal.aborted) return false;
+            const current = await readHostedPresetReadyPlacementInTx(tx, {
+                homeId: input.homeId,
+                managedId: input.managedId,
+                runId: input.runId,
+            });
+            if (!current || current.machineId !== placement.machineId || current.installationId !== placement.installationId) {
+                return false;
+            }
+            const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
+                job,
+                managedId: current.managedId,
+                enrolledMachineId: current.machineId,
+            });
+            if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
+            return true;
+        });
+        return bound;
+    }
+
+    async function wakeStoppedHostedMachine(input: Readonly<{
+        homeId: string;
+        managedId: string;
+        enrolledMachineId: string;
+        signal?: AbortSignal;
+    }>): Promise<void> {
+        const signal = input.signal ?? controller.signal;
+        if (options.wakeStoppedMachine) {
+            await options.wakeStoppedMachine({ ...input, signal });
+            return;
+        }
+        const rows = await readHostedLifecyclePage(input.homeId, undefined, [input.enrolledMachineId]);
+        const row = rows.find(candidate => candidate.id === input.managedId);
+        if (!row) throw new ManagedMachineError('provider_unavailable');
+        await runHostedLifecycleNativeEffect({
+            row,
+            effect: 'start',
+            signal,
+            fetch: options.fetch ?? fetch,
+        });
+    }
+
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
@@ -456,23 +559,67 @@ export function startHostedPresetWorker(options: Readonly<{
                 requestId: candidate.runId, presetId: candidate.presetId,
             }));
             if (signal.aborted) return;
+            const reused = await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
+                homeId,
+                requesterAccountId: candidate.requesterAccountId,
+                presetId: candidate.presetId,
+                runId: candidate.runId,
+            }));
+            if (reused) {
+                managedId = reused.managedId;
+                if (signal.aborted) return;
+                await wakeStoppedHostedMachine({
+                    homeId,
+                    managedId: reused.managedId,
+                    enrolledMachineId: reused.enrolledMachineId,
+                    signal,
+                });
+                if (signal.aborted) return;
+                if (await tryEmitReadyPlacementAndBind({
+                    homeId,
+                    managedId: reused.managedId,
+                    runId: candidate.runId,
+                    requesterAccountId: candidate.requesterAccountId,
+                    presetId: candidate.presetId,
+                    job,
+                    signal,
+                })) {
+                    wake();
+                }
+                return;
+            }
             const admitted = await admitHostedPresetSandbox({ job });
             managedId = admitted.machine.id;
             if (signal.aborted) return;
-            const provisioned = await provisionSandbox({ job, managed: admitted.machine,
-                ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
-                signal });
+            if (!admitted.machine.enrolledMachineId) {
+                const provisioned = await provisionSandbox({ job, managed: admitted.machine,
+                    ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
+                    signal });
+                if (signal.aborted) return;
+                await inTx(async tx => {
+                    await assertHostedPresetRunStillQueuedInTx(tx, {
+                        homeId,
+                        runId: candidate.runId,
+                        requesterAccountId: candidate.requesterAccountId,
+                        presetId: candidate.presetId,
+                    });
+                    await enrollHostedPresetSandboxInTx(tx, {
+                        job, managedId: admitted.machine.id, ...provisioned,
+                    });
+                });
+            }
             if (signal.aborted) return;
-            await inTx(async tx => {
-                const enrolled = await enrollHostedPresetSandboxInTx(tx, {
-                    job, managedId: admitted.machine.id, ...provisioned,
-                });
-                const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
-                    job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
-                });
-                if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
-            });
-            wake();
+            if (await tryEmitReadyPlacementAndBind({
+                homeId,
+                managedId: admitted.machine.id,
+                runId: candidate.runId,
+                requesterAccountId: candidate.requesterAccountId,
+                presetId: candidate.presetId,
+                job,
+                signal,
+            })) {
+                wake();
+            }
         } catch (error) {
             if (signal.aborted) return;
             onError(error);
@@ -526,14 +673,22 @@ export function startHostedPresetWorker(options: Readonly<{
             } while (after && !controller.signal.aborted);
         }
         }
+        const onMachineReady = async (row: Readonly<{
+            managedId: string;
+            runId: string;
+            requesterAccountId: string;
+            presetId: string;
+        }>) => {
+            await tryEmitReadyPlacementAndBind({ homeId, ...row });
+        };
         if (scanLifecycle) {
             retryPending = await reapHostedPresetOrphans({ homeId, signal: controller.signal,
                 fetch: options.fetch ?? fetch }, onError) || retryPending;
             lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
-                fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
+                fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onMachineReady, onError });
         } else if (machineIds.length > 0) {
             const nextAt = await runHostedLifecycleSweep({ homeId, machineIds, signal: controller.signal,
-                fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
+                fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onMachineReady, onError });
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
         }
     }
