@@ -47,7 +47,7 @@ describe('dispatchCli root help', () => {
     expect(output.logs).toContainEqual(expect.stringContaining('happier codex'));
     expect(output.logs).toContainEqual(expect.stringContaining('happier credentials'));
     expect(output.logs).toContainEqual(expect.stringContaining('happier secrets'));
-    expect(output.logs).toContainEqual(expect.stringContaining('happier resume [<session-id-or-prefix>]'));
+    expect(output.logs).toContainEqual(expect.stringContaining('happier resume [<session-id-or-prefix> [--background]]'));
     expect(output.logs).toContainEqual(expect.stringContaining('happier --api-token <token>'));
     expect(output.logs).toContainEqual(expect.stringContaining('Create API Tokens in Settings'));
     expect(output.logs.join('\n')).not.toMatch(/^\s*happier sessions(?:\s|$)/m);

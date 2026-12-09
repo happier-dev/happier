@@ -1,10 +1,11 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { RESUME_USAGE, printResumeHelp } from './resumeHelp';
+import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { errorFrame, fail, neutral, warn } from '@happier-dev/cli-common/output';
 
-import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
 import { requireCatalogEntry } from '@/agent/catalog/registry';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -46,6 +47,8 @@ import { probeSessionRunnerPresence } from '@/daemon/sessions/isSessionRunnerAct
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
+import { argvBeforeOptionTerminator, hasFlag, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
+import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
@@ -158,6 +161,13 @@ export async function handleResumeCommand(
     return;
   }
 
+  const background = hasFlag(argvBeforeOptionTerminator(argv), '--background');
+  const positionals = background ? readCommandPositionals(argv) : argv;
+  const rawInput = positionals[0]?.trim() ?? '';
+  if (background && (!rawInput || positionals.length !== 1)) {
+    throw new Error('Use --background with exactly one session ID or unambiguous prefix.');
+  }
+
   const readCredentialsFn = deps?.readCredentialsFn ?? readStoredCredentials;
   const readAccountSettingsFn = deps?.readAccountSettingsFn ?? defaultReadAccountSettings;
   const fetchSessionByIdFn = deps?.fetchSessionByIdFn ?? fetchSessionById;
@@ -178,7 +188,6 @@ export async function handleResumeCommand(
   const getAccountEncryptionCurrentnessFn = deps?.getAccountEncryptionCurrentnessFn
     ?? (async () => await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }));
 
-  const rawInput = argv[0]?.trim() ?? '';
   const isInteractive = rawInput.length === 0;
 
   const accountSettings = await readAccountSettingsFn({ credentials });
@@ -242,6 +251,27 @@ export async function handleResumeCommand(
   }
   if (!rawSession) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
 
+  const sessionMetadata = tryDecryptSessionOwnerMetadataView({
+    credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode,
+  });
+  if (background) {
+    if (!sessionMetadata) {
+      throw new Error('Failed to read session metadata needed to resume in the background.');
+    }
+    const result = await requestInactiveSessionResume({
+      credentials,
+      sessionId: rawSession.id,
+      requestId: randomUUID(),
+      rawSession,
+      metadata: sessionMetadata,
+      waitForReady: true,
+      executionAuthority: hasStoredSessionCredentialProvenance(credentials) ? 'present_user' : 'account_automation',
+    });
+    if (!result.ok) throw new Error(result.message);
+    console.log(`Session is running in the background: ${rawSession.id}`);
+    return;
+  }
+
   const rowModel = buildCliSessionRowModel({
     credentials,
     rawSession,
@@ -253,9 +283,6 @@ export async function handleResumeCommand(
   if (rowModel.archivedAt !== null) {
     throw new Error('Session is archived and cannot be resumed.');
   }
-  const sessionMetadata = tryDecryptSessionOwnerMetadataView({
-    credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode,
-  });
   const savedTerminal = SessionTerminalMetadataSchema.safeParse(sessionMetadata?.terminal);
   const inheritedTerminal = deps?.terminalRuntime;
   const inheritedHerdrMatchesSavedPane = inheritedTerminal?.mode === 'herdr'

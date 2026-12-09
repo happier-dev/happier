@@ -20,7 +20,7 @@ describe('handleSessionCommand help output', () => {
       await handleSessionCommand(['--help']);
 
       expect(output.text()).toContain('happier session list');
-      expect(output.text()).toContain('happier resume [<session-id-or-prefix>]');
+      expect(output.text()).toContain('happier resume [<session-id-or-prefix> [--background]]');
       expect(output.text()).toContain(compiledHelp(['session', 'status']).split('\n')[0]);
       expect(output.text()).toContain(SESSION_HELP_LINES.create);
       expect(output.text()).toContain('happier session create [options]\n\nOptions:\n  [--path <path>]');
